@@ -294,6 +294,55 @@ pub fn builtin_set(engine: WebEngine) -> &'static SucroseProperties {
     })
 }
 
+/// The Sucrose set (PROP-05, D-06): the mute and the volume every URL wallpaper and every Web theme without its own
+/// `SucroseProperties.json` gets. It is never written into the theme folder and never told to the page: the renderer applies
+/// it to its own audio sessions.
+///
+/// # Panics
+/// Never for the file in this build: a test parses it, so an invalid set cannot ship.
+#[must_use]
+pub fn sucrose_set() -> &'static SucroseProperties {
+    static SET: OnceLock<SucroseProperties> = OnceLock::new();
+    SET.get_or_init(|| {
+        parse_properties(include_str!("pages/properties-sucrose.json"))
+            .expect("the embedded Sucrose property set is valid JSON (a test parses it)")
+    })
+}
+
+/// The values of the Sucrose set a renderer applies: the volume of the set (0 to 100) and whether it is muted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SucroseLevels {
+    /// The `volume` slider, 0 to 100.
+    pub volume: f64,
+    /// The `muted` checkbox.
+    pub muted: bool,
+}
+
+impl Default for SucroseLevels {
+    /// The values of the set as shipped: full volume, not muted.
+    fn default() -> Self {
+        Self {
+            volume: 100.0,
+            muted: false,
+        }
+    }
+}
+
+/// The levels a Sucrose working copy (or the set itself) holds; a missing or wrongly typed control keeps its default.
+#[must_use]
+pub fn sucrose_levels(set: &SucroseProperties) -> SucroseLevels {
+    let _ = set;
+    SucroseLevels::default()
+}
+
+/// Takes one change of the editor (`key` and the control as JSON, as `ToRenderer::ApplyProperty` carries them) into
+/// `levels`. Returns whether the key is one of the set and its value was understood; anything else changes nothing.
+#[must_use]
+pub fn apply_sucrose_change(levels: &mut SucroseLevels, key: &str, control_json: &str) -> bool {
+    let _ = (levels, key, control_json);
+    false
+}
+
 /// The level `SucroseVolume` is told: the wallpaper volume (0..=100) while this renderer plays the sound, 0 when it does
 /// not (a follower, D-02, or any renderer told `set_audio(false)`).
 #[must_use]

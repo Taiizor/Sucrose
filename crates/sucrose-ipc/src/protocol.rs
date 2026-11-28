@@ -293,6 +293,10 @@ pub struct Assignment {
     /// property calls from it instead of the theme's own file or the built-in set. The service computes the path under
     /// `<data_dir>/Properties`; a renderer that cannot read the file falls back to the source with one warning.
     pub properties: Option<String>,
+    /// Which property set the working copy belongs to, by the legacy name that ends its file name (`Base`, `WebView`,
+    /// `CefSharp`, `MpvPlayer`, or `Sucrose`), when the theme has one. `Sucrose` tells a web renderer that the set is
+    /// Sucrose's own mute and volume: the renderer applies it to its audio sessions and never tells the page.
+    pub properties_kind: Option<String>,
 }
 
 #[cfg(test)]
@@ -317,6 +321,7 @@ mod tests {
             web_profile: ProfileKind::Ephemeral,
             time_base: None,
             properties: None,
+            properties_kind: None,
         }))
         .expect("encode Assign");
 
@@ -455,6 +460,7 @@ mod tests {
             web_profile: ProfileKind::Ephemeral,
             time_base: None,
             properties: None,
+            properties_kind: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -478,6 +484,7 @@ mod tests {
             web_profile: ProfileKind::Persistent,
             time_base: None,
             properties: None,
+            properties_kind: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -518,6 +525,7 @@ mod tests {
             web_profile: ProfileKind::Persistent,
             time_base: None,
             properties: None,
+            properties_kind: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -651,6 +659,7 @@ mod tests {
                 web_profile: ProfileKind::Ephemeral,
                 time_base,
                 properties: None,
+                properties_kind: None,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
 
@@ -675,6 +684,7 @@ mod tests {
                 input: InputSettings::default(),
                 web_profile: ProfileKind::Ephemeral,
                 time_base: None,
+                properties_kind: properties.as_ref().map(|_| "Sucrose".to_owned()),
                 properties,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -687,8 +697,8 @@ mod tests {
     #[test]
     fn the_protocol_version_stays_when_messages_are_only_appended() {
         assert_eq!(
-            PROTOCOL_VERSION, 14,
-            "Assignment.properties is a new field, which appending a variant cannot express"
+            PROTOCOL_VERSION, 15,
+            "Assignment.properties_kind is a new field, which appending a variant cannot express"
         );
     }
 

@@ -3214,6 +3214,9 @@ struct Job {
     /// the editor, and every assignment looks at it when it is made, so a renderer started later (another monitor, a
     /// restart) starts from the copy the first one's changes made.
     properties: Option<PathBuf>,
+    /// Which property set the working copy is (its legacy name ends the file name), when the theme has one on this engine.
+    /// The renderer is told, so it can tell the Sucrose set (applied to its audio sessions) from a page's own properties.
+    properties_kind: Option<properties::PropertiesKind>,
 }
 
 impl Job {
@@ -3255,6 +3258,7 @@ impl Job {
             web_profile,
             time_base,
             properties: self.working_copy(),
+            properties_kind: self.properties_kind.map(|kind| kind.suffix().to_owned()),
         }
     }
 
@@ -4829,6 +4833,7 @@ impl Fleet {
                 assignment.web.clone_from(&job.web);
                 // The copy a change in the editor made since the renderer first started (D-20).
                 assignment.properties = job.working_copy();
+                assignment.properties_kind = job.properties_kind.map(|kind| kind.suffix().to_owned());
             }
         }
         for slot in &slots {
@@ -5348,7 +5353,8 @@ fn job_for(
     let configured = configured_engine(engine, kind);
     let picked = engines::pick(engines, kind, configured)?;
     let chosen = picked.engine;
-    let properties = working_copy_path(&theme.dir, kind, chosen);
+    let properties_kind = properties::kind_for(kind, chosen, &theme.dir);
+    let properties = properties_kind.and_then(|properties_kind| working_copy_path(&theme.dir, properties_kind));
     tracing::info!(
         kind = ?kind,
         configured = ?configured,
@@ -5372,14 +5378,14 @@ fn job_for(
         },
         input: input_settings(engine),
         properties,
+        properties_kind,
     })
 }
 
 /// Where the working copy of the properties of the theme in `theme_dir` is, when its type on `engine` has one (D-20,
 /// engines.md §7): the file may not exist yet. It reads the folders and never writes: the C# caches were imported
 /// before the first wallpaper started (see [`run`]) and the copy is made by the first change in the editor.
-fn working_copy_path(theme_dir: &Path, kind: WallpaperType, engine: EngineId) -> Option<PathBuf> {
-    let properties_kind = properties::kind_for(kind, engine, theme_dir)?;
+fn working_copy_path(theme_dir: &Path, properties_kind: properties::PropertiesKind) -> Option<PathBuf> {
     let folder = theme_dir.file_name()?.to_str()?;
     let dir = std::path::absolute(properties_dir()?).ok()?;
     properties::copy_path(&dir, folder, properties_kind)
@@ -6730,6 +6736,7 @@ mod tests {
             web: WebOptions::default(),
             input: InputSettings::default(),
             properties: None,
+            properties_kind: None,
         };
         Fleet::new(Some(job), SharedAssignments::default(), installed_engines())
     }
@@ -8016,6 +8023,7 @@ mod tests {
             web: WebOptions::default(),
             input: InputSettings::default(),
             properties: None,
+            properties_kind: None,
         }
     }
 

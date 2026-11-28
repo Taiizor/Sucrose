@@ -32,7 +32,6 @@ pub const WRITE_INTERVAL: Duration = Duration::from_millis(300);
 pub const BASE: &str = "Base";
 
 /// Which property set a wallpaper has, named as the legacy app names its caches (`<Theme><Type>`, D-20, engines.md §7).
-/// The set of Sucrose's own mute and volume (`Sucrose`) follows in a later plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertiesKind {
     /// A Web theme's own `SucroseProperties.json`.
@@ -43,6 +42,9 @@ pub enum PropertiesKind {
     CefSharp,
     /// The set of a Gif or Video theme on mpv: the theme's own file, else the built-in mpv set (raw mpv property names).
     MpvPlayer,
+    /// Sucrose's own mute and volume (D-06) for a URL wallpaper and a Web theme without its own file: the renderer applies it
+    /// to its audio sessions, the page is never told.
+    Sucrose,
 }
 
 impl PropertiesKind {
@@ -54,6 +56,7 @@ impl PropertiesKind {
             Self::WebView => "WebView",
             Self::CefSharp => "CefSharp",
             Self::MpvPlayer => "MpvPlayer",
+            Self::Sucrose => "Sucrose",
         }
     }
 }
@@ -91,6 +94,7 @@ pub fn source_for(kind: PropertiesKind, theme_dir: &Path) -> Result<SucrosePrope
         PropertiesKind::Base => read_properties(&theme_dir.join(PROPERTIES_FILE)),
         PropertiesKind::WebView => Ok(pages::builtin_set(WebEngine::WebView2).clone()),
         PropertiesKind::CefSharp => Ok(pages::builtin_set(WebEngine::Cef).clone()),
+        PropertiesKind::Sucrose => Ok(pages::sucrose_set().clone()),
         PropertiesKind::MpvPlayer => match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
             Err(PropertiesError::Missing(_)) => Ok(sucrose_engine_mpv::properties::builtin_set().clone()),
             other => other,
@@ -883,11 +887,18 @@ mod tests {
             kind(WallpaperType::Web, EngineId::WebView2, &theme),
             Some(PropertiesKind::Base)
         );
-        assert_eq!(
-            kind(WallpaperType::Web, EngineId::Cef, &bare),
-            None,
-            "no file of its own: 04-51"
-        );
+        for engine in [EngineId::Cef, EngineId::WebView2] {
+            assert_eq!(
+                kind(WallpaperType::Web, engine, &bare),
+                Some(PropertiesKind::Sucrose),
+                "no file of its own: the Sucrose set (04-51)"
+            );
+            assert_eq!(
+                kind(WallpaperType::Url, engine, &theme),
+                Some(PropertiesKind::Sucrose),
+                "a URL wallpaper never has a file of its own"
+            );
+        }
         for wallpaper in [WallpaperType::Gif, WallpaperType::Video, WallpaperType::YouTube] {
             assert_eq!(
                 kind(wallpaper, EngineId::WebView2, &theme),
@@ -900,7 +911,11 @@ mod tests {
                 "a theme's own file is ignored for the generated pages"
             );
         }
-        assert_eq!(kind(WallpaperType::Url, EngineId::Cef, &theme), None);
+        assert_eq!(
+            kind(WallpaperType::Url, EngineId::Mpv, &theme),
+            None,
+            "mpv plays no page"
+        );
         assert_eq!(
             kind(WallpaperType::Gif, EngineId::BuiltInGif, &theme),
             None,
@@ -923,6 +938,33 @@ mod tests {
         assert_eq!(PropertiesKind::WebView.suffix(), "WebView");
         assert_eq!(PropertiesKind::CefSharp.suffix(), "CefSharp");
         assert_eq!(PropertiesKind::MpvPlayer.suffix(), "MpvPlayer");
+        assert_eq!(PropertiesKind::Sucrose.suffix(), "Sucrose");
+    }
+
+    #[test]
+    fn the_sucrose_set_opens_from_the_built_in_set_and_its_changes_stay_in_its_own_copy() {
+        let (scratch, mut host, theme) = setup("sucrose-set");
+        let bare = theme.parent().expect("library").join("tone");
+        fs::create_dir_all(&bare).expect("theme without a file");
+
+        let opened = host.open("tone", PropertiesKind::Sucrose, &bare).expect("open");
+
+        let text = String::from_utf8(opened.bytes).expect("utf8");
+        let (muted, volume) = (text.find("\"muted\""), text.find("\"volume\""));
+        assert!(
+            muted.is_some() && volume.is_some() && muted < volume,
+            "muted then volume: {text}"
+        );
+        assert!(!scratch.path("Properties").exists(), "opening writes nothing");
+        let now = Instant::now();
+        host.change("tone", "volume", &slider(50.0), now).expect("change");
+        host.flush_due(now + WRITE_INTERVAL);
+        let copy = read_properties(&scratch.path("Properties").join("toneSucrose")).expect("the copy");
+        assert_eq!(pages::sucrose_levels(&copy).volume, 50.0);
+        assert!(
+            !bare.join(PROPERTIES_FILE).exists(),
+            "nothing is written into the theme folder"
+        );
     }
 
     #[test]

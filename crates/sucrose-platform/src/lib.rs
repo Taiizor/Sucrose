@@ -32,12 +32,14 @@ use os_windows as imp;
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 compile_error!("Sucrose supports Windows, macOS and Linux only");
 
+pub mod audio;
 pub mod autostart;
 pub mod geometry;
 pub mod icon;
 pub mod input;
 pub mod layout;
 
+pub use audio::{clamp_level, descendants};
 pub use autostart::{AutostartState, autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
@@ -146,6 +148,9 @@ pub struct Capabilities {
     /// `trash` crate supports a bin on all three OSes; on a Linux system without a trash folder the move itself fails
     /// and the caller keeps the item.
     pub recycle_bin: bool,
+    /// The volume and mute of the audio sessions of one process tree can be set ([`Platform::set_process_tree_volume`]):
+    /// the per-wallpaper volume of web pages. Where this is `false` the call is unsupported and the caller says so once.
+    pub audio_session_volume: bool,
 }
 
 /// A processor architecture Sucrose is built for, as the prerequisites of the engines name it.
@@ -449,6 +454,16 @@ pub trait Platform: Send + Sync {
     fn verify_microsoft_signature(&self, path: &Path) -> Result<SignerInfo, TrustError> {
         let _ = path;
         Err(TrustError::Unsupported)
+    }
+
+    /// Sets the volume (0.0 to 1.0) and the mute of every audio session whose process is `root_pid` or one of its descendants
+    /// and of no other process, and returns how many sessions it changed. A session that ends between the listing and the
+    /// change is skipped, and a process that plays nothing gives 0, not an error. The root is the caller's own process id,
+    /// never a value that came over IPC (T-04-112). Fails with [`PlatformError::Unsupported`] where
+    /// [`Capabilities::audio_session_volume`] is false.
+    fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
+        let _ = (root_pid, level, muted);
+        Err(PlatformError::Unsupported("per-process audio session volume"))
     }
 
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where

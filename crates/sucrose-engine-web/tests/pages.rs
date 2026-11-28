@@ -17,8 +17,9 @@ use sucrose_engine_web::{
     js::{self, KIND_ENGINE, KIND_PROPERTY, sync_shim_script, time_base_call},
     page::{Complaints, PageKind, PageState, document_start_script, page_calls},
     pages::{
-        GeneratedPage, PageError, builtin_set, effective_volume, engine_volume_level, ensure_file, ensure_file_with,
-        ensure_written, generated_url, loop_script, prepare_in, shuffle_script, stretch_script, volume_script,
+        GeneratedPage, PageError, SucroseLevels, apply_sucrose_change, builtin_set, effective_volume,
+        engine_volume_level, ensure_file, ensure_file_with, ensure_written, generated_url, loop_script, prepare_in,
+        shuffle_script, stretch_script, sucrose_levels, sucrose_set, volume_script,
     },
 };
 
@@ -1154,4 +1155,152 @@ fn the_sync_shim_offsets_the_page_clocks_by_the_epoch_and_never_touches_date_or_
         );
     }
     assert!(!shim.contains('\n'), "one line, so it registers as one script");
+}
+
+// ---- The Sucrose set (plan 04-51, PROP-05, D-06) ----
+
+#[test]
+fn the_sucrose_set_holds_muted_then_volume_and_nothing_else() {
+    let set = sucrose_set();
+
+    assert_eq!(set_keys(set), ["muted", "volume"]);
+    let (_, muted) = &set.list[0];
+    assert_eq!(muted.kind, ControlKind::Checkbox { value: false });
+    assert_eq!(muted.text.as_deref(), Some("Property.Localization.Mute"));
+}
+
+#[test]
+fn the_sucrose_volume_is_a_slider_from_0_to_100_in_steps_of_1_that_starts_at_full_volume() {
+    let (_, volume) = &sucrose_set().list[1];
+
+    let ControlKind::Slider { min, max, step, value } = volume.kind else {
+        panic!("the volume is not a slider: {:?}", volume.kind);
+    };
+    assert_eq!((min, max, step, value), (0.0, 100.0, 1.0, 100.0));
+    assert_eq!(volume.text.as_deref(), Some("Property.Localization.Volume"));
+    assert_eq!(volume.help.as_deref(), Some("Property.Localization.Volume.Help"));
+}
+
+#[test]
+fn the_sucrose_set_has_an_english_text_and_help_for_the_volume() {
+    let set = sucrose_set();
+
+    let (_, texts) = set
+        .localization
+        .iter()
+        .find(|(culture, _)| culture == "en")
+        .expect("English");
+    for key in ["Property.Localization.Volume", "Property.Localization.Volume.Help"] {
+        assert!(
+            texts.iter().any(|(name, shown)| name == key && !shown.is_empty()),
+            "no text for {key}"
+        );
+    }
+}
+
+#[test]
+fn the_levels_of_the_set_as_shipped_are_full_volume_and_not_muted() {
+    assert_eq!(
+        sucrose_levels(sucrose_set()),
+        SucroseLevels {
+            volume: 100.0,
+            muted: false
+        }
+    );
+}
+
+#[test]
+fn the_levels_of_a_working_copy_are_its_volume_and_mute() {
+    let mut copy = sucrose_set().clone();
+    for (key, control) in &mut copy.list {
+        match (key.as_str(), &mut control.kind) {
+            ("volume", ControlKind::Slider { value, .. }) => *value = 35.0,
+            ("muted", ControlKind::Checkbox { value }) => *value = true,
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        sucrose_levels(&copy),
+        SucroseLevels {
+            volume: 35.0,
+            muted: true
+        }
+    );
+}
+
+#[test]
+fn a_set_without_the_controls_keeps_the_default_levels() {
+    let empty =
+        parse_properties("{\"PropertyList\": {\"other\": {\"type\": \"checkbox\", \"value\": true}}}").expect("parse");
+
+    assert_eq!(sucrose_levels(&empty), SucroseLevels::default());
+}
+
+#[test]
+fn a_change_of_the_volume_or_the_mute_is_taken_and_clamped() {
+    let mut levels = SucroseLevels::default();
+
+    assert!(apply_sucrose_change(
+        &mut levels,
+        "volume",
+        r#"{"type":"slider","min":0,"max":100,"step":1,"value":50}"#
+    ));
+    assert_eq!(levels.volume, 50.0);
+    assert!(apply_sucrose_change(
+        &mut levels,
+        "volume",
+        r#"{"type":"slider","value":250}"#
+    ));
+    assert_eq!(levels.volume, 100.0, "above the range is full volume");
+    assert!(apply_sucrose_change(
+        &mut levels,
+        "volume",
+        r#"{"type":"slider","value":-3}"#
+    ));
+    assert_eq!(levels.volume, 0.0);
+    assert!(apply_sucrose_change(
+        &mut levels,
+        "muted",
+        r#"{"type":"checkbox","value":true}"#
+    ));
+    assert!(levels.muted);
+    assert!(apply_sucrose_change(
+        &mut levels,
+        "muted",
+        r#"{"type":"checkbox","value":false}"#
+    ));
+    assert!(!levels.muted);
+}
+
+#[test]
+fn a_change_of_another_key_or_with_a_value_of_the_wrong_kind_changes_nothing() {
+    let mut levels = SucroseLevels {
+        volume: 40.0,
+        muted: true,
+    };
+    let before = levels;
+
+    assert!(!apply_sucrose_change(
+        &mut levels,
+        "brightness",
+        r#"{"type":"slider","value":20}"#
+    ));
+    assert!(
+        !apply_sucrose_change(&mut levels, "Volume", r#"{"type":"slider","value":20}"#),
+        "keys are exact"
+    );
+    assert!(!apply_sucrose_change(
+        &mut levels,
+        "volume",
+        r#"{"type":"slider","value":"loud"}"#
+    ));
+    assert!(!apply_sucrose_change(&mut levels, "volume", r#"{"type":"slider"}"#));
+    assert!(!apply_sucrose_change(
+        &mut levels,
+        "muted",
+        r#"{"type":"checkbox","value":1}"#
+    ));
+    assert!(!apply_sucrose_change(&mut levels, "muted", "not json"));
+    assert_eq!(levels, before);
 }

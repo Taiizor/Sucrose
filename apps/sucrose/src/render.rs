@@ -36,6 +36,9 @@ use sucrose_platform::{
 const CONNECT_ATTEMPTS: u32 = 20;
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
 
+#[allow(dead_code)] // used by the next commit
+mod audio;
+
 /// Exit code for "the desktop surface could not be attached", reported to the service like any other start failure.
 const EXIT_START_FAILURE: u8 = crate::supervisor::START_FAILED;
 
@@ -1127,6 +1130,7 @@ mod tests {
             web_profile: sucrose_engine_web::profile::ProfileKind::Ephemeral,
             time_base: None,
             properties: None,
+            properties_kind: None,
         };
 
         let error = start_engine(EngineId::Vlc, 0, &assignment, || {
