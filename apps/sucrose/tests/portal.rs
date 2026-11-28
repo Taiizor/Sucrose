@@ -2848,3 +2848,168 @@ fn a_brightness_change_reaches_the_running_mpv_video() {
         "no property was refused: {logs}"
     );
 }
+
+/// The sessions and the level of an `audio level applied` line of a renderer log, for every such line.
+fn audio_levels_applied(log: &str) -> Vec<(u32, String)> {
+    log.lines()
+        .filter(|line| line.contains("audio level applied"))
+        .filter_map(|line| {
+            let sessions = line
+                .split("sessions=")
+                .nth(1)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()?;
+            let level = line.split("level=").nth(1)?.split_whitespace().next()?.to_owned();
+            Some((sessions, level))
+        })
+        .collect()
+}
+
+#[test]
+fn the_applied_audio_level_is_read_from_the_renderer_log() {
+    let log = "INFO sucrose::render::audio: audio level applied sessions=2 level=0.50\nINFO other\nINFO audio level applied sessions=0 level=x";
+
+    assert_eq!(audio_levels_applied(log), [(2, "0.50".to_owned())]);
+}
+
+/// The Sucrose volume of a Web theme without its own file reaches the audio sessions of the renderer (PROP-05, D-06): the
+/// `tone` fixture plays a quiet WebAudio tone, the editor opens it as `Sucrose`, a ChangeProperty of `volume` 50 is kept in
+/// `Properties/toneSucrose` (the theme folder gets no file) and every renderer logs `audio level applied` with at least one
+/// session at level 0.50 (the wallpaper volume is 100). It plays a real, quiet sound on the desktop, so it runs on purpose.
+fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engine_setting: &str, engine_name: &str) {
+    if !service_runs(test) {
+        return;
+    }
+    let service = TestService::start(scratch, &json!({ "Engine": { "Web": engine_setting } }));
+    copy_web_fixture(&service, "tone");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone"), UseOutcome::Applied);
+    let first = wait_for_engine_starts_on_every_slot(&service, 1);
+    if first
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return;
+    }
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "tone".to_owned(),
+    });
+    let (view, document) = open_properties(&portal, "tone");
+    assert_eq!(view.kind, "Sucrose");
+    assert!(
+        document.contains("\"muted\"") && document.contains("\"volume\""),
+        "the editor gets the Sucrose set: {document}"
+    );
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "tone".to_owned(),
+        key: "volume".to_owned(),
+        control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 50}).to_string(),
+    });
+
+    let copy = service.dir.join("Properties").join("toneSucrose");
+    wait_for_copy(&copy, "\"value\": 50", 5);
+    // One renderer of a group plays the sound and the others are muted (Phase 2 D-02): the master's sessions get 0.50,
+    // every follower's get 0.00, whatever the page.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let slots = monitor_slots();
+    loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        let levels: Vec<(bool, Option<String>)> = by_slot
+            .values()
+            .map(|log| {
+                let master = log
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.split("render: role role=").nth(1))
+                    .is_none_or(|role| role.trim() == "Master");
+                let last = audio_levels_applied(log)
+                    .into_iter()
+                    .rev()
+                    .find(|(sessions, _)| *sessions >= 1)
+                    .map(|(_, level)| level);
+                (master, last)
+            })
+            .collect();
+        let settled = levels.len() >= slots
+            && levels
+                .iter()
+                .all(|(master, last)| last.as_deref() == Some(if *master { "0.50" } else { "0.00" }));
+        let has_master_at_half = by_slot.values().any(|log| {
+            audio_levels_applied(log)
+                .iter()
+                .any(|(sessions, level)| *sessions >= 1 && level == "0.50")
+        });
+        if settled && has_master_at_half {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every renderer sets its sessions (master 0.50, follower 0.00), at least one at 0.50: {levels:?} {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(
+        !service
+            .dir
+            .join("Library")
+            .join("tone")
+            .join("SucroseProperties.json")
+            .exists(),
+        "nothing is written into the theme folder"
+    );
+    assert!(
+        !renderer_logs(&service).contains("property not applied"),
+        "the page is never asked: {}",
+        renderer_logs(&service)
+    );
+
+    // Windows keeps the volume of an application's audio session for its next session, so the wallpaper is ended the way
+    // the user ends it: every renderer gives its sessions their full volume back before its engine goes away.
+    portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        if by_slot.len() >= slots && by_slot.values().all(|log| log.contains("audio level restored")) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every renderer gives its sessions their full volume back when its wallpaper is removed: {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// The Sucrose volume of a Web theme without its file reaches the audio sessions on CEF (PROP-05, D-06).
+#[test]
+#[ignore = "plays a sound on CEF from a scratch data folder; plan 51 runs it"]
+fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_cef() {
+    the_sucrose_volume_reaches_the_audio_sessions(
+        "the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_cef",
+        "sucrose-volume-cef",
+        "CefSharpLive",
+        "Cef",
+    );
+}
+
+/// The Sucrose volume of a Web theme without its file reaches the audio sessions on WebView2 (PROP-05, D-06).
+#[test]
+#[ignore = "plays a sound on WebView2 from a scratch data folder; plan 51 runs it"]
+fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_webview2() {
+    the_sucrose_volume_reaches_the_audio_sessions(
+        "the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_webview2",
+        "sucrose-volume-webview2",
+        "WebViewLive",
+        "WebView2",
+    );
+}

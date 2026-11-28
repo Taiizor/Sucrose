@@ -1,3 +1,24 @@
 {
-  "PropertyList": {}
+  "PropertyList": {
+    "muted": {
+      "text": "Property.Localization.Mute",
+      "type": "checkbox",
+      "value": false
+    },
+    "volume": {
+      "help": "Property.Localization.Volume.Help",
+      "max": 100,
+      "min": 0,
+      "step": 1,
+      "text": "Property.Localization.Volume",
+      "type": "slider",
+      "value": 100
+    }
+  },
+  "PropertyLocalization": {
+    "en": {
+      "Property.Localization.Volume": "Volume",
+      "Property.Localization.Volume.Help": "Adjusts this wallpaper's volume. The result is multiplied by the Sound volume in Settings."
+    }
+  }
 }

@@ -64,15 +64,19 @@ impl PropertiesKind {
 /// Which working copy a wallpaper of `wallpaper` on `engine` has (engines.md §7, services.md §6): a Web theme with its own
 /// file uses `Base` on either web engine; a Gif, Video or YouTube theme uses `WebView` on WebView2 and `CefSharp` on CEF,
 /// from that engine's built-in set (the theme's own file is ignored for them, as in the legacy app); a Gif or Video theme on
-/// mpv uses `MpvPlayer`. A Web theme without its file, a URL wallpaper, the built-in GIF renderer and every other engine
-/// have none here.
+/// mpv uses `MpvPlayer`. A Web theme without its file and a URL wallpaper on a web engine have Sucrose's own mute and
+/// volume (`Sucrose`, D-06); the built-in GIF renderer and every other engine have none here.
 #[must_use]
 pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) -> Option<PropertiesKind> {
     match (wallpaper, engine) {
-        (WallpaperType::Web, EngineId::Cef | EngineId::WebView2) => theme_dir
-            .join(PROPERTIES_FILE)
-            .is_file()
-            .then_some(PropertiesKind::Base),
+        (WallpaperType::Web, EngineId::Cef | EngineId::WebView2) => {
+            Some(if theme_dir.join(PROPERTIES_FILE).is_file() {
+                PropertiesKind::Base
+            } else {
+                PropertiesKind::Sucrose
+            })
+        }
+        (WallpaperType::Url, EngineId::Cef | EngineId::WebView2) => Some(PropertiesKind::Sucrose),
         (WallpaperType::Gif | WallpaperType::Video, EngineId::Mpv) => Some(PropertiesKind::MpvPlayer),
         (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::Cef) => {
             Some(PropertiesKind::CefSharp)

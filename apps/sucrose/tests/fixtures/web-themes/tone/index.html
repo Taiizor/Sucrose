@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sucrose fixture: tone</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #101418; color: #e6edf3; overflow: hidden; }
+  body { font-family: "Segoe UI", sans-serif; display: flex; align-items: center; justify-content: center; }
+  h1 { font-size: 3vw; }
+</style>
+</head>
+<body>
+<h1 id="state">Sucrose fixture: tone (starting)</h1>
+<script>
+  // The tone fixture: no SucroseProperties.json, so the Sucrose set (mute and volume) applies to the renderer's audio
+  // sessions. The page plays a 440 Hz sine at a very low gain (about -34 dB) from the moment it loads, so a run has an
+  // audio session to set without being loud. The autoplay switch of the web engines lets it start without a gesture.
+  var state = document.getElementById("state");
+  try {
+    var context = new (window.AudioContext || window.webkitAudioContext)();
+    var gain = context.createGain();
+    gain.gain.value = 0.02;
+    gain.connect(context.destination);
+    var oscillator = context.createOscillator();
+    oscillator.type = "sine";
+    oscillator.frequency.value = 440;
+    oscillator.connect(gain);
+    oscillator.start();
+    if (context.state === "suspended") { context.resume(); }
+    setInterval(function () { state.textContent = "Sucrose fixture: tone (" + context.state + ")"; }, 1000);
+  } catch (error) {
+    state.textContent = "Sucrose fixture: tone (no WebAudio: " + error + ")";
+  }
+</script>
+</body>
+</html>

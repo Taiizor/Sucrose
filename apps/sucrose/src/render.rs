@@ -14,12 +14,14 @@ use std::{
 
 use anyhow::{Context as _, bail};
 use sucrose_core::compatible::DataGroup;
+use sucrose_core::properties::read_properties;
 use sucrose_core::settings::InputType;
 use sucrose_engine::engine::SurfaceHooks;
 use sucrose_engine::{
     Engine, EngineClock, EngineError, EngineId, PauseLevel, Started,
     sync::{Follower, SyncAction, drift_s},
 };
+use sucrose_engine_web::pages::{SucroseLevels, sucrose_levels};
 use sucrose_ipc::{
     Connection, IpcError,
     blob::{Outcome, Reassembler},
@@ -36,8 +38,9 @@ use sucrose_platform::{
 const CONNECT_ATTEMPTS: u32 = 20;
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
 
-#[allow(dead_code)] // used by the next commit
 mod audio;
+
+use self::audio::{AudioController, REAPPLY};
 
 /// Exit code for "the desktop surface could not be attached", reported to the service like any other start failure.
 const EXIT_START_FAILURE: u8 = crate::supervisor::START_FAILED;
@@ -57,6 +60,32 @@ const EXIT_ENGINE_MISSING: u8 = crate::supervisor::ENGINE_MISSING;
 /// restart is handled by the service, which closes and replaces every renderer on TaskbarCreated (D-11), so nothing
 /// waits for this exit.
 const EXIT_SURFACE_LOST: u8 = crate::supervisor::SURFACE_LOST;
+
+/// The name of Sucrose's own property set in `Assignment::properties_kind` (the end of its working copy's file name).
+const SUCROSE_KIND: &str = "Sucrose";
+
+/// The values the Sucrose set starts with: the working copy's when there is one and it can be read, else the set as shipped.
+/// An unreadable copy is reported once and the shipped values play (T-04-108 for this set).
+fn sucrose_start_levels(copy: Option<&str>) -> SucroseLevels {
+    let Some(copy) = copy else {
+        return SucroseLevels::default();
+    };
+    match read_properties(Path::new(copy)) {
+        Ok(properties) => {
+            let levels = sucrose_levels(&properties);
+            tracing::info!(
+                volume = levels.volume,
+                muted = levels.muted,
+                "properties from working copy"
+            );
+            levels
+        }
+        Err(error) => {
+            tracing::warn!(reason = %error, "the working copy of the Sucrose set cannot be used, the set as shipped plays");
+            SucroseLevels::default()
+        }
+    }
+}
 
 /// How often the master publishes its clock when nothing happened, and how often the clock thread looks for work.
 const CLOCK_PERIOD: Duration = Duration::from_secs(1);
@@ -106,7 +135,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     })?;
     tracing::info!(slot, protocol_version = PROTOCOL_VERSION, "Hello sent to the service");
 
-    let Some(assignment) = wait_for_assignment(&mut connection)? else {
+    let Some(mut assignment) = wait_for_assignment(&mut connection)? else {
         return Ok(ExitCode::SUCCESS);
     };
     let [left, top, right, bottom] = assignment.rect;
@@ -136,6 +165,11 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
 
     // The service names the engine; the renderer starts it or refuses one its build does not contain (T-04-12).
     let id = EngineId::from_legacy(assignment.engine);
+    // Sucrose's own mute and volume (D-06) are applied to this renderer's audio sessions, never told to the page: the web
+    // engine gets no working copy for it, and the controller reads the copy itself.
+    let is_web = matches!(id, EngineId::Cef | EngineId::WebView2);
+    let sucrose_set = is_web && assignment.properties_kind.as_deref() == Some(SUCROSE_KIND);
+    let start_levels = sucrose_set.then(|| sucrose_start_levels(assignment.properties.take().as_deref()));
     let proxy = event_loop.proxy();
     // An engine without a clock (a page) reports its own first frame, from the thread that owns the surface, through
     // its own handle on the connection.
@@ -193,6 +227,16 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     drop(playing_writer);
     let mut pump = pump;
+    // Only the web engines have audio sessions of their own to set; every other engine plays through its own player.
+    let audio = is_web.then(|| {
+        Arc::new(AudioController::new(
+            Arc::from(sucrose_platform::current()),
+            std::process::id(),
+            REAPPLY,
+            assignment.settings.volume,
+            start_levels,
+        ))
+    });
     let sync = Arc::new(SyncState {
         master: AtomicBool::new(false),
         volume: AtomicU8::new(assignment.settings.volume),
@@ -241,6 +285,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let reader_rect = Arc::clone(&pending_rect);
     let reader_proxy = proxy.clone();
     let reader_sync = Arc::clone(&sync);
+    let reader_audio = audio.clone();
     let pause_level = PauseLevel::from(assignment.settings.pause);
     thread::Builder::new()
         .name("ipc-reader".to_owned())
@@ -251,6 +296,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 &reader_rect,
                 &reader_proxy,
                 &reader_sync,
+                reader_audio.as_deref(),
                 pause_level,
             );
             // Released before the loop is told to stop, so that the main thread drops the last handle and the
@@ -335,6 +381,10 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         LoopEvent::DisplayChanged | LoopEvent::ShellRestarted => Flow::Continue,
     });
     let surface_lost = surface.destroyed_externally();
+    // The sessions get their full volume back while the engine's processes still own them.
+    if let Some(audio) = &audio {
+        audio.stop();
+    }
     clock_stop.store(true, Ordering::SeqCst);
     if let Some(thread) = clock_thread
         && thread.join().is_err()
@@ -610,6 +660,7 @@ fn wait_for_close(
     pending_rect: &PendingRect,
     proxy: &LoopProxy,
     sync: &SyncState,
+    audio: Option<&AudioController>,
     mut pause_level: PauseLevel,
 ) {
     let mut following = FollowState::default();
@@ -629,6 +680,9 @@ fn wait_for_close(
                 sync.volume.store(volume, Ordering::SeqCst);
                 if let Err(error) = engine.set_volume(volume) {
                     tracing::warn!(%error, volume, "cannot change the volume");
+                }
+                if let Some(audio) = audio {
+                    audio.set_global(volume);
                 }
             }
             Ok(ToRenderer::SetRect([left, top, right, bottom])) => {
@@ -664,6 +718,10 @@ fn wait_for_close(
             Ok(ToRenderer::Blob { id, seq, total, bytes }) => art.blob(id, seq, total, &bytes),
             Ok(ToRenderer::SetRole(role)) => {
                 apply_role(role, engine, sync);
+                // A follower of a group plays no sound, whatever page it shows (Phase 2 D-02).
+                if let Some(audio) = audio {
+                    audio.set_follower(role == Role::Follower);
+                }
                 following.reset(engine.clock().map_or(1.0, EngineClock::speed));
             }
             Ok(ToRenderer::Clock(tick)) => {
@@ -711,10 +769,21 @@ fn wait_for_close(
                 tracing::info!(epoch_unix_ms, "time base changed");
             }
             // A property changed in the editor (PROP-02). The key is logged, the control never: a passwordbox holds a secret.
-            Ok(ToRenderer::ApplyProperty { key, control }) => match engine.apply_property(&key, &control) {
-                Ok(()) => tracing::info!(key = %key, "property applied"),
-                Err(error) => tracing::info!(key = %key, %error, "property not applied"),
-            },
+            Ok(ToRenderer::ApplyProperty { key, control }) => {
+                // The Sucrose set is the audio controller's: the page is never told (D-06).
+                if audio.is_some_and(|audio| audio.has_set()) {
+                    if audio.is_some_and(|audio| audio.apply_change(&key, &control)) {
+                        tracing::info!(key = %key, "property applied");
+                    } else {
+                        tracing::info!(key = %key, "property not applied");
+                    }
+                } else {
+                    match engine.apply_property(&key, &control) {
+                        Ok(()) => tracing::info!(key = %key, "property applied"),
+                        Err(error) => tracing::info!(key = %key, %error, "property not applied"),
+                    }
+                }
+            }
             // A second assignment is not part of this plan; later plans act on it.
             Ok(ToRenderer::Assign(_)) => tracing::warn!("ignoring an unexpected second assignment"),
             Err(IpcError::Closed) => {

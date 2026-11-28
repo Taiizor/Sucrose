@@ -1,5 +1,6 @@
 //! Windows implementation: user identity, monitors, DPI awareness, the message loop and the desktop surface.
 
+mod audio_session;
 mod autostart;
 mod display;
 mod event_loop;
@@ -78,6 +79,7 @@ impl Platform for Current {
             gpu_preference: true,
             window_backdrop: backdrop_supported(windows_build()),
             recycle_bin: true,
+            audio_session_volume: true,
             ..Capabilities::default()
         }
     }
@@ -120,6 +122,10 @@ impl Platform for Current {
 
     fn run_installer(&self, path: &Path, args: &str) -> Result<i32, PlatformError> {
         installer::run_installer(path, args)
+    }
+
+    fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
+        audio_session::set_process_tree_volume(root_pid, level, muted)
     }
 }
 
@@ -336,6 +342,21 @@ mod tests {
             ),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn the_audio_session_volume_is_reported_and_a_process_that_plays_nothing_changes_no_session() {
+        assert!(Current.capabilities().audio_session_volume);
+
+        // This test process plays no sound, so no session is its own; the call is neither an error nor a change.
+        let changed = Current.set_process_tree_volume(std::process::id(), 1.0, false);
+
+        assert_eq!(changed, Ok(0), "{changed:?}");
+    }
+
+    #[test]
+    fn process_id_zero_is_never_a_root_of_the_audio_call() {
+        assert!(Current.set_process_tree_volume(0, 0.5, false).is_err());
     }
 
     #[test]

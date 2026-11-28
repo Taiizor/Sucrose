@@ -3,21 +3,38 @@
 //! without any OS call, from one snapshot of (process id, parent process id) pairs. The Windows module takes that snapshot
 //! and applies the level; every other OS reports the call as unsupported.
 
+use std::collections::{BTreeSet, HashMap};
+
 /// The process `root` and every process whose parent chain reaches it, in ascending order, each once.
 ///
 /// A process the list does not connect to `root` is never part of the answer, a list that holds a cycle (a reused process
 /// id can make one) ends instead of looping, and `root` 0 (the idle process, which owns the system sounds) gives nothing.
 #[must_use]
 pub fn descendants(root: u32, processes: &[(u32, u32)]) -> Vec<u32> {
-    let _ = (root, processes);
-    Vec::new()
+    if root == 0 {
+        return Vec::new();
+    }
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(process, parent) in processes {
+        children.entry(parent).or_default().push(process);
+    }
+    let mut tree = BTreeSet::from([root]);
+    let mut next = vec![root];
+    while let Some(parent) = next.pop() {
+        for &child in children.get(&parent).map_or(&[][..], Vec::as_slice) {
+            // A process already in the tree ends a cycle instead of being walked again.
+            if tree.insert(child) {
+                next.push(child);
+            }
+        }
+    }
+    tree.into_iter().collect()
 }
 
 /// `level` held to the range of a session volume, 0.0 to 1.0; a value that is not a number is silence.
 #[must_use]
 pub fn clamp_level(level: f32) -> f32 {
-    let _ = level;
-    1.0
+    if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) }
 }
 
 #[cfg(test)]

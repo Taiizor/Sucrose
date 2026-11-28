@@ -15,7 +15,7 @@ use std::{
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sucrose_core::{
-    properties::{SucroseProperties, parse_properties},
+    properties::{ControlKind, SucroseProperties, parse_properties},
     settings::Stretch,
     theme::{WallpaperType, youtube_ids},
 };
@@ -331,16 +331,44 @@ impl Default for SucroseLevels {
 /// The levels a Sucrose working copy (or the set itself) holds; a missing or wrongly typed control keeps its default.
 #[must_use]
 pub fn sucrose_levels(set: &SucroseProperties) -> SucroseLevels {
-    let _ = set;
-    SucroseLevels::default()
+    let mut levels = SucroseLevels::default();
+    for (key, control) in &set.list {
+        match (key.as_str(), &control.kind) {
+            ("volume", ControlKind::Slider { value, .. }) if value.is_finite() => {
+                levels.volume = value.clamp(0.0, 100.0)
+            }
+            ("muted", ControlKind::Checkbox { value }) => levels.muted = *value,
+            _ => {}
+        }
+    }
+    levels
 }
 
 /// Takes one change of the editor (`key` and the control as JSON, as `ToRenderer::ApplyProperty` carries them) into
 /// `levels`. Returns whether the key is one of the set and its value was understood; anything else changes nothing.
 #[must_use]
 pub fn apply_sucrose_change(levels: &mut SucroseLevels, key: &str, control_json: &str) -> bool {
-    let _ = (levels, key, control_json);
-    false
+    let Ok(control) = serde_json::from_str::<serde_json::Value>(control_json) else {
+        return false;
+    };
+    let value = control.get("value");
+    match key {
+        "volume" => match value.and_then(serde_json::Value::as_f64) {
+            Some(volume) if volume.is_finite() => {
+                levels.volume = volume.clamp(0.0, 100.0);
+                true
+            }
+            _ => false,
+        },
+        "muted" => match value.and_then(serde_json::Value::as_bool) {
+            Some(muted) => {
+                levels.muted = muted;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
 }
 
 /// The level `SucroseVolume` is told: the wallpaper volume (0..=100) while this renderer plays the sound, 0 when it does
