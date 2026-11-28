@@ -66,6 +66,8 @@ struct LibrarySettings {
     preview_hide: bool,
     /// How wallpapers spread over the monitors: decides whether a card shows one badge per monitor or "All".
     display_screen_type: DisplayScreenType,
+    /// The engines the settings choose: with the engine report they decide which cards offer Customize.
+    engines: EngineChoices,
 }
 
 /// What the OS calls the place deleted items wait in (UI-SPEC: "Recycle Bin" on Windows, "Trash" on macOS and Linux).
@@ -103,6 +105,7 @@ impl LibrarySettings {
             preview: settings.library_preview,
             preview_hide: settings.library_preview_hide,
             display_screen_type: settings.display_screen_type,
+            engines: EngineChoices::from_portal(settings),
         }
     }
 }
@@ -169,6 +172,8 @@ fn thumb_key(times: &HashMap<PathBuf, Option<SystemTime>>, theme: &LibraryTheme,
 pub struct ThemeBrief {
     /// The title as the cards show it.
     pub title: String,
+    /// The wallpaper type, which decides whether Customize is offered.
+    pub kind: WallpaperType,
     /// The thumbnail file, verified to exist inside the theme folder.
     pub thumbnail: PathBuf,
 }
@@ -312,6 +317,7 @@ impl LibraryView {
         })?;
         Some(ThemeBrief {
             title: library::display_title(&theme.info, &theme.folder).to_owned(),
+            kind: theme.info.kind,
             thumbnail: theme.thumbnail.clone(),
         })
     }
@@ -875,18 +881,19 @@ impl LibraryView {
                 on_use_view.update(cx, |view, cx| view.use_theme(&folder, cx)).ok();
             });
             let needs_newer_app = matches!(theme.compatibility, library::Compatibility::NeedsNewerApp { .. });
-            // Only the Web themes have a properties editor in this build (the service answers the others with "no
-            // properties"); the other types follow with their engines' sets.
-            let customize: Option<card::CustomizeHandler> = (theme.info.kind == WallpaperType::Web && !needs_newer_app)
-                .then(|| {
-                    let customize_view = this.clone();
-                    let customize_folder = theme.folder.clone();
-                    Rc::new(move |_: &mut Window, cx: &mut App| {
-                        customize_view
-                            .update(cx, |_, cx| cx.emit(Customize(customize_folder.clone())))
-                            .ok();
-                    }) as card::CustomizeHandler
-                });
+            // Customize follows the D-19 rule: the types and engines that have a property set (the service still decides
+            // which set applies and answers a theme without one with the empty state).
+            let customize: Option<card::CustomizeHandler> = (!needs_newer_app
+                && customizable(theme.info.kind, &settings.engines, self.engines.as_ref()))
+            .then(|| {
+                let customize_view = this.clone();
+                let customize_folder = theme.folder.clone();
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    customize_view
+                        .update(cx, |_, cx| cx.emit(Customize(customize_folder.clone())))
+                        .ok();
+                }) as card::CustomizeHandler
+            });
             let on_arrow: card::ArrowHandler = {
                 let handles = Rc::clone(&handles);
                 Rc::new(move |arrow, window, cx| {
@@ -1067,10 +1074,11 @@ mod tests {
 
     use sucrose_core::settings::{DisplayScreenType, SortKind, SortMode};
 
-    use super::{LibrarySettings, layout, page_after_settings_change, preview_stopped_by, thumb_for};
+    use super::{EngineChoices, LibrarySettings, layout, page_after_settings_change, preview_stopped_by, thumb_for};
     use crate::library::card::Thumb;
     use gpui_kit::RenderImage;
     use std::sync::Arc;
+    use sucrose_core::settings::EngineType;
 
     fn image() -> Arc<RenderImage> {
         let frame = image::Frame::new(image::ImageBuffer::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])));
@@ -1101,6 +1109,13 @@ mod tests {
             preview: false,
             preview_hide: false,
             display_screen_type: DisplayScreenType::PerDisplay,
+            engines: EngineChoices {
+                gif: EngineType::MpvPlayerLive,
+                url: EngineType::CefSharpLive,
+                web: EngineType::CefSharpLive,
+                video: EngineType::MpvPlayerLive,
+                youtube: EngineType::CefSharpLive,
+            },
         }
     }
 

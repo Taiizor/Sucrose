@@ -319,8 +319,22 @@ impl EngineChoices {
 /// runs now, else the configured engine; a Gif on the built-in renderer and every Application theme have none. The service
 /// still decides which set applies when the editor opens (it answers a theme without one with the empty state).
 pub fn customizable(kind: WallpaperType, choices: &EngineChoices, engines: Option<&EngineReportView>) -> bool {
-    let _ = (kind, choices, engines);
-    false
+    let Some(configured) = choices.of(kind) else {
+        return false;
+    };
+    match kind {
+        WallpaperType::Web | WallpaperType::Url | WallpaperType::YouTube => true,
+        WallpaperType::Gif | WallpaperType::Video => {
+            let running = engines
+                .and_then(|report| report.fallbacks.iter().find(|fallback| fallback.kind == kind))
+                .map(|fallback| fallback.playing);
+            matches!(
+                running.unwrap_or(configured),
+                EngineType::MpvPlayerLive | EngineType::WebViewLive | EngineType::CefSharpLive
+            )
+        }
+        WallpaperType::Application => false,
+    }
 }
 
 /// Asks the service to make `folder` the wallpaper (D-11): the Portal changes nothing itself and waits for the broadcast.

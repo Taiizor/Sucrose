@@ -29,15 +29,18 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::DisplayScreenType;
-use sucrose_ipc::portal::{DisplayView, PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange};
+use sucrose_ipc::portal::{
+    DisplayView, EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange,
+};
 
 use super::{body, close_footer};
 use crate::{
+    app::editor,
     atlas,
     i18n::{tr, tr_with},
     ipc::ServiceLink,
     library::{
-        LibraryView, ThemeBrief,
+        EngineChoices, LibraryView, ThemeBrief, customizable,
         thumbs::{Bucket, decode_thumbnail},
     },
 };
@@ -500,6 +503,10 @@ pub struct DisplayPreferences {
     device: String,
     /// What every monitor shows, from the latest runtime state; none before the first report.
     runtime: Option<RuntimeState>,
+    /// The engines the settings choose, with the engine report they decide where Customize is enabled (D-19).
+    choices: Option<EngineChoices>,
+    /// What the service detected about the engines; none before its report.
+    engines: Option<EngineReportView>,
     /// The tile thumbnails by file; only while the dialog is open.
     thumbs: HashMap<PathBuf, ThumbState>,
     /// The running decodes; dropped with the dialog.
@@ -540,6 +547,8 @@ impl DisplayPreferences {
             mode: ModeState::default(),
             device: String::new(),
             runtime: None,
+            choices: None,
+            engines: None,
             thumbs: HashMap::new(),
             tasks: Vec::new(),
             open: false,
@@ -554,8 +563,30 @@ impl DisplayPreferences {
 
     /// The Welcome of the service: the placement settings and what the monitors show.
     pub fn load(&mut self, settings: &PortalSettings, runtime: &RuntimeState, cx: &mut Context<Self>) {
+        self.set_choices(EngineChoices::from_portal(settings), cx);
         self.set_placement(settings.display_screen_type, settings.screen_device.clone(), cx);
         self.set_runtime(runtime.clone(), cx);
+    }
+
+    /// The engines the settings choose.
+    pub fn set_choices(&mut self, choices: EngineChoices, cx: &mut Context<Self>) {
+        self.choices = Some(choices);
+        cx.notify();
+    }
+
+    /// The service's engine report arrived or changed: Customize follows the engine in effect.
+    pub fn set_engines(&mut self, report: EngineReportView, cx: &mut Context<Self>) {
+        self.engines = Some(report);
+        cx.notify();
+    }
+
+    /// Whether Customize is enabled for the theme in `folder`: it has a property set under the D-19 rule. A theme the
+    /// library does not know, or settings that have not arrived, give no.
+    pub fn can_customize(&self, folder: &str, cx: &App) -> bool {
+        let (Some(brief), Some(choices)) = ((self.lookup)(folder, cx), self.choices.as_ref()) else {
+            return false;
+        };
+        customizable(brief.kind, choices, self.engines.as_ref())
     }
 
     /// The placement settings as the service stored them.
@@ -574,6 +605,10 @@ impl DisplayPreferences {
 
     /// The service applied a setting.
     pub fn on_setting(&mut self, change: &SettingChange, cx: &mut Context<Self>) {
+        if let Some(choices) = &mut self.choices {
+            choices.apply(change);
+            cx.notify();
+        }
         match change {
             SettingChange::DisplayScreenType(mode) => {
                 self.mode.set_stored(*mode);
@@ -1150,6 +1185,14 @@ impl DisplayPreferences {
         };
         let link = self.link.clone();
         let remove = row.remove_request();
+        let customize = row
+            .theme
+            .clone()
+            .filter(|folder| self.can_customize(folder, cx))
+            .map(|folder| {
+                let title = self.theme_title(&folder, cx);
+                (folder, title)
+            });
         let select = row.select_request();
         let handle = self.row_focus.get(index).cloned();
         let tip = SharedString::from(format!("{name}: {detail}"));
@@ -1175,6 +1218,8 @@ impl DisplayPreferences {
                 .child(number.to_string())
         });
         let can_remove = row.can_remove;
+        let customize_link = link.clone();
+        let customize_enabled = customize.is_some();
         h_flex()
             .id(("display-row", index))
             .debug_selector(move || format!("display-row-{index}"))
@@ -1222,18 +1267,39 @@ impl DisplayPreferences {
             .children(badge)
             .child(text)
             .child(
-                // The button is its own click: it must not also select the row.
-                div()
+                // Each button is its own click: it must not also select the row.
+                h_flex()
                     .flex_none()
                     .pr_2()
-                    .debug_selector(move || format!("display-remove-{index}"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .gap_2()
                     .child(
-                        Button::new(("display-remove", index))
-                            .outline()
-                            .label(tr("Portal.DisplayPreferences.Remove"))
-                            .disabled(!can_remove)
-                            .on_click(move |_, _, _| link.send(remove.clone())),
+                        div()
+                            .debug_selector(move || format!("display-customize-{index}"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(("display-customize", index))
+                                    .outline()
+                                    .label(tr("Portal.LibraryCard.MenuCustomize"))
+                                    .disabled(!customize_enabled)
+                                    .on_click(move |_, window, cx| {
+                                        // The dialog stays open: the editor is a window of its own.
+                                        if let Some((folder, title)) = &customize {
+                                            editor::open_editor(folder, title, &customize_link, window, cx);
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("display-remove-{index}"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(("display-remove", index))
+                                    .outline()
+                                    .label(tr("Portal.DisplayPreferences.Remove"))
+                                    .disabled(!can_remove)
+                                    .on_click(move |_, _, _| link.send(remove.clone())),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1316,8 +1382,13 @@ mod tests {
         AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
         TestAppContext, VisualTestContext, Window, div, px, size,
     };
-    use sucrose_core::settings::{DisplayScreenType, EngineType};
-    use sucrose_ipc::portal::{DisplayView, PortalRequest, RuleState, RuntimeState, SettingChange};
+    use sucrose_core::{
+        settings::{DisplayScreenType, EngineType},
+        theme::WallpaperType,
+    };
+    use sucrose_ipc::portal::{
+        DisplayView, EngineReportView, FallbackView, PortalRequest, RuleState, RuntimeState, SettingChange,
+    };
 
     use super::{
         CANVAS_HEIGHT, CANVAS_INSET, CANVAS_WIDTH, DisplayModel, DisplayPreferences, MIN_TILE, ModeState, RowKey,
@@ -1326,7 +1397,7 @@ mod tests {
     use crate::{
         header::Header,
         ipc::ServiceLink,
-        library::{LibraryView, ThemeBrief},
+        library::{EngineChoices, LibraryView, ThemeBrief},
         settings::Mode,
     };
 
@@ -1896,9 +1967,153 @@ mod tests {
         Rc::new(move |folder, _| {
             matches!(folder, "a" | "b").then(|| ThemeBrief {
                 title: format!("Theme {folder}"),
+                kind: WallpaperType::Video,
                 thumbnail: file.clone(),
             })
         })
+    }
+
+    /// A lookup that knows the themes a and b as themes of `kind`.
+    fn lookup_of_kind(kind: WallpaperType) -> ThemeLookup {
+        Rc::new(move |folder, _| {
+            matches!(folder, "a" | "b").then(|| ThemeBrief {
+                title: format!("Theme {folder}"),
+                kind,
+                thumbnail: PathBuf::new(),
+            })
+        })
+    }
+
+    /// The default choices of the service: mpv for Gif and Video, CEF for the web types.
+    fn mpv_and_cef() -> EngineChoices {
+        EngineChoices {
+            gif: EngineType::MpvPlayerLive,
+            url: EngineType::CefSharpLive,
+            web: EngineType::CefSharpLive,
+            video: EngineType::MpvPlayerLive,
+            youtube: EngineType::CefSharpLive,
+        }
+    }
+
+    fn report_with(fallbacks: Vec<FallbackView>) -> EngineReportView {
+        EngineReportView {
+            engines: Vec::new(),
+            supported: Vec::new(),
+            playable: Vec::new(),
+            offered: Vec::new(),
+            fallbacks,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn display_customize_opens_the_editor_for_the_theme_of_the_monitor_and_leaves_the_dialog_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (display, window, requests) = open_window(
+            cx,
+            lookup_of_kind(WallpaperType::Web),
+            DisplayScreenType::PerDisplay,
+            both_play(),
+        );
+        display.update(window, |display, cx| display.set_choices(mpv_and_cef(), cx));
+        window.run_until_parked();
+        click(window, "display-customize-1");
+        assert_eq!(
+            sent(&requests),
+            vec![PortalRequest::OpenProperties { folder: "b".to_owned() }],
+            "the editor asks for the document of the theme on the second monitor, and the row is not selected"
+        );
+        assert!(
+            window.debug_bounds("display-remove-0").is_some(),
+            "Display Preferences stays open"
+        );
+        click(window, "display-customize-0");
+        assert_eq!(
+            sent(&requests),
+            vec![
+                PortalRequest::CloseProperties { folder: "b".to_owned() },
+                PortalRequest::OpenProperties { folder: "a".to_owned() }
+            ],
+            "the one editor window shows the other theme"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn display_customize_is_disabled_without_a_wallpaper_and_for_a_theme_without_properties(cx: &mut TestAppContext) {
+        let (display, window, requests) = open_window(
+            cx,
+            lookup_of_kind(WallpaperType::Application),
+            DisplayScreenType::PerDisplay,
+            two(),
+        );
+        display.update(window, |display, cx| display.set_choices(mpv_and_cef(), cx));
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        click(window, "display-customize-1");
+        assert!(
+            sent(&requests).is_empty(),
+            "an Application theme and an empty monitor open nothing"
+        );
+        assert!(display.read_with(window, |display, cx| !display.can_customize("a", cx)));
+    }
+
+    #[gpui_kit::test]
+    fn display_customize_follows_the_engine_in_effect_and_the_all_screens_row_has_one(cx: &mut TestAppContext) {
+        let (display, window, requests) = open_window(
+            cx,
+            lookup_of_kind(WallpaperType::Gif),
+            DisplayScreenType::SpanAcross,
+            both_play(),
+        );
+        display.update(window, |display, cx| {
+            display.set_choices(mpv_and_cef(), cx);
+            display.set_engines(
+                report_with(vec![FallbackView {
+                    kind: WallpaperType::Gif,
+                    configured: EngineType::MpvPlayerLive,
+                    playing: EngineType::XavierLive,
+                    notify: false,
+                }]),
+                cx,
+            );
+        });
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        assert!(sent(&requests).is_empty(), "the Gif plays on the built-in renderer");
+        display.update(window, |display, cx| display.set_engines(report_with(Vec::new()), cx));
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        assert_eq!(
+            sent(&requests),
+            vec![PortalRequest::OpenProperties { folder: "a".to_owned() }],
+            "mpv is back: the All screens row opens the editor of its theme"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn display_customize_follows_an_engine_setting_the_service_applies(cx: &mut TestAppContext) {
+        let (display, window, requests) = open_window(
+            cx,
+            lookup_of_kind(WallpaperType::Video),
+            DisplayScreenType::PerDisplay,
+            two(),
+        );
+        display.update(window, |display, cx| display.set_choices(mpv_and_cef(), cx));
+        display.update(window, |display, cx| {
+            display.on_setting(&SettingChange::VideoEngine(EngineType::VlcPlayerLive), cx);
+        });
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        assert!(sent(&requests).is_empty(), "libVLC has no property set in this build");
+        display.update(window, |display, cx| {
+            display.on_setting(&SettingChange::VideoEngine(EngineType::CefSharpLive), cx);
+        });
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        assert_eq!(
+            sent(&requests),
+            vec![PortalRequest::OpenProperties { folder: "a".to_owned() }]
+        );
     }
 
     fn scratch_dir(name: &str) -> PathBuf {

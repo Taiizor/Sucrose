@@ -619,6 +619,8 @@ impl PortalApp {
                     );
                     self.library
                         .update(cx, |library, cx| library.set_engines(report.clone(), cx));
+                    self.display
+                        .update(cx, |display, cx| display.set_engines(report.clone(), cx));
                     self.wallpaper
                         .update(cx, |page, cx| page.set_engines(&report, window, cx));
                     // A fallback the user was not told about yet and did not snooze raises one warning toast (D-16).
