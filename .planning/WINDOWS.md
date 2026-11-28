@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 6
+open_count: 7
 waived_count: 0
 fixed_count: 0
-total_count: 6
-last_updated: 2026-11-26T22:42:41.123Z
+total_count: 7
+last_updated: 2026-11-28T21:10:13.506Z
 ---
 
 # Broken Windows Ledger
@@ -21,6 +21,7 @@ last_updated: 2026-11-26T22:42:41.123Z
 | 4 | 04 | deviation | crates/sucrose-engine-web/src/js.rs |  | Compatible calls follow the legacy code run order, not CompatibleKey::ALL; ThemeType System is sent as Dark until the OS theme is read | open |  | 2026-11-26T04:16:32.376Z |  |
 | 5 | 4 | stub | crates/sucrose-engine-webview2/src/engine.rs |  | WebView2 pump only logs pause, volume, loop, shuffle and stretch commands until 04-24 applies them | open |  | 2026-11-26T22:42:40.983Z |  |
 | 6 | 4 | stub | crates/sucrose-engine-webview2/src/host.rs |  | WebView2 answers a Range request with the whole file and 200 until 04-23 adds partial replies | open |  | 2026-11-26T22:42:41.123Z |  |
+| 7 | 04 | stub | apps/sucrose-portal/src/app/editor/controls.rs |  | The filedropdown's FolderOpen and Trash buttons are drawn disabled until plan 04-53 wires them | open |  | 2026-11-28T21:10:13.506Z |  |
 
 ````json
 [
@@ -99,6 +100,19 @@ last_updated: 2026-11-26T22:42:41.123Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-11-26T22:42:41.123Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 7,
+    "kind": "stub",
+    "phase": "04",
+    "file": "apps/sucrose-portal/src/app/editor/controls.rs",
+    "line": null,
+    "description": "The filedropdown's FolderOpen and Trash buttons are drawn disabled until plan 04-53 wires them",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-28T21:10:13.506Z",
     "resolved_at": null,
     "milestone": null
   }
