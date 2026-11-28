@@ -74,6 +74,14 @@ pub fn monotonic_ns() -> u64 {
     imp::monotonic_ns()
 }
 
+/// Whether `error` means another process holds the file open (a sharing or lock violation): the legacy "File in Use" case.
+/// Only Windows has such locks; on the other OSes the answer is always `false`.
+#[must_use]
+pub fn file_in_use(error: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+}
+
 /// What an [`EventLoop`] tells its handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopEvent {

@@ -1,0 +1,106 @@
+{
+  "PropertyListener": "SucrosePropertyListener('{0}', {1});",
+  "PropertyList": {
+    "intro": {
+      "type": "label",
+      "value": "loc_intro"
+    },
+    "go": {
+      "type": "button",
+      "text": "loc_go",
+      "value": "Go"
+    },
+    "amount": {
+      "type": "slider",
+      "text": "loc_amount",
+      "help": "loc_amount_help",
+      "min": 0,
+      "max": 10,
+      "step": 0.5,
+      "value": 2.5
+    },
+    "şarkıİsmi": {
+      "type": "textbox",
+      "text": "loc_song",
+      "value": "Işık ğüzel 🎵"
+    },
+    "enabled": {
+      "type": "checkbox",
+      "text": "loc_enabled",
+      "value": true
+    },
+    "mode": {
+      "type": "dropdown",
+      "text": "loc_mode",
+      "value": 1,
+      "items": [
+        "Düz",
+        "Dikey",
+        "Yatay"
+      ]
+    },
+    "count": {
+      "type": "numberbox",
+      "text": "loc_count",
+      "min": 0,
+      "max": 5,
+      "places": 2,
+      "value": 1.25
+    },
+    "secret": {
+      "type": "passwordbox",
+      "text": "loc_secret",
+      "value": "hunter2"
+    },
+    "picture": {
+      "type": "filedropdown",
+      "text": "loc_picture",
+      "desc": "loc_picture_desc",
+      "value": "sample.png",
+      "title": "Pick",
+      "folder": "media",
+      "filter": "*.png|*.jpg"
+    },
+    "tint": {
+      "type": "colorpicker",
+      "text": "loc_tint",
+      "value": "#FF336699"
+    },
+    "knob": {
+      "type": "knob",
+      "text": "loc_knob",
+      "turns": 3
+    }
+  },
+  "PropertyLocalization": {
+    "EN": {
+      "loc_intro": "Pick your look.",
+      "loc_go": "Go",
+      "loc_amount": "Amount",
+      "loc_amount_help": "How much",
+      "loc_song": "Song name",
+      "loc_enabled": "Enabled",
+      "loc_mode": "Mode",
+      "loc_count": "Count",
+      "loc_secret": "Secret",
+      "loc_picture": "Picture",
+      "loc_picture_desc": "Images",
+      "loc_tint": "Tint",
+      "loc_knob": "Knob"
+    },
+    "TR": {
+      "loc_intro": "Görünümünü seç. 🎨",
+      "loc_go": "Başlat",
+      "loc_amount": "Miktar",
+      "loc_amount_help": "Ne kadar",
+      "loc_song": "Şarkı İsmi",
+      "loc_enabled": "Açık",
+      "loc_mode": "Biçim",
+      "loc_count": "Sayı",
+      "loc_secret": "Gizli ışık",
+      "loc_picture": "Resim",
+      "loc_picture_desc": "Görseller",
+      "loc_tint": "Renk tonu"
+    }
+  }
+}

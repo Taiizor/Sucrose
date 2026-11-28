@@ -30,8 +30,8 @@ use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, RuleState, RuntimeState,
-        SettingChange, UseOutcome, UseRefusal,
+        PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome, RuleState,
+        RuntimeState, SettingChange, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -137,6 +137,15 @@ enum Event {
     Install(InstallStage),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
+    /// The worker that copies a file into a filedropdown's folder finished.
+    PropertyFile {
+        /// The theme's library folder.
+        folder: String,
+        /// The filedropdown's property name.
+        key: String,
+        /// The name of the file now in the folder, or why it was not copied.
+        result: Result<String, PropertyFileOutcome>,
+    },
 }
 
 /// What the library-ops worker reports: the counts for the Portal and the showcase names for the settings.
@@ -1870,7 +1879,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                                 request @ (PortalRequest::OpenProperties { .. }
                                 | PortalRequest::ChangeProperty { .. }
-                                | PortalRequest::CloseProperties { .. }) => {
+                                | PortalRequest::CloseProperties { .. }
+                                | PortalRequest::RestoreProperties { .. }
+                                | PortalRequest::DeletePropertyCopy { .. }
+                                | PortalRequest::AddPropertyFile { .. }
+                                | PortalRequest::DeletePropertyFile { .. }
+                                | PortalRequest::EditorClosed) => {
                                     // The first property request starts the one-time import of the C# caches on a
                                     // worker (D-20); requests wait for it so the order of the editor's messages holds.
                                     if props_import == ImportPhase::Idle {
@@ -1881,12 +1895,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         handle_property_request(
                                             request,
                                             &mut props,
-                                            &PropertyEnv {
+                                            &mut PropertyEnv {
                                                 host: &host,
-                                                fleet: &fleet,
+                                                fleet: &mut fleet,
                                                 running: &supervisor.slots(),
                                                 renderers: &renderers,
                                                 legacy_root: legacy_root.as_deref(),
+                                                notifier: &notifier,
                                             },
                                             &mut portals,
                                             Instant::now(),
@@ -1989,17 +2004,36 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             handle_property_request(
                                 request,
                                 &mut props,
-                                &PropertyEnv {
+                                &mut PropertyEnv {
                                     host: &host,
-                                    fleet: &fleet,
+                                    fleet: &mut fleet,
                                     running: &supervisor.slots(),
                                     renderers: &renderers,
                                     legacy_root: legacy_root.as_deref(),
+                                    notifier: &notifier,
                                 },
                                 &mut portals,
                                 Instant::now(),
                             );
                         }
+                        arm_properties_timer(&props, &timers, &mut props_timer_armed);
+                    }
+                    Event::PropertyFile { folder, key, result } => {
+                        finish_file_add(
+                            (&folder, &key),
+                            result,
+                            &mut props,
+                            &PropertyEnv {
+                                host: &host,
+                                fleet: &mut fleet,
+                                running: &supervisor.slots(),
+                                renderers: &renderers,
+                                legacy_root: legacy_root.as_deref(),
+                                notifier: &notifier,
+                            },
+                            &mut portals,
+                            Instant::now(),
+                        );
                         arm_properties_timer(&props, &timers, &mut props_timer_armed);
                     }
                     Event::PortalGone { connection } => {
@@ -2349,11 +2383,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
 /// What a property request needs from the rest of the service.
 struct PropertyEnv<'a> {
     host: &'a SettingsHost,
-    fleet: &'a Fleet,
+    /// Delete Copy restarts the theme's renderers, so the fleet is borrowed for change.
+    fleet: &'a mut Fleet,
     /// The slots with a running renderer.
     running: &'a [u8],
     renderers: &'a SharedRenderers,
     legacy_root: Option<&'a Path>,
+    /// Where a worker reports a finished file copy.
+    notifier: &'a Notifier,
 }
 
 /// Starts the worker that copies the C# property caches into the Rust folder (D-20); it reports as
@@ -2409,13 +2446,11 @@ fn property_failure_of(rejection: &ThemeRejection) -> PropertiesFailure {
     }
 }
 
-/// The answer to an OpenProperties request: the view and the document, or why not. It serves the working copies of the web
-/// engines (Base, WebView, CefSharp) and of mpv (MpvPlayer); the set of Sucrose itself follows in a later plan.
-fn open_properties(
+/// What a property request resolves to: the theme's folder on disk and which working copy it has.
+fn resolve_properties(
     folder: &str,
-    props: &mut PropertiesHost,
     env: &PropertyEnv<'_>,
-) -> Result<(PropertiesView, Vec<u8>), PropertiesFailure> {
+) -> Result<(PathBuf, properties::PropertiesKind), PropertiesFailure> {
     let root = env.legacy_root.ok_or(PropertiesFailure::Unreadable)?;
     let theme = check_selected(
         &env.host.settings().library_location(root),
@@ -2431,10 +2466,16 @@ fn open_properties(
     );
     let kind = properties::kind_for(theme.info.kind, EngineId::from_legacy(engine), &theme.dir)
         .ok_or(PropertiesFailure::NoProperties)?;
-    let opened = props.open(folder, kind, &theme.dir).map_err(|error| match error {
-        OpenError::NoProperties => PropertiesFailure::NoProperties,
-        OpenError::Unreadable => PropertiesFailure::Unreadable,
-    })?;
+    Ok((theme.dir, kind))
+}
+
+/// The view of the document of `folder` that was opened as blob `blob_id`.
+fn properties_view(
+    folder: &str,
+    kind: properties::PropertiesKind,
+    blob_id: u32,
+    env: &PropertyEnv<'_>,
+) -> PropertiesView {
     let live_on = env
         .fleet
         .slots_of(folder)
@@ -2442,15 +2483,202 @@ fn open_properties(
         .filter(|slot| env.running.contains(slot))
         .filter_map(|slot| env.fleet.slots.monitor_of(slot).map(str::to_owned))
         .collect();
-    let view = PropertiesView {
+    PropertiesView {
         folder: folder.to_owned(),
         kind: kind.suffix().to_owned(),
-        blob_id: opened.blob_id,
+        blob_id,
         culture: env.host.settings().general.culture.clone(),
         live_on,
         engine: env.fleet.jobs.get(folder).map(|job| job.engine),
+    }
+}
+
+/// Why a property document could not be made, as the Portal is told.
+fn failure_of_open(error: OpenError) -> PropertiesFailure {
+    match error {
+        OpenError::NoProperties => PropertiesFailure::NoProperties,
+        OpenError::Unreadable => PropertiesFailure::Unreadable,
+    }
+}
+
+/// The answer to an OpenProperties request: the view and the document, or why not. It serves the working copies of the web
+/// engines (Base, WebView, CefSharp) and of mpv (MpvPlayer); the set of Sucrose itself follows in a later plan. The
+/// working copy is read again, so a second request is the editor's Refresh Interface.
+fn open_properties(
+    folder: &str,
+    props: &mut PropertiesHost,
+    env: &PropertyEnv<'_>,
+) -> Result<(PropertiesView, Vec<u8>), PropertiesFailure> {
+    let (theme_dir, kind) = resolve_properties(folder, env)?;
+    let opened = props.refresh(folder, kind, &theme_dir).map_err(failure_of_open)?;
+    Ok((properties_view(folder, kind, opened.blob_id, env), opened.bytes))
+}
+
+/// Sends the editor a document: the view and its blob chunks, or why it could not be made.
+fn send_document(
+    folder: &str,
+    answer: Result<(PropertiesView, Vec<u8>), PropertiesFailure>,
+    portals: &mut PortalRegistry,
+) {
+    match answer {
+        Ok((view, bytes)) => {
+            tracing::info!(%folder, bytes = bytes.len(), "properties opened");
+            let chunks = blob::property_chunks(view.blob_id, &bytes);
+            portals.send(PortalEvent::Properties(view));
+            for chunk in chunks {
+                portals.send(chunk);
+            }
+        }
+        Err(reason) => {
+            tracing::info!(%folder, ?reason, "properties could not be opened");
+            portals.send(PortalEvent::PropertiesFailed {
+                folder: folder.to_owned(),
+                reason,
+            });
+        }
+    }
+}
+
+/// Tells every running renderer of `folder`'s theme about one control.
+fn apply_to_renderers(folder: &str, key: &str, control: &str, env: &PropertyEnv<'_>) {
+    let slots: Vec<u8> = env
+        .fleet
+        .slots_of(folder)
+        .into_iter()
+        .filter(|slot| env.running.contains(slot))
+        .collect();
+    let message = ToRenderer::ApplyProperty {
+        key: key.to_owned(),
+        control: control.to_owned(),
     };
-    Ok((view, opened.bytes))
+    for slot in slots {
+        send_to(env.renderers, slot, &message);
+    }
+}
+
+/// The document that was made again (Restore Default, Delete Copy) goes to the editor.
+fn send_recreated(
+    folder: &str,
+    kind: properties::PropertiesKind,
+    recreated: properties::Recreated,
+    env: &PropertyEnv<'_>,
+    portals: &mut PortalRegistry,
+) {
+    let view = properties_view(folder, kind, recreated.opened.blob_id, env);
+    send_document(folder, Ok((view, recreated.opened.bytes)), portals);
+}
+
+/// Restore Default: the source replaces the working copy at once and a running wallpaper gets every value.
+fn restore_properties(folder: &str, props: &mut PropertiesHost, env: &PropertyEnv<'_>, portals: &mut PortalRegistry) {
+    let made = resolve_properties(folder, env).and_then(|(theme_dir, kind)| {
+        props
+            .restore(folder, kind, &theme_dir)
+            .map(|recreated| (kind, recreated))
+            .map_err(failure_of_open)
+    });
+    match made {
+        Ok((kind, recreated)) => {
+            for (key, control) in &recreated.controls {
+                apply_to_renderers(folder, key, control, env);
+            }
+            tracing::info!(%folder, controls = recreated.controls.len(), "the properties were restored to their defaults");
+            send_recreated(folder, kind, recreated, env, portals);
+        }
+        Err(reason) => send_document(folder, Err(reason), portals),
+    }
+}
+
+/// Delete Copy: the working copy is deleted and made again from its source, and the theme's renderers start again on it.
+/// Requests are handled one at a time, so a change that follows lands in the new copy.
+fn delete_property_copy(
+    folder: &str,
+    props: &mut PropertiesHost,
+    env: &mut PropertyEnv<'_>,
+    portals: &mut PortalRegistry,
+) {
+    let made = resolve_properties(folder, env).and_then(|(theme_dir, kind)| {
+        props
+            .delete_copy(folder, kind, &theme_dir)
+            .map(|recreated| (kind, recreated))
+            .map_err(failure_of_open)
+    });
+    let (kind, recreated) = match made {
+        Ok(made) => made,
+        Err(reason) => return send_document(folder, Err(reason), portals),
+    };
+    // The renderers close and come back on the new copy: the job is built again, which also reads the settings as saved now.
+    if env.fleet.jobs.contains_key(folder)
+        && let Some(root) = env.legacy_root
+    {
+        let settings = env.host.settings();
+        let job = plan_for(
+            &settings.library_location(root),
+            folder,
+            &settings.engine,
+            settings.backgroundog.pause,
+            settings.portal.theme_mode,
+            &settings.general.user_agent,
+            &env.fleet.engines,
+        );
+        match job {
+            Ok(job) => {
+                let closed = env.fleet.restart_with(job, env.renderers).len();
+                tracing::info!(%folder, renderers = closed, "the wallpaper restarts on the new working copy");
+            }
+            Err(reason) => tracing::warn!(%folder, %reason, "the wallpaper could not be restarted after Delete Copy"),
+        }
+    }
+    send_recreated(folder, kind, recreated, env, portals);
+}
+
+/// Tells the Portal how a file action ended.
+fn send_file_result(folder: &str, key: &str, outcome: PropertyFileOutcome, portals: &mut PortalRegistry) {
+    portals.send(PortalEvent::PropertyFileResult {
+        folder: folder.to_owned(),
+        key: key.to_owned(),
+        outcome,
+    });
+}
+
+/// After a file was added or deleted: the control holds `value`, the renderers get the control (which lists its files
+/// again) and the editor gets the document with the new list.
+fn files_changed(
+    (folder, key): (&str, &str),
+    value: &str,
+    outcome: PropertyFileOutcome,
+    props: &mut PropertiesHost,
+    env: &PropertyEnv<'_>,
+    portals: &mut PortalRegistry,
+    now: Instant,
+) {
+    if let Some(control) = props.file_chosen(folder, key, value, now) {
+        apply_to_renderers(folder, key, &control, env);
+    }
+    send_file_result(folder, key, outcome, portals);
+    send_document(folder, open_properties(folder, props, env), portals);
+}
+
+/// The copy of a picked file finished on its worker.
+fn finish_file_add(
+    (folder, key): (&str, &str),
+    result: Result<String, PropertyFileOutcome>,
+    props: &mut PropertiesHost,
+    env: &PropertyEnv<'_>,
+    portals: &mut PortalRegistry,
+    now: Instant,
+) {
+    match result {
+        Ok(name) => files_changed(
+            (folder, key),
+            &name,
+            PropertyFileOutcome::Added,
+            props,
+            env,
+            portals,
+            now,
+        ),
+        Err(outcome) => send_file_result(folder, key, outcome, portals),
+    }
 }
 
 /// Handles one request of the Portal's properties editor (PROP-02). A change is checked against the working copy by the
@@ -2458,38 +2686,16 @@ fn open_properties(
 fn handle_property_request(
     request: PortalRequest,
     props: &mut PropertiesHost,
-    env: &PropertyEnv<'_>,
+    env: &mut PropertyEnv<'_>,
     portals: &mut PortalRegistry,
     now: Instant,
 ) {
     match request {
-        PortalRequest::OpenProperties { folder } => match open_properties(&folder, props, env) {
-            Ok((view, bytes)) => {
-                tracing::info!(%folder, bytes = bytes.len(), "properties opened");
-                let chunks = blob::property_chunks(view.blob_id, &bytes);
-                portals.send(PortalEvent::Properties(view));
-                for chunk in chunks {
-                    portals.send(chunk);
-                }
-            }
-            Err(reason) => {
-                tracing::info!(%folder, ?reason, "properties could not be opened");
-                portals.send(PortalEvent::PropertiesFailed { folder, reason });
-            }
-        },
+        PortalRequest::OpenProperties { folder } => {
+            send_document(&folder, open_properties(&folder, props, env), portals)
+        }
         PortalRequest::ChangeProperty { folder, key, control } => match props.change(&folder, &key, &control, now) {
-            Ok(applied) => {
-                let slots: Vec<u8> = env
-                    .fleet
-                    .slots_of(&folder)
-                    .into_iter()
-                    .filter(|slot| env.running.contains(slot))
-                    .collect();
-                let message = ToRenderer::ApplyProperty { key, control: applied };
-                for slot in slots {
-                    send_to(env.renderers, slot, &message);
-                }
-            }
+            Ok(applied) => apply_to_renderers(&folder, &key, &applied, env),
             // The control is never logged: it can hold a password.
             Err(refusal) => tracing::info!(%folder, key = %key, ?refusal, "a property change was refused"),
         },
@@ -2498,6 +2704,54 @@ fn handle_property_request(
                 log_property_writes(vec![(folder, result)]);
             }
         }
+        PortalRequest::RestoreProperties { folder } => restore_properties(&folder, props, env, portals),
+        PortalRequest::DeletePropertyCopy { folder } => delete_property_copy(&folder, props, env, portals),
+        PortalRequest::AddPropertyFile { folder, key, path } => {
+            let target = props.file_target(&folder, &key);
+            match target {
+                Some(target) if path.len() <= MAX_PATH_TEXT => {
+                    // The copy can be big: a worker does it and the loop goes on (T-04-118).
+                    let worker = env.notifier.clone();
+                    let (worker_folder, worker_key) = (folder.clone(), key.clone());
+                    let started = thread::Builder::new().name("property-file".to_owned()).spawn(move || {
+                        let result = properties::add_file(&target, Path::new(&path));
+                        worker.send(Event::PropertyFile {
+                            folder: worker_folder,
+                            key: worker_key,
+                            result,
+                        });
+                    });
+                    if let Err(error) = started {
+                        tracing::warn!(%error, "the file copy could not be started");
+                        send_file_result(&folder, &key, PropertyFileOutcome::AccessDenied, portals);
+                    }
+                }
+                _ => send_file_result(&folder, &key, PropertyFileOutcome::Refused, portals),
+            }
+        }
+        PortalRequest::DeletePropertyFile { folder, key, file } => {
+            let Some(target) = props.file_target(&folder, &key) else {
+                return send_file_result(&folder, &key, PropertyFileOutcome::Refused, portals);
+            };
+            let before = target.list();
+            match properties::delete_file(&target, &file) {
+                Ok(()) => {
+                    let current = props.file_value(&folder, &key).unwrap_or_default();
+                    let value = properties::value_after_delete(&current, &file, &before, &target.list());
+                    files_changed(
+                        (&folder, &key),
+                        &value,
+                        PropertyFileOutcome::Deleted,
+                        props,
+                        env,
+                        portals,
+                        now,
+                    );
+                }
+                Err(outcome) => send_file_result(&folder, &key, outcome, portals),
+            }
+        }
+        PortalRequest::EditorClosed => log_property_writes(props.close_all()),
         _ => {}
     }
 }

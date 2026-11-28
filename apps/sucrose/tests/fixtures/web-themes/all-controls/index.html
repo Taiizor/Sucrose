@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sucrose fixture: all controls</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #101418; color: #e6edf3; overflow: hidden; }
+  body { font-family: "Segoe UI", sans-serif; padding: 2vw; box-sizing: border-box; }
+  h1 { font-size: 3vw; margin: 0 0 1vw; }
+  ul { margin: 0; padding: 0; list-style: none; font-size: 2vw; line-height: 1.6; }
+  li span.key { color: #8ab4f8; }
+  li span.value { color: #a5d6a7; }
+</style>
+</head>
+<body>
+<h1>Sucrose fixture: all controls</h1>
+<ul id="values"></ul>
+<script>
+  // Records every property call the engine makes in window.__calls and shows one visible line "key = value" per
+  // property, updated on every call, so each change made in the editor can be seen on the wallpaper.
+  window.__calls = [];
+  var rows = {};
+  var list = document.getElementById("values");
+
+  function show(key, control) {
+    var value = control && typeof control === "object" && "value" in control ? control.value : control;
+    var row = rows[key];
+    if (!row) {
+      row = rows[key] = document.createElement("li");
+      row.innerHTML = '<span class="key"></span> = <span class="value"></span>';
+      list.appendChild(row);
+    }
+    row.querySelector(".key").textContent = key;
+    row.querySelector(".value").textContent = typeof value === "string" ? value : JSON.stringify(value);
+  }
+
+  // The property listener of SucroseProperties.json.
+  function SucrosePropertyListener(key, control) {
+    window.__calls.push({ kind: "property", key: key, payload: control });
+    show(key, control);
+  }
+</script>
+</body>
+</html>

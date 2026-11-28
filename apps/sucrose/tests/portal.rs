@@ -21,8 +21,8 @@ use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, FallbackView, Launch, LaunchReply, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesView, RuntimeState, SettingChange, StartupInfo, StartupMode,
-        UseOutcome, UseRefusal,
+        PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome, RuntimeState, SettingChange,
+        StartupInfo, StartupMode, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -3015,5 +3015,131 @@ fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessio
         "sucrose-volume-webview2",
         "WebViewLive",
         "WebView2",
+    );
+}
+
+/// Reads events until the answer to a file request arrives; other events (runtime states, a document) are skipped.
+fn property_file_result(portal: &PortalClient, key: &str) -> PropertyFileOutcome {
+    loop {
+        match portal.next_event_any() {
+            Some(PortalEvent::PropertyFileResult {
+                key: found, outcome, ..
+            }) if found == key => return outcome,
+            Some(_) => {}
+            None => panic!("no file result arrived"),
+        }
+    }
+}
+
+/// Delete Copy in the editor (PROP-04): the all-controls fixture plays on CEF, a ChangeProperty of its slider is saved,
+/// DeletePropertyCopy closes the renderers, makes the working copy again from the fixture's file (byte for byte) and the
+/// renderers start again (a second engine start for each slot), and the document comes back. Then a picked png is added to
+/// the media folder (AddPropertyFile). The fixture's own file never changes. It plays a real wallpaper on the desktop, so
+/// it runs on purpose and skips where CEF is not installed.
+#[test]
+#[ignore = "plays a Web wallpaper on CEF from a scratch data folder; plan 53 runs it"]
+fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
+    let test = "delete_copy_restarts_the_wallpaper_with_the_source_values";
+    if !service_runs(test) {
+        return;
+    }
+    let service = TestService::start("delete-copy", &json!({ "Engine": { "Web": "CefSharpLive" } }));
+    copy_web_fixture(&service, "all-controls");
+    let theme_file = service
+        .dir
+        .join("Library")
+        .join("all-controls")
+        .join("SucroseProperties.json");
+    let source = std::fs::read(&theme_file).expect("the fixture has its properties file");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) {
+        skipped(test, "CEF is not installed next to the executable");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "all-controls"), UseOutcome::Applied);
+    wait_for_renderer_log(&service, "engine started", 30);
+    if !renderer_logs(&service).contains("engine started engine=\"Cef") {
+        skipped(test, "another engine than CEF played the wallpaper here");
+        return;
+    }
+    wait_for_engine_starts_on_every_slot(&service, 1);
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "all-controls".to_owned(),
+    });
+    let (view, _) = open_properties(&portal, "all-controls");
+    assert_eq!(view.kind, "Base");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "all-controls".to_owned(),
+        key: "amount".to_owned(),
+        control: json!({"type": "slider", "text": "loc_amount", "min": 0, "max": 10, "step": 0.5, "value": 7.5})
+            .to_string(),
+    });
+    let copy = service.dir.join("Properties").join("all-controlsBase");
+    wait_for_copy(&copy, "\"value\": 7.5", 5);
+
+    portal.request(&PortalRequest::DeletePropertyCopy {
+        folder: "all-controls".to_owned(),
+    });
+    let (view, document) = open_properties(&portal, "all-controls");
+    assert_eq!(view.kind, "Base");
+    assert!(
+        document.contains("\"value\": 2.5"),
+        "the document holds the source value: {document}"
+    );
+    assert_eq!(
+        std::fs::read(&copy).expect("the new working copy"),
+        source,
+        "the copy is the fixture's file byte for byte"
+    );
+    wait_for_engine_starts_on_every_slot(&service, 2);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        renderer_logs_by_slot(&service)
+            .values()
+            .all(|log| starts(log).len() == 2),
+        "Delete Copy restarts each renderer once"
+    );
+    assert_eq!(
+        std::fs::read(&theme_file).expect("the theme file"),
+        source,
+        "the source is never written"
+    );
+
+    let picked = service.dir.join("Picked");
+    std::fs::create_dir_all(&picked).expect("the folder of the picked file");
+    let file = picked.join("added.png");
+    std::fs::copy(
+        service
+            .dir
+            .join("Library")
+            .join("all-controls")
+            .join("media")
+            .join("sample.png"),
+        &file,
+    )
+    .expect("a png to pick");
+    portal.request(&PortalRequest::AddPropertyFile {
+        folder: "all-controls".to_owned(),
+        key: "picture".to_owned(),
+        path: file.to_string_lossy().into_owned(),
+    });
+    assert_eq!(property_file_result(&portal, "picture"), PropertyFileOutcome::Added);
+    assert!(
+        service
+            .dir
+            .join("Library")
+            .join("all-controls")
+            .join("media")
+            .join("added.png")
+            .is_file(),
+        "the file is in the theme's media folder"
+    );
+    wait_for_copy(&copy, "added.png", 5);
+    assert_eq!(
+        std::fs::read(&theme_file).expect("the theme file"),
+        source,
+        "the source is never written"
     );
 }

@@ -166,6 +166,43 @@ pub enum PortalRequest {
         /// Folder name of the theme inside the library.
         folder: String,
     },
+    /// Restore Default of the editor: the theme's source replaces the working copy at once (no question), a running
+    /// wallpaper gets every value as a live change and the editor gets the document again. Appended after
+    /// [`PortalRequest::CloseProperties`].
+    RestoreProperties {
+        /// Folder name of the theme inside the library.
+        folder: String,
+    },
+    /// Delete Copy of the editor, after its confirmation: the theme's renderers close, the working copy under the
+    /// service's data folder is deleted and created again from the source, and the renderers start again. Never touches
+    /// the source file or the C# copy. The answer is the document again ([`PortalEvent::Properties`]).
+    DeletePropertyCopy {
+        /// Folder name of the theme inside the library.
+        folder: String,
+    },
+    /// Add a file to a filedropdown: the service copies `path` into the control's folder inside the theme after the legacy
+    /// access and lock checks and answers with [`PortalEvent::PropertyFileResult`].
+    AddPropertyFile {
+        /// Folder name of the theme inside the library.
+        folder: String,
+        /// The property name of the filedropdown.
+        key: String,
+        /// The absolute path of the file the user picked, at most [`MAX_PATH_TEXT`] bytes.
+        path: String,
+    },
+    /// Delete a file a filedropdown lists from the theme's folder, after the editor's confirmation. The answer is
+    /// [`PortalEvent::PropertyFileResult`].
+    DeletePropertyFile {
+        /// Folder name of the theme inside the library.
+        folder: String,
+        /// The property name of the filedropdown.
+        key: String,
+        /// The plain file name as the control lists it.
+        file: String,
+    },
+    /// The editor window closed: every open working copy is written now. Appended after
+    /// [`PortalRequest::DeletePropertyFile`].
+    EditorClosed,
 }
 
 /// Messages from the service to the Portal.
@@ -272,6 +309,33 @@ pub enum PortalEvent {
         /// Why.
         reason: PropertiesFailure,
     },
+    /// The answer to a [`PortalRequest::AddPropertyFile`] or [`PortalRequest::DeletePropertyFile`]. After `Added` and
+    /// `Deleted` the document follows again as [`PortalEvent::Properties`] so the editor lists the new files. Appended
+    /// after [`PortalEvent::PropertiesFailed`].
+    PropertyFileResult {
+        /// The folder the request named.
+        folder: String,
+        /// The property name of the filedropdown.
+        key: String,
+        /// How it ended.
+        outcome: PropertyFileOutcome,
+    },
+}
+
+/// How an add or a delete of a filedropdown's file ended.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyFileOutcome {
+    /// The file was copied into the theme's folder and is the control's value now.
+    Added,
+    /// The file was removed from the theme's folder.
+    Deleted,
+    /// The chosen file is being used by another process (the legacy "File in Use" dialog).
+    InUse,
+    /// The chosen file cannot be read or written by the user (the legacy "Access Warning" dialog).
+    AccessDenied,
+    /// The request was refused: not a filedropdown, a folder or name that leaves the theme, a file the filter does not
+    /// accept, or a file the control does not list.
+    Refused,
 }
 
 /// The longest control text, in bytes, a [`PortalRequest::ChangeProperty`] may carry. It stays under
@@ -1008,6 +1072,19 @@ mod tests {
                 control: String::new(),
             },
             PortalRequest::CloseProperties { folder: String::new() },
+            PortalRequest::RestoreProperties { folder: String::new() },
+            PortalRequest::DeletePropertyCopy { folder: String::new() },
+            PortalRequest::AddPropertyFile {
+                folder: String::new(),
+                key: String::new(),
+                path: String::new(),
+            },
+            PortalRequest::DeletePropertyFile {
+                folder: String::new(),
+                key: String::new(),
+                file: String::new(),
+            },
+            PortalRequest::EditorClosed,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1081,6 +1158,11 @@ mod tests {
                 folder: String::new(),
                 reason: PropertiesFailure::NotFound,
             },
+            PortalEvent::PropertyFileResult {
+                folder: String::new(),
+                key: String::new(),
+                outcome: PropertyFileOutcome::Added,
+            },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -1103,6 +1185,40 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn property_file_outcomes_keep_their_wire_index_and_survive_the_wire() {
+        let outcomes = [
+            PropertyFileOutcome::Added,
+            PropertyFileOutcome::Deleted,
+            PropertyFileOutcome::InUse,
+            PropertyFileOutcome::AccessDenied,
+            PropertyFileOutcome::Refused,
+        ];
+        for (expected, outcome) in outcomes.iter().enumerate() {
+            assert_eq!(usize::from(index(outcome)), expected, "{outcome:?}");
+            let event = PortalEvent::PropertyFileResult {
+                folder: "calls".to_owned(),
+                key: "picture".to_owned(),
+                outcome: *outcome,
+            };
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn an_add_file_request_with_the_longest_path_fits_a_frame() {
+        let request = PortalRequest::AddPropertyFile {
+            folder: "x".repeat(MAX_PROPERTY_NAME),
+            key: "k".repeat(MAX_PROPERTY_NAME),
+            path: "p".repeat(MAX_PATH_TEXT),
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+
+        assert!(bytes.len() < MAX_FRAME as usize, "{} bytes", bytes.len());
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
     }
 
     #[test]

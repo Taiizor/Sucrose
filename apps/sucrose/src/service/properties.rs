@@ -23,7 +23,10 @@ use sucrose_core::{
 };
 use sucrose_engine::EngineId;
 use sucrose_engine_web::{args::WebEngine, js::filedropdown_files, pages};
-use sucrose_ipc::{blob::BLOB_MAX, portal::MAX_PROPERTY_CONTROL};
+use sucrose_ipc::{
+    blob::BLOB_MAX,
+    portal::{MAX_PROPERTY_CONTROL, PropertyFileOutcome},
+};
 
 /// The most often a working copy is written while the user keeps changing it (a drag sends a change every 50 ms).
 pub const WRITE_INTERVAL: Duration = Duration::from_millis(300);
@@ -104,6 +107,172 @@ pub fn source_for(kind: PropertiesKind, theme_dir: &Path) -> Result<SucrosePrope
             other => other,
         },
     }
+}
+
+/// The bytes a working copy of `kind` starts from: the theme's own file as it is (a copy is the same bytes), or the text of
+/// the engine's built-in set. A file that cannot be read or parsed is an error; the file is only read.
+fn source_bytes(kind: PropertiesKind, theme_dir: &Path) -> Result<Vec<u8>, OpenError> {
+    let own_file = || -> Result<Vec<u8>, PropertiesError> {
+        let path = theme_dir.join(PROPERTIES_FILE);
+        read_properties(&path)?;
+        fs::read(&path).map_err(|source| PropertiesError::Unreadable { path, source })
+    };
+    let from_file = match kind {
+        PropertiesKind::Base => Some(own_file()),
+        PropertiesKind::MpvPlayer => match own_file() {
+            Err(PropertiesError::Missing(_)) => None,
+            other => Some(other),
+        },
+        _ => None,
+    };
+    match from_file {
+        Some(Ok(bytes)) => Ok(bytes),
+        Some(Err(PropertiesError::Missing(_))) => Err(OpenError::NoProperties),
+        Some(Err(_)) => Err(OpenError::Unreadable),
+        None => {
+            let set = source_for(kind, theme_dir).map_err(|_| OpenError::Unreadable)?;
+            properties_text(&set)
+                .map(String::into_bytes)
+                .map_err(|_| OpenError::Unreadable)
+        }
+    }
+}
+
+/// A document made again from its source (Restore Default, Delete Copy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recreated {
+    /// The new document for the editor.
+    pub opened: Opened,
+    /// Every control that has a value, as `(key, control JSON)`: a running wallpaper gets each as a live change.
+    pub controls: Vec<(String, String)>,
+}
+
+/// Where a filedropdown's files live and which files it accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTarget {
+    theme_dir: PathBuf,
+    /// The control's `folder`: a relative path inside the theme folder.
+    folder: String,
+    /// The control's `filter` (`*.a|*.b`; `*` is every file).
+    filter: String,
+}
+
+impl FileTarget {
+    /// The files the control lists now.
+    #[must_use]
+    pub fn list(&self) -> Vec<String> {
+        filedropdown_files(&self.theme_dir, &self.folder, &self.filter)
+    }
+
+    /// Whether the control accepts a file of this name.
+    #[must_use]
+    pub fn accepts(&self, name: &str) -> bool {
+        let patterns: Vec<&str> = self
+            .filter
+            .split('|')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
+        if patterns.iter().any(|pattern| matches!(*pattern, "*" | "*.*")) {
+            return true;
+        }
+        let lower = name.to_lowercase();
+        patterns
+            .iter()
+            .map(|pattern| pattern.replace('*', "").to_lowercase())
+            .filter(|extension| !extension.is_empty())
+            .any(|extension| lower.ends_with(&extension))
+    }
+
+    /// The folder inside the theme, created when it is missing; it must stay inside the theme folder after links are
+    /// resolved (T-04-117).
+    fn directory(&self) -> Option<PathBuf> {
+        let wanted = self.theme_dir.join(&self.folder);
+        fs::create_dir_all(&wanted).ok()?;
+        let root = fs::canonicalize(&self.theme_dir).ok()?;
+        let dir = fs::canonicalize(&wanted).ok()?;
+        dir.starts_with(&root).then_some(dir)
+    }
+}
+
+/// How a failed file operation is told to the user: a lock is "in use", anything else the user cannot do is "access".
+fn failure(error: &io::Error) -> PropertyFileOutcome {
+    if sucrose_platform::file_in_use(error) {
+        PropertyFileOutcome::InUse
+    } else {
+        PropertyFileOutcome::AccessDenied
+    }
+}
+
+/// Copies the file the user picked into the control's folder, as the legacy editor does: the file must exist and be
+/// readable and writable (access), and no other process may hold it (lock). An existing file of the same name is
+/// replaced; a file picked from the folder itself is already in place. Returns the file's name.
+///
+/// # Errors
+/// The outcome to tell the user; nothing is changed then.
+pub fn add_file(target: &FileTarget, source: &Path) -> Result<String, PropertyFileOutcome> {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| plain_name(name) && target.accepts(name))
+        .ok_or(PropertyFileOutcome::Refused)?;
+    let metadata = fs::metadata(source).map_err(|error| failure(&error))?;
+    if !metadata.is_file() {
+        return Err(PropertyFileOutcome::AccessDenied);
+    }
+    fs::File::open(source).map_err(|error| failure(&error))?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(source)
+        .map_err(|error| failure(&error))?;
+    let dir = target.directory().ok_or(PropertyFileOutcome::Refused)?;
+    let destination = dir.join(name);
+    if destination.is_dir() {
+        return Err(PropertyFileOutcome::Refused);
+    }
+    if fs::canonicalize(&destination).ok() == fs::canonicalize(source).ok() && destination.exists() {
+        return Ok(name.to_owned());
+    }
+    let temporary = dir.join(format!("{name}.sucrose-copy"));
+    let copied = fs::copy(source, &temporary).and_then(|_| fs::rename(&temporary, &destination));
+    if let Err(error) = copied {
+        let _ = fs::remove_file(&temporary);
+        return Err(failure(&error));
+    }
+    Ok(name.to_owned())
+}
+
+/// Removes `name` from the control's folder; only a file the control lists can be removed.
+///
+/// # Errors
+/// The outcome to tell the user.
+pub fn delete_file(target: &FileTarget, name: &str) -> Result<(), PropertyFileOutcome> {
+    if !plain_name(name) || !target.list().iter().any(|listed| listed == name) {
+        return Err(PropertyFileOutcome::Refused);
+    }
+    let dir = target.directory().ok_or(PropertyFileOutcome::Refused)?;
+    match fs::remove_file(dir.join(name)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(failure(&error)),
+    }
+}
+
+/// The value a filedropdown holds after `deleted` left its list: the value stays unless it was the deleted file, then the
+/// file before it in the list `before` (the first when it was the first), as the legacy editor selects; an empty list
+/// leaves an empty value.
+#[must_use]
+pub fn value_after_delete(current: &str, deleted: &str, before: &[String], after: &[String]) -> String {
+    if current != deleted {
+        return current.to_owned();
+    }
+    let index = before.iter().position(|name| name == deleted).unwrap_or(0);
+    after
+        .get(index.saturating_sub(1))
+        .or_else(|| after.first())
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Where the working copy of theme folder `folder` of `kind` is in `dir` (`<data_dir>/Properties`); `None` for a folder
@@ -191,7 +360,7 @@ pub fn ensure_imported(from: Option<&Path>, to: &Path) -> io::Result<usize> {
 
 /// Writes `text` to `path` through a temporary file in the same folder: written, synced, then renamed over the target, so
 /// a crash leaves the old file or the new one, never half of one.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -200,7 +369,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let temporary = PathBuf::from(temporary);
     let written = (|| -> io::Result<()> {
         let mut file = fs::File::create(&temporary)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)
@@ -319,6 +488,11 @@ impl PropertiesHost {
                 },
             );
         }
+        self.serve(folder)
+    }
+
+    /// The document of the open `folder` as the editor gets it, in a new blob.
+    fn serve(&mut self, folder: &str) -> Result<Opened, OpenError> {
         let document = self.open.get(folder).ok_or(OpenError::Unreadable)?;
         let bytes = properties_text(&with_listed_files(&document.properties, &document.theme_dir))
             .map_err(|_| OpenError::Unreadable)?
@@ -332,6 +506,150 @@ impl PropertiesHost {
             bytes,
             blob_id: self.next_blob,
         })
+    }
+
+    /// Refresh Interface: what changed is written, then the working copy is read again and served, so the editor shows
+    /// what the file holds (also what another writer put there). A write that fails keeps the document in memory.
+    ///
+    /// # Errors
+    /// [`OpenError`] as for [`Self::open`].
+    pub fn refresh(&mut self, folder: &str, kind: PropertiesKind, theme_dir: &Path) -> Result<Opened, OpenError> {
+        if self.open.get(folder).is_some_and(|document| document.kind == kind) && self.write(folder).is_ok() {
+            self.open.remove(folder);
+        }
+        self.open(folder, kind, theme_dir)
+    }
+
+    /// Restore Default: the working copy is replaced at once by its source (the theme's own file byte for byte, or the
+    /// built-in set of its kind), whatever the user changed is gone, and the document is served again. Doing it twice
+    /// leaves the same bytes as once. Only the Rust working copy is written (D-20).
+    ///
+    /// # Errors
+    /// [`OpenError`]; the working copy is left as it was when its source cannot be read.
+    pub fn restore(&mut self, folder: &str, kind: PropertiesKind, theme_dir: &Path) -> Result<Recreated, OpenError> {
+        self.create_copy(folder, kind, theme_dir)
+    }
+
+    /// Delete Copy: the document is forgotten without a write, the working copy file is deleted and created again from
+    /// its source, and the new document is served. A theme that has no copy only gets one. The source file and the C#
+    /// copy are never touched.
+    ///
+    /// # Errors
+    /// [`OpenError`]; `Unreadable` also when the old copy cannot be deleted.
+    pub fn delete_copy(
+        &mut self,
+        folder: &str,
+        kind: PropertiesKind,
+        theme_dir: &Path,
+    ) -> Result<Recreated, OpenError> {
+        let dir = self.dir.clone().ok_or(OpenError::Unreadable)?;
+        let copy = copy_path(&dir, folder, kind).ok_or(OpenError::Unreadable)?;
+        // The source is read first: a theme whose source is unreadable keeps the user's copy.
+        source_bytes(kind, theme_dir)?;
+        self.open.remove(folder);
+        match fs::remove_file(&copy) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(OpenError::Unreadable),
+        }
+        self.create_copy(folder, kind, theme_dir)
+    }
+
+    /// Writes the source of `kind` as the working copy of `folder`, makes it the open document and serves it.
+    fn create_copy(&mut self, folder: &str, kind: PropertiesKind, theme_dir: &Path) -> Result<Recreated, OpenError> {
+        let dir = self.dir.clone().ok_or(OpenError::Unreadable)?;
+        let copy = copy_path(&dir, folder, kind).ok_or(OpenError::Unreadable)?;
+        let bytes = source_bytes(kind, theme_dir)?;
+        write_atomic(&copy, &bytes).map_err(|_| OpenError::Unreadable)?;
+        let properties = read_properties(&copy).map_err(|_| OpenError::Unreadable)?;
+        if properties.list.is_empty() {
+            return Err(OpenError::NoProperties);
+        }
+        let controls = properties
+            .list
+            .iter()
+            .filter(|(_, control)| {
+                !matches!(
+                    control.kind,
+                    ControlKind::Label { .. } | ControlKind::Button { .. } | ControlKind::Unknown { .. }
+                )
+            })
+            .filter_map(|(key, control)| {
+                serde_json::to_string(&control.to_json_value())
+                    .ok()
+                    .map(|text| (key.clone(), text))
+            })
+            .collect();
+        self.open.insert(
+            folder.to_owned(),
+            Open {
+                kind,
+                copy,
+                theme_dir: theme_dir.to_owned(),
+                properties,
+                due: None,
+                dirty: false,
+            },
+        );
+        Ok(Recreated {
+            opened: self.serve(folder)?,
+            controls,
+        })
+    }
+
+    /// Where the files of the filedropdown `key` of the open `folder` live, or `None` when the properties are not open,
+    /// the key is no filedropdown or its folder is not a relative path inside the theme folder.
+    #[must_use]
+    pub fn file_target(&self, folder: &str, key: &str) -> Option<FileTarget> {
+        let document = self.open.get(folder)?;
+        let (_, control) = document.properties.list.iter().find(|(name, _)| name == key)?;
+        let ControlKind::Filedropdown {
+            folder: files_folder,
+            filter,
+            ..
+        } = &control.kind
+        else {
+            return None;
+        };
+        let relative = Path::new(files_folder);
+        let inside = !files_folder.trim().is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        inside.then(|| FileTarget {
+            theme_dir: document.theme_dir.clone(),
+            folder: files_folder.clone(),
+            filter: filter.clone(),
+        })
+    }
+
+    /// The filedropdown `key` holds `name` as its value now (a file was added or the old value was deleted): the working
+    /// copy is written by the timer as for any change. Returns the control as the renderers get it.
+    pub fn file_chosen(&mut self, folder: &str, key: &str, name: &str, now: Instant) -> Option<String> {
+        let document = self.open.get_mut(folder)?;
+        let (_, control) = document.properties.list.iter_mut().find(|(stored, _)| stored == key)?;
+        let ControlKind::Filedropdown { value, .. } = &mut control.kind else {
+            return None;
+        };
+        name.clone_into(value);
+        let text = serde_json::to_string(&control.to_json_value()).ok()?;
+        document.dirty = true;
+        document.due.get_or_insert(now + WRITE_INTERVAL);
+        Some(text)
+    }
+
+    /// The value of the filedropdown `key`, if it is one.
+    #[must_use]
+    pub fn file_value(&self, folder: &str, key: &str) -> Option<String> {
+        let document = self.open.get(folder)?;
+        document
+            .properties
+            .list
+            .iter()
+            .find_map(|(name, control)| match &control.kind {
+                ControlKind::Filedropdown { value, .. } if name == key => Some(value.clone()),
+                _ => None,
+            })
     }
 
     /// Whether the properties of `folder` are open.
@@ -428,7 +746,7 @@ impl PropertiesHost {
             return Ok(());
         }
         let text = properties_text(&document.properties)?;
-        write_atomic(&document.copy, &text)?;
+        write_atomic(&document.copy, text.as_bytes())?;
         document.dirty = false;
         Ok(())
     }
@@ -1312,5 +1630,335 @@ mod tests {
             host.change("calls", "amount", &slider(2.0), Instant::now()).is_err(),
             "the built-in set has no amount"
         );
+    }
+    const FILES_THEME: &str = r#"{
+  "PropertyListener": "L('{0}', {1});",
+  "PropertyList": {
+    "amount": { "type": "slider", "text": "Amount", "min": 0, "max": 100, "step": 1, "value": 5 },
+    "picture": { "type": "filedropdown", "text": "Media", "value": "one.txt", "folder": "media", "filter": "*.txt|*.png" }
+  }
+}"#;
+
+    /// A theme with a filedropdown over a media folder that holds two files, and a host over it.
+    fn files_setup(name: &str) -> (Scratch, PropertiesHost, PathBuf) {
+        let (scratch, host, theme) = setup(name);
+        fs::write(theme.join(PROPERTIES_FILE), FILES_THEME).expect("theme file");
+        fs::create_dir_all(theme.join("media")).expect("media");
+        fs::write(theme.join("media").join("one.txt"), "1").expect("one");
+        fs::write(theme.join("media").join("two.png"), "2").expect("two");
+        (scratch, host, theme)
+    }
+
+    fn picked(scratch: &Scratch, name: &str, bytes: &str) -> PathBuf {
+        let path = scratch.path("Picked").join(name);
+        fs::create_dir_all(scratch.path("Picked")).expect("picked folder");
+        fs::write(&path, bytes).expect("picked file");
+        path
+    }
+
+    #[test]
+    fn restore_default_makes_the_copy_the_source_bytes_and_twice_is_the_same_as_once() {
+        let (scratch, mut host, theme) = setup("restore");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(3.0), Instant::now())
+            .expect("change");
+        host.close("calls");
+        assert!(
+            working_copy(&scratch).contains("\"value\": 3"),
+            "the user's copy exists"
+        );
+
+        let first = host.restore("calls", PropertiesKind::Base, &theme).expect("restore");
+        let after_first = fs::read(scratch.path("Properties").join("callsBase")).expect("copy");
+        let second = host
+            .restore("calls", PropertiesKind::Base, &theme)
+            .expect("restore again");
+        let after_second = fs::read(scratch.path("Properties").join("callsBase")).expect("copy");
+
+        assert_eq!(
+            after_first,
+            THEME_FILE.as_bytes(),
+            "the copy is the source byte for byte"
+        );
+        assert_eq!(after_first, after_second);
+        assert_eq!(first.controls, second.controls);
+        let keys: Vec<&str> = first.controls.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["amount", "name", "mode"], "the label has no value to push");
+        assert!(first.opened.bytes.windows(8).any(|window| window == b"\"amount\""));
+    }
+
+    #[test]
+    fn restore_default_drops_a_change_that_was_not_written_yet() {
+        let (scratch, mut host, theme) = setup("restore-dirty");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(4.0), Instant::now())
+            .expect("change");
+
+        host.restore("calls", PropertiesKind::Base, &theme).expect("restore");
+        assert!(
+            host.flush_due(Instant::now() + Duration::from_secs(5)).is_empty(),
+            "no write is due"
+        );
+        host.close("calls");
+
+        assert_eq!(working_copy(&scratch), THEME_FILE);
+    }
+
+    #[test]
+    fn refresh_reads_the_copy_again_and_twice_changes_nothing() {
+        let (scratch, mut host, theme) = setup("refresh");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(2.0), Instant::now())
+            .expect("change");
+
+        let first = host.refresh("calls", PropertiesKind::Base, &theme).expect("refresh");
+        let second = host
+            .refresh("calls", PropertiesKind::Base, &theme)
+            .expect("refresh again");
+
+        assert_eq!(first.bytes, second.bytes);
+        assert!(String::from_utf8(first.bytes).expect("utf8").contains("\"value\": 2"));
+        assert!(
+            working_copy(&scratch).contains("\"value\": 2"),
+            "what changed was written first"
+        );
+        assert_ne!(first.blob_id, second.blob_id, "every document is a new blob");
+    }
+
+    #[test]
+    fn delete_copy_removes_only_the_working_copy_and_makes_it_again_from_the_source() {
+        let (scratch, mut host, theme) = setup("delete-copy");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(3.0), Instant::now())
+            .expect("change");
+        host.close("calls");
+        let imported = scratch.path("Cache").join("callsBase");
+        fs::create_dir_all(scratch.path("Cache")).expect("cache");
+        fs::write(&imported, "the C# copy").expect("the C# copy");
+
+        host.delete_copy("calls", PropertiesKind::Base, &theme)
+            .expect("delete copy");
+
+        assert_eq!(working_copy(&scratch), THEME_FILE, "a new copy from the source");
+        assert_eq!(
+            fs::read_to_string(theme.join(PROPERTIES_FILE)).expect("source"),
+            THEME_FILE
+        );
+        assert_eq!(fs::read_to_string(imported).expect("C# copy"), "the C# copy");
+    }
+
+    #[test]
+    fn delete_copy_of_a_theme_without_a_copy_only_creates_it() {
+        let (scratch, mut host, theme) = setup("delete-no-copy");
+        assert!(!scratch.path("Properties").exists());
+
+        host.delete_copy("calls", PropertiesKind::Base, &theme)
+            .expect("delete copy");
+        host.delete_copy("calls", PropertiesKind::Base, &theme)
+            .expect("and again");
+
+        assert_eq!(working_copy(&scratch), THEME_FILE);
+    }
+
+    #[test]
+    fn delete_copy_keeps_the_users_copy_when_the_source_cannot_be_read() {
+        let (scratch, mut host, theme) = setup("delete-bad-source");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(3.0), Instant::now())
+            .expect("change");
+        host.close("calls");
+        fs::write(theme.join(PROPERTIES_FILE), "not json").expect("break the source");
+
+        let result = host.delete_copy("calls", PropertiesKind::Base, &theme);
+
+        assert_eq!(result.expect_err("refused"), OpenError::Unreadable);
+        assert!(working_copy(&scratch).contains("\"value\": 3"));
+    }
+
+    #[test]
+    fn a_change_after_delete_copy_goes_into_the_new_copy_and_the_old_write_never_lands() {
+        let (scratch, mut host, theme) = setup("delete-concurrent");
+        let start = Instant::now();
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        host.change("calls", "amount", &slider(1.0), start).expect("before");
+
+        host.delete_copy("calls", PropertiesKind::Base, &theme)
+            .expect("delete copy");
+        assert!(
+            host.next_due().is_none(),
+            "the write that was due for the old document is gone"
+        );
+        host.change("calls", "amount", &slider(2.0), start).expect("after");
+        for (_, result) in host.flush_due(start + Duration::from_secs(1)) {
+            result.expect("written");
+        }
+
+        let copy = working_copy(&scratch);
+        assert!(copy.contains("\"value\": 2.0"), "{copy}");
+        assert!(!copy.contains("\"value\": 1.0"), "{copy}");
+    }
+
+    #[test]
+    fn a_filedropdown_target_exists_only_for_a_filedropdown_with_a_folder_inside_the_theme() {
+        let (scratch, mut host, theme) = files_setup("file-target");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+
+        assert!(host.file_target("calls", "picture").is_some());
+        assert!(host.file_target("calls", "amount").is_none(), "a slider has no files");
+        assert!(host.file_target("calls", "nothing").is_none());
+        assert!(host.file_target("other", "picture").is_none(), "not open");
+        for (index, folder) in ["../x", "..", "/abs", "C:\\x", ""].into_iter().enumerate() {
+            let escaping = FILES_THEME.replace("\"media\"", &format!("{folder:?}").replace('\\', "\\\\"));
+            fs::write(theme.join(PROPERTIES_FILE), &escaping).expect("theme file");
+            let mut fresh = PropertiesHost::new(Some(scratch.path(&format!("Properties-{index}"))));
+            fresh.open("calls", PropertiesKind::Base, &theme).expect("open");
+            assert!(fresh.file_target("calls", "picture").is_none(), "{folder:?} is refused");
+        }
+    }
+
+    #[test]
+    fn a_picked_file_is_copied_into_the_folder_and_an_old_file_of_that_name_is_replaced() {
+        let (scratch, mut host, theme) = files_setup("add-file");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        let target = host.file_target("calls", "picture").expect("target");
+
+        let name = add_file(&target, &picked(&scratch, "three.png", "3")).expect("added");
+        assert_eq!(name, "three.png");
+        assert_eq!(
+            fs::read_to_string(theme.join("media").join("three.png")).expect("copied"),
+            "3"
+        );
+        assert_eq!(target.list(), ["one.txt", "three.png", "two.png"]);
+
+        add_file(&target, &picked(&scratch, "one.txt", "new")).expect("replaced");
+        assert_eq!(
+            fs::read_to_string(theme.join("media").join("one.txt")).expect("replaced"),
+            "new"
+        );
+        assert!(
+            !theme.join("media").join("one.txt.sucrose-copy").exists(),
+            "no temporary file stays"
+        );
+    }
+
+    #[test]
+    fn a_file_picked_from_the_folder_itself_is_already_in_place() {
+        let (_scratch, mut host, theme) = files_setup("add-in-place");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        let target = host.file_target("calls", "picture").expect("target");
+
+        let name = add_file(&target, &theme.join("media").join("two.png")).expect("in place");
+
+        assert_eq!(name, "two.png");
+        assert_eq!(
+            fs::read_to_string(theme.join("media").join("two.png")).expect("kept"),
+            "2"
+        );
+    }
+
+    #[test]
+    fn a_file_the_filter_does_not_accept_a_missing_file_and_a_folder_are_refused_before_anything_is_copied() {
+        let (scratch, mut host, theme) = files_setup("add-refused");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        let target = host.file_target("calls", "picture").expect("target");
+
+        assert_eq!(
+            add_file(&target, &picked(&scratch, "movie.mp4", "x")),
+            Err(PropertyFileOutcome::Refused)
+        );
+        assert_eq!(
+            add_file(&target, &scratch.path("Picked").join("missing.png")),
+            Err(PropertyFileOutcome::AccessDenied)
+        );
+        let folder = scratch.path("Picked").join("folder.png");
+        fs::create_dir_all(&folder).expect("folder");
+        assert_eq!(add_file(&target, &folder), Err(PropertyFileOutcome::AccessDenied));
+        assert!(!theme.join("media").join("movie.mp4").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_process_holds_open_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let (scratch, mut host, theme) = files_setup("add-locked");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        let target = host.file_target("calls", "picture").expect("target");
+        let path = picked(&scratch, "locked.png", "x");
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("hold the file");
+
+        assert_eq!(add_file(&target, &path), Err(PropertyFileOutcome::InUse));
+        assert!(!theme.join("media").join("locked.png").exists());
+    }
+
+    #[test]
+    fn only_a_listed_file_is_deleted_and_never_a_path() {
+        let (scratch, mut host, theme) = files_setup("delete-file");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+        let target = host.file_target("calls", "picture").expect("target");
+        fs::write(theme.join("secret.txt"), "keep").expect("outside the folder");
+        fs::write(theme.join("media").join("other.mp4"), "keep").expect("not listed");
+
+        for name in [
+            "../secret.txt",
+            "..\\secret.txt",
+            "other.mp4",
+            "missing.txt",
+            "",
+            "media/one.txt",
+        ] {
+            assert_eq!(
+                delete_file(&target, name),
+                Err(PropertyFileOutcome::Refused),
+                "{name:?}"
+            );
+        }
+        assert!(theme.join("secret.txt").exists() && theme.join("media").join("other.mp4").exists());
+        delete_file(&target, "two.png").expect("deleted");
+
+        assert_eq!(target.list(), ["one.txt"]);
+        drop(scratch);
+    }
+
+    #[test]
+    fn after_a_delete_the_value_moves_to_the_file_before_it_and_stays_when_it_was_another_file() {
+        let before = ["a.png".to_owned(), "b.png".to_owned(), "c.png".to_owned()];
+        let without = |name: &str| -> Vec<String> { before.iter().filter(|file| *file != name).cloned().collect() };
+
+        assert_eq!(
+            value_after_delete("b.png", "b.png", &before, &without("b.png")),
+            "a.png"
+        );
+        assert_eq!(
+            value_after_delete("a.png", "a.png", &before, &without("a.png")),
+            "b.png"
+        );
+        assert_eq!(
+            value_after_delete("c.png", "a.png", &before, &without("a.png")),
+            "c.png"
+        );
+        assert_eq!(value_after_delete("a.png", "a.png", &["a.png".to_owned()], &[]), "");
+    }
+
+    #[test]
+    fn choosing_a_file_changes_the_value_and_the_write_is_due() {
+        let (scratch, mut host, theme) = files_setup("file-chosen");
+        host.open("calls", PropertiesKind::Base, &theme).expect("open");
+
+        let control = host
+            .file_chosen("calls", "picture", "two.png", Instant::now())
+            .expect("the control");
+
+        assert!(control.contains("\"two.png\""), "{control}");
+        assert_eq!(host.file_value("calls", "picture").as_deref(), Some("two.png"));
+        assert!(host.next_due().is_some());
+        host.close("calls");
+        assert!(working_copy(&scratch).contains("two.png"));
+        assert!(host.file_chosen("calls", "amount", "x", Instant::now()).is_none());
     }
 }
