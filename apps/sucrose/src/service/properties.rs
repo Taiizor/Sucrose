@@ -11,6 +11,8 @@ use std::{
     fs,
     io::{self, Write as _},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -234,8 +236,8 @@ pub fn add_file(target: &FileTarget, source: &Path) -> Result<String, PropertyFi
     if fs::canonicalize(&destination).ok() == fs::canonicalize(source).ok() && destination.exists() {
         return Ok(name.to_owned());
     }
-    let temporary = dir.join(format!("{name}.sucrose-copy"));
-    let copied = fs::copy(source, &temporary).and_then(|_| fs::rename(&temporary, &destination));
+    let temporary = temporary_path(&destination, "sucrose-copy");
+    let copied = fs::copy(source, &temporary).and_then(|_| rename_over(&temporary, &destination));
     if let Err(error) = copied {
         let _ = fs::remove_file(&temporary);
         return Err(failure(&error));
@@ -358,21 +360,54 @@ pub fn ensure_imported(from: Option<&Path>, to: &Path) -> io::Result<usize> {
     })
 }
 
+/// A temporary sibling of `path` that no earlier write used: on Windows a scanner or indexer can still hold the name of
+/// a file that was just renamed away, so reusing it makes the next create fail with a sharing violation.
+fn temporary_path(path: &Path, extension: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(
+        ".{}-{}.{extension}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    PathBuf::from(temporary)
+}
+
+/// Renames `from` over `to`, trying again for a moment when another process holds `to` open (an access denied, sharing
+/// or lock violation on Windows) so a scanner that looks at the file does not fail the write.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    const TRIES: u32 = 8;
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if attempt < TRIES && is_transient_lock(&error) => {
+                thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Whether `error` is a lock another process releases soon: Windows access denied (5), sharing violation (32) or lock
+/// violation (33). Other systems never report these as transient.
+fn is_transient_lock(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
 /// Writes `text` to `path` through a temporary file in the same folder: written, synced, then renamed over the target, so
 /// a crash leaves the old file or the new one, never half of one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
+    let temporary = temporary_path(path, "tmp");
     let written = (|| -> io::Result<()> {
         let mut file = fs::File::create(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, path)
+        rename_over(&temporary, path)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -1418,7 +1453,7 @@ mod tests {
         assert!(!host.is_open("calls"));
         assert!(host.close("calls").is_none());
         assert!(
-            !scratch.path("Properties").join("callsBase.tmp").exists(),
+            !left_over(&scratch.path("Properties"), ".tmp"),
             "no temporary file is left"
         );
     }
@@ -1725,6 +1760,13 @@ mod tests {
         assert_ne!(first.blob_id, second.blob_id, "every document is a new blob");
     }
 
+    /// Whether `dir` holds a file whose name ends in `suffix`.
+    fn left_over(dir: &Path, suffix: &str) -> bool {
+        fs::read_dir(dir)
+            .expect("the folder exists")
+            .any(|entry| entry.is_ok_and(|entry| entry.file_name().to_string_lossy().ends_with(suffix)))
+    }
+
     #[test]
     fn delete_copy_removes_only_the_working_copy_and_makes_it_again_from_the_source() {
         let (scratch, mut host, theme) = setup("delete-copy");
@@ -1836,7 +1878,7 @@ mod tests {
             "new"
         );
         assert!(
-            !theme.join("media").join("one.txt.sucrose-copy").exists(),
+            !left_over(&theme.join("media"), ".sucrose-copy"),
             "no temporary file stays"
         );
     }
