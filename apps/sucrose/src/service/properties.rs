@@ -320,7 +320,7 @@ impl PropertiesHost {
             );
         }
         let document = self.open.get(folder).ok_or(OpenError::Unreadable)?;
-        let bytes = properties_text(&document.properties)
+        let bytes = properties_text(&with_listed_files(&document.properties, &document.theme_dir))
             .map_err(|_| OpenError::Unreadable)?
             .into_bytes();
         if bytes.len() > BLOB_MAX {
@@ -452,6 +452,21 @@ fn parse_control(key: &str, control_json: &str) -> Result<Control, Refusal> {
 /// A number held inside its bounds; bounds in the wrong order leave it alone.
 fn held(value: f64, min: f64, max: f64) -> f64 {
     if min <= max { value.clamp(min, max) } else { value }
+}
+
+/// A copy of the document for the editor: every filedropdown carries the files its folder lists now (the file lists are run
+/// time data, never part of the working copy).
+fn with_listed_files(properties: &SucroseProperties, theme_dir: &Path) -> SucroseProperties {
+    let mut served = properties.clone();
+    for (_, control) in &mut served.list {
+        if let ControlKind::Filedropdown {
+            folder, filter, files, ..
+        } = &mut control.kind
+        {
+            *files = Some(filedropdown_files(theme_dir, folder, filter));
+        }
+    }
+    served
 }
 
 /// The most characters a textbox or passwordbox holds.
@@ -983,6 +998,30 @@ mod tests {
             host.change("pressed", "go", r#"{"type":"checkbox","value":true}"#, now),
             Err(Refusal::NotEditable)
         );
+    }
+
+    #[test]
+    fn the_editor_gets_the_listed_files_of_a_filedropdown_and_the_working_copy_never_holds_them() {
+        let (scratch, mut host) = typed_setup("listed");
+        let theme = scratch.path("Library").join("typed");
+        let opened = host.open("typed", PropertiesKind::Base, &theme).expect("open");
+        let served = parse_properties(&String::from_utf8(opened.bytes).expect("UTF-8")).expect("parse");
+        let listed = served
+            .list
+            .iter()
+            .find_map(|(_, control)| match &control.kind {
+                ControlKind::Filedropdown { files, .. } => files.clone(),
+                _ => None,
+            })
+            .expect("a file list");
+        assert_eq!(listed, ["a.png", "b.JPG"]);
+
+        let now = Instant::now();
+        host.change("typed", "name", r#"{"type":"textbox","value":"y"}"#, now)
+            .expect("change");
+        host.close("typed");
+        let saved = fs::read_to_string(scratch.path("Properties").join("typedBase")).expect("working copy");
+        assert!(!saved.contains("\"files\""), "{saved}");
     }
 
     #[test]

@@ -629,10 +629,10 @@ impl Render for PropertiesEditor {
             .text_color(theme.foreground)
             .key_context("PropertiesEditor")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
-                // Escape closes the window; no field of this build holds the keyboard.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // Escape closes an open popup first, then the window when no field has the focus.
                 if event.keystroke.key == "escape" {
-                    window.remove_window();
+                    this.on_escape(window, cx);
                 }
             }))
             .child(TitleBar::new().child(div().text_xs().child(tr("Property.WindowTitle"))))
@@ -840,9 +840,10 @@ mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use super::{
         Content, Gate, MonitorInfo, PortalEvent, PortalRequest, PropertiesEditor, PropertiesFailure, PropertiesView,
-        RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, decimals, editor_height, editor_origin,
-        localized, monitor_holding, monitor_number, parse_properties, placement, snapped, taskbar_edge,
+        RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, controls, decimals, editor_height,
+        editor_origin, localized, monitor_holding, monitor_number, parse_properties, placement, snapped, taskbar_edge,
     };
+    use gpui_kit::component::input::InputState;
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use std::time::{Duration, Instant};
 
@@ -1369,6 +1370,251 @@ mod tests {
             (key.as_str(), &button["type"], &button["value"]),
             ("go", &"button".into(), &"Go".into())
         );
+    }
+
+    /// The input of the text, number or password field of `key`.
+    fn text_input(editor: &Entity<PropertiesEditor>, key: &str, window: &mut VisualTestContext) -> Entity<InputState> {
+        editor.read_with(window, |editor, _| {
+            editor
+                .fields
+                .iter()
+                .find_map(|field| match &field.state {
+                    controls::FieldState::Text(text) if field.key == key => Some(text.state.clone()),
+                    _ => None,
+                })
+                .expect("the field exists")
+        })
+    }
+
+    fn type_text(
+        editor: &Entity<PropertiesEditor>,
+        key: &str,
+        text: &str,
+        window: &mut VisualTestContext,
+    ) -> Entity<InputState> {
+        let input = text_input(editor, key, window);
+        input.update_in(window, |state, window, cx| state.set_value(text.to_owned(), window, cx));
+        editor.update_in(window, |editor, window, cx| editor.schedule_text(key, window, cx));
+        input
+    }
+
+    fn change_values(queue: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<(String, serde_json::Value)> {
+        requests(queue)
+            .into_iter()
+            .map(|request| match request {
+                PortalRequest::ChangeProperty { key, control, .. } => {
+                    (key, serde_json::from_str(&control).expect("the control is JSON"))
+                }
+                other => panic!("not a change: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_text_field_sends_once_300_ms_after_the_last_key_and_at_once_on_enter(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        type_text(&editor, "şarkıİsmi", "Işık", window);
+        window.executor().advance_clock(Duration::from_millis(200));
+        type_text(&editor, "şarkıİsmi", "Işık ğ", window);
+        window.executor().advance_clock(Duration::from_millis(250));
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "the second key restarted the 300 ms");
+
+        window.executor().advance_clock(Duration::from_millis(60));
+        window.run_until_parked();
+        let sent = change_values(&queue);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "şarkıİsmi");
+        assert_eq!(sent[0].1["value"], "Işık ğ", "byte exact");
+
+        // Enter sends at once and the timer that was running sends nothing more.
+        type_text(&editor, "şarkıİsmi", "🎵", window);
+        editor.update_in(window, |editor, window, cx| editor.commit_text("şarkıİsmi", window, cx));
+        assert_eq!(change_values(&queue)[0].1["value"], "🎵");
+        window.executor().advance_clock(Duration::from_millis(400));
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "the same text is not sent twice");
+    }
+
+    #[gpui_kit::test]
+    fn a_numberbox_commits_inside_its_bounds_with_its_places_and_an_empty_field_reverts(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        let input = type_text(&editor, "count", "7.456", window);
+        editor.update_in(window, |editor, window, cx| editor.commit_text("count", window, cx));
+        let sent = change_values(&queue);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["value"], 5.0, "clamped to the maximum");
+        assert_eq!(input.read_with(window, |state, _| state.value().to_string()), "5.00");
+
+        input.update_in(window, |state, window, cx| state.set_value(String::new(), window, cx));
+        editor.update_in(window, |editor, window, cx| editor.commit_text("count", window, cx));
+        assert!(requests(&queue).is_empty(), "an empty field sends nothing");
+        assert_eq!(
+            input.read_with(window, |state, _| state.value().to_string()),
+            "5.00",
+            "and goes back to the last value"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_passwordbox_starts_masked_every_time_and_its_text_stays_out_of_the_log(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        editor.read_with(window, |editor, _| assert_eq!(editor.revealed("secret"), Some(false)));
+        editor.update_in(window, |editor, window, cx| editor.toggle_reveal("secret", window, cx));
+        editor.read_with(window, |editor, _| assert_eq!(editor.revealed("secret"), Some(true)));
+        assert!(requests(&queue).is_empty(), "revealing sends nothing");
+
+        // The window shows a theme again (it was closed and opened): the field is masked.
+        editor.update_in(window, |editor, window, cx| editor.show("typed", "Typed", window, cx));
+        answer(&editor, "typed", 2, ALL_CONTROLS, window);
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| assert_eq!(editor.revealed("secret"), Some(false)));
+    }
+
+    #[gpui_kit::test]
+    fn the_colorpicker_applies_a_color_only_with_apply_color(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        // Picking a color in the popover and discarding it sends nothing.
+        editor.update_in(window, |editor, _, cx| {
+            editor.set_color_open("tint", true, cx);
+            editor.on_color_draft("tint", "#FF00FF00".to_owned(), cx);
+        });
+        editor.update_in(window, |editor, _, cx| editor.set_color_open("tint", false, cx));
+        assert!(requests(&queue).is_empty(), "Discard Color sends nothing");
+
+        // Apply Color sends one change.
+        editor.update_in(window, |editor, window, cx| {
+            editor.set_color_open("tint", true, cx);
+            editor.on_color_draft("tint", "#FF00FF00".to_owned(), cx);
+            editor.on_color_apply("tint", window, cx);
+        });
+        let sent = change_values(&queue);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["value"], "#FF00FF00");
+        editor.read_with(window, |editor, _| assert!(!editor.popup_open()));
+
+        // The hex input takes #RRGGBB and #AARRGGBB; the page gets #AARRGGBB.
+        for (typed, sent_as) in [("#336699", "#FF336699"), ("#80ff0000", "#80FF0000")] {
+            let input = editor.read_with(window, |editor, _| {
+                editor
+                    .fields
+                    .iter()
+                    .find_map(|field| match &field.state {
+                        controls::FieldState::Color(color) => Some(color.input.clone()),
+                        _ => None,
+                    })
+                    .expect("the color field")
+            });
+            input.update_in(window, |state, window, cx| {
+                state.set_value(typed.to_owned(), window, cx)
+            });
+            editor.update_in(window, |editor, window, cx| {
+                editor.commit_color_text("tint", window, cx)
+            });
+            let sent = change_values(&queue);
+            assert_eq!(sent.len(), 1, "{typed}: {sent:?}");
+            assert_eq!(sent[0].1["value"], sent_as);
+        }
+        // Something that is no color goes back to the stored value and sends nothing.
+        let input = editor.read_with(window, |editor, _| {
+            editor
+                .fields
+                .iter()
+                .find_map(|field| match &field.state {
+                    controls::FieldState::Color(color) => Some(color.input.clone()),
+                    _ => None,
+                })
+                .expect("the color field")
+        });
+        input.update_in(window, |state, window, cx| {
+            state.set_value("#12".to_owned(), window, cx)
+        });
+        editor.update_in(window, |editor, window, cx| {
+            editor.commit_color_text("tint", window, cx)
+        });
+        assert!(requests(&queue).is_empty());
+        assert_eq!(
+            input.read_with(window, |state, _| state.value().to_string()),
+            "#80FF0000"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_filedropdown_without_files_shows_an_empty_select_and_one_with_files_lists_them(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        editor.read_with(window, |editor, _| {
+            let file = editor
+                .fields
+                .iter()
+                .find_map(|field| match &field.state {
+                    controls::FieldState::File(file) => Some(file),
+                    _ => None,
+                })
+                .expect("the file field");
+            assert!(file.files.is_empty(), "the fixture lists no file: an empty select");
+        });
+
+        let document = ALL_CONTROLS.replace(
+            r#""filter": "*.png|*.jpg""#,
+            r#""filter": "*.png|*.jpg", "files": ["a.png", "b.jpg"]"#,
+        );
+        editor.update_in(window, |editor, window, cx| editor.show("typed", "Typed", window, cx));
+        answer(&editor, "typed", 3, &document, window);
+        window.run_until_parked();
+        let _ = requests(&queue);
+        editor.read_with(window, |editor, _| {
+            let listed = editor.fields.iter().find_map(|field| match &field.state {
+                controls::FieldState::File(file) => Some(file.files.clone()),
+                _ => None,
+            });
+            assert_eq!(listed, Some(vec!["a.png".to_owned(), "b.jpg".to_owned()]));
+        });
+        editor.update_in(window, |editor, _, cx| {
+            editor.on_file("picture", "b.jpg".to_owned(), cx)
+        });
+        let sent = change_values(&queue);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1["value"]),
+            ("picture", &serde_json::json!("b.jpg"))
+        );
+    }
+
+    #[test]
+    fn a_number_is_clamped_rounded_and_an_empty_text_reverts() {
+        use controls::{commit_number, format_number};
+        assert_eq!(commit_number("7.456", 0.0, 5.0, 2), Some(5.0));
+        assert_eq!(commit_number("2.456", 0.0, 5.0, 2), Some(2.46));
+        assert_eq!(commit_number("-3", 0.0, 5.0, 2), Some(0.0));
+        assert_eq!(commit_number(" 1,5 ", 0.0, 5.0, 1), Some(1.5), "a decimal comma");
+        assert_eq!(commit_number("", 0.0, 5.0, 2), None);
+        assert_eq!(commit_number("-", 0.0, 5.0, 2), None);
+        assert_eq!(commit_number("1e999", 0.0, 5.0, 2), None, "infinite");
+        assert_eq!(format_number(5.0, 2), "5.00");
+        assert_eq!(format_number(3.0, 0), "3");
+    }
+
+    #[test]
+    fn a_color_text_is_aarrggbb_or_rrggbb_and_is_shown_as_aarrggbb() {
+        use controls::{color_text, palette, parse_color};
+        assert_eq!(parse_color("#80FF0000"), Some([0x80, 0xFF, 0, 0]));
+        assert_eq!(parse_color("#336699"), Some([0xFF, 0x33, 0x66, 0x99]));
+        assert_eq!(parse_color("#ff00aa"), Some([0xFF, 0xFF, 0x00, 0xAA]));
+        for bad in ["", "#", "red", "336699", "#12345", "#GG0000", "#ÇÇÇÇÇÇ", "#1234567890"] {
+            assert_eq!(parse_color(bad), None, "{bad}");
+        }
+        assert_eq!(color_text([0x80, 0xFF, 0, 0x0A]), "#80FF000A");
+        let colors = palette();
+        assert_eq!(colors.len(), 48);
+        assert!(colors.iter().all(|color| parse_color(color).is_some()));
+    }
+
+    #[test]
+    fn escape_closes_a_popup_first_then_the_window_when_no_field_has_the_focus() {
+        use controls::{EscapeAction, escape_action};
+        assert_eq!(escape_action(true, true), EscapeAction::ClosePopup);
+        assert_eq!(escape_action(true, false), EscapeAction::ClosePopup);
+        assert_eq!(escape_action(false, true), EscapeAction::Nothing);
+        assert_eq!(escape_action(false, false), EscapeAction::CloseWindow);
     }
 
     #[gpui_kit::test]
