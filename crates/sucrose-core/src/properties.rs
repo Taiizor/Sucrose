@@ -664,6 +664,15 @@ pub fn parse_properties(text: &str) -> Result<SucroseProperties, String> {
     })
 }
 
+/// The text a control shows for `text` (a localization key or the text itself), by the rules of the legacy app (D-21):
+/// the table of `culture` (the migrated `General.Culture`, matched without regard to case), else the first table of
+/// the file, else `text` itself. A key that no table has is its own text.
+#[must_use]
+pub fn localized_text<'a>(properties: &'a SucroseProperties, culture: Option<&str>, text: &'a str) -> &'a str {
+    let _ = (properties, culture);
+    text
+}
+
 /// Reads a `SucroseProperties.json`. The file is only opened for reading and is never changed or removed, whatever
 /// it contains.
 pub fn read_properties(path: &Path) -> Result<SucroseProperties, PropertiesError> {

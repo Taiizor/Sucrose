@@ -798,6 +798,140 @@ mod tests {
         assert!(!scratch.path("Properties").exists());
     }
 
+    /// A host with the all-types theme: every type the service checks, and a folder of files for the filedropdown.
+    fn typed_setup(name: &str) -> (Scratch, PropertiesHost) {
+        let scratch = Scratch::new(name);
+        let theme = scratch.path("Library").join("typed");
+        fs::create_dir_all(theme.join("media")).expect("media folder");
+        for file in ["a.png", "b.JPG", "notes.txt"] {
+            fs::write(theme.join("media").join(file), b"x").expect("media file");
+        }
+        let file = r##"{
+  "PropertyListener": "L('{0}', {1});",
+  "PropertyList": {
+    "name": { "type": "textbox", "text": "Name", "value": "x" },
+    "secret": { "type": "passwordbox", "text": "Secret", "value": "" },
+    "enabled": { "type": "checkbox", "text": "On", "value": false },
+    "mode": { "type": "dropdown", "text": "Mode", "value": 0, "items": ["Flat", "Vertical", "Horizontal"] },
+    "count": { "type": "numberbox", "text": "Count", "min": 0, "max": 5, "places": 2, "value": 1 },
+    "amount": { "type": "slider", "text": "Amount", "min": 0, "max": 10, "step": 0.5, "value": 1 },
+    "picture": { "type": "filedropdown", "text": "Pic", "desc": "d", "value": "", "title": "t", "folder": "media", "filter": "*.png|*.jpg" },
+    "tint": { "type": "colorpicker", "text": "Tint", "value": "#FF000000" }
+  }
+}"##;
+        fs::write(theme.join(PROPERTIES_FILE), file).expect("theme file");
+        let mut host = PropertiesHost::new(Some(scratch.path("Properties")));
+        host.open("typed", PropertiesKind::Base, &theme).expect("open");
+        (scratch, host)
+    }
+
+    #[test]
+    fn a_text_of_at_most_4096_characters_is_accepted_and_a_longer_one_refused() {
+        let (_scratch, mut host) = typed_setup("text-limit");
+        let now = Instant::now();
+        // 4096 characters of two bytes each: the limit counts characters, not bytes.
+        let longest = "ı".repeat(4096);
+        for (key, kind) in [("name", "textbox"), ("secret", "passwordbox")] {
+            let control = |text: &str| serde_json::json!({"type": kind, "value": text}).to_string();
+            let applied = host
+                .change("typed", key, &control(&longest), now)
+                .expect("4096 characters");
+            assert!(applied.contains(&longest));
+            assert_eq!(
+                host.change("typed", key, &control(&"ı".repeat(4097)), now),
+                Err(Refusal::TooLong),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_colorpicker_takes_rrggbb_and_aarrggbb_only() {
+        let (_scratch, mut host) = typed_setup("color");
+        let now = Instant::now();
+        let color = |value: &str| serde_json::json!({"type": "colorpicker", "value": value}).to_string();
+        for good in ["#80FF0000", "#FF0000", "#ff00aa", "#00000000"] {
+            assert!(host.change("typed", "tint", &color(good), now).is_ok(), "{good}");
+        }
+        for bad in [
+            "red",
+            "",
+            "#",
+            "#FFF",
+            "#GG0000",
+            "FF0000",
+            "#FF00000",
+            "#1234567890",
+            "#ÇÇÇÇÇÇ",
+            "#FF0000 ",
+        ] {
+            assert_eq!(
+                host.change("typed", "tint", &color(bad), now),
+                Err(Refusal::OutOfRange),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_numberbox_and_a_slider_are_held_in_their_bounds_and_the_numberbox_keeps_its_places() {
+        let (_scratch, mut host) = typed_setup("numbers");
+        let now = Instant::now();
+        let number = |value: f64| serde_json::json!({"type": "numberbox", "value": value}).to_string();
+        let applied = host.change("typed", "count", &number(7.456), now).expect("clamped");
+        assert!(applied.contains("\"value\":5.0"), "{applied}");
+        let applied = host.change("typed", "count", &number(2.456), now).expect("rounded");
+        assert!(applied.contains("\"value\":2.46"), "{applied}");
+        let applied = host.change("typed", "count", &number(-3.0), now).expect("clamped");
+        assert!(applied.contains("\"value\":0.0"), "{applied}");
+        let slider = serde_json::json!({"type": "slider", "value": 99.0}).to_string();
+        let applied = host.change("typed", "amount", &slider, now).expect("clamped");
+        assert!(applied.contains("\"value\":10.0"), "{applied}");
+    }
+
+    #[test]
+    fn a_checkbox_and_a_dropdown_take_their_own_kind_of_value_only() {
+        let (_scratch, mut host) = typed_setup("flag-and-index");
+        let now = Instant::now();
+        let dropdown = |index: i64| serde_json::json!({"type": "dropdown", "value": index}).to_string();
+        assert!(host.change("typed", "mode", &dropdown(2), now).is_ok());
+        assert_eq!(
+            host.change("typed", "mode", &dropdown(3), now),
+            Err(Refusal::OutOfRange)
+        );
+        assert_eq!(
+            host.change("typed", "mode", &dropdown(-1), now),
+            Err(Refusal::OutOfRange)
+        );
+        assert!(
+            host.change("typed", "enabled", r#"{"type":"checkbox","value":true}"#, now)
+                .is_ok()
+        );
+        assert_eq!(
+            host.change("typed", "enabled", r#"{"type":"textbox","value":"true"}"#, now),
+            Err(Refusal::WrongType)
+        );
+    }
+
+    #[test]
+    fn a_filedropdown_value_must_be_one_of_the_files_its_folder_lists() {
+        let (_scratch, mut host) = typed_setup("files");
+        let now = Instant::now();
+        let file = |value: &str| serde_json::json!({"type": "filedropdown", "value": value}).to_string();
+        assert!(host.change("typed", "picture", &file("a.png"), now).is_ok());
+        assert!(
+            host.change("typed", "picture", &file("b.JPG"), now).is_ok(),
+            "the filter ignores letter case"
+        );
+        for bad in ["notes.txt", "c.png", "../a.png", "media/a.png", "", "A.PNG "] {
+            assert_eq!(
+                host.change("typed", "picture", &file(bad), now),
+                Err(Refusal::OutOfRange),
+                "{bad:?}"
+            );
+        }
+    }
+
     #[test]
     fn only_the_value_comes_from_the_editor() {
         let (scratch, mut host, theme) = setup("value-only");

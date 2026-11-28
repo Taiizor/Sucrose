@@ -8,7 +8,8 @@ use std::{
 
 use serde_json::{Value, json};
 use sucrose_core::properties::{
-    Control, ControlKind, PropertiesError, SucroseProperties, parse_properties, read_properties, write_properties,
+    Control, ControlKind, PropertiesError, SucroseProperties, localized_text, parse_properties, read_properties,
+    write_properties,
 };
 
 fn dir() -> PathBuf {
@@ -334,4 +335,111 @@ fn a_repeated_key_keeps_its_first_place_and_last_value() {
     .expect("parses");
     assert_eq!(keys(&properties), ["a", "b"]);
     assert_eq!(control(&properties, "a").kind, ControlKind::Checkbox { value: true });
+}
+
+#[test]
+fn the_all_controls_fixture_has_the_ten_types_and_an_unknown_one_in_file_order() {
+    let properties = read_properties(&fixture("all-controls.json")).expect("fixture parses");
+    let types: Vec<&str> = properties
+        .list
+        .iter()
+        .map(|(_, control)| control.kind.type_name())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "label",
+            "button",
+            "slider",
+            "textbox",
+            "checkbox",
+            "dropdown",
+            "numberbox",
+            "passwordbox",
+            "filedropdown",
+            "colorpicker",
+            "knob"
+        ]
+    );
+    assert_eq!(keys(&properties)[3], "şarkıİsmi");
+    let (first, second, written) = round_trip(&fixture("all-controls.json"));
+    assert_eq!(first, second);
+    assert!(
+        written.contains("Işık ğüzel 🎵"),
+        "the text is written as given, not escaped"
+    );
+}
+
+#[test]
+fn turkish_letters_and_an_emoji_reach_the_page_call_byte_exact() {
+    let properties = read_properties(&fixture("all-controls.json")).expect("fixture parses");
+    let song = control(&properties, "şarkıİsmi").to_json_value().to_string();
+    assert!(song.contains("Işık ğüzel 🎵"), "{song}");
+    assert!(!song.contains("\\u"), "no lossy escape: {song}");
+    let again = parse_properties(&format!(r#"{{"PropertyList":{{"şarkıİsmi":{song}}}}}"#)).expect("reparse");
+    assert_eq!(
+        control(&again, "şarkıİsmi").kind,
+        control(&properties, "şarkıİsmi").kind
+    );
+    assert_eq!(
+        localized_text(&properties, Some("TR"), "loc_intro"),
+        "Görünümünü seç. 🎨",
+        "the text of the culture keeps its letters and its emoji"
+    );
+}
+
+fn two_cultures(first: &str, second: &str) -> SucroseProperties {
+    parse_properties(&format!(
+        r#"{{"PropertyListener":"L({{0}},{{1}})","PropertyList":{{}},"PropertyLocalization":{{
+            "{first}":{{"amount":"Amount","only-first":"Only first"}},
+            "{second}":{{"amount":"Miktar"}}}}}}"#
+    ))
+    .expect("parse")
+}
+
+#[test]
+fn a_text_comes_from_the_culture_then_the_first_culture_then_the_control_itself() {
+    let properties = two_cultures("EN", "TR");
+    assert_eq!(localized_text(&properties, Some("TR"), "amount"), "Miktar");
+    assert_eq!(
+        localized_text(&properties, Some("tr"), "amount"),
+        "Miktar",
+        "any letter case"
+    );
+    assert_eq!(localized_text(&properties, Some("Tr"), "amount"), "Miktar");
+    assert_eq!(localized_text(&properties, Some("EN"), "amount"), "Amount");
+    assert_eq!(
+        localized_text(&properties, None, "amount"),
+        "Amount",
+        "no culture: the first"
+    );
+    assert_eq!(
+        localized_text(&properties, Some("TR"), "only-first"),
+        "Only first",
+        "the legacy fallback: the chosen table lacks the key, the first has it"
+    );
+    assert_eq!(
+        localized_text(&properties, Some("TR"), "nowhere"),
+        "nowhere",
+        "no table has it"
+    );
+    assert_eq!(localized_text(&properties, Some("TR"), ""), "");
+}
+
+#[test]
+fn a_file_with_en_and_de_shows_the_first_culture_for_tr() {
+    let properties = two_cultures("EN", "DE");
+    assert_eq!(localized_text(&properties, Some("TR"), "amount"), "Amount");
+    let lower = two_cultures("tr", "en");
+    assert_eq!(
+        localized_text(&lower, Some("TR"), "amount"),
+        "Miktar",
+        "a lower case table matches TR"
+    );
+}
+
+#[test]
+fn a_file_without_localization_leaves_every_text_as_it_is() {
+    let properties = read_properties(&fixture("empty-list.json")).expect("fixture parses");
+    assert_eq!(localized_text(&properties, Some("TR"), "Plain text"), "Plain text");
 }
