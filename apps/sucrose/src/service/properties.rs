@@ -22,7 +22,7 @@ use sucrose_core::{
     theme::WallpaperType,
 };
 use sucrose_engine::EngineId;
-use sucrose_engine_web::{args::WebEngine, pages};
+use sucrose_engine_web::{args::WebEngine, js::filedropdown_files, pages};
 use sucrose_ipc::{blob::BLOB_MAX, portal::MAX_PROPERTY_CONTROL};
 
 /// The most often a working copy is written while the user keeps changing it (a drag sends a change every 50 ms).
@@ -251,6 +251,8 @@ pub enum Refusal {
 struct Open {
     kind: PropertiesKind,
     copy: PathBuf,
+    /// The theme's folder: a filedropdown lists its files from here.
+    theme_dir: PathBuf,
     properties: SucroseProperties,
     /// The instant the next write is due; set by the first change after a write and not moved by later ones, so a
     /// drag writes every [`WRITE_INTERVAL`].
@@ -310,6 +312,7 @@ impl PropertiesHost {
                 Open {
                     kind,
                     copy,
+                    theme_dir: theme_dir.to_owned(),
                     properties,
                     due: None,
                     dirty: false,
@@ -360,7 +363,14 @@ impl PropertiesHost {
             .position(|(name, _)| name == key)
             .ok_or(Refusal::UnknownKey)?;
         let stored = &document.properties.list[position].1;
-        let kind = merged(&stored.kind, &incoming.kind)?;
+        // A button has no value: its press is passed to the renderers as the control stands and nothing is written.
+        if matches!(
+            (&stored.kind, &incoming.kind),
+            (ControlKind::Button { .. }, ControlKind::Button { .. })
+        ) {
+            return serde_json::to_string(&stored.to_json_value()).map_err(|_| Refusal::Malformed);
+        }
+        let kind = merged(&stored.kind, &incoming.kind, &document.theme_dir)?;
         let applied = Control { kind, ..stored.clone() };
         let text = serde_json::to_string(&applied.to_json_value()).map_err(|_| Refusal::Malformed)?;
         document.properties.list[position].1 = applied;
@@ -444,8 +454,33 @@ fn held(value: f64, min: f64, max: f64) -> f64 {
     if min <= max { value.clamp(min, max) } else { value }
 }
 
+/// The most characters a textbox or passwordbox holds.
+pub const MAX_TEXT_CHARS: usize = 4096;
+
+/// The text itself when it is at most [`MAX_TEXT_CHARS`] characters (not bytes), else a refusal.
+fn short_text(text: &str) -> Result<String, Refusal> {
+    if text.chars().take(MAX_TEXT_CHARS + 1).count() > MAX_TEXT_CHARS {
+        Err(Refusal::TooLong)
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+/// `value` rounded to `places` decimal places (0 to 15).
+fn rounded(value: f64, places: i64) -> f64 {
+    let places = i32::try_from(places.clamp(0, 15)).unwrap_or(0);
+    let factor = 10f64.powi(places);
+    (value * factor).round() / factor
+}
+
+/// `#RRGGBB` or `#AARRGGBB`, hexadecimal digits in any letter case.
+fn is_hex_color(text: &str) -> bool {
+    text.strip_prefix('#')
+        .is_some_and(|digits| matches!(digits.len(), 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// The stored kind with the value of `incoming`: nothing but the value comes from the editor.
-fn merged(stored: &ControlKind, incoming: &ControlKind) -> Result<ControlKind, Refusal> {
+fn merged(stored: &ControlKind, incoming: &ControlKind, theme_dir: &Path) -> Result<ControlKind, Refusal> {
     match (stored, incoming) {
         (ControlKind::Slider { min, max, step, .. }, ControlKind::Slider { value, .. }) => Ok(ControlKind::Slider {
             min: *min,
@@ -458,17 +493,21 @@ fn merged(stored: &ControlKind, incoming: &ControlKind) -> Result<ControlKind, R
                 min: *min,
                 max: *max,
                 places: *places,
-                value: held(*value, *min, *max),
+                value: rounded(held(*value, *min, *max), *places),
             })
         }
-        (ControlKind::Textbox { .. }, ControlKind::Textbox { value }) => {
-            Ok(ControlKind::Textbox { value: value.clone() })
-        }
-        (ControlKind::Passwordbox { .. }, ControlKind::Passwordbox { value }) => {
-            Ok(ControlKind::Passwordbox { value: value.clone() })
-        }
+        (ControlKind::Textbox { .. }, ControlKind::Textbox { value }) => Ok(ControlKind::Textbox {
+            value: short_text(value)?,
+        }),
+        (ControlKind::Passwordbox { .. }, ControlKind::Passwordbox { value }) => Ok(ControlKind::Passwordbox {
+            value: short_text(value)?,
+        }),
         (ControlKind::Colorpicker { .. }, ControlKind::Colorpicker { value }) => {
-            Ok(ControlKind::Colorpicker { value: value.clone() })
+            if is_hex_color(value) {
+                Ok(ControlKind::Colorpicker { value: value.clone() })
+            } else {
+                Err(Refusal::OutOfRange)
+            }
         }
         (ControlKind::Checkbox { .. }, ControlKind::Checkbox { value }) => Ok(ControlKind::Checkbox { value: *value }),
         (ControlKind::Dropdown { items, .. }, ControlKind::Dropdown { value, .. }) => {
@@ -489,14 +528,23 @@ fn merged(stored: &ControlKind, incoming: &ControlKind) -> Result<ControlKind, R
                 ..
             },
             ControlKind::Filedropdown { value, .. },
-        ) => Ok(ControlKind::Filedropdown {
-            desc: desc.clone(),
-            value: value.clone(),
-            title: title.clone(),
-            folder: folder.clone(),
-            filter: filter.clone(),
-            files: files.clone(),
-        }),
+        ) => {
+            // The value is a file the folder lists now; a path, a name the filter hides or a removed file is refused.
+            if !filedropdown_files(theme_dir, folder, filter)
+                .iter()
+                .any(|name| name == value)
+            {
+                return Err(Refusal::OutOfRange);
+            }
+            Ok(ControlKind::Filedropdown {
+                desc: desc.clone(),
+                value: value.clone(),
+                title: title.clone(),
+                folder: folder.clone(),
+                filter: filter.clone(),
+                files: files.clone(),
+            })
+        }
         (ControlKind::Label { .. } | ControlKind::Button { .. } | ControlKind::Unknown { .. }, _) => {
             Err(Refusal::NotEditable)
         }
@@ -910,6 +958,30 @@ mod tests {
         assert_eq!(
             host.change("typed", "enabled", r#"{"type":"textbox","value":"true"}"#, now),
             Err(Refusal::WrongType)
+        );
+    }
+
+    #[test]
+    fn a_button_press_is_passed_on_as_the_control_stands_and_writes_nothing() {
+        let scratch = Scratch::new("button");
+        let theme = scratch.path("Library").join("pressed");
+        fs::create_dir_all(&theme).expect("theme folder");
+        let file =
+            r#"{"PropertyListener":"L('{0}', {1});","PropertyList":{"go":{"type":"button","text":"Go","value":"Go"}}}"#;
+        fs::write(theme.join(PROPERTIES_FILE), file).expect("theme file");
+        let mut host = PropertiesHost::new(Some(scratch.path("Properties")));
+        host.open("pressed", PropertiesKind::Base, &theme).expect("open");
+        let now = Instant::now();
+
+        let applied = host
+            .change("pressed", "go", r#"{"type":"button","value":"Hacked"}"#, now)
+            .expect("a press");
+
+        assert!(applied.contains("\"value\":\"Go\""), "{applied}");
+        assert_eq!(host.next_due(), None, "no write is waiting");
+        assert_eq!(
+            host.change("pressed", "go", r#"{"type":"checkbox","value":true}"#, now),
+            Err(Refusal::NotEditable)
         );
     }
 

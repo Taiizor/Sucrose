@@ -430,7 +430,7 @@ fn a_text_comes_from_the_culture_then_the_first_culture_then_the_control_itself(
 fn a_file_with_en_and_de_shows_the_first_culture_for_tr() {
     let properties = two_cultures("EN", "DE");
     assert_eq!(localized_text(&properties, Some("TR"), "amount"), "Amount");
-    let lower = two_cultures("tr", "en");
+    let lower = two_cultures("en", "tr");
     assert_eq!(
         localized_text(&lower, Some("TR"), "amount"),
         "Miktar",

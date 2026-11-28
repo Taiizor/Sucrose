@@ -669,8 +669,23 @@ pub fn parse_properties(text: &str) -> Result<SucroseProperties, String> {
 /// the file, else `text` itself. A key that no table has is its own text.
 #[must_use]
 pub fn localized_text<'a>(properties: &'a SucroseProperties, culture: Option<&str>, text: &'a str) -> &'a str {
-    let _ = (properties, culture);
-    text
+    let in_table = |table: &'a (String, Vec<(String, String)>)| {
+        table
+            .1
+            .iter()
+            .find(|(key, _)| key == text)
+            .map(|(_, value)| value.as_str())
+    };
+    culture
+        .and_then(|culture| {
+            properties
+                .localization
+                .iter()
+                .find(|table| table.0.eq_ignore_ascii_case(culture))
+                .and_then(in_table)
+        })
+        .or_else(|| properties.localization.first().and_then(in_table))
+        .unwrap_or(text)
 }
 
 /// Reads a `SucroseProperties.json`. The file is only opened for reading and is never changed or removed, whatever

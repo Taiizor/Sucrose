@@ -22,16 +22,14 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, TitleBar, h_flex,
+    ActiveTheme, TitleBar, h_flex,
     slider::{Slider, SliderEvent, SliderState},
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sucrose_core::properties::{Control, ControlKind, SucroseProperties, parse_properties};
+use sucrose_core::properties::{Control, ControlKind, SucroseProperties, localized_text, parse_properties};
 use sucrose_ipc::{
     blob::{Outcome, Reassembler},
     portal::{PortalEvent, PortalRequest, PropertiesFailure, PropertiesView},
@@ -42,6 +40,8 @@ use crate::{
     i18n::{tr, tr_with},
     ipc::ServiceLink,
 };
+
+mod controls;
 
 /// The window's width, in logical pixels.
 pub const EDITOR_WIDTH: f32 = 400.0;
@@ -240,28 +240,20 @@ pub fn snapped(value: f64, min: f64, max: f64, step: f64) -> f64 {
     (snapped * factor).round() / factor
 }
 
-/// The text of a label or help: a key of the file's localization table for \`culture\`, else of the first table that has
-/// it, else the text itself (UI-SPEC partial state).
+/// The text of a control, a label or a help: a key of the file's localization table for `culture`, else of the first table
+/// that has it, else the text itself (D-21, UI-SPEC partial state). A built-in set's `Property.Localization.*` key that
+/// no table has is looked up in the editor's own strings.
 #[must_use]
 pub fn localized(properties: &SucroseProperties, culture: Option<&str>, text: &str) -> String {
-    let in_table = |table: &(String, Vec<(String, String)>)| {
-        table
-            .1
-            .iter()
-            .find(|(key, _)| key == text)
-            .map(|(_, value)| value.clone())
-    };
-    culture
-        .and_then(|culture| {
-            properties
-                .localization
-                .iter()
-                .find(|table| table.0.eq_ignore_ascii_case(culture))
-                .and_then(in_table)
-        })
-        .or_else(|| properties.localization.first().and_then(in_table))
-        .unwrap_or_else(|| text.to_owned())
+    let found = localized_text(properties, culture, text);
+    if found == text && text.starts_with(BUILT_IN_PREFIX) {
+        return tr(text).to_string();
+    }
+    found.to_owned()
 }
+
+/// The keys of the built-in property sets (legacy `Property.Localization.*`).
+const BUILT_IN_PREFIX: &str = "Property.Localization.";
 
 /// The number of a monitor from its device name (\`\\.\DISPLAY9\` is "9").
 fn monitor_number(device: &str) -> String {
@@ -316,6 +308,8 @@ pub struct PropertiesEditor {
     reassembler: Reassembler,
     properties: Option<SucroseProperties>,
     sliders: Vec<SliderRow>,
+    /// The other controls that hold state of their own (selects, text fields, colors).
+    fields: Vec<controls::Field>,
     subscriptions: Vec<Subscription>,
     focus: FocusHandle,
 }
@@ -334,6 +328,7 @@ impl PropertiesEditor {
             reassembler: Reassembler::new(),
             properties: None,
             sliders: Vec::new(),
+            fields: Vec::new(),
             subscriptions: Vec::new(),
             focus,
         };
@@ -357,6 +352,7 @@ impl PropertiesEditor {
         self.reassembler = Reassembler::new();
         self.properties = None;
         self.sliders.clear();
+        self.fields.clear();
         self.subscriptions.clear();
         self.link.send(PortalRequest::OpenProperties {
             folder: self.folder.clone(),
@@ -408,7 +404,9 @@ impl PropertiesEditor {
             return;
         };
         self.sliders.clear();
+        self.fields.clear();
         self.subscriptions.clear();
+        self.build_fields(&properties, window, cx);
         for (key, control) in &properties.list {
             let ControlKind::Slider { min, max, step, value } = &control.kind else {
                 continue;
@@ -543,48 +541,18 @@ impl PropertiesEditor {
         )
     }
 
-    fn render_control(&self, key: &str, control: &Control, cx: &App) -> AnyElement {
+    fn render_control(&self, key: &str, control: &Control, position: usize, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let label = self.label_of(key, control);
         match &control.kind {
-            ControlKind::Label { value } => {
-                let text = self.properties.as_ref().map_or_else(
-                    || value.clone(),
-                    |properties| localized(properties, self.culture(), value),
-                );
-                div().w_full().text_sm().child(text).into_any_element()
-            }
             ControlKind::Slider { .. } => {
-                let Some((position, row)) = self.sliders.iter().enumerate().find(|(_, row)| row.key == key) else {
+                let Some(row) = self.sliders.iter().find(|row| row.key == key) else {
                     return div().into_any_element();
                 };
-                let help = control.help.as_deref().filter(|help| !help.is_empty()).map(|help| {
-                    self.properties
-                        .as_ref()
-                        .map_or_else(|| help.to_owned(), |p| localized(p, self.culture(), help))
-                });
                 v_flex()
                     .id(("property-slider", position))
                     .w_full()
                     .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
-                            .when_some(help, |row, help| {
-                                row.child(
-                                    div()
-                                        .id(("property-help", position))
-                                        .child(
-                                            Icon::new(IconName::Info)
-                                                .with_size(px(12.))
-                                                .text_color(theme.muted_foreground),
-                                        )
-                                        .tooltip(move |window, cx| Tooltip::new(help.clone()).build(window, cx)),
-                                )
-                            }),
-                    )
+                    .child(self.label_row(key, control, position, cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -602,13 +570,8 @@ impl PropertiesEditor {
                     )
                     .into_any_element()
             }
-            // The other types follow in later plans; until then the line of an unknown type stands in for them.
-            other => div()
-                .w_full()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(tr_with("Property.Type.NotSupport", &[("type", other.type_name())]))
-                .into_any_element(),
+            // The other types have their views in the controls module; a type nobody knows gets its muted line there.
+            _ => self.render_field(key, control, position, cx),
         }
     }
 
@@ -631,7 +594,6 @@ impl Drop for PropertiesEditor {
 
 impl Render for PropertiesEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let monitors = self.live_monitors();
         let chip = monitors.as_ref().map_or_else(
             || tr("Property.Chip.NotRunning"),
@@ -645,10 +607,12 @@ impl Render for PropertiesEditor {
             (Some(properties), Content::Ready) => properties
                 .list
                 .iter()
-                .map(|(key, control)| self.render_control(key, control, cx))
+                .enumerate()
+                .map(|(position, (key, control))| self.render_control(key, control, position, cx))
                 .collect(),
             _ => Vec::new(),
         };
+        let theme = cx.theme();
         let message = match self.content {
             Content::Loading => None,
             Content::Ready => None,
@@ -1255,6 +1219,156 @@ mod tests {
             editor.on_slider(0, &SliderEvent::Release(2.3.into()), window, cx);
         });
         assert_eq!(requests(&queue).len(), 1, "the same value is the same change");
+    }
+
+    /// The fixture with one control of each type, an unknown one, and EN and TR texts.
+    const ALL_CONTROLS: &str =
+        include_str!("../../../../crates/sucrose-core/tests/fixtures/properties/all-controls.json");
+
+    /// An editor over the all-controls fixture for culture `culture`, with the opening request already read.
+    fn all_controls_editor<'a>(
+        cx: &'a mut TestAppContext,
+        culture: Option<&str>,
+    ) -> (
+        Entity<PropertiesEditor>,
+        &'a mut VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (editor, window) =
+            cx.add_window_view(move |window, cx| PropertiesEditor::new("typed", "Typed", link, window, cx));
+        answer(&editor, "typed", 1, ALL_CONTROLS, window);
+        window.run_until_parked();
+        let culture = culture.map(str::to_owned);
+        editor.update_in(window, |editor, _, _| {
+            if let Some(view) = editor.view.as_mut() {
+                view.culture = culture;
+            }
+        });
+        let _ = requests(&queue);
+        (editor, window, queue)
+    }
+
+    #[gpui_kit::test]
+    fn the_all_controls_fixture_builds_every_control_in_file_order(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, Some("TR"));
+        editor.read_with(window, |editor, _| {
+            assert_eq!(editor.content, Content::Ready);
+            let properties = editor.properties.as_ref().expect("document");
+            let types: Vec<&str> = properties
+                .list
+                .iter()
+                .map(|(_, control)| control.kind.type_name())
+                .collect();
+            assert_eq!(
+                types,
+                [
+                    "label",
+                    "button",
+                    "slider",
+                    "textbox",
+                    "checkbox",
+                    "dropdown",
+                    "numberbox",
+                    "passwordbox",
+                    "filedropdown",
+                    "colorpicker",
+                    "knob"
+                ]
+            );
+            assert_eq!(editor.sliders.len(), 1);
+            assert!(
+                editor.fields.iter().any(|field| field.key == "mode"),
+                "the dropdown has its select"
+            );
+        });
+        assert!(requests(&queue).is_empty(), "showing the controls sends nothing");
+    }
+
+    #[gpui_kit::test]
+    fn a_label_comes_from_the_culture_table_and_falls_back_to_the_first_table(cx: &mut TestAppContext) {
+        let (editor, window, _queue) = all_controls_editor(cx, Some("tr"));
+        editor.read_with(window, |editor, _| {
+            let properties = editor.properties.as_ref().expect("document");
+            let control = |key: &str| &properties.list.iter().find(|(name, _)| name == key).expect("control").1;
+            assert_eq!(
+                editor.label_of("go", control("go")),
+                "Başlat",
+                "any letter case of the culture"
+            );
+            assert_eq!(editor.label_of("şarkıİsmi", control("şarkıİsmi")), "Şarkı İsmi");
+            assert_eq!(
+                editor.label_of("knob", control("knob")),
+                "Knob",
+                "TR has no table entry: the first table's"
+            );
+        });
+        editor.update_in(window, |editor, _, _| {
+            editor.view.as_mut().expect("view").culture = Some("DE".to_owned());
+        });
+        editor.read_with(window, |editor, _| {
+            let properties = editor.properties.as_ref().expect("document");
+            let control = &properties
+                .list
+                .iter()
+                .find(|(name, _)| name == "go")
+                .expect("control")
+                .1;
+            assert_eq!(
+                editor.label_of("go", control),
+                "Go",
+                "a culture the file lacks: the first table"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_dropdown_choice_sends_one_whole_control_with_the_turkish_items_byte_exact(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, Some("TR"));
+        editor.update_in(window, |editor, _, cx| editor.on_dropdown("mode", 2, cx));
+
+        let sent = requests(&queue);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let PortalRequest::ChangeProperty { folder, key, control } = &sent[0] else {
+            panic!("not a change: {sent:?}");
+        };
+        assert_eq!((folder.as_str(), key.as_str()), ("typed", "mode"));
+        assert!(
+            control.contains("Düz") && control.contains("Yatay"),
+            "no lossy escape: {control}"
+        );
+        let value: serde_json::Value = serde_json::from_str(control).expect("JSON");
+        assert_eq!(value["type"], "dropdown");
+        assert_eq!(value["value"], 2);
+        assert_eq!(value["valuetext"], "Yatay");
+        assert_eq!(value["items"], serde_json::json!(["Düz", "Dikey", "Yatay"]));
+    }
+
+    #[gpui_kit::test]
+    fn a_checkbox_and_a_button_send_their_control_at_once(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        editor.update_in(window, |editor, _, cx| editor.on_checkbox("enabled", false, cx));
+        editor.update_in(window, |editor, _, cx| editor.on_button("go", cx));
+
+        let sent = requests(&queue);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let PortalRequest::ChangeProperty { key, control, .. } = &sent[0] else {
+            panic!("not a change: {sent:?}");
+        };
+        let checkbox: serde_json::Value = serde_json::from_str(control).expect("JSON");
+        assert_eq!(
+            (key.as_str(), &checkbox["value"]),
+            ("enabled", &serde_json::json!(false))
+        );
+        let PortalRequest::ChangeProperty { key, control, .. } = &sent[1] else {
+            panic!("not a change: {sent:?}");
+        };
+        let button: serde_json::Value = serde_json::from_str(control).expect("JSON");
+        assert_eq!(
+            (key.as_str(), &button["type"], &button["value"]),
+            ("go", &"button".into(), &"Go".into())
+        );
     }
 
     #[gpui_kit::test]
