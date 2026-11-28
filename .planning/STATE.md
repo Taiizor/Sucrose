@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-49-PLAN.md
-last_updated: "2026-11-28T19:40:57.624Z"
+stopped_at: Completed 04-50-PLAN.md
+last_updated: "2026-11-28T20:03:34.948Z"
 last_activity: 2026-11-28
 last_activity_desc: Phase 04 execution started
-state_head: 9bd16b89fd51f99bedd12951920f3c9b5e4efbf4
+state_head: fae55a47f6109500659e4b63e23c817bf9be3bb4
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 135
-  completed_plans: 128
+  completed_plans: 129
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 50 of 56
+Plan: 51 of 56
 Status: Ready to execute
 Last activity: 2026-11-28 — Phase 04 execution started
 Next step: Round B is executed and all its requirements are Complete (04-39 done 2026-11-28; Farm Weather Cycles addendum 04:37; Addendum 2 marked TYPE-05 and ENG-02 on the machine proofs of the debug fixes 62ec2f49 and f5d57b98, maintainer decision 2026-11-28). TYPE-03, TYPE-04, TYPE-05, WAPI-05, WAPI-06, WAPI-08, ENG-02 and ENG-03 are Complete. Next: execute Round C (/gsd-execute-phase 4 runs 04-40..04-56; 04-40 has a short maintainer DISPLAY9 off/on step, 04-56 is the final Round C checkpoint with DISPLAY9 attached and the unattended measurement); phase verification runs only after Round E. Open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (Round D), BROWSER_EXIT_WAIT 1.5 s is still exceeded on a fully saturated CPU (16 busy threads; recorded as expected degraded behaviour), S3 expired.badssl.com did not load within 13 s in one of five runs (badssl.com slow, not blocking).
@@ -183,6 +183,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P47 | 13 min | 2 tasks | 5 files |
 | Phase 04 P48 | 29 min | 3 tasks | 22 files |
 | Phase 04 P49 | 50 min | 2 tasks | 11 files |
+| Phase 04 P50 | 15 min | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -394,6 +395,8 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-48: the service takes only the value of a property change (type, bounds, texts stay the working copy's); the working copy is written atomically at most every 300 ms and on editor close; the D-20 import runs once on a worker into a staging folder
 - [Phase 04]: 04-48 spike: the editor window opens at the taskbar corner of the Portal's monitor; GPUI places the client origin half an invisible frame (4 px) above the request for a window with an app-drawn title bar, corrected from the second window on
 - [Phase 04]: 04-49: Assignment.properties is set only when the working copy file exists when the assignment is made; the C# property caches are imported before the first wallpaper starts
+- [Phase 04]: 04-50: mpv set values are applied through PropertyApplier; the set's volume and mute combine with the wallpaper volume (round(global x set / 100), 0 while muted); refused mpv properties (file, code and channel names, with list suffixes and options/ paths, plus engine-owned aid and wid) are never set
+- [Phase 04]: 04-50: a dropdown on mpv sets its index when the chosen item's text is a number (legacy SetPropertyLong), else the lower-cased text
 
 ### Pending Todos
 
@@ -452,6 +455,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-28T19:40:32.762Z
-Stopped at: Completed 04-49-PLAN.md
+Last session: 2026-11-28T20:03:12.806Z
+Stopped at: Completed 04-50-PLAN.md
 Resume file: None
