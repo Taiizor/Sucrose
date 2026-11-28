@@ -29,6 +29,7 @@ use sysinfo::{CpuRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System
 const USAGE: &str = "usage:
   cargo xtask measure --side rust|csharp [--warmup <s>] [--duration <s>] [--out <json>]
   cargo xtask measure --row <csharp.json> <rust.json> --scenario <text> --notes <text>
+  cargo xtask measure --rust-row <label>=<rust.json> ... --scenario <text> --notes <text>
   cargo xtask measure --side portal [--seconds <n>] [--interval-ms <ms>] [--out <json>]
   cargo xtask measure --portal-summary <json> [--warmup <s>] [--rounds <n>] [--idle <s>]
   cargo xtask measure --portal-summary <json> --portal-log <Portal.log> [--rounds <n>]
@@ -48,6 +49,9 @@ const USAGE: &str = "usage:
   --out       result file (default target/measure/<side>.json)
   --row       print the docs/MEASUREMENTS.md table row for two result files
   --seconds   portal: seconds to sample (default 240); --interval-ms: sample spacing (default 500)
+  --rust-row  print one docs/MEASUREMENTS.md row for several Rust results of one machine (C# column '–', each label's
+              totals, renderer count and per-role breakdown); refused when the runs' GPU-using processes ran on
+              different adapters
   --portal-summary  first-page value, end and peak of each round, peak and final value of a portal series
   --rounds    rounds between the warm-up and the idle window (default 3); --idle: final idle window (default 20)
   --portal-row      print the docs/MEASUREMENTS.md row for the real-library and synthetic-library series
@@ -232,6 +236,26 @@ fn count(text: &str, flag: &str) -> Result<usize, String> {
         .map_err(|_| format!("{flag} must be a whole number, not '{text}'"))
 }
 
+/// The `label=path` values that follow a flag, up to the next flag; a label is given once.
+fn labelled_values(it: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<Vec<(String, String)>, String> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    while let Some(next) = it.as_slice().first().filter(|v| !v.starts_with("--")) {
+        it.next();
+        let (label, path) = next
+            .split_once('=')
+            .filter(|(label, path)| !label.is_empty() && !path.is_empty())
+            .ok_or_else(|| format!("{flag} takes label=file values, not '{next}'"))?;
+        if found.iter().any(|(known, _)| known == label) {
+            return Err(format!("{flag} label '{label}' is given twice"));
+        }
+        found.push((label.to_owned(), path.to_owned()));
+    }
+    if found.is_empty() {
+        return Err(format!("{flag} needs at least one label=file value"));
+    }
+    Ok(found)
+}
+
 fn parse_args(args: &[String]) -> Result<Task, String> {
     let mut side = None;
     let mut warmup = None;
@@ -248,6 +272,7 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
     let mut portal_row: Option<(String, String)> = None;
     let mut portal_log: Option<String> = None;
     let mut portal_logs: Option<(String, String)> = None;
+    let mut rust_rows: Option<Vec<(String, String)>> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -272,6 +297,7 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
                 let synth = value(&mut it, "--portal-row")?.to_owned();
                 portal_row = Some((real, synth));
             }
+            "--rust-row" => rust_rows = Some(labelled_values(&mut it, "--rust-row")?),
             "--portal-log" => portal_log = Some(value(&mut it, "--portal-log")?.to_owned()),
             "--portal-logs" => {
                 let real = value(&mut it, "--portal-logs")?.to_owned();
@@ -281,9 +307,15 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
-    let modes = [row.is_some(), side.is_some(), summary.is_some(), portal_row.is_some()];
+    let modes = [
+        row.is_some(),
+        side.is_some(),
+        summary.is_some(),
+        portal_row.is_some(),
+        rust_rows.is_some(),
+    ];
     if modes.iter().filter(|m| **m).count() > 1 {
-        return Err("--side, --row, --portal-summary and --portal-row cannot be combined".to_owned());
+        return Err("--side, --row, --rust-row, --portal-summary and --portal-row cannot be combined".to_owned());
     }
     if portal_log.is_some() && summary.is_none() {
         return Err("--portal-log belongs to --portal-summary".to_owned());
@@ -329,6 +361,16 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
             synth,
             logs: portal_logs,
             shape: shape()?,
+        }));
+    }
+    if let Some(runs) = rust_rows {
+        if portal_flags || shape_flags || warmup.is_some() || duration.is_some() || out.is_some() {
+            return Err("--rust-row takes only the results, --scenario and --notes".to_owned());
+        }
+        return Ok(Task::RustRow(RustRowArgs {
+            runs,
+            scenario: scenario.ok_or("--rust-row needs --scenario")?,
+            notes: notes.ok_or("--rust-row needs --notes")?,
         }));
     }
     if portal_flags && side != Some(Side::Portal) {
@@ -377,7 +419,7 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
                 out,
             }))
         }
-        (None, None) => Err("give --side, --row, --portal-summary or --portal-row".to_owned()),
+        (None, None) => Err("give --side, --row, --rust-row, --portal-summary or --portal-row".to_owned()),
         (Some(_), Some(_)) => Err("--row and --side cannot be combined".to_owned()),
     }
 }
@@ -387,7 +429,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let result = parse_args(args).and_then(|task| match task {
         Task::Sample(sample_args) => sample(&sample_args),
         Task::Row(row_args) => print_row(&row_args),
-        Task::RustRow(_) => Err("not implemented".to_owned()),
+        Task::RustRow(rust_args) => print_rust_row(&rust_args),
         Task::Portal(portal_args) => sample_portal(&portal_args),
         Task::PortalSummary(summary_args) => print_portal_summary(&summary_args),
         Task::PortalRow(row_args) => print_portal_row(&row_args),
@@ -1358,11 +1400,6 @@ pub fn rust_cell(report: &Report) -> String {
     cell
 }
 
-/// The row of several Rust results of one machine; not implemented yet.
-pub fn rust_row(_runs: &[(String, Report)], _scenario: &str, _notes: &str) -> Result<String, String> {
-    Err("not implemented".to_owned())
-}
-
 fn clean_cell(text: &str) -> String {
     text.replace('|', "/").replace(['\r', '\n'], " ")
 }
@@ -1419,6 +1456,29 @@ fn any_role_adapters<'a>(report: &'a Report, roles: &[&str], who: &str) -> Resul
     Ok(adapters)
 }
 
+/// The adapters of the GPU-using processes of a Rust result: every renderer, or the renderer and CEF/WebView2 processes
+/// that used a GPU when the run had a browser engine.
+fn rust_adapters<'a>(report: &'a Report, who: &str) -> Result<Vec<&'a AdapterRef>, String> {
+    if count_role(report, RUST_CEF_ROLE) > 0 {
+        any_role_adapters(report, &["renderer", RUST_CEF_ROLE], who)
+    } else if count_role(report, RUST_WEBVIEW2_ROLE) > 0 {
+        any_role_adapters(report, &["renderer", RUST_WEBVIEW2_ROLE], who)
+    } else {
+        role_adapters(report, "renderer", who)
+    }
+}
+
+/// The distinct adapter names of a list, joined for a message.
+fn adapter_names(list: &[&AdapterRef]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for a in list {
+        if !names.contains(&a.name.as_str()) {
+            names.push(a.name.as_str());
+        }
+    }
+    names.join(" / ")
+}
+
 /// The adapter both sides ran on: the C# MpvPlayer and every Rust renderer must share one LUID. Err names both adapters
 /// when they differ and when a result has no adapter, so a cross-GPU comparison can never be recorded (G-02-6).
 pub fn same_adapter(csharp: &Report, rust: &Report) -> Result<AdapterRef, String> {
@@ -1429,27 +1489,12 @@ pub fn same_adapter(csharp: &Report, rust: &Report) -> Result<AdapterRef, String
     } else {
         role_adapters(csharp, "mpv-player", "C#")?
     };
-    let r = if count_role(rust, RUST_CEF_ROLE) > 0 {
-        any_role_adapters(rust, &["renderer", RUST_CEF_ROLE], "Rust")?
-    } else if count_role(rust, RUST_WEBVIEW2_ROLE) > 0 {
-        any_role_adapters(rust, &["renderer", RUST_WEBVIEW2_ROLE], "Rust")?
-    } else {
-        role_adapters(rust, "renderer", "Rust")?
-    };
+    let r = rust_adapters(rust, "Rust")?;
     let first = c[0];
     if c.iter().chain(r.iter()).all(|a| a.luid == first.luid) {
         return Ok(first.clone());
     }
-    let names = |list: &[&AdapterRef]| -> String {
-        let mut names: Vec<&str> = Vec::new();
-        for a in list {
-            if !names.contains(&a.name.as_str()) {
-                names.push(a.name.as_str());
-            }
-        }
-        names.join(" / ")
-    };
-    let (c_names, r_names) = (names(&c), names(&r));
+    let (c_names, r_names) = (adapter_names(&c), adapter_names(&r));
     let mut message = format!(
         "the two sides ran on different GPUs (C#: {c_names}, Rust: {r_names}); the comparison is not valid, measure again"
     );
@@ -1459,6 +1504,14 @@ pub fn same_adapter(csharp: &Report, rust: &Report) -> Result<AdapterRef, String
         );
     }
     Err(message)
+}
+
+/// The notes followed by the GPU sentence; a note that ends without a full stop must not run into it.
+fn with_gpu_note(notes: &str, gpu: &str) -> String {
+    match notes.trim().trim_end_matches(['.', ';', ',']).trim_end() {
+        "" => gpu.to_owned(),
+        notes => format!("{notes}. {gpu}"),
+    }
 }
 
 fn dwm_text(report: &Report) -> String {
@@ -1478,12 +1531,73 @@ pub fn checked_row(csharp: &Report, rust: &Report, scenario: &str, notes: &str) 
         dwm_text(csharp),
         dwm_text(rust)
     );
-    // A note that ends without a full stop must not run into the GPU sentence.
-    let notes = match notes.trim().trim_end_matches(['.', ';', ',']).trim_end() {
-        "" => gpu,
-        notes => format!("{notes}. {gpu}"),
-    };
-    Ok(format_row(csharp, rust, scenario, &notes))
+    Ok(format_row(csharp, rust, scenario, &with_gpu_note(notes, &gpu)))
+}
+
+/// The table row for several Rust results of one machine (for example Per display, Duplicate and Span): the C# column is
+/// `–`, the Rust column holds each label's `rust_cell` (so every run's renderer count is visible) and the notes name the
+/// adapter. Refuses results whose GPU-using processes ran on different adapters, as `--row` does (G-02-6).
+pub fn rust_row(runs: &[(String, Report)], scenario: &str, notes: &str) -> Result<String, String> {
+    let (_, first) = runs.first().ok_or("--rust-row needs at least one result")?;
+    let mut adapters: Vec<(&str, Vec<&AdapterRef>)> = Vec::new();
+    for (label, report) in runs {
+        if report.side != "rust" {
+            return Err(format!(
+                "the '{label}' result is a {} result; --rust-row takes Rust results only",
+                report.side
+            ));
+        }
+        adapters.push((label, rust_adapters(report, &format!("'{label}'"))?));
+    }
+    let reference = adapters[0].1[0];
+    if adapters
+        .iter()
+        .flat_map(|(_, list)| list.iter())
+        .any(|a| a.luid != reference.luid)
+    {
+        let per_run = adapters
+            .iter()
+            .map(|(label, list)| format!("{label}: {}", adapter_names(list)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut message =
+            format!("the results ran on different GPUs ({per_run}); the comparison is not valid, measure again");
+        let all: Vec<&AdapterRef> = adapters.iter().flat_map(|(_, list)| list.iter().copied()).collect();
+        if !adapter_names(&all).contains(" / ") {
+            message.push_str(
+                " (the adapter names are equal but the LUIDs differ; LUIDs change at every boot, so measure every run in one boot session)",
+            );
+        }
+        return Err(message);
+    }
+    let cells = runs
+        .iter()
+        .map(|(label, report)| format!("{label}: {}", rust_cell(report)))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let dwm = runs
+        .iter()
+        .map(|(label, report)| format!("{label} {}", dwm_text(report)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let gpu = format!("GPU: {}, every run. dwm.exe GPU: {dwm}.", reference.name);
+    let date = first.started.get(..10).unwrap_or(&first.started);
+    Ok(format!(
+        "| {date} | {} | – | {} | {} |",
+        clean_cell(scenario),
+        clean_cell(&cells),
+        clean_cell(&with_gpu_note(notes, &gpu))
+    ))
+}
+
+fn print_rust_row(args: &RustRowArgs) -> Result<(), String> {
+    let runs = args
+        .runs
+        .iter()
+        .map(|(label, path)| Ok((label.clone(), read_report(path)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    println!("{}", rust_row(&runs, &args.scenario, &args.notes)?);
+    Ok(())
 }
 
 fn print_row(args: &RowArgs) -> Result<(), String> {
