@@ -9,9 +9,12 @@ use gpui_kit::*;
 
 use sucrose_core::{
     library::{Compatibility, LibraryTheme},
-    settings::DisplayScreenType,
+    settings::{DisplayScreenType, EngineType},
+    theme::WallpaperType,
 };
-use sucrose_ipc::portal::{DisplayView, EngineReportView, PortalRequest, RuleState, RuntimeState};
+use sucrose_ipc::portal::{
+    DisplayView, EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange,
+};
 
 use super::layout::{Arrow, CARD_HEIGHT};
 use crate::{
@@ -256,6 +259,68 @@ pub fn use_state(
         RuleState::Paused => CardUse::Disabled(DisabledReason::Paused),
         RuleState::Closed => CardUse::Disabled(DisabledReason::Closed),
     }
+}
+
+/// The engines the settings choose for the wallpaper types that can have properties (the Application type has none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineChoices {
+    /// The engine of Gif wallpapers.
+    pub gif: EngineType,
+    /// The engine of Url wallpapers.
+    pub url: EngineType,
+    /// The engine of Web wallpapers.
+    pub web: EngineType,
+    /// The engine of Video wallpapers.
+    pub video: EngineType,
+    /// The engine of YouTube wallpapers.
+    pub youtube: EngineType,
+}
+
+impl EngineChoices {
+    /// The choices the service reported.
+    pub fn from_portal(settings: &PortalSettings) -> Self {
+        Self {
+            gif: settings.gif_engine,
+            url: settings.url_engine,
+            web: settings.web_engine,
+            video: settings.video_engine,
+            youtube: settings.youtube_engine,
+        }
+    }
+
+    /// Follows a setting the service applied; any other change leaves the choices as they are.
+    pub fn apply(&mut self, change: &SettingChange) {
+        match change {
+            SettingChange::GifEngine(engine) => self.gif = *engine,
+            SettingChange::UrlEngine(engine) => self.url = *engine,
+            SettingChange::WebEngine(engine) => self.web = *engine,
+            SettingChange::VideoEngine(engine) => self.video = *engine,
+            SettingChange::YouTubeEngine(engine) => self.youtube = *engine,
+            _ => {}
+        }
+    }
+
+    /// The engine the settings choose for `kind`; none for a type without a choice.
+    fn of(&self, kind: WallpaperType) -> Option<EngineType> {
+        match kind {
+            WallpaperType::Gif => Some(self.gif),
+            WallpaperType::Url => Some(self.url),
+            WallpaperType::Web => Some(self.web),
+            WallpaperType::Video => Some(self.video),
+            WallpaperType::YouTube => Some(self.youtube),
+            WallpaperType::Application => None,
+        }
+    }
+}
+
+/// Whether a theme of `kind` has properties to edit, so Customize is offered (D-19: the legacy enable rule, extended by D-06):
+/// every Web and Url theme (a theme's own set, or the Sucrose mute and volume set), every YouTube theme, and a Gif or Video
+/// theme whose engine in effect has a property set (mpv, WebView2 or CEF). The engine in effect is the fallback the service
+/// runs now, else the configured engine; a Gif on the built-in renderer and every Application theme have none. The service
+/// still decides which set applies when the editor opens (it answers a theme without one with the empty state).
+pub fn customizable(kind: WallpaperType, choices: &EngineChoices, engines: Option<&EngineReportView>) -> bool {
+    let _ = (kind, choices, engines);
+    false
 }
 
 /// Asks the service to make `folder` the wallpaper (D-11): the Portal changes nothing itself and waits for the broadcast.
@@ -558,7 +623,8 @@ pub fn render_skeleton_card(width: Pixels) -> impl IntoElement {
 mod tests {
     // Not `use super::*`: the crate root glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use super::{
-        Badge, CardData, CardUse, DisabledReason, Thumb, monitor_badges, render_card, strip_visible, use_state,
+        Badge, CardData, CardUse, DisabledReason, EngineChoices, Thumb, customizable, monitor_badges, render_card,
+        strip_visible, use_state,
     };
     use gpui_kit::{
         Context, FocusHandle, ImageSource, IntoElement, Modifiers, Render, RenderImage, Styled as _, TestAppContext,
@@ -566,13 +632,13 @@ mod tests {
     };
     use image::{Delay, Frame, Rgba, RgbaImage};
     use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
-    use sucrose_core::settings::DisplayScreenType;
+    use sucrose_core::settings::{DisplayScreenType, EngineType};
     use sucrose_core::{
         library::{Compatibility, LibraryTheme},
         theme::{SucroseInfo, WallpaperType},
         version::LegacyVersion,
     };
-    use sucrose_ipc::portal::{DisplayView, EngineReportView, RuleState, RuntimeState};
+    use sucrose_ipc::portal::{DisplayView, EngineReportView, FallbackView, RuleState, RuntimeState, SettingChange};
 
     fn theme(kind: WallpaperType, compatibility: Compatibility) -> LibraryTheme {
         LibraryTheme {
@@ -642,6 +708,134 @@ mod tests {
 
     fn state(theme: &LibraryTheme, runtime: &RuntimeState, connected: bool) -> CardUse {
         use_state(theme, Some(runtime), Some(&ready()), connected)
+    }
+
+    /// The default choices of the service: mpv for Gif and Video, CEF for the web types.
+    fn choices() -> EngineChoices {
+        EngineChoices {
+            gif: EngineType::MpvPlayerLive,
+            url: EngineType::CefSharpLive,
+            web: EngineType::CefSharpLive,
+            video: EngineType::MpvPlayerLive,
+            youtube: EngineType::CefSharpLive,
+        }
+    }
+
+    fn fallback(kind: WallpaperType, configured: EngineType, playing: EngineType) -> EngineReportView {
+        EngineReportView {
+            fallbacks: vec![FallbackView {
+                kind,
+                configured,
+                playing,
+                notify: true,
+            }],
+            ..ready()
+        }
+    }
+
+    #[test]
+    fn customize_is_offered_for_every_web_url_and_youtube_theme_whatever_the_engine() {
+        for kind in [WallpaperType::Web, WallpaperType::Url, WallpaperType::YouTube] {
+            assert!(customizable(kind, &choices(), None), "{kind:?} before the report");
+            assert!(customizable(kind, &choices(), Some(&ready())), "{kind:?}");
+            let web_view = EngineChoices {
+                web: EngineType::WebViewLive,
+                url: EngineType::WebViewLive,
+                youtube: EngineType::WebViewLive,
+                ..choices()
+            };
+            assert!(customizable(kind, &web_view, Some(&ready())), "{kind:?} on WebView2");
+        }
+    }
+
+    #[test]
+    fn customize_for_a_gif_or_video_theme_follows_the_engine_in_effect() {
+        for kind in [WallpaperType::Gif, WallpaperType::Video] {
+            for engine in [
+                EngineType::MpvPlayerLive,
+                EngineType::WebViewLive,
+                EngineType::CefSharpLive,
+            ] {
+                let chosen = EngineChoices {
+                    gif: engine,
+                    video: engine,
+                    ..choices()
+                };
+                assert!(customizable(kind, &chosen, Some(&ready())), "{kind:?} on {engine:?}");
+            }
+        }
+        for engine in [EngineType::VexanaLive, EngineType::XavierLive] {
+            let chosen = EngineChoices {
+                gif: engine,
+                ..choices()
+            };
+            assert!(
+                !customizable(WallpaperType::Gif, &chosen, Some(&ready())),
+                "a Gif on the built-in renderer has no properties ({engine:?})"
+            );
+        }
+        for engine in [EngineType::NebulaLive, EngineType::VlcPlayerLive] {
+            let chosen = EngineChoices {
+                video: engine,
+                ..choices()
+            };
+            assert!(
+                !customizable(WallpaperType::Video, &chosen, Some(&ready())),
+                "a Video on {engine:?} has no property set in this build"
+            );
+        }
+    }
+
+    #[test]
+    fn customize_is_never_offered_for_an_application_theme() {
+        assert!(!customizable(WallpaperType::Application, &choices(), None));
+        assert!(!customizable(WallpaperType::Application, &choices(), Some(&ready())));
+    }
+
+    #[test]
+    fn a_gif_configured_for_mpv_that_plays_on_the_built_in_renderer_has_no_customize_until_mpv_is_back() {
+        let report = fallback(WallpaperType::Gif, EngineType::MpvPlayerLive, EngineType::XavierLive);
+        assert!(
+            !customizable(WallpaperType::Gif, &choices(), Some(&report)),
+            "mpv is missing: the fallback plays and has no set"
+        );
+        assert!(
+            customizable(WallpaperType::Gif, &choices(), Some(&ready())),
+            "the next engine report has no fallback: the icon returns"
+        );
+        let other = fallback(WallpaperType::Video, EngineType::MpvPlayerLive, EngineType::XavierLive);
+        assert!(
+            customizable(WallpaperType::Gif, &choices(), Some(&other)),
+            "the fallback of another type does not count"
+        );
+    }
+
+    #[test]
+    fn a_fallback_to_an_engine_with_a_set_keeps_customize_and_a_built_in_choice_that_falls_back_to_one_gets_it() {
+        let report = fallback(
+            WallpaperType::Video,
+            EngineType::MpvPlayerLive,
+            EngineType::CefSharpLive,
+        );
+        assert!(customizable(WallpaperType::Video, &choices(), Some(&report)));
+        let built_in = EngineChoices {
+            gif: EngineType::VexanaLive,
+            ..choices()
+        };
+        let report = fallback(WallpaperType::Gif, EngineType::VexanaLive, EngineType::WebViewLive);
+        assert!(customizable(WallpaperType::Gif, &built_in, Some(&report)));
+    }
+
+    #[test]
+    fn the_engine_choices_follow_the_settings_the_service_applies() {
+        let mut chosen = choices();
+        chosen.apply(&SettingChange::GifEngine(EngineType::VexanaLive));
+        assert!(!customizable(WallpaperType::Gif, &chosen, None));
+        chosen.apply(&SettingChange::GifEngine(EngineType::WebViewLive));
+        assert!(customizable(WallpaperType::Gif, &chosen, None));
+        let before = chosen;
+        chosen.apply(&SettingChange::WallpaperLoop(false));
+        assert_eq!(chosen, before, "a setting that is no engine changes nothing");
     }
 
     #[test]

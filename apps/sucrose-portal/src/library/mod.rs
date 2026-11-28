@@ -35,6 +35,7 @@ use sucrose_core::{
 use sucrose_ipc::portal::{EngineReportView, MaintainReport, PortalRequest, PortalSettings, RuntimeState, UseOutcome};
 
 use card::{CardData, Thumb};
+pub use card::{EngineChoices, customizable};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
