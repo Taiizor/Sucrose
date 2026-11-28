@@ -203,3 +203,9 @@ None beyond the plan's register: T-04-117 (folder and name checks, canonical con
 ---
 *Phase: 04-m3-engines-and-the-wallpaper-api*
 *Completed: 2026-11-28*
+
+## Addendum: Delete Copy flake (2026-11-29)
+
+- **Cause:** the `delete_copy` tests failed in about 1 of 15 runs of the whole bin test binary with Windows error 32 (sharing violation), mapped to `OpenError::Unreadable`. Temporary logging showed the failing step was `File::create` of the fixed `<name>.tmp` in `write_atomic`, not the delete and not the rename. The previous write had just renamed that same name away, and another process (scanner, indexer) still held the old name, so creating it again was refused.
+- **Fix:** every write uses its own temporary name (process id and counter), the Add File copy too; the final rename retries briefly on access denied, sharing and lock violations (Windows only). Delete Copy keeps its order and rules: source read first, only the Rust working copy replaced, C# copies untouched, `NoProperties` still an error.
+- **Loop:** before the fix 7 failures in 80 runs, then 3 in 100 with the step logged. After the fix 0 `delete_copy` failures in 250 runs of the bin test binary. The known `a_restart_of_another_engine_closes_nothing_and_one_during_a_library_move_is_refused` flake failed twice in those 250 runs and was left alone. `cargo fmt`, clippy with `-D warnings` and `cargo test --workspace` pass.
