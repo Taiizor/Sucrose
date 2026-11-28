@@ -210,6 +210,17 @@ struct RustRowArgs {
     notes: String,
 }
 
+/// The arguments of `--portal-steady`: labelled Portal series and the row's text.
+#[derive(Debug)]
+struct PortalSteadyArgs {
+    /// `(label, series path)` in the order given.
+    runs: Vec<(String, String)>,
+    scenario: String,
+    notes: String,
+    /// Seconds ignored at the start of every series.
+    warmup: u64,
+}
+
 #[derive(Debug)]
 enum Task {
     Sample(SampleArgs),
@@ -218,6 +229,7 @@ enum Task {
     Portal(PortalArgs),
     PortalSummary(PortalSummaryArgs),
     PortalRow(PortalRowArgs),
+    PortalSteady(PortalSteadyArgs),
 }
 
 fn value<'a>(it: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a str, String> {
@@ -433,6 +445,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Task::Portal(portal_args) => sample_portal(&portal_args),
         Task::PortalSummary(summary_args) => print_portal_summary(&summary_args),
         Task::PortalRow(row_args) => print_portal_row(&row_args),
+        Task::PortalSteady(_) => Err("not implemented".to_owned()),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1598,6 +1611,16 @@ fn print_rust_row(args: &RustRowArgs) -> Result<(), String> {
         .collect::<Result<Vec<_>, String>>()?;
     println!("{}", rust_row(&runs, &args.scenario, &args.notes)?);
     Ok(())
+}
+
+/// The steady-state row of several Portal series; not implemented yet.
+pub fn portal_steady(
+    _runs: &[(String, PortalSeries)],
+    _warmup_s: u64,
+    _scenario: &str,
+    _notes: &str,
+) -> Result<String, String> {
+    Err("not implemented".to_owned())
 }
 
 fn print_row(args: &RowArgs) -> Result<(), String> {
@@ -3150,6 +3173,120 @@ mod tests {
         )];
         assert!(rust_row(&csharp, "S", "N").is_err());
         assert!(rust_row(&[], "S", "N").is_err());
+    }
+
+    /// A series of `seconds` sampled every 500 ms: the first 20 s read 100 MB (the warm-up), then 200 MB with one 260 MB
+    /// reading; the private bytes are twice the working set.
+    fn steady_points(seconds: u64) -> Vec<(u64, f64)> {
+        (1..=seconds * 2)
+            .map(|i| {
+                let t = i * 500;
+                let v = if t <= 20_000 {
+                    100.0
+                } else if t == 30_000 {
+                    260.0
+                } else {
+                    200.0
+                };
+                (t, v)
+            })
+            .collect()
+    }
+
+    fn steady_runs(seconds: u64) -> Vec<(String, PortalSeries)> {
+        ["Editor closed", "Editor open", "Editor closed again"]
+            .iter()
+            .map(|label| {
+                (
+                    (*label).to_owned(),
+                    series_of(&steady_points(seconds), Some("release")),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn portal_steady_args_take_labelled_series_and_a_warm_up() {
+        let ok = parse_args(&strings(&[
+            "--portal-steady",
+            "closed=a.json",
+            "open=b.json",
+            "--scenario",
+            "S",
+            "--notes",
+            "N",
+        ]))
+        .expect("portal-steady args");
+        let Task::PortalSteady(args) = ok else {
+            panic!("not a portal-steady task: {ok:?}");
+        };
+        assert_eq!(args.runs.len(), 2);
+        assert_eq!(args.runs[1], ("open".to_owned(), "b.json".to_owned()));
+        assert_eq!((args.warmup, args.scenario.as_str(), args.notes.as_str()), (20, "S", "N"));
+        let with = |extra: &[&str]| {
+            let mut all = vec!["--portal-steady", "closed=a.json", "--scenario", "S", "--notes", "N"];
+            all.extend_from_slice(extra);
+            parse_args(&strings(&all))
+        };
+        let Ok(Task::PortalSteady(custom)) = with(&["--warmup", "35"]) else {
+            panic!("--warmup is refused");
+        };
+        assert_eq!(custom.warmup, 35);
+        assert!(with(&["--warmup", "0"]).is_err());
+        assert!(with(&["--rounds", "2"]).is_err());
+        assert!(with(&["--idle", "5"]).is_err());
+        assert!(with(&["--side", "portal"]).is_err());
+        assert!(with(&["--seconds", "60"]).is_err());
+        assert!(
+            parse_args(&strings(&["--portal-steady", "closed=a.json", "--notes", "N"])).is_err(),
+            "no scenario"
+        );
+        assert!(
+            parse_args(&strings(&["--portal-steady", "closed", "--scenario", "S", "--notes", "N"])).is_err(),
+            "a value without '='"
+        );
+    }
+
+    #[test]
+    fn portal_steady_gives_the_median_and_the_peak_after_the_warm_up() {
+        let row = portal_steady(&steady_runs(60), 20, "Editor | Portal", "note").expect("long enough");
+        assert!(row.starts_with("| 2026-11-24 | Editor / Portal | – | "), "{row}");
+        let closed = "Editor closed: working set median 200 MB, peak 260; private median 400 MB, peak 520";
+        assert!(row.contains(closed), "{row}");
+        let at = |text: &str| row.find(text).unwrap_or_else(|| panic!("{text} missing: {row}"));
+        assert!(at("Editor closed: ") < at("Editor open: ") && at("Editor open: ") < at("Editor closed again: "));
+        assert!(row.contains("20 s warm-up"), "the notes name the warm-up: {row}");
+        assert!(row.contains("500 ms"), "the notes name the interval: {row}");
+        assert_eq!(row.matches(" | ").count(), 4, "five columns: {row}");
+    }
+
+    #[test]
+    fn portal_steady_ignores_the_warm_up_samples_and_honours_a_longer_warm_up() {
+        // A warm-up of 35 s drops the 260 MB reading at 30 s: the peak is 200.
+        let row = portal_steady(&steady_runs(60), 35, "S", "N").expect("25 s after the warm-up");
+        assert!(row.contains("working set median 200 MB, peak 200;"), "{row}");
+    }
+
+    #[test]
+    fn portal_steady_refuses_a_series_shorter_than_the_warm_up_plus_twenty_seconds() {
+        let error = portal_steady(&steady_runs(30), 20, "S", "N").expect_err("30 s is too short");
+        assert!(error.contains("Editor closed"), "{error}");
+        assert!(error.contains("20"), "{error}");
+        assert!(
+            portal_steady(&steady_runs(40), 20, "S", "N").is_ok(),
+            "exactly 20 s after the warm-up"
+        );
+        assert!(portal_steady(&[], 20, "S", "N").is_err());
+    }
+
+    #[test]
+    fn portal_steady_refuses_a_series_that_is_not_a_release_build() {
+        let mut runs = steady_runs(60);
+        runs[1].1.build = Some("debug".to_owned());
+        let error = portal_steady(&runs, 20, "S", "N").expect_err("a debug build");
+        assert!(error.contains("Editor open") && error.contains("release"), "{error}");
+        runs[1].1.build = None;
+        assert!(portal_steady(&runs, 20, "S", "N").is_err());
     }
 
     const TWO_ADAPTER_CSV: &str = "\"(PDH-CSV 4.0)\",\"\\\\PC\\GPU Engine(pid_10_luid_0x0_0xA_phys_0_eng_0_engtype_3D)\\Utilization Percentage\",\
