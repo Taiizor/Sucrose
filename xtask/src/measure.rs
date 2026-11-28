@@ -197,10 +197,20 @@ struct PortalRowArgs {
     shape: PortalShape,
 }
 
+/// The arguments of `--rust-row`: labelled Rust results of one machine and the row's text.
+#[derive(Debug)]
+struct RustRowArgs {
+    /// `(label, result path)` in the order given.
+    runs: Vec<(String, String)>,
+    scenario: String,
+    notes: String,
+}
+
 #[derive(Debug)]
 enum Task {
     Sample(SampleArgs),
     Row(RowArgs),
+    RustRow(RustRowArgs),
     Portal(PortalArgs),
     PortalSummary(PortalSummaryArgs),
     PortalRow(PortalRowArgs),
@@ -377,6 +387,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let result = parse_args(args).and_then(|task| match task {
         Task::Sample(sample_args) => sample(&sample_args),
         Task::Row(row_args) => print_row(&row_args),
+        Task::RustRow(_) => Err("not implemented".to_owned()),
         Task::Portal(portal_args) => sample_portal(&portal_args),
         Task::PortalSummary(summary_args) => print_portal_summary(&summary_args),
         Task::PortalRow(row_args) => print_portal_row(&row_args),
@@ -1345,6 +1356,11 @@ pub fn rust_cell(report: &Report) -> String {
         );
     }
     cell
+}
+
+/// The row of several Rust results of one machine; not implemented yet.
+pub fn rust_row(_runs: &[(String, Report)], _scenario: &str, _notes: &str) -> Result<String, String> {
+    Err("not implemented".to_owned())
 }
 
 fn clean_cell(text: &str) -> String {
@@ -2902,6 +2918,124 @@ mod tests {
         assert!(parse_args(&strings(&["--row", "c.json", "r.json", "--side", "rust"])).is_err());
         assert!(parse_args(&strings(&["--side", "go"])).is_err());
         assert!(parse_args(&strings(&["--side", "rust", "--duration", "0"])).is_err());
+    }
+
+    fn labelled(label: &str, roles: &[&str], on: Option<AdapterRef>) -> (String, Report) {
+        (label.to_owned(), report_on("rust", roles, on))
+    }
+
+    #[test]
+    fn rust_row_args_take_labelled_results_and_refuse_bad_ones() {
+        let ok = parse_args(&strings(&[
+            "--rust-row",
+            "per=a.json",
+            "dup=b.json",
+            "span=c.json",
+            "--scenario",
+            "S",
+            "--notes",
+            "N",
+        ]))
+        .expect("rust-row args");
+        let Task::RustRow(args) = ok else {
+            panic!("not a rust-row task: {ok:?}");
+        };
+        assert_eq!(
+            args.runs,
+            vec![
+                ("per".to_owned(), "a.json".to_owned()),
+                ("dup".to_owned(), "b.json".to_owned()),
+                ("span".to_owned(), "c.json".to_owned()),
+            ]
+        );
+        assert_eq!((args.scenario.as_str(), args.notes.as_str()), ("S", "N"));
+        let with = |extra: &[&str]| {
+            let mut all = vec!["--rust-row", "per=a.json"];
+            all.extend_from_slice(extra);
+            parse_args(&strings(&all))
+        };
+        assert!(with(&["--scenario", "S", "--notes", "N"]).is_ok());
+        assert!(with(&["--notes", "N"]).is_err(), "no scenario");
+        assert!(with(&["--scenario", "S"]).is_err(), "no notes");
+        assert!(
+            parse_args(&strings(&["--rust-row", "a.json", "--scenario", "S", "--notes", "N"])).is_err(),
+            "a value without '='"
+        );
+        assert!(
+            parse_args(&strings(&[
+                "--rust-row",
+                "per=a.json",
+                "per=b.json",
+                "--scenario",
+                "S",
+                "--notes",
+                "N"
+            ]))
+            .is_err(),
+            "a repeated label"
+        );
+        assert!(
+            parse_args(&strings(&["--rust-row", "=a.json", "--scenario", "S", "--notes", "N"])).is_err(),
+            "an empty label"
+        );
+        assert!(
+            parse_args(&strings(&["--rust-row", "--scenario", "S", "--notes", "N"])).is_err(),
+            "no result"
+        );
+        assert!(with(&["--scenario", "S", "--notes", "N", "--side", "rust"]).is_err());
+        assert!(with(&["--scenario", "S", "--notes", "N", "--warmup", "5"]).is_err());
+    }
+
+    #[test]
+    fn rust_row_lists_the_labels_in_order_with_each_runs_renderer_count() {
+        let gpu = Some(adapter("0xA", "GPU A"));
+        let runs = vec![
+            labelled("Per display", &["service", "renderer", "renderer"], gpu.clone()),
+            labelled("Duplicate", &["service", "renderer", "renderer"], gpu.clone()),
+            labelled("Span", &["service", "renderer"], gpu),
+        ];
+        let row = rust_row(&runs, "Display modes | two monitors", "note").expect("one adapter");
+        assert!(
+            row.starts_with("| 2026-11-22 | Display modes / two monitors | – | Per display: service + 2 renderers: "),
+            "{row}"
+        );
+        let at = |text: &str| row.find(text).unwrap_or_else(|| panic!("{text} missing: {row}"));
+        assert!(at("Per display: ") < at("Duplicate: ") && at("Duplicate: ") < at("Span: "));
+        assert!(at("Duplicate: service + 2 renderers") < at("Span: service + 1 renderer:"));
+        assert!(row.contains("GPU A"), "the adapter is named: {row}");
+        assert!(row.ends_with(" |") && !row.contains('\n'));
+        assert_eq!(row.matches(" | ").count(), 4, "five columns: {row}");
+    }
+
+    #[test]
+    fn rust_row_refuses_runs_on_different_adapters_and_names_them() {
+        let runs = vec![
+            labelled("Per display", &["service", "renderer"], Some(adapter("0xA", "GPU A"))),
+            labelled("Span", &["service", "renderer"], Some(adapter("0xB", "GPU B"))),
+        ];
+        let error = rust_row(&runs, "S", "N").expect_err("two adapters");
+        for part in ["Per display", "GPU A", "Span", "GPU B"] {
+            assert!(error.contains(part), "{part} missing: {error}");
+        }
+        let same_names = vec![
+            labelled("a", &["service", "renderer"], Some(adapter("0xA", "GPU"))),
+            labelled("b", &["service", "renderer"], Some(adapter("0xB", "GPU"))),
+        ];
+        let error = rust_row(&same_names, "S", "N").expect_err("two LUIDs");
+        assert!(error.contains("LUID"), "{error}");
+    }
+
+    #[test]
+    fn rust_row_refuses_a_result_without_an_adapter_or_of_another_side() {
+        let no_adapter = vec![labelled("Per display", &["service", "renderer"], None)];
+        let error = rust_row(&no_adapter, "S", "N").expect_err("no adapter");
+        assert!(error.contains("Per display"), "{error}");
+        let csharp = vec![(
+            "old".to_owned(),
+            report_on("csharp", &["mpv-player"], Some(adapter("0xA", "GPU A"))),
+        )];
+        assert!(rust_row(&csharp, "S", "N").is_err());
+        assert!(rust_row(&[], "S", "N").is_err());
     }
 
     const TWO_ADAPTER_CSV: &str = "\"(PDH-CSV 4.0)\",\"\\\\PC\\GPU Engine(pid_10_luid_0x0_0xA_phys_0_eng_0_engtype_3D)\\Utilization Percentage\",\
