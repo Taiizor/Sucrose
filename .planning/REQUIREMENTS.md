@@ -46,8 +46,8 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 - [x] **DESK-01**: The wallpaper renders on a surface behind the desktop icons; on Windows through Progman/WorkerW including the 24H2 hierarchy (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
@@ -92,10 +92,10 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Properties editor (legacy Sucrose.Property, `services.md` §6, `formats.md` §3)
 
-- [ ] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
-- [ ] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
-- [ ] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
-- [ ] **PROP-04**: User can restore defaults, refresh, and delete the property copy
+- [x] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
+- [x] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
+- [x] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
+- [x] **PROP-04**: User can restore defaults, refresh, and delete the property copy
 - [ ] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
 
 ### Library (`portal.md` §2)
@@ -249,8 +249,8 @@ Which phases cover which requirements. Filled during roadmap creation.
 | ENG-07 | Phase 4 | Complete |
 | DESK-01 | Phase 2 | Complete |
 | DESK-02 | Phase 4 | Pending |
-| DESK-03 | Phase 4 | Pending |
-| DESK-04 | Phase 4 | Pending |
+| DESK-03 | Phase 4 | Complete |
+| DESK-04 | Phase 4 | Complete |
 | DESK-05 | Phase 4 | Pending |
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
@@ -283,10 +283,10 @@ Which phases cover which requirements. Filled during roadmap creation.
 | WAPI-08 | Phase 4 | Complete |
 | WAPI-09 | Phase 4 | Complete |
 | WAPI-10 | Phase 4 | Complete |
-| PROP-01 | Phase 4 | Pending |
-| PROP-02 | Phase 4 | Pending |
-| PROP-03 | Phase 4 | Pending |
-| PROP-04 | Phase 4 | Pending |
+| PROP-01 | Phase 4 | Complete |
+| PROP-02 | Phase 4 | Complete |
+| PROP-03 | Phase 4 | Complete |
+| PROP-04 | Phase 4 | Complete |
 | PROP-05 | Phase 4 | Pending |
 | LIB-01 | Phase 3 | Complete |
 | LIB-02 | Phase 3 | Complete |
