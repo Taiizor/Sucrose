@@ -11,12 +11,15 @@ use std::process::ExitCode;
 
 use crate::workspace_root;
 
-/// Folder of the legacy Portal resources, relative to the workspace root.
-const XAML_ROOT: &str = "src/Library/Sucrose.Resources/Locales/Portal";
+/// Folders of the legacy resources, relative to the workspace root: the Portal's and the properties editor's (Property.*).
+const XAML_ROOTS: [&str; 2] = [
+    "src/Library/Sucrose.Resources/Locales/Portal",
+    "src/Library/Sucrose.Resources/Locales/Property",
+];
 /// Folder of the Portal's locale files, relative to the workspace root.
 const OUT_DIR: &str = "apps/sucrose-portal/locales";
 /// Key prefixes of the UI-SPEC String Inventory; every other legacy key (store, wallpaper cycling, ...) stays out of Phase 3.
-const PREFIXES: [&str; 16] = [
+const PREFIXES: [&str; 17] = [
     "Portal.MainWindow.",
     "Portal.EmptyLibraryPage.",
     "Portal.SearchLibraryPage.",
@@ -33,15 +36,21 @@ const PREFIXES: [&str; 16] = [
     "Portal.Area.",
     "Portal.Enum.",
     "Portal.Quoting",
+    "Property.",
 ];
 /// Single keys of the String Inventory that have no common prefix.
 const EXACT_KEYS: [&str; 2] = ["Portal.Release", "Portal.Copyright"];
 /// Legacy keys whose English text Phase 3 words differently (the corrupt themes go to the system bin, not away for good).
 /// They are left out of the generated file and defined in the Portal's hand-written `sucrose.en.yml` instead, so no key is
 /// defined in two files.
-const REPLACED_KEYS: [&str; 2] = [
+const REPLACED_KEYS: [&str; 5] = [
     "Portal.PersonalSettingPage.Delete.Description",
     "Portal.PersonalSettingPage.Delete.DeleteHint",
+    // The editor's color picker buttons read Discard Color and Apply Color (UI-SPEC), and the unsupported-control line
+    // takes its type as the named placeholder %{type}, not {0}.
+    "Property.ColorPicker.Cancel",
+    "Property.ColorPicker.Confirm",
+    "Property.Type.NotSupport",
 ];
 /// What `--check` prints when the committed file is out of date.
 const STALE: &str = "stale: run cargo xtask localize --lang EN";
@@ -229,8 +238,10 @@ fn collect_files(dir: &Path, lang: &str, out: &mut Vec<PathBuf>) -> std::io::Res
 /// Reads the legacy resources of one language and builds the YAML text.
 fn generate(root: &Path, lang: &str) -> Result<(String, usize), String> {
     let mut files = Vec::new();
-    collect_files(&root.join(XAML_ROOT), lang, &mut files)
-        .map_err(|error| format!("cannot read {XAML_ROOT}: {error}"))?;
+    for xaml_root in XAML_ROOTS {
+        collect_files(&root.join(xaml_root), lang, &mut files)
+            .map_err(|error| format!("cannot read {xaml_root}: {error}"))?;
+    }
     let mut entries = BTreeMap::new();
     for file in &files {
         let text = fs::read_to_string(file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
@@ -372,6 +383,28 @@ mod tests {
     }
 
     #[test]
+    fn keep_key_drops_the_property_keys_the_editor_words_differently() {
+        assert!(!keep_key("Property.ColorPicker.Cancel"));
+        assert!(!keep_key("Property.ColorPicker.Confirm"));
+        assert!(!keep_key("Property.Type.NotSupport"));
+        assert!(keep_key("Property.ColorPicker.Color"));
+    }
+
+    #[test]
+    fn the_property_root_is_read_as_the_second_root_with_its_own_files() {
+        let root = workspace_root();
+        let (yaml, _) = generate(&root, "EN").expect("the legacy resources are readable");
+        assert!(yaml.contains(r##""Property.WindowTitle": "Sucrose Property""##));
+        assert!(yaml.contains(r##""Property.RestoreTip": "Restore Default""##));
+        assert!(yaml.contains(r##""Property.Localization.Mirror.VerticalHorizontal": "Vertical & Horizontal""##));
+        assert!(!yaml.contains("Property.Type.NotSupport"));
+        assert!(
+            yaml.contains("Portal.MainWindow.Title"),
+            "the Portal root is still read"
+        );
+    }
+
+    #[test]
     fn keep_key_keeps_the_inventory_prefixes_only() {
         for key in [
             "Portal.MainWindow.Title",
@@ -383,6 +416,9 @@ mod tests {
             "Portal.Copyright",
             "Portal.DisplayPreferences.Title",
             "Portal.DisplayPreferences.Expander.Description",
+            "Property.WindowTitle",
+            "Property.FileDropDown.OpenTip",
+            "Property.Localization.Mirror.Vertical",
         ] {
             assert!(keep_key(key), "{key} should be kept");
         }
