@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-54-PLAN.md
-last_updated: "2026-11-28T21:53:22.487Z"
+stopped_at: Completed 04-55-PLAN.md
+last_updated: "2026-11-28T22:30:20.274Z"
 last_activity: 2026-11-28
 last_activity_desc: Phase 04 execution started
-state_head: f42441dcd73feebe0f25c3689ccc85f591a82c0b
+state_head: dedda79a831fa9c01dc0af5382cbb0cb62b540e6
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 135
-  completed_plans: 133
+  completed_plans: 134
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 55 of 56
+Plan: 56 of 56
 Status: Ready to execute
 Last activity: 2026-11-28 — Phase 04 execution started
 Next step: Round B is executed and all its requirements are Complete (04-39 done 2026-11-28; Farm Weather Cycles addendum 04:37; Addendum 2 marked TYPE-05 and ENG-02 on the machine proofs of the debug fixes 62ec2f49 and f5d57b98, maintainer decision 2026-11-28). TYPE-03, TYPE-04, TYPE-05, WAPI-05, WAPI-06, WAPI-08, ENG-02 and ENG-03 are Complete. Next: execute Round C (/gsd-execute-phase 4 runs 04-40..04-56; 04-40 has a short maintainer DISPLAY9 off/on step, 04-56 is the final Round C checkpoint with DISPLAY9 attached and the unattended measurement); phase verification runs only after Round E. Open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (Round D), BROWSER_EXIT_WAIT 1.5 s is still exceeded on a fully saturated CPU (16 busy threads; recorded as expected degraded behaviour), S3 expired.badssl.com did not load within 13 s in one of five runs (badssl.com slow, not blocking).
@@ -188,6 +188,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P52 | 26 min | 3 tasks | 12 files |
 | Phase 04 P53 | 19 min | 2 tasks | 15 files |
 | Phase 04 P54 | 11 min | 2 tasks | 7 files |
+| Phase 04 P55 | 7 min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -406,6 +407,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-52: the culture fallback follows the legacy Localization.Convert (chosen culture, then the first table, then the control's own text); the service lists a filedropdown's files in the document it serves and never writes them to the working copy; a button press is passed on without a write
 - [Phase 04]: 04-53: Refresh Interface is OpenProperties read again from the working copy; Restore Default and Delete Copy write the source bytes and read them back
 - [Phase 04]: 04-53: GPUI's native picker has no file filter, so the service refuses a file the control's filter does not accept (File Not Accepted dialog)
+- [Phase 04]: 04-55: --portal-steady refuses a non-release series but only warns on an incomplete one; --rust-row runs are joined with ' / '
 
 ### Pending Todos
 
@@ -464,6 +466,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-28T21:52:58.359Z
-Stopped at: Completed 04-54-PLAN.md
+Last session: 2026-11-28T22:29:57.096Z
+Stopped at: Completed 04-55-PLAN.md
 Resume file: None
