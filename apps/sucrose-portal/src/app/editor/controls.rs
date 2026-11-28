@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, NumberInput},
     popover::Popover,
@@ -20,10 +21,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::properties::{Control, ControlKind, SucroseProperties};
-use sucrose_ipc::portal::PortalRequest;
+use sucrose_ipc::portal::{PortalRequest, PropertyFileOutcome};
 
 use super::{PropertiesEditor, localized};
 use crate::{
+    dialogs::{DIALOG_WIDTH, body},
     i18n::{tr, tr_with},
     settings::row::{Choice, ChoiceSelect, choice_select, on_choice},
 };
@@ -105,6 +107,30 @@ pub struct ColorField {
     pub open: bool,
     /// The color chosen in the popover (as #AARRGGBB), sent only by Apply Color.
     pub draft: Option<String>,
+}
+
+/// The title, message and close button keys of the dialog a failed file action opens: the legacy File in Use and Access
+/// Warning dialogs, and one for a file the control's filter does not accept. A successful action has no dialog.
+#[must_use]
+pub fn file_dialog_keys(outcome: PropertyFileOutcome) -> Option<[&'static str; 3]> {
+    match outcome {
+        PropertyFileOutcome::InUse => Some([
+            "Property.FileDropDown.Lock.Title",
+            "Property.FileDropDown.Lock.Message",
+            "Property.FileDropDown.Lock.Close",
+        ]),
+        PropertyFileOutcome::AccessDenied => Some([
+            "Property.FileDropDown.Access.Title",
+            "Property.FileDropDown.Access.Message",
+            "Property.FileDropDown.Access.Close",
+        ]),
+        PropertyFileOutcome::Refused => Some([
+            "Property.FileDropDown.Refused.Title",
+            "Property.FileDropDown.Refused.Message",
+            "Property.FileDropDown.Access.Close",
+        ]),
+        PropertyFileOutcome::Added | PropertyFileOutcome::Deleted => None,
+    }
 }
 
 /// What Escape does in the editor window.
@@ -460,6 +486,114 @@ impl PropertiesEditor {
         );
     }
 
+    /// The file the filedropdown `key` holds, when the list has it: the one Delete acts on.
+    pub(super) fn selected_file(&self, key: &str) -> Option<String> {
+        let ControlKind::Filedropdown { value, .. } = &self.control(key)?.kind else {
+            return None;
+        };
+        let Some(FieldState::File(field)) = self
+            .fields
+            .iter()
+            .find(|field| field.key == key)
+            .map(|field| &field.state)
+        else {
+            return None;
+        };
+        field.files.contains(value).then(|| value.clone())
+    }
+
+    /// The folder button of a filedropdown: the native file picker opens (it takes no filter in GPUI, so the service
+    /// checks the chosen file against the control's filter) and the chosen path goes to the service. A cancelled picker
+    /// sends nothing.
+    pub(super) fn pick_file(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match self.control(key).map(|control| &control.kind) {
+            Some(ControlKind::Filedropdown { title, .. }) if !title.is_empty() => Some(self.text_of(title)),
+            Some(ControlKind::Filedropdown { .. }) => None,
+            _ => return,
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: title.map(SharedString::from),
+        });
+        let name = key.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                this.update(cx, |editor, cx| editor.add_file(&name, &path, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A file was picked for the filedropdown `key`: the service copies it into the theme's folder after its checks.
+    pub(super) fn add_file(&mut self, key: &str, path: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(path) = path.to_str() else {
+            tracing::info!("a picked file with a name that is not text was ignored");
+            return;
+        };
+        self.link.send(PortalRequest::AddPropertyFile {
+            folder: self.folder.clone(),
+            key: key.to_owned(),
+            path: path.to_owned(),
+        });
+        cx.notify();
+    }
+
+    /// The trash button of a filedropdown asks before it removes the selected file from the theme folder.
+    pub(super) fn ask_delete_file(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.selected_file(key) else {
+            return;
+        };
+        let (editor, name) = (cx.entity().downgrade(), key.to_owned());
+        window.open_dialog(cx, move |dialog, window, _cx| {
+            let (editor, name, file) = (editor.clone(), name.clone(), file.clone());
+            dialog
+                .title(tr("Property.FileDelete.Title"))
+                .w(px(DIALOG_WIDTH))
+                .child(body(
+                    window,
+                    [div()
+                        .text_sm()
+                        .child(tr_with("Property.FileDelete.Body", &[("file", &file)]))
+                        .into_any_element()],
+                ))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("delete-file-keep")
+                                .outline()
+                                .label(tr("Property.FileDelete.Keep"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("delete-file-confirm")
+                                .danger()
+                                .label(tr("Property.FileDelete.Confirm"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    editor
+                                        .update(cx, |editor, cx| editor.delete_file(&name, &file, cx))
+                                        .ok();
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// The delete of a file was confirmed: the service removes it and sends the document with the new list.
+    pub(super) fn delete_file(&mut self, key: &str, file: &str, cx: &mut Context<Self>) {
+        self.link.send(PortalRequest::DeletePropertyFile {
+            folder: self.folder.clone(),
+            key: key.to_owned(),
+            file: file.to_owned(),
+        });
+        cx.notify();
+    }
+
     /// The user switched a checkbox.
     pub(super) fn on_checkbox(&mut self, key: &str, checked: bool, cx: &mut Context<Self>) {
         self.send_value(
@@ -726,8 +860,10 @@ impl PropertiesEditor {
                     )
                     .into_any_element()
             }
-            (ControlKind::Filedropdown { desc, .. }, Some(FieldState::File(file))) => {
+            (ControlKind::Filedropdown { desc, value, .. }, Some(FieldState::File(file))) => {
                 let description = (!desc.is_empty()).then(|| self.text_of(desc));
+                let has_selection = file.files.contains(value);
+                let (open_key, delete_key) = (key.to_owned(), key.to_owned());
                 column(self.label_row(key, control, position, cx))
                     .when_some(description, |column, desc| {
                         column.child(div().text_xs().text_color(theme.muted_foreground).child(desc))
@@ -741,14 +877,15 @@ impl PropertiesEditor {
                                     .w(px(CONTROL_WIDTH - FILE_BUTTONS_WIDTH))
                                     .child(Select::new(&file.select).disabled(file.files.is_empty())),
                             )
-                            // The add and delete buttons are drawn here and work from plan 04-53.
                             .child(
                                 Button::new(("property-file-open", position))
                                     .ghost()
                                     .icon(IconName::FolderOpen)
                                     .tooltip(tr("Property.FileDropDown.OpenTip"))
                                     .accessibility_label(tr("Property.FileDropDown.OpenTip"))
-                                    .disabled(true),
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.pick_file(&open_key, window, cx)),
+                                    ),
                             )
                             .child(
                                 Button::new(("property-file-delete", position))
@@ -756,7 +893,10 @@ impl PropertiesEditor {
                                     .icon(IconName::Trash)
                                     .tooltip(tr("Property.FileDropDown.DeleteTip"))
                                     .accessibility_label(tr("Property.FileDropDown.DeleteTip"))
-                                    .disabled(true),
+                                    .disabled(!has_selection)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.ask_delete_file(&delete_key, window, cx);
+                                    })),
                             ),
                     )
                     .into_any_element()

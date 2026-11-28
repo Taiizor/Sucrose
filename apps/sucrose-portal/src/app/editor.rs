@@ -22,8 +22,13 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, TitleBar, h_flex,
+    ActiveTheme, Disableable as _, TitleBar, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::DialogFooter,
+    h_flex,
+    skeleton::Skeleton,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
@@ -32,11 +37,12 @@ use gpui_kit::*;
 use sucrose_core::properties::{Control, ControlKind, SucroseProperties, localized_text, parse_properties};
 use sucrose_ipc::{
     blob::{Outcome, Reassembler},
-    portal::{PortalEvent, PortalRequest, PropertiesFailure, PropertiesView},
+    portal::{PortalEvent, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome},
 };
 use sucrose_platform::{MonitorInfo, RectPx};
 
 use crate::{
+    dialogs::{DIALOG_WIDTH, body, close_footer},
     i18n::{tr, tr_with},
     ipc::ServiceLink,
 };
@@ -312,6 +318,8 @@ pub struct PropertiesEditor {
     fields: Vec<controls::Field>,
     subscriptions: Vec<Subscription>,
     focus: FocusHandle,
+    /// The scroll position of the controls, kept when the controls are built again (Refresh Interface).
+    scroll: ScrollHandle,
 }
 
 impl PropertiesEditor {
@@ -331,6 +339,7 @@ impl PropertiesEditor {
             fields: Vec::new(),
             subscriptions: Vec::new(),
             focus,
+            scroll: ScrollHandle::new(),
         };
         editor.show(folder, title, window, cx);
         editor
@@ -347,6 +356,15 @@ impl PropertiesEditor {
         }
         folder.clone_into(&mut self.folder);
         self.title = SharedString::from(title.to_owned());
+        self.drop_document();
+        self.link.send(PortalRequest::OpenProperties {
+            folder: self.folder.clone(),
+        });
+        cx.notify();
+    }
+
+    /// Forgets the document and its controls: the window shows the Skeleton until the next one arrives.
+    fn drop_document(&mut self) {
         self.content = Content::Loading;
         self.view = None;
         self.reassembler = Reassembler::new();
@@ -354,10 +372,99 @@ impl PropertiesEditor {
         self.sliders.clear();
         self.fields.clear();
         self.subscriptions.clear();
+    }
+
+    /// Whether the header buttons work: not while the document is on its way.
+    fn actions_enabled(&self) -> bool {
+        self.content != Content::Loading
+    }
+
+    /// Restore Default: asks the service to make the working copy its source again, at once and without a question; the
+    /// controls refresh when the document comes back.
+    pub(super) fn restore_defaults(&mut self, cx: &mut Context<Self>) {
+        if !self.actions_enabled() {
+            return;
+        }
+        self.link.send(PortalRequest::RestoreProperties {
+            folder: self.folder.clone(),
+        });
+        cx.notify();
+    }
+
+    /// Refresh Interface: asks for the working copy again. The controls stay where they are until the new document
+    /// arrives and are then built again, so the scroll position holds.
+    pub(super) fn refresh_interface(&mut self, cx: &mut Context<Self>) {
+        if !self.actions_enabled() {
+            return;
+        }
         self.link.send(PortalRequest::OpenProperties {
             folder: self.folder.clone(),
         });
         cx.notify();
+    }
+
+    /// Delete Copy asks first: the working copy is removed only on the confirm button.
+    pub(super) fn ask_delete_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.actions_enabled() {
+            return;
+        }
+        let name = self.title.to_string();
+        let editor = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, _cx| {
+            let editor = editor.clone();
+            dialog
+                .title(tr("Property.DeleteCopy.Title"))
+                .w(px(DIALOG_WIDTH))
+                .child(body(
+                    window,
+                    [div()
+                        .text_sm()
+                        .child(tr_with("Property.DeleteCopy.Body", &[("theme", &name)]))
+                        .into_any_element()],
+                ))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("delete-copy-keep")
+                                .outline()
+                                .label(tr("Property.DeleteCopy.Keep"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("delete-copy-confirm")
+                                .danger()
+                                .label(tr("Property.DeleteCopy.Confirm"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    editor.update(cx, |editor, cx| editor.delete_copy(cx)).ok();
+                                }),
+                        ),
+                )
+        });
+    }
+
+    /// Delete Copy confirmed: the service removes the copy and starts the wallpaper again on the source; the window shows
+    /// the Skeleton until the new document arrives.
+    pub(super) fn delete_copy(&mut self, cx: &mut Context<Self>) {
+        self.drop_document();
+        self.link.send(PortalRequest::DeletePropertyCopy {
+            folder: self.folder.clone(),
+        });
+        cx.notify();
+    }
+
+    /// The legacy dialog for a file action that failed (File in Use, Access Warning) or a file the control does not accept.
+    fn show_file_outcome(&mut self, outcome: PropertyFileOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        let Some([title, message, close]) = controls::file_dialog_keys(outcome) else {
+            return;
+        };
+        window.open_dialog(cx, move |dialog, window, _cx| {
+            dialog
+                .title(tr(title))
+                .w(px(DIALOG_WIDTH))
+                .child(body(window, [div().text_sm().child(tr(message)).into_any_element()]))
+                .footer(close_footer(tr(close)))
+        });
     }
 
     /// The folder of the theme the window shows.
@@ -389,6 +496,9 @@ impl PropertiesEditor {
             PortalEvent::PropertiesFailed { folder, reason } if folder == self.folder => {
                 self.content = Content::Failed(reason);
             }
+            PortalEvent::PropertyFileResult { folder, outcome, .. } if folder == self.folder => {
+                self.show_file_outcome(outcome, window, cx);
+            }
             _ => return,
         }
         cx.notify();
@@ -403,6 +513,7 @@ impl PropertiesEditor {
             self.content = Content::Failed(PropertiesFailure::Unreadable);
             return;
         };
+        let offset = self.scroll.offset();
         self.sliders.clear();
         self.fields.clear();
         self.subscriptions.clear();
@@ -445,6 +556,7 @@ impl PropertiesEditor {
             Content::Ready
         };
         self.properties = Some(properties);
+        self.scroll.set_offset(offset);
     }
 
     /// A slider moved: a drag sends at most every [`SEND_INTERVAL`], the release always sends.
@@ -589,6 +701,7 @@ impl Drop for PropertiesEditor {
                 folder: std::mem::take(&mut self.folder),
             });
         }
+        self.link.send(PortalRequest::EditorClosed);
     }
 }
 
@@ -603,12 +716,24 @@ impl Render for PropertiesEditor {
             || tr("Property.Status.NotRunning"),
             |monitors| tr_with("Property.Status.Live", &[("monitors", monitors)]),
         );
+        let actions = self.actions_enabled();
         let controls: Vec<AnyElement> = match (&self.properties, self.content) {
             (Some(properties), Content::Ready) => properties
                 .list
                 .iter()
                 .enumerate()
                 .map(|(position, (key, control))| self.render_control(key, control, position, cx))
+                .collect(),
+            // The document is on its way (also while Delete Copy makes the copy again): three Skeleton rows.
+            (_, Content::Loading) => (0..3_usize)
+                .map(|row| {
+                    div()
+                        .id(("property-skeleton", row))
+                        .w_full()
+                        .h(px(40.))
+                        .child(Skeleton::new().size_full().rounded(px(6.)))
+                        .into_any_element()
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -637,28 +762,73 @@ impl Render for PropertiesEditor {
             }))
             .child(TitleBar::new().child(div().text_xs().child(tr("Property.WindowTitle"))))
             .child(
-                v_flex()
+                h_flex()
                     .h(px(56.))
                     .flex_none()
-                    .justify_center()
                     .px_4()
+                    .gap_2()
+                    .items_center()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title.clone()),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(chip),
+                            ),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(chip),
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .child(
+                                Button::new("property-restore")
+                                    .ghost()
+                                    .w(px(32.))
+                                    .h(px(32.))
+                                    .icon(IconName::RotateCcw)
+                                    .tooltip(tr("Property.RestoreTip"))
+                                    .accessibility_label(tr("Property.RestoreTip"))
+                                    .disabled(!actions)
+                                    .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
+                            )
+                            .child(
+                                Button::new("property-refresh")
+                                    .ghost()
+                                    .w(px(32.))
+                                    .h(px(32.))
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip(tr("Property.RefreshTip"))
+                                    .accessibility_label(tr("Property.RefreshTip"))
+                                    .disabled(!actions)
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh_interface(cx))),
+                            )
+                            .child(
+                                Button::new("property-delete-copy")
+                                    .ghost()
+                                    .w(px(32.))
+                                    .h(px(32.))
+                                    .icon(IconName::Trash)
+                                    .tooltip(tr("Property.DeleteTip"))
+                                    .accessibility_label(tr("Property.DeleteTip"))
+                                    .disabled(!actions)
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask_delete_copy(window, cx))),
+                            ),
                     ),
             )
             .child(
@@ -667,6 +837,7 @@ impl Render for PropertiesEditor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .p_4()
                     .child(
                         v_flex()
@@ -840,11 +1011,12 @@ mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use super::{
         Content, Gate, MonitorInfo, PortalEvent, PortalRequest, PropertiesEditor, PropertiesFailure, PropertiesView,
-        RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, controls, decimals, editor_height,
-        editor_origin, localized, monitor_holding, monitor_number, parse_properties, placement, snapped, taskbar_edge,
+        PropertyFileOutcome, RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, controls,
+        decimals, editor_height, editor_origin, localized, monitor_holding, monitor_number, parse_properties,
+        placement, snapped, taskbar_edge,
     };
-    use gpui_kit::component::input::InputState;
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::component::{WindowExt as _, input::InputState};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
     use std::time::{Duration, Instant};
 
     const RECT: RectPx = RectPx {
@@ -1226,6 +1398,19 @@ mod tests {
     const ALL_CONTROLS: &str =
         include_str!("../../../../crates/sucrose-core/tests/fixtures/properties/all-controls.json");
 
+    /// An editor for the theme `typed` inside a Root, as in the real window: the dialog layer lives there.
+    fn rooted_editor(cx: &mut TestAppContext, link: ServiceLink) -> (Entity<PropertiesEditor>, &mut VisualTestContext) {
+        let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<PropertiesEditor>>>> = std::rc::Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| PropertiesEditor::new("typed", "Typed", link, window, cx));
+            *handed.borrow_mut() = Some(editor.clone());
+            gpui_kit::base::Root::new(editor, window, cx)
+        });
+        let editor = slot.borrow().clone().expect("the editor was built with the window");
+        (editor, window)
+    }
+
     /// An editor over the all-controls fixture for culture `culture`, with the opening request already read.
     fn all_controls_editor<'a>(
         cx: &'a mut TestAppContext,
@@ -1237,8 +1422,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
         let (link, queue) = ServiceLink::recording();
-        let (editor, window) =
-            cx.add_window_view(move |window, cx| PropertiesEditor::new("typed", "Typed", link, window, cx));
+        let (editor, window) = rooted_editor(cx, link);
         answer(&editor, "typed", 1, ALL_CONTROLS, window);
         window.run_until_parked();
         let culture = culture.map(str::to_owned);
@@ -1643,5 +1827,263 @@ mod tests {
             assert_eq!(editor.content, Content::Failed(PropertiesFailure::Unreadable));
         });
         window.run_until_parked();
+    }
+
+    /// The fixture with a file list on its filedropdown, as the service serves it.
+    fn with_files() -> String {
+        ALL_CONTROLS.replace(
+            r#""filter": "*.png|*.jpg""#,
+            r#""filter": "*.png|*.jpg", "files": ["a.png", "b.jpg"]"#,
+        )
+    }
+
+    fn has_dialog(window: &mut VisualTestContext) -> bool {
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    #[gpui_kit::test]
+    fn restore_default_sends_at_once_with_no_question_and_the_controls_stay_until_the_document_returns(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+
+        editor.update_in(window, |editor, _, cx| editor.restore_defaults(cx));
+
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::RestoreProperties {
+                folder: "typed".to_owned()
+            }]
+        );
+        assert!(!has_dialog(window), "Restore Default asks nothing");
+        editor.read_with(window, |editor, _| assert_eq!(editor.content, Content::Ready));
+        answer(&editor, "typed", 2, ALL_CONTROLS, window);
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| assert_eq!(editor.content, Content::Ready));
+    }
+
+    #[gpui_kit::test]
+    fn refresh_interface_asks_again_keeps_the_controls_and_the_scroll_position(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        let offset = point(px(0.), px(-40.));
+        // The whole round trip runs inside one update: the test window has too little content to scroll, and a drawn
+        // frame between the steps would clamp the offset to zero.
+        editor.update_in(window, |editor, window, cx| {
+            editor.scroll.set_offset(offset);
+            editor.refresh_interface(cx);
+            assert_eq!(
+                editor.content,
+                Content::Ready,
+                "the controls stay while the answer is on its way"
+            );
+            editor.on_event(PortalEvent::Properties(view("typed", 2)), window, cx);
+            editor.on_event(
+                PortalEvent::PropertiesBlob {
+                    id: 2,
+                    seq: 0,
+                    total: 1,
+                    bytes: ALL_CONTROLS.as_bytes().to_vec(),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(editor.content, Content::Ready);
+            assert_eq!(editor.scroll.offset(), offset, "the scroll position holds");
+        });
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::OpenProperties {
+                folder: "typed".to_owned()
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn delete_copy_asks_first_and_sends_only_after_the_confirm_then_shows_the_skeleton(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+
+        editor.update_in(window, |editor, window, cx| editor.ask_delete_copy(window, cx));
+        window.run_until_parked();
+        assert!(has_dialog(window), "the confirmation is open");
+        assert!(requests(&queue).is_empty(), "nothing is sent before the confirm");
+        editor.read_with(window, |editor, _| assert_eq!(editor.content, Content::Ready));
+
+        editor.update_in(window, |editor, _, cx| editor.delete_copy(cx));
+
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::DeletePropertyCopy {
+                folder: "typed".to_owned()
+            }]
+        );
+        editor.read_with(window, |editor, _| {
+            assert_eq!(editor.content, Content::Loading, "the Skeleton shows");
+            assert!(!editor.actions_enabled(), "the header buttons wait");
+        });
+        answer(&editor, "typed", 3, ALL_CONTROLS, window);
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| assert_eq!(editor.content, Content::Ready));
+    }
+
+    #[gpui_kit::test]
+    fn the_header_actions_do_nothing_while_the_document_is_on_its_way(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (editor, window) = rooted_editor(cx, link);
+        let _ = requests(&queue);
+
+        editor.update_in(window, |editor, window, cx| {
+            editor.restore_defaults(cx);
+            editor.refresh_interface(cx);
+            editor.ask_delete_copy(window, cx);
+        });
+        window.run_until_parked();
+
+        assert!(requests(&queue).is_empty());
+        assert!(!has_dialog(window));
+    }
+
+    #[gpui_kit::test]
+    fn the_folder_button_opens_the_picker_and_sends_the_chosen_path_and_a_cancelled_picker_sends_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+
+        editor.update_in(window, |editor, window, cx| editor.pick_file("picture", window, cx));
+        assert!(window.did_prompt_for_paths(), "the native picker was asked for");
+        window.simulate_path_prompt_response(|_| None);
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "cancelled");
+
+        editor.update_in(window, |editor, window, cx| editor.pick_file("picture", window, cx));
+        window.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![std::path::PathBuf::from("C:\\Pictures\\sky.png")])
+        });
+        window.run_until_parked();
+
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::AddPropertyFile {
+                folder: "typed".to_owned(),
+                key: "picture".to_owned(),
+                path: "C:\\Pictures\\sky.png".to_owned(),
+            }]
+        );
+        editor.update_in(window, |editor, window, cx| editor.pick_file("amount", window, cx));
+        assert!(!window.did_prompt_for_paths(), "a slider has no picker");
+    }
+
+    #[gpui_kit::test]
+    fn the_trash_button_needs_a_selected_file_asks_first_and_sends_after_delete_file(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        editor.update_in(window, |editor, window, cx| {
+            editor.ask_delete_file("picture", window, cx)
+        });
+        window.run_until_parked();
+        assert!(!has_dialog(window), "no listed file, no question");
+
+        editor.update_in(window, |editor, window, cx| editor.show("typed", "Typed", window, cx));
+        answer(&editor, "typed", 4, &with_files(), window);
+        window.run_until_parked();
+        let _ = requests(&queue);
+        editor.read_with(window, |editor, _| {
+            assert_eq!(editor.selected_file("picture").as_deref(), Some("a.png"));
+        });
+
+        editor.update_in(window, |editor, window, cx| {
+            editor.ask_delete_file("picture", window, cx)
+        });
+        window.run_until_parked();
+        assert!(has_dialog(window), "Delete File asks first");
+        assert!(requests(&queue).is_empty());
+
+        editor.update_in(window, |editor, _, cx| editor.delete_file("picture", "a.png", cx));
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::DeletePropertyFile {
+                folder: "typed".to_owned(),
+                key: "picture".to_owned(),
+                file: "a.png".to_owned(),
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_file_action_opens_its_legacy_dialog_and_a_successful_one_none(cx: &mut TestAppContext) {
+        let (editor, window, _queue) = all_controls_editor(cx, None);
+        for outcome in [PropertyFileOutcome::Added, PropertyFileOutcome::Deleted] {
+            editor.update_in(window, |editor, window, cx| {
+                editor.on_event(
+                    PortalEvent::PropertyFileResult {
+                        folder: "typed".to_owned(),
+                        key: "picture".to_owned(),
+                        outcome,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.run_until_parked();
+            assert!(!has_dialog(window), "{outcome:?}");
+        }
+
+        editor.update_in(window, |editor, window, cx| {
+            editor.on_event(
+                PortalEvent::PropertyFileResult {
+                    folder: "typed".to_owned(),
+                    key: "picture".to_owned(),
+                    outcome: PropertyFileOutcome::InUse,
+                },
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        assert!(has_dialog(window), "File in Use");
+    }
+
+    #[test]
+    fn the_file_dialogs_use_the_legacy_texts() {
+        assert_eq!(
+            controls::file_dialog_keys(PropertyFileOutcome::InUse),
+            Some([
+                "Property.FileDropDown.Lock.Title",
+                "Property.FileDropDown.Lock.Message",
+                "Property.FileDropDown.Lock.Close"
+            ])
+        );
+        let access = controls::file_dialog_keys(PropertyFileOutcome::AccessDenied).expect("access dialog");
+        assert_eq!(
+            access.map(|key| crate::i18n::tr(key).to_string()),
+            [
+                "Access Warning",
+                "You do not have permission to access the selected file.",
+                "Got It"
+            ]
+        );
+        assert_eq!(
+            crate::i18n::tr("Property.FileDropDown.Lock.Title").to_string(),
+            "File in Use"
+        );
+        assert!(controls::file_dialog_keys(PropertyFileOutcome::Added).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_editor_window_sends_editor_closed(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        drop(editor);
+
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+
+        let sent = requests(&queue);
+        assert!(sent.contains(&PortalRequest::EditorClosed), "{sent:?}");
+        assert!(
+            sent.contains(&PortalRequest::CloseProperties {
+                folder: "typed".to_owned()
+            }),
+            "{sent:?}"
+        );
     }
 }

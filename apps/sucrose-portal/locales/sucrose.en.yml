@@ -180,5 +180,7 @@
 "Property.FileDelete.Body": "Remove %{file} from the theme folder? This can't be undone."
 "Property.FileDelete.Confirm": "Delete File"
 "Property.FileDelete.Keep": "Keep File"
+"Property.FileDropDown.Refused.Title": "File Not Accepted"
+"Property.FileDropDown.Refused.Message": "This control does not accept the selected file."
 "Property.Localization.Volume": "Volume"
 "Property.Localization.Volume.Help": "Adjusts this wallpaper's volume. The result is multiplied by the Sound volume in Settings."

@@ -593,7 +593,8 @@ impl PortalApp {
                 // The answer to the editor's open request goes to the editor window.
                 event @ (PortalEvent::Properties(_)
                 | PortalEvent::PropertiesBlob { .. }
-                | PortalEvent::PropertiesFailed { .. }) => editor::forward(&event, cx),
+                | PortalEvent::PropertiesFailed { .. }
+                | PortalEvent::PropertyFileResult { .. }) => editor::forward(&event, cx),
                 PortalEvent::AlreadyOpen { existing_pid } => {
                     tracing::info!(existing_pid, "already open");
                     cx.quit();
