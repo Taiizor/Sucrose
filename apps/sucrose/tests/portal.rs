@@ -2692,3 +2692,64 @@ fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
         "the theme folder's own file is never written"
     );
 }
+
+/// A generated page's change is applied live and kept in its CefSharp copy (PROP-02, PROP-05): the `gif-anim` theme with
+/// Gif on CEF opens as `CefSharp` from the built-in set, a `scale` change of 2 is saved in
+/// `Properties/gif-animCefSharp` (the built-in set's keys, written by the service only) and told to the page (the
+/// renderer logs `property applied`). It plays a real wallpaper on the desktop, so it runs on purpose and skips where CEF
+/// is not installed.
+#[test]
+#[ignore = "plays a GIF as a generated page on CEF from a scratch data folder; plan 49 runs it"]
+fn a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy() {
+    const TEST: &str = "a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy";
+    if !service_runs(TEST) {
+        return;
+    }
+    let service = TestService::start("gif-cefsharp-property", &json!({ "Engine": { "Gif": "CefSharpLive" } }));
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Gif) {
+        skipped(TEST, "no engine plays a GIF here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    let first = wait_for_engine_starts_on_every_slot(&service, 1);
+    if first
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains("engine=\"Cef"))
+    {
+        skipped(TEST, "another engine than CEF played the wallpaper here");
+        return;
+    }
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "gif-anim".to_owned(),
+    });
+    let (view, document) = open_properties(&portal, "gif-anim");
+    assert_eq!(view.kind, "CefSharp");
+    assert_eq!(view.engine, Some(EngineType::CefSharpLive));
+    assert!(
+        document.contains("\"scale\""),
+        "the built-in set holds the zoom slider: {document}"
+    );
+    let copy = service.dir.join("Properties").join("gif-animCefSharp");
+    assert!(!copy.exists(), "opening writes nothing");
+
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "gif-anim".to_owned(),
+        key: "scale".to_owned(),
+        control: json!({"type": "slider", "text": "Zoom", "min": -5, "max": 5, "step": 0.5, "value": 2}).to_string(),
+    });
+
+    wait_for_renderer_log(&service, "property applied", 5);
+    let saved = wait_for_copy(&copy, "\"value\": 2", 3);
+    assert!(
+        saved.contains("\"muted\"") && saved.contains("\"volume\""),
+        "the whole built-in set is kept"
+    );
+    let muted = saved.find("\"muted\"").expect("muted");
+    let volume = saved.find("\"volume\"").expect("volume");
+    assert!(muted < volume, "volume stays after muted (D-06)");
+}
