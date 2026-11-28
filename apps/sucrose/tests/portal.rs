@@ -2869,9 +2869,13 @@ fn audio_levels_applied(log: &str) -> Vec<(u32, String)> {
 
 #[test]
 fn the_applied_audio_level_is_read_from_the_renderer_log() {
-    let log = "INFO sucrose::render::audio: audio level applied sessions=2 level=0.50\nINFO other\nINFO audio level applied sessions=0 level=x";
+    let log = "INFO sucrose::render::audio: audio level applied sessions=2 level=0.50\nINFO other\nINFO audio level applied sessions=0 level=0.00";
 
-    assert_eq!(audio_levels_applied(log), [(2, "0.50".to_owned())]);
+    // A line without a session is returned too: the callers look for the lines with at least one.
+    assert_eq!(
+        audio_levels_applied(log),
+        [(2, "0.50".to_owned()), (0, "0.00".to_owned())]
+    );
 }
 
 /// The Sucrose volume of a Web theme without its own file reaches the audio sessions of the renderer (PROP-05, D-06): the
