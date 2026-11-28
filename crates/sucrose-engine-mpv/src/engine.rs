@@ -26,6 +26,7 @@ use crate::{
     config::{embedding_options, generated_options, shader_cache_options, user_config_path},
     loader::{self, LoadError},
     player::{OpenOptions, Player, PlayerError, PlayerEvent},
+    properties::{PropertyApplier, PropertySink, control_from_json, start_set},
 };
 
 /// The engine's name in the log.
@@ -37,6 +38,8 @@ pub struct MpvEngine {
     player: Player,
     /// The player's event channel; only the clock thread waits on it.
     events: Mutex<Option<Receiver<PlayerEvent>>>,
+    /// The set's values and the volume they make with the wallpaper volume (PROP-05, D-06).
+    applier: PropertyApplier,
 }
 
 /// Loads the bundled libmpv (only the renderer does, D-17) and starts the player embedded in the window `wid`, with
@@ -61,8 +64,26 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
     };
     let player = Player::open(mpv, wid, Path::new(&assignment.source), &options).map_err(player_failure)?;
     let events = Mutex::new(player.take_events());
+    // The set's values go on after the hardening options, which the player applied while it opened (PROP-05).
+    let applier = PropertyApplier::new(assignment.settings.volume);
+    let set = start_set(
+        assignment.properties.as_deref().map(Path::new),
+        Path::new(&assignment.theme_dir),
+    );
+    let applied = applier.apply_set(&player, &set);
+    tracing::info!(
+        controls = set.list.len(),
+        written = applied.written,
+        failed = applied.failed.len(),
+        refused = applied.refused.len(),
+        "mpv properties applied"
+    );
     Ok(Started {
-        engine: Arc::new(MpvEngine { player, events }),
+        engine: Arc::new(MpvEngine {
+            player,
+            events,
+            applier,
+        }),
         pump: None,
     })
 }
@@ -116,7 +137,10 @@ impl Engine for MpvEngine {
     }
 
     fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
-        self.player.set_volume(volume).map_err(refused)
+        // The wallpaper volume times the set's volume, not the wallpaper volume alone (D-06).
+        self.applier
+            .set_global(&self.player, volume)
+            .map_err(|reason| EngineError::Start { reason })
     }
 
     fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
@@ -137,6 +161,35 @@ impl Engine for MpvEngine {
 
     fn clock(&self) -> Option<&dyn EngineClock> {
         Some(self)
+    }
+
+    fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {
+        // The text can hold a password: it is never logged and never quoted in an error.
+        let control = control_from_json(key, control_json).map_err(|_| EngineError::Start {
+            reason: format!("the change of {key} is not a valid control"),
+        })?;
+        let applied = self.applier.apply(&self.player, key, &control);
+        if let Some(name) = applied.refused.first() {
+            return Err(EngineError::Start {
+                reason: format!("{name} is refused: it writes files, loads code or opens a channel"),
+            });
+        }
+        if let Some((name, message)) = applied.failed.first() {
+            return Err(EngineError::Start {
+                reason: format!("mpv refused {name}: {message}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The player takes property writes by name; mpv's message is all that is passed on, never the value.
+impl PropertySink for Player {
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.set_property(name, value).map_err(|error| match error {
+            PlayerError::Property { message, .. } => message,
+            other => other.to_string(),
+        })
     }
 }
 

@@ -32,7 +32,7 @@ pub const WRITE_INTERVAL: Duration = Duration::from_millis(300);
 pub const BASE: &str = "Base";
 
 /// Which property set a wallpaper has, named as the legacy app names its caches (`<Theme><Type>`, D-20, engines.md §7).
-/// The sets of mpv (`MpvPlayer`) and of Sucrose's own mute and volume (`Sucrose`) follow in later plans.
+/// The set of Sucrose's own mute and volume (`Sucrose`) follows in a later plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertiesKind {
     /// A Web theme's own `SucroseProperties.json`.
@@ -41,6 +41,8 @@ pub enum PropertiesKind {
     WebView,
     /// The built-in set of the generated pages on CEF (Gif, Video and YouTube themes).
     CefSharp,
+    /// The set of a Gif or Video theme on mpv: the theme's own file, else the built-in mpv set (raw mpv property names).
+    MpvPlayer,
 }
 
 impl PropertiesKind {
@@ -51,14 +53,16 @@ impl PropertiesKind {
             Self::Base => BASE,
             Self::WebView => "WebView",
             Self::CefSharp => "CefSharp",
+            Self::MpvPlayer => "MpvPlayer",
         }
     }
 }
 
 /// Which working copy a wallpaper of `wallpaper` on `engine` has (engines.md §7, services.md §6): a Web theme with its own
 /// file uses `Base` on either web engine; a Gif, Video or YouTube theme uses `WebView` on WebView2 and `CefSharp` on CEF,
-/// from that engine's built-in set (the theme's own file is ignored for them, as in the legacy app). A Web theme without
-/// its file, a URL wallpaper, the built-in GIF renderer and every other engine have none here.
+/// from that engine's built-in set (the theme's own file is ignored for them, as in the legacy app); a Gif or Video theme on
+/// mpv uses `MpvPlayer`. A Web theme without its file, a URL wallpaper, the built-in GIF renderer and every other engine
+/// have none here.
 #[must_use]
 pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) -> Option<PropertiesKind> {
     match (wallpaper, engine) {
@@ -66,6 +70,7 @@ pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) ->
             .join(PROPERTIES_FILE)
             .is_file()
             .then_some(PropertiesKind::Base),
+        (WallpaperType::Gif | WallpaperType::Video, EngineId::Mpv) => Some(PropertiesKind::MpvPlayer),
         (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::Cef) => {
             Some(PropertiesKind::CefSharp)
         }
@@ -76,7 +81,8 @@ pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) ->
     }
 }
 
-/// The set a working copy of `kind` starts from: the theme's own file for `Base`, the engine's built-in set for the others.
+/// The set a working copy of `kind` starts from: the theme's own file for `Base`, the engine's built-in set for the web
+/// engines, and for mpv the theme's own file when it has one (it overrides the built-in set, D-06) else the built-in set.
 ///
 /// # Errors
 /// The read error of a `Base` theme's file.
@@ -85,6 +91,10 @@ pub fn source_for(kind: PropertiesKind, theme_dir: &Path) -> Result<SucrosePrope
         PropertiesKind::Base => read_properties(&theme_dir.join(PROPERTIES_FILE)),
         PropertiesKind::WebView => Ok(pages::builtin_set(WebEngine::WebView2).clone()),
         PropertiesKind::CefSharp => Ok(pages::builtin_set(WebEngine::Cef).clone()),
+        PropertiesKind::MpvPlayer => match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
+            Err(PropertiesError::Missing(_)) => Ok(sucrose_engine_mpv::properties::builtin_set().clone()),
+            other => other,
+        },
     }
 }
 
@@ -896,14 +906,42 @@ mod tests {
             None,
             "the built-in GIF renderer has none"
         );
+        for wallpaper in [WallpaperType::Gif, WallpaperType::Video] {
+            assert_eq!(kind(wallpaper, EngineId::Mpv, &theme), Some(PropertiesKind::MpvPlayer));
+            assert_eq!(
+                kind(wallpaper, EngineId::Mpv, &bare),
+                Some(PropertiesKind::MpvPlayer),
+                "the built-in set serves a theme without a file"
+            );
+        }
         assert_eq!(
-            kind(WallpaperType::Video, EngineId::Mpv, &theme),
+            kind(WallpaperType::YouTube, EngineId::Mpv, &theme),
             None,
-            "mpv's set is 04-50"
+            "mpv plays no YouTube"
         );
         assert_eq!(PropertiesKind::Base.suffix(), "Base");
         assert_eq!(PropertiesKind::WebView.suffix(), "WebView");
         assert_eq!(PropertiesKind::CefSharp.suffix(), "CefSharp");
+        assert_eq!(PropertiesKind::MpvPlayer.suffix(), "MpvPlayer");
+    }
+
+    #[test]
+    fn the_mpv_set_is_the_themes_own_file_else_the_built_in_set_with_the_volume_after_mute() {
+        let (_scratch, _host, theme) = setup("mpv-source");
+        let bare = theme.parent().expect("library").join("bare-mpv");
+        fs::create_dir_all(&bare).expect("theme without a file");
+
+        let own = source_for(PropertiesKind::MpvPlayer, &theme).expect("the theme's file");
+        let built_in = source_for(PropertiesKind::MpvPlayer, &bare).expect("the built-in set");
+
+        assert_eq!(
+            own,
+            read_properties(&theme.join(PROPERTIES_FILE)).expect("the fixture's file")
+        );
+        let keys: Vec<&str> = built_in.list.iter().map(|(key, _)| key.as_str()).collect();
+        let mute = keys.iter().position(|key| *key == "mute").expect("mute");
+        assert_eq!(keys.get(mute + 1), Some(&"volume"), "{keys:?}");
+        assert_eq!(keys.first(), Some(&"onlyMpv"));
     }
 
     #[test]

@@ -2410,7 +2410,7 @@ fn property_failure_of(rejection: &ThemeRejection) -> PropertiesFailure {
 }
 
 /// The answer to an OpenProperties request: the view and the document, or why not. It serves the working copies of the web
-/// engines (Base, WebView, CefSharp); the sets of mpv and of Sucrose itself follow in later plans.
+/// engines (Base, WebView, CefSharp) and of mpv (MpvPlayer); the set of Sucrose itself follows in a later plan.
 fn open_properties(
     folder: &str,
     props: &mut PropertiesHost,

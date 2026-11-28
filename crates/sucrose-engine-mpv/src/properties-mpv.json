@@ -1,0 +1,106 @@
+{
+  "PropertyListener": "SucrosePropertyListener('{0}', {1});",
+  "PropertyList": {
+    "onlyMpv": {
+      "type": "label",
+      "value": "Property.Localization.MpvPlayer"
+    },
+    "video-zoom": {
+      "max": 5,
+      "min": -5,
+      "step": 0.5,
+      "text": "Property.Localization.Zoom",
+      "type": "slider",
+      "value": 0
+    },
+    "saturation": {
+      "max": 100,
+      "min": -100,
+      "step": 1,
+      "text": "Property.Localization.Saturation",
+      "type": "slider",
+      "value": 0
+    },
+    "hue": {
+      "max": 100,
+      "min": -100,
+      "step": 1,
+      "text": "Property.Localization.Hue",
+      "type": "slider",
+      "value": 0
+    },
+    "sharpen": {
+      "max": 100,
+      "min": 0,
+      "step": 1,
+      "text": "Property.Localization.Sharpness",
+      "type": "slider",
+      "value": 0
+    },
+    "brightness": {
+      "max": 100,
+      "min": -100,
+      "step": 1,
+      "text": "Property.Localization.Brightness",
+      "type": "slider",
+      "value": 0
+    },
+    "contrast": {
+      "max": 100,
+      "min": -100,
+      "step": 1,
+      "text": "Property.Localization.Contrast",
+      "type": "slider",
+      "value": 0
+    },
+    "scale-blur": {
+      "max": 100,
+      "min": 0,
+      "step": 1,
+      "text": "Property.Localization.Blur",
+      "type": "slider",
+      "value": 0
+    },
+    "gamma": {
+      "max": 100,
+      "min": -100,
+      "step": 1,
+      "text": "Property.Localization.Gamma",
+      "type": "slider",
+      "value": 0
+    },
+    "speed": {
+      "max": 2.5,
+      "min": 0.25,
+      "step": 0.1,
+      "text": "Property.Localization.Speed",
+      "type": "slider",
+      "value": 1
+    },
+    "mute": {
+      "text": "Property.Localization.Mute",
+      "type": "checkbox",
+      "value": false
+    },
+    "volume": {
+      "help": "Property.Localization.Volume.Help",
+      "max": 100,
+      "min": 0,
+      "step": 1,
+      "text": "Property.Localization.Volume",
+      "type": "slider",
+      "value": 100
+    },
+    "sid": {
+      "text": "Property.Localization.Caption",
+      "type": "checkbox",
+      "value": false
+    }
+  },
+  "PropertyLocalization": {
+    "en": {
+      "Property.Localization.Volume": "Volume",
+      "Property.Localization.Volume.Help": "Adjusts this wallpaper's volume. The result is multiplied by the Sound volume in Settings."
+    }
+  }
+}

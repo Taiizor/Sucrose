@@ -2753,3 +2753,98 @@ fn a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy() {
     let volume = saved.find("\"volume\"").expect("volume");
     assert!(muted < volume, "volume stays after muted (D-06)");
 }
+
+/// Writes a Video theme `name` into the scratch library of `service`: a `SucroseInfo.json` of Type 3 and the video at
+/// `from` (a real clip, copied) as its Source.
+fn write_video_theme(service: &TestService, name: &str, from: &std::path::Path) {
+    let dir = service.dir.join("Library").join(name);
+    std::fs::create_dir_all(&dir).expect("the theme folder can be created");
+    std::fs::copy(from, dir.join("clip.mp4")).expect("the clip can be copied");
+    let info = json!({
+        "AppVersion": "26.6.19.0",
+        "Version": "1.0.0.0",
+        "Title": format!("Sucrose fixture: {name}"),
+        "Thumbnail": "thumbnail.jpg",
+        "Preview": "preview.gif",
+        "Description": "A fixture Video theme for engine runs.",
+        "Author": "Sucrose",
+        "Contact": "https://example.com/video",
+        "Type": 3,
+        "Source": "clip.mp4",
+        "Tags": ["fixture"],
+        "Arguments": null,
+    });
+    std::fs::write(
+        dir.join("SucroseInfo.json"),
+        serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+    )
+    .expect("the theme info can be written");
+}
+
+/// A brightness change reaches a running mpv video (PROP-05, PROP-02): the Video theme has no file of its own, so the
+/// editor opens the built-in mpv set (kind `MpvPlayer`, with `volume` after `mute`), a ChangeProperty of `brightness` is
+/// saved in `Properties/video-clipMpvPlayer` (written by the service only) and told to the renderer, which logs
+/// `property applied` and no refusal. The clip comes from `SUCROSE_TEST_VIDEO` (a real video the maintainer's library
+/// has; the test copies it, nothing is written to its folder) and the test skips with a message when that is unset. It
+/// plays a real wallpaper on the desktop, so it runs on purpose; stopping the service closes what it started.
+#[test]
+#[ignore = "plays a video on mpv from a scratch data folder; plan 50 runs it"]
+fn a_brightness_change_reaches_the_running_mpv_video() {
+    const TEST: &str = "a_brightness_change_reaches_the_running_mpv_video";
+    if !service_runs(TEST) {
+        return;
+    }
+    let Some(video) = std::env::var_os("SUCROSE_TEST_VIDEO").map(PathBuf::from) else {
+        skipped(TEST, "SUCROSE_TEST_VIDEO names no video");
+        return;
+    };
+    let service = TestService::start("video-mpv-property", &json!({ "Engine": { "Video": "MpvPlayerLive" } }));
+    write_video_theme(&service, "video-clip", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    let mpv_ready = report
+        .engines
+        .iter()
+        .any(|engine| engine.engine == EngineType::MpvPlayerLive && matches!(engine.state, EngineState::Ready { .. }));
+    if !report.playable.contains(&WallpaperType::Video) || !mpv_ready {
+        skipped(TEST, "libmpv is not installed next to the executable");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "video-clip"), UseOutcome::Applied);
+    let first = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &first {
+        assert!(
+            starts(log)[0].contains("engine=\"Mpv\""),
+            "the configured engine is mpv on slot {slot}: {log}"
+        );
+    }
+    wait_for_renderer_log(&service, "mpv properties applied", 5);
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "video-clip".to_owned(),
+    });
+    let (view, document) = open_properties(&portal, "video-clip");
+    assert_eq!(view.kind, "MpvPlayer");
+    assert_eq!(view.engine, Some(EngineType::MpvPlayerLive));
+    let mute = document.find("\"mute\"").expect("the built-in set holds mute");
+    let volume = document.find("\"volume\"").expect("the built-in set holds the volume");
+    assert!(mute < volume, "volume stays after mute (D-06): {document}");
+    let copy = service.dir.join("Properties").join("video-clipMpvPlayer");
+    assert!(!copy.exists(), "opening writes nothing");
+
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "video-clip".to_owned(),
+        key: "brightness".to_owned(),
+        control: json!({"type": "slider", "text": "Brightness", "min": -100, "max": 100, "step": 1, "value": 20})
+            .to_string(),
+    });
+
+    wait_for_renderer_log(&service, "property applied", 5);
+    let saved = wait_for_copy(&copy, "\"value\": 20", 3);
+    assert!(saved.contains("\"volume\""), "the whole built-in set is kept");
+    let logs = renderer_logs(&service);
+    assert!(
+        !logs.contains("is refused") && !logs.contains("mpv refused"),
+        "no property was refused: {logs}"
+    );
+}

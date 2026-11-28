@@ -64,7 +64,7 @@ pub enum PlayerError {
     #[error("libmpv refused to set {name} to {value}: {message}")]
     Property {
         /// The property name.
-        name: &'static str,
+        name: String,
         /// The value that was refused.
         value: String,
         /// mpv's description of the error.
@@ -479,7 +479,7 @@ impl Player {
     pub fn seek_exact(&self, position_s: f64) -> Result<(), PlayerError> {
         let target = format!("{position_s:.3}");
         let refused = |message: String| PlayerError::Property {
-            name: "seek",
+            name: "seek".to_owned(),
             value: target.clone(),
             message,
         };
@@ -589,9 +589,11 @@ impl Player {
         property_string(&self.mpv, self.handle, name)
     }
 
-    fn set_property(&self, name: &'static str, value: &str) -> Result<(), PlayerError> {
+    /// Sets a property by its name as written, on the running player. A name mpv does not know, or a value it cannot
+    /// parse, is an error that changes nothing else.
+    pub(crate) fn set_property(&self, name: &str, value: &str) -> Result<(), PlayerError> {
         let refused = |message: String| PlayerError::Property {
-            name,
+            name: name.to_owned(),
             value: value.to_owned(),
             message,
         };
