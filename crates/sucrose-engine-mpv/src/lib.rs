@@ -10,6 +10,7 @@ pub mod config;
 pub mod engine;
 pub mod loader;
 pub mod player;
+pub mod properties;
 // The clock follower moved to `sucrose-engine` in Phase 4 so every time-based engine shares it (research Pattern 5);
 // this re-export keeps the `sucrose_engine_mpv::sync` path for its callers.
 pub use sucrose_engine::sync;

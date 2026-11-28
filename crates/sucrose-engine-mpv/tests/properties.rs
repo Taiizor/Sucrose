@@ -1,0 +1,505 @@
+//! The mpv property set: the legacy keys with the D-06 volume, the legacy apply rules, and the refused names (PROP-05,
+//! PROP-02). The player is stubbed: nothing here loads libmpv.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use sucrose_core::properties::{Control, ControlKind};
+use sucrose_engine_mpv::properties::{
+    Applied, PropertyApplier, PropertySink, REFUSED_PROPERTIES, builtin_set, control_from_json, effective_level,
+    is_refused, mpv_commands, start_set,
+};
+
+fn control(key: &str, json: &str) -> Control {
+    control_from_json(key, json).unwrap_or_else(|error| panic!("{key}: {json}: {error}"))
+}
+
+fn slider(key: &str, min: f64, max: f64, value: f64) -> Control {
+    control(
+        key,
+        &format!(r#"{{"type":"slider","text":"","min":{min},"max":{max},"step":1,"value":{value}}}"#),
+    )
+}
+
+fn checkbox(key: &str, value: bool) -> Control {
+    control(key, &format!(r#"{{"type":"checkbox","text":"","value":{value}}}"#))
+}
+
+fn pairs(commands: &[(&str, &str)]) -> Vec<(String, String)> {
+    commands
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_built_in_set_lists_the_legacy_keys_in_order_with_the_volume_right_after_mute() {
+    let keys: Vec<&str> = builtin_set().list.iter().map(|(key, _)| key.as_str()).collect();
+
+    assert_eq!(
+        keys,
+        [
+            "onlyMpv",
+            "video-zoom",
+            "saturation",
+            "hue",
+            "sharpen",
+            "brightness",
+            "contrast",
+            "scale-blur",
+            "gamma",
+            "speed",
+            "mute",
+            "volume",
+            "sid"
+        ]
+    );
+    let volume = &builtin_set().list[11].1;
+    assert_eq!(volume.text.as_deref(), Some("Property.Localization.Volume"));
+    assert!(
+        matches!(
+            volume.kind,
+            ControlKind::Slider { min, max, step, value } if min == 0.0 && max == 100.0 && step == 1.0 && value == 100.0
+        ),
+        "{:?}",
+        volume.kind
+    );
+    assert_eq!(builtin_set().listener, "SucrosePropertyListener('{0}', {1});");
+}
+
+#[test]
+fn a_slider_sets_a_number_and_scale_blur_sets_the_three_other_blurs_too() {
+    assert_eq!(
+        mpv_commands("brightness", &slider("brightness", -100.0, 100.0, 20.0)),
+        Ok(pairs(&[("brightness", "20")]))
+    );
+    assert_eq!(
+        mpv_commands("video-zoom", &slider("video-zoom", -5.0, 5.0, 0.5)),
+        Ok(pairs(&[("video-zoom", "0.5")]))
+    );
+    assert_eq!(
+        mpv_commands("scale-blur", &slider("scale-blur", 0.0, 100.0, 30.0)),
+        Ok(pairs(&[
+            ("scale-blur", "30"),
+            ("cscale-blur", "30"),
+            ("dscale-blur", "30"),
+            ("tscale-blur", "30"),
+        ]))
+    );
+}
+
+#[test]
+fn a_numberbox_sets_a_number_inside_its_bounds() {
+    let numberbox = |value: f64| {
+        control(
+            "demuxer-readahead-secs",
+            &format!(r#"{{"type":"numberbox","text":"","min":0,"max":10,"places":1,"value":{value}}}"#),
+        )
+    };
+
+    assert_eq!(
+        mpv_commands("demuxer-readahead-secs", &numberbox(2.5)),
+        Ok(pairs(&[("demuxer-readahead-secs", "2.5")]))
+    );
+    assert_eq!(
+        mpv_commands("demuxer-readahead-secs", &numberbox(99.0)),
+        Ok(pairs(&[("demuxer-readahead-secs", "10")]))
+    );
+}
+
+#[test]
+fn text_controls_set_their_text_and_a_checkbox_sets_yes_or_no_and_sid_auto_or_no() {
+    let text = |kind: &str, value: &str| {
+        control(
+            "osd-color",
+            &format!(r#"{{"type":"{kind}","text":"","value":"{value}"}}"#),
+        )
+    };
+
+    for kind in ["textbox", "colorpicker", "passwordbox"] {
+        assert_eq!(
+            mpv_commands("osd-color", &text(kind, "#FF112233")),
+            Ok(pairs(&[("osd-color", "#FF112233")])),
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        mpv_commands("mute", &checkbox("mute", true)),
+        Ok(pairs(&[("mute", "yes")]))
+    );
+    assert_eq!(
+        mpv_commands("mute", &checkbox("mute", false)),
+        Ok(pairs(&[("mute", "no")]))
+    );
+    assert_eq!(
+        mpv_commands("sid", &checkbox("sid", true)),
+        Ok(pairs(&[("sid", "auto")]))
+    );
+    assert_eq!(
+        mpv_commands("sid", &checkbox("sid", false)),
+        Ok(pairs(&[("sid", "no")]))
+    );
+}
+
+#[test]
+fn a_dropdown_sets_a_long_when_its_text_is_a_number_else_the_lower_case_text() {
+    let dropdown = |key: &str, items: &str, value: i64| {
+        control(
+            key,
+            &format!(r#"{{"type":"dropdown","text":"","value":{value},"items":{items}}}"#),
+        )
+    };
+
+    assert_eq!(
+        mpv_commands("video-rotate", &dropdown("video-rotate", r#"["0","90","180"]"#, 2)),
+        Ok(pairs(&[("video-rotate", "2")]))
+    );
+    assert_eq!(
+        mpv_commands("scale", &dropdown("scale", r#"["Bilinear","Spline36"]"#, 0)),
+        Ok(pairs(&[("scale", "bilinear")]))
+    );
+    assert_eq!(
+        mpv_commands("scale", &dropdown("scale", r#"["Bilinear","Spline36"]"#, 1)),
+        Ok(pairs(&[("scale", "spline36")]))
+    );
+}
+
+#[test]
+fn a_label_a_button_a_file_dropdown_and_an_unknown_type_set_nothing() {
+    let label = control(
+        "onlyMpv",
+        r#"{"type":"label","value":"Property.Localization.MpvPlayer"}"#,
+    );
+    let button = control("go", r#"{"type":"button","value":"Go"}"#);
+    let files = control(
+        "file",
+        r#"{"type":"filedropdown","desc":"","value":"a.png","title":"","folder":"","filter":"*.png"}"#,
+    );
+    let unknown = control("odd", r#"{"type":"gauge","value":3}"#);
+
+    for (key, control) in [("onlyMpv", label), ("go", button), ("file", files), ("odd", unknown)] {
+        assert_eq!(mpv_commands(key, &control), Ok(Vec::new()), "{key}");
+    }
+}
+
+#[test]
+fn a_slider_at_its_bounds_is_applied_as_given_and_a_value_outside_is_clamped() {
+    for (key, min, max, value, expected) in [
+        ("volume", 0.0, 100.0, 0.0, "0"),
+        ("volume", 0.0, 100.0, 100.0, "100"),
+        ("speed", 0.25, 2.5, 0.25, "0.25"),
+        ("speed", 0.25, 2.5, 2.5, "2.5"),
+        ("speed", 0.25, 2.5, 9.0, "2.5"),
+        ("speed", 0.25, 2.5, -3.0, "0.25"),
+        ("volume", 0.0, 100.0, 140.0, "100"),
+    ] {
+        let commands = mpv_commands(key, &slider(key, min, max, value)).expect("not refused");
+
+        assert_eq!(commands[0].1, expected, "{key} {value}");
+    }
+}
+
+#[test]
+fn an_mpv_property_name_is_passed_exactly_as_written() {
+    for name in ["Video-Zoom", "video-zoom ", " video-zoom", "scale\u{e9}", "a/b"] {
+        if is_refused(name) {
+            continue;
+        }
+        let commands = mpv_commands(name, &checkbox(name, true)).expect("not refused");
+
+        assert_eq!(commands, pairs(&[(name, "yes")]), "{name:?}");
+    }
+}
+
+#[test]
+fn every_name_that_writes_files_loads_code_or_opens_a_channel_is_refused() {
+    for name in [
+        "stream-record",
+        "record-file",
+        "screenshot-directory",
+        "screenshot-template",
+        "input-ipc-server",
+        "input-ipc-client",
+        "script",
+        "scripts",
+        "script-opts",
+        "load-scripts",
+        "config-dir",
+        "log-file",
+        "watch-later-directory",
+        "ytdl",
+        "ytdl-path",
+        "ytdl-raw-options",
+        "include",
+        "glsl-shaders",
+        "glsl-shader",
+    ] {
+        assert!(REFUSED_PROPERTIES.contains(&name), "{name} is in the list");
+        assert!(is_refused(name), "{name}");
+        let refused = mpv_commands(name, &checkbox(name, true)).expect_err(name);
+        assert_eq!(refused.name, name);
+    }
+}
+
+#[test]
+fn a_refused_name_stays_refused_with_another_case_a_list_suffix_or_an_options_path() {
+    for name in [
+        "Input-IPC-Server",
+        "scripts-append",
+        "glsl-shaders-set",
+        "script-opts-add",
+        "options/input-ipc-server",
+        "file-local-options/log-file",
+        "SCREENSHOT-DIRECTORY",
+    ] {
+        assert!(is_refused(name), "{name}");
+    }
+    for name in [
+        "brightness",
+        "video-zoom",
+        "scale-blur",
+        "mute",
+        "volume",
+        "sid",
+        "speed",
+    ] {
+        assert!(!is_refused(name), "{name}");
+    }
+}
+
+#[test]
+fn the_effective_level_is_the_wallpaper_volume_times_the_sets_volume_and_mute_mutes() {
+    assert_eq!(effective_level(80, 50, false), 40);
+    assert_eq!(effective_level(100, 100, false), 100);
+    assert_eq!(effective_level(100, 0, false), 0);
+    assert_eq!(effective_level(0, 100, false), 0);
+    assert_eq!(
+        effective_level(100, 100, true),
+        0,
+        "volume 100 with mute on plays nothing"
+    );
+    assert_eq!(effective_level(33, 50, false), 17, "rounded to the nearest");
+    assert_eq!(
+        effective_level(250, 250, false),
+        100,
+        "never above the player's maximum"
+    );
+}
+
+/// A player that records what it was told and refuses the names it is given.
+struct Recorder {
+    writes: Mutex<Vec<(String, String)>>,
+    refuses: Vec<&'static str>,
+}
+
+impl Recorder {
+    fn new(refuses: &[&'static str]) -> Self {
+        Self {
+            writes: Mutex::new(Vec::new()),
+            refuses: refuses.to_vec(),
+        }
+    }
+
+    fn written(&self) -> Vec<(String, String)> {
+        self.writes.lock().expect("lock").clone()
+    }
+}
+
+impl PropertySink for Recorder {
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if self.refuses.contains(&name) {
+            return Err("property not found".to_owned());
+        }
+        self.writes
+            .lock()
+            .expect("lock")
+            .push((name.to_owned(), value.to_owned()));
+        Ok(())
+    }
+}
+
+#[test]
+fn the_sets_volume_combines_with_the_wallpaper_volume_and_follows_a_new_global_level() {
+    let player = Recorder::new(&[]);
+    let applier = PropertyApplier::new(80);
+
+    let applied = applier.apply(&player, "volume", &slider("volume", 0.0, 100.0, 50.0));
+    applier.set_global(&player, 100).expect("set");
+
+    assert_eq!(
+        applied,
+        Applied {
+            written: 1,
+            failed: Vec::new(),
+            refused: Vec::new()
+        }
+    );
+    assert_eq!(player.written(), pairs(&[("volume", "40"), ("volume", "50")]));
+}
+
+#[test]
+fn mute_mutes_and_unmuting_brings_the_level_back() {
+    let player = Recorder::new(&[]);
+    let applier = PropertyApplier::new(100);
+
+    let _ = applier.apply(&player, "mute", &checkbox("mute", true));
+    applier.set_global(&player, 60).expect("set");
+    let _ = applier.apply(&player, "mute", &checkbox("mute", false));
+
+    assert_eq!(
+        player.written(),
+        pairs(&[
+            ("mute", "yes"),
+            ("volume", "0"),
+            ("volume", "0"),
+            ("mute", "no"),
+            ("volume", "60"),
+        ])
+    );
+}
+
+#[test]
+fn a_refused_name_is_never_written_and_is_reported() {
+    let player = Recorder::new(&[]);
+    let applier = PropertyApplier::new(100);
+
+    let applied = applier.apply(&player, "input-ipc-server", &checkbox("input-ipc-server", true));
+
+    assert!(player.written().is_empty());
+    assert_eq!(applied.refused, ["input-ipc-server"]);
+    assert_eq!(applied.written, 0);
+}
+
+#[test]
+fn a_name_mpv_rejects_gives_its_error_and_changes_nothing_else() {
+    let player = Recorder::new(&["no such property"]);
+    let applier = PropertyApplier::new(100);
+    let mut set = builtin_set().clone();
+    let mut odd = checkbox("no such property", true);
+    odd.name = "no such property".to_owned();
+    set.list.insert(2, ("no such property".to_owned(), odd));
+
+    let applied = applier.apply_set(&player, &set);
+
+    assert_eq!(
+        applied.failed,
+        [("no such property".to_owned(), "property not found".to_owned())]
+    );
+    let written = player.written();
+    assert!(
+        written.iter().any(|(name, value)| name == "video-zoom" && value == "0"),
+        "{written:?}"
+    );
+    assert!(
+        written.iter().any(|(name, value)| name == "sid" && value == "no"),
+        "{written:?}"
+    );
+    assert!(!written.iter().any(|(name, _)| name == "no such property"));
+}
+
+#[test]
+fn the_built_in_set_applies_its_values_in_order_with_the_volume_at_the_wallpaper_level() {
+    let player = Recorder::new(&[]);
+    let applier = PropertyApplier::new(70);
+
+    let applied = applier.apply_set(&player, builtin_set());
+
+    assert!(applied.failed.is_empty() && applied.refused.is_empty(), "{applied:?}");
+    let written = player.written();
+    let names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "video-zoom",
+            "saturation",
+            "hue",
+            "sharpen",
+            "brightness",
+            "contrast",
+            "scale-blur",
+            "cscale-blur",
+            "dscale-blur",
+            "tscale-blur",
+            "gamma",
+            "speed",
+            "mute",
+            "volume",
+            "volume",
+            "sid"
+        ]
+    );
+    assert_eq!(
+        written[13],
+        ("volume".to_owned(), "70".to_owned()),
+        "the volume key writes the level"
+    );
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("mpv-properties")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("scratch folder");
+    dir
+}
+
+fn write(path: &Path, text: &str) {
+    fs::write(path, text).expect("write");
+}
+
+#[test]
+fn the_start_set_is_the_working_copy_else_the_themes_own_file_else_the_built_in_set() {
+    let dir = scratch("start-set");
+    let theme = dir.join("theme");
+    fs::create_dir_all(&theme).expect("theme");
+    let copy = dir.join("themeMpvPlayer");
+
+    let bare = start_set(None, &theme);
+    assert_eq!(
+        bare.list.len(),
+        builtin_set().list.len(),
+        "no file at all: the built-in set"
+    );
+
+    write(
+        &theme.join("SucroseProperties.json"),
+        r#"{"PropertyList":{"gamma":{"type":"slider","min":-100,"max":100,"step":1,"value":5}}}"#,
+    );
+    let own = start_set(None, &theme);
+    assert_eq!(own.list.len(), 1, "the theme's own file overrides the built-in set");
+
+    write(
+        &copy,
+        r#"{"PropertyList":{"hue":{"type":"slider","min":-100,"max":100,"step":1,"value":9},"gamma":{"type":"slider","min":-100,"max":100,"step":1,"value":5}}}"#,
+    );
+    let working = start_set(Some(&copy), &theme);
+    assert_eq!(working.list.len(), 2, "the working copy wins");
+
+    write(&copy, "not json");
+    let broken = start_set(Some(&copy), &theme);
+    assert_eq!(broken.list.len(), 1, "an unreadable copy falls back to the source");
+}
+
+#[test]
+fn a_theme_file_without_any_control_gives_an_empty_set_and_nothing_is_applied() {
+    let dir = scratch("empty-set");
+    write(&dir.join("SucroseProperties.json"), r#"{"PropertyList":{}}"#);
+    let set = start_set(None, &dir);
+    let player = Recorder::new(&[]);
+
+    let applied = PropertyApplier::new(100).apply_set(&player, &set);
+
+    assert!(set.list.is_empty());
+    assert_eq!(applied.written, 0);
+    assert!(player.written().is_empty());
+}
+
+#[test]
+fn a_control_that_is_not_an_object_is_refused_when_it_is_read() {
+    assert!(control_from_json("a", "[1]").is_err());
+    assert!(control_from_json("a", "not json").is_err());
+}
