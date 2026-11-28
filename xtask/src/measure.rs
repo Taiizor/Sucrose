@@ -30,6 +30,7 @@ const USAGE: &str = "usage:
   cargo xtask measure --side rust|csharp [--warmup <s>] [--duration <s>] [--out <json>]
   cargo xtask measure --row <csharp.json> <rust.json> --scenario <text> --notes <text>
   cargo xtask measure --rust-row <label>=<rust.json> ... --scenario <text> --notes <text>
+  cargo xtask measure --portal-steady <label>=<portal.json> ... --scenario <text> --notes <text> [--warmup <s>]
   cargo xtask measure --side portal [--seconds <n>] [--interval-ms <ms>] [--out <json>]
   cargo xtask measure --portal-summary <json> [--warmup <s>] [--rounds <n>] [--idle <s>]
   cargo xtask measure --portal-summary <json> --portal-log <Portal.log> [--rounds <n>]
@@ -52,6 +53,13 @@ const USAGE: &str = "usage:
   --rust-row  print one docs/MEASUREMENTS.md row for several Rust results of one machine (C# column '–', each label's
               totals, renderer count and per-role breakdown); refused when the runs' GPU-using processes ran on
               different adapters
+  --portal-steady   print one docs/MEASUREMENTS.md row for several Portal series (for example the properties editor
+                    closed, open and closed again): per label the median and the peak of the working set and of
+                    the private bytes after the warm-up (--warmup, default 20); a series shorter than the warm-up
+                    plus 20 s is refused. The modes read result files only. To sample the Portal with the editor
+                    open, start it with SUCROSE_MEASURE_EDITOR=<theme folder> (a measurement-only
+                    switch the Portal reads once at start to open the properties editor for that theme, 04-48; it is
+                    not a command line flag)
   --portal-summary  first-page value, end and peak of each round, peak and final value of a portal series
   --rounds    rounds between the warm-up and the idle window (default 3); --idle: final idle window (default 20)
   --portal-row      print the docs/MEASUREMENTS.md row for the real-library and synthetic-library series
@@ -285,6 +293,7 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
     let mut portal_log: Option<String> = None;
     let mut portal_logs: Option<(String, String)> = None;
     let mut rust_rows: Option<Vec<(String, String)>> = None;
+    let mut steady_rows: Option<Vec<(String, String)>> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -310,6 +319,7 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
                 portal_row = Some((real, synth));
             }
             "--rust-row" => rust_rows = Some(labelled_values(&mut it, "--rust-row")?),
+            "--portal-steady" => steady_rows = Some(labelled_values(&mut it, "--portal-steady")?),
             "--portal-log" => portal_log = Some(value(&mut it, "--portal-log")?.to_owned()),
             "--portal-logs" => {
                 let real = value(&mut it, "--portal-logs")?.to_owned();
@@ -325,9 +335,13 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
         summary.is_some(),
         portal_row.is_some(),
         rust_rows.is_some(),
+        steady_rows.is_some(),
     ];
     if modes.iter().filter(|m| **m).count() > 1 {
-        return Err("--side, --row, --rust-row, --portal-summary and --portal-row cannot be combined".to_owned());
+        return Err(
+            "--side, --row, --rust-row, --portal-summary, --portal-row and --portal-steady cannot be combined"
+                .to_owned(),
+        );
     }
     if portal_log.is_some() && summary.is_none() {
         return Err("--portal-log belongs to --portal-summary".to_owned());
@@ -385,6 +399,21 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
             notes: notes.ok_or("--rust-row needs --notes")?,
         }));
     }
+    if let Some(runs) = steady_rows {
+        if portal_flags || shape_flags || duration.is_some() || out.is_some() {
+            return Err("--portal-steady takes only the series, --scenario, --notes and --warmup".to_owned());
+        }
+        let warmup = warmup.unwrap_or(DEFAULT_PORTAL_WARMUP);
+        if warmup == 0 {
+            return Err("--warmup must be at least 1".to_owned());
+        }
+        return Ok(Task::PortalSteady(PortalSteadyArgs {
+            runs,
+            scenario: scenario.ok_or("--portal-steady needs --scenario")?,
+            notes: notes.ok_or("--portal-steady needs --notes")?,
+            warmup,
+        }));
+    }
     if portal_flags && side != Some(Side::Portal) {
         return Err("--seconds and --interval-ms belong to --side portal".to_owned());
     }
@@ -431,7 +460,9 @@ fn parse_args(args: &[String]) -> Result<Task, String> {
                 out,
             }))
         }
-        (None, None) => Err("give --side, --row, --rust-row, --portal-summary or --portal-row".to_owned()),
+        (None, None) => {
+            Err("give --side, --row, --rust-row, --portal-summary, --portal-row or --portal-steady".to_owned())
+        }
         (Some(_), Some(_)) => Err("--row and --side cannot be combined".to_owned()),
     }
 }
@@ -445,7 +476,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Task::Portal(portal_args) => sample_portal(&portal_args),
         Task::PortalSummary(summary_args) => print_portal_summary(&summary_args),
         Task::PortalRow(row_args) => print_portal_row(&row_args),
-        Task::PortalSteady(_) => Err("not implemented".to_owned()),
+        Task::PortalSteady(steady_args) => print_portal_steady(&steady_args),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1613,14 +1644,83 @@ fn print_rust_row(args: &RustRowArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The steady-state row of several Portal series; not implemented yet.
+/// The shortest stretch after the warm-up that still counts as a steady state.
+const STEADY_MIN_MS: u64 = 20_000;
+
+/// The median and the peak of the readings taken after the warm-up; Err when fewer than 20 s follow it.
+fn steady_stats(points: &[(u64, f64)], warmup_s: u64, who: &str) -> Result<(f64, f64), String> {
+    let warmup_ms = warmup_s * 1000;
+    let end = points.last().map_or(0, |p| p.0);
+    if end < warmup_ms + STEADY_MIN_MS {
+        return Err(format!(
+            "the {who} series covers {} s, which leaves less than {} s after a {warmup_s} s warm-up; measure again with a longer --seconds",
+            end / 1000,
+            STEADY_MIN_MS / 1000
+        ));
+    }
+    let after: Vec<f64> = points.iter().filter(|(t, _)| *t > warmup_ms).map(|(_, v)| *v).collect();
+    if after.is_empty() {
+        return Err(format!("the {who} series has no samples after the warm-up"));
+    }
+    let peak = maximum(&after);
+    Ok((median(after), peak))
+}
+
+/// The MEASUREMENTS row of several Portal series (for example the editor closed, open and closed again): per label the
+/// median and the peak of the working set and of the private bytes after the warm-up. Rust column only, release builds
+/// only, and each series needs at least 20 s after the warm-up.
 pub fn portal_steady(
-    _runs: &[(String, PortalSeries)],
-    _warmup_s: u64,
-    _scenario: &str,
-    _notes: &str,
+    runs: &[(String, PortalSeries)],
+    warmup_s: u64,
+    scenario: &str,
+    notes: &str,
 ) -> Result<String, String> {
-    Err("not implemented".to_owned())
+    let (_, first) = runs.first().ok_or("--portal-steady needs at least one series")?;
+    let mut cells = Vec::with_capacity(runs.len());
+    for (label, series) in runs {
+        let who = format!("'{label}'");
+        require_build(series, &who)?;
+        let pick = |f: fn(&PortalSample) -> f64| -> Vec<(u64, f64)> {
+            series.samples.iter().map(|s| (s.elapsed_ms, f(s))).collect()
+        };
+        let (ws_median, ws_peak) = steady_stats(&pick(|s| s.working_set_mb), warmup_s, &who)?;
+        let (private_median, private_peak) = steady_stats(&pick(|s| s.private_mb), warmup_s, &who)?;
+        cells.push(format!(
+            "{label}: working set median {ws_median:.0} MB, peak {ws_peak:.0}; private median {private_median:.0} MB, peak {private_peak:.0}"
+        ));
+    }
+    let mut intervals: Vec<String> = Vec::new();
+    for (_, series) in runs {
+        let text = format!("{} ms", series.interval_ms);
+        if !intervals.contains(&text) {
+            intervals.push(text);
+        }
+    }
+    let intervals = intervals.join(" and ");
+    let notes = format!(
+        "{}; Portal process only, sampled every {intervals}; median and peak of the readings after a {warmup_s} s warm-up; release build; scratch data folders",
+        notes.trim().trim_end_matches(['.', ';', ',']).trim_end()
+    );
+    let date = first.started.get(..10).unwrap_or(&first.started);
+    Ok(format!(
+        "| {date} | {} | – | {} | {} |",
+        clean_cell(scenario),
+        clean_cell(&cells.join("; ")),
+        clean_cell(notes.trim_start_matches("; "))
+    ))
+}
+
+fn print_portal_steady(args: &PortalSteadyArgs) -> Result<(), String> {
+    let mut runs = Vec::with_capacity(args.runs.len());
+    for (label, path) in &args.runs {
+        let series = read_portal_series(path)?;
+        if !series.complete {
+            eprintln!("warning: {path} ended before its planned time (the Portal exited)");
+        }
+        runs.push((label.clone(), series));
+    }
+    println!("{}", portal_steady(&runs, args.warmup, &args.scenario, &args.notes)?);
+    Ok(())
 }
 
 fn print_row(args: &RowArgs) -> Result<(), String> {
@@ -3196,12 +3296,7 @@ mod tests {
     fn steady_runs(seconds: u64) -> Vec<(String, PortalSeries)> {
         ["Editor closed", "Editor open", "Editor closed again"]
             .iter()
-            .map(|label| {
-                (
-                    (*label).to_owned(),
-                    series_of(&steady_points(seconds), Some("release")),
-                )
-            })
+            .map(|label| ((*label).to_owned(), series_of(&steady_points(seconds), Some("release"))))
             .collect()
     }
 
@@ -3222,7 +3317,10 @@ mod tests {
         };
         assert_eq!(args.runs.len(), 2);
         assert_eq!(args.runs[1], ("open".to_owned(), "b.json".to_owned()));
-        assert_eq!((args.warmup, args.scenario.as_str(), args.notes.as_str()), (20, "S", "N"));
+        assert_eq!(
+            (args.warmup, args.scenario.as_str(), args.notes.as_str()),
+            (20, "S", "N")
+        );
         let with = |extra: &[&str]| {
             let mut all = vec!["--portal-steady", "closed=a.json", "--scenario", "S", "--notes", "N"];
             all.extend_from_slice(extra);
@@ -3242,7 +3340,15 @@ mod tests {
             "no scenario"
         );
         assert!(
-            parse_args(&strings(&["--portal-steady", "closed", "--scenario", "S", "--notes", "N"])).is_err(),
+            parse_args(&strings(&[
+                "--portal-steady",
+                "closed",
+                "--scenario",
+                "S",
+                "--notes",
+                "N"
+            ]))
+            .is_err(),
             "a value without '='"
         );
     }
