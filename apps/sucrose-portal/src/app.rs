@@ -301,6 +301,10 @@ impl PortalApp {
         if mode == Mode::Settings(SettingsTab::Wallpaper) {
             self.wallpaper.read(cx).on_opened(cx);
         }
+        // The Performance page asks for the adapters of the machine each time it opens.
+        if mode == Mode::Settings(SettingsTab::Performance) {
+            self.link.send(PortalRequest::GetAdapters);
+        }
         cx.notify();
     }
 
@@ -454,6 +458,11 @@ impl PortalApp {
                     });
                     self.personal.update(cx, |page, cx| page.load(&settings, window, cx));
                     self.performance.update(cx, |page, cx| page.load(&settings, window, cx));
+                    // The Performance page lists the adapters of the machine each time it is shown, also when the Portal
+                    // was opened on it.
+                    if self.mode == Mode::Settings(SettingsTab::Performance) {
+                        self.link.send(PortalRequest::GetAdapters);
+                    }
                     self.wallpaper.update(cx, |page, cx| page.load(&settings, window, cx));
                     self.general.update(cx, |page, cx| {
                         page.load(&settings, window, cx);
@@ -667,6 +676,9 @@ impl PortalApp {
                         graphic_selected,
                         network_selected,
                     };
+                    let adapters = self.adapters.clone();
+                    self.performance
+                        .update(cx, |page, cx| page.set_adapters(&adapters, window, cx));
                 }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(

@@ -2,14 +2,16 @@
 //! sends a SettingChange and shows only what the service broadcast; a refused change shows the broadcast value again.
 //! The service is the only writer of the rules (D-25) and clamps every value; the page clamps for display only.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex,
     input::{Input, InputEvent},
+    select::Select,
     switch::Switch,
 };
 use gpui_kit::*;
-use sucrose_core::settings::{FullScreenAction, PauseKind, RuleCondition};
-use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
+use sucrose_core::settings::{FullScreenAction, FullScreenScope, PauseKind, RuleCondition};
+use sucrose_ipc::portal::{PING_HOSTS, PortalRequest, PortalSettings, STORAGE_UNITS, SettingChange};
 
 use super::{
     row::{
@@ -18,10 +20,67 @@ use super::{
     },
     wallpaper::info_alert,
 };
-use crate::{i18n::tr, ipc::ServiceLink};
+use crate::{app::AdapterLists, i18n::tr, ipc::ServiceLink};
 
-/// The rules the page shows, in the order of its rows.
-pub const RULES: [RuleCondition; 1] = [RuleCondition::Processor];
+/// The width of the popup of an adapter select: wider than the 200 px select, so a long adapter name shows whole there
+/// while the closed select cuts it with an ellipsis.
+const ADAPTER_MENU_WIDTH: f32 = 420.0;
+
+/// The rule groups under their headings, in the legacy order (the Performance Counters and the Pause Rule come first,
+/// under the heading of the page).
+pub const GROUPS: [(&str, &[RuleCondition]); 4] = [
+    (
+        "Portal.Area.SystemResources",
+        &[
+            RuleCondition::Processor,
+            RuleCondition::Graphic,
+            RuleCondition::Memory,
+            RuleCondition::Network,
+        ],
+    ),
+    (
+        "Portal.Area.OperatingSystem",
+        &[
+            RuleCondition::Lock,
+            RuleCondition::Sleep,
+            RuleCondition::Console,
+            RuleCondition::Session,
+            RuleCondition::ScreenSaver,
+        ],
+    ),
+    (
+        "Portal.Area.Laptop",
+        &[RuleCondition::Battery, RuleCondition::BatterySaver],
+    ),
+    (
+        "Portal.Area.System",
+        &[
+            RuleCondition::Virtual,
+            RuleCondition::Remote,
+            RuleCondition::FullScreen,
+            RuleCondition::Focus,
+        ],
+    ),
+];
+
+/// Every rule the page shows, in the order of its rows (the groups one after the other).
+pub const RULES: [RuleCondition; 15] = [
+    RuleCondition::Processor,
+    RuleCondition::Graphic,
+    RuleCondition::Memory,
+    RuleCondition::Network,
+    RuleCondition::Lock,
+    RuleCondition::Sleep,
+    RuleCondition::Console,
+    RuleCondition::Session,
+    RuleCondition::ScreenSaver,
+    RuleCondition::Battery,
+    RuleCondition::BatterySaver,
+    RuleCondition::Virtual,
+    RuleCondition::Remote,
+    RuleCondition::FullScreen,
+    RuleCondition::Focus,
+];
 
 /// The localization keys of a rule's row: its title and its description.
 pub fn rule_keys(condition: RuleCondition) -> (&'static str, &'static str) {
@@ -30,12 +89,77 @@ pub fn rule_keys(condition: RuleCondition) -> (&'static str, &'static str) {
             "Portal.PerformanceSettingPage.Processor",
             "Portal.PerformanceSettingPage.Processor.Description",
         ),
-        // The other rules get their rows with the rest of the page.
-        _ => (
-            "Portal.PerformanceSettingPage.Processor",
-            "Portal.PerformanceSettingPage.Processor.Description",
+        RuleCondition::Graphic => (
+            "Portal.PerformanceSettingPage.Graphic",
+            "Portal.PerformanceSettingPage.Graphic.Description",
+        ),
+        RuleCondition::Memory => (
+            "Portal.PerformanceSettingPage.Memory",
+            "Portal.PerformanceSettingPage.Memory.Description",
+        ),
+        RuleCondition::Network => (
+            "Portal.PerformanceSettingPage.Network",
+            "Portal.PerformanceSettingPage.Network.Description",
+        ),
+        RuleCondition::Lock => (
+            "Portal.PerformanceSettingPage.Lock",
+            "Portal.PerformanceSettingPage.Lock.Description",
+        ),
+        RuleCondition::Sleep => (
+            "Portal.PerformanceSettingPage.Sleep",
+            "Portal.PerformanceSettingPage.Sleep.Description",
+        ),
+        RuleCondition::Console => (
+            "Portal.PerformanceSettingPage.Console",
+            "Portal.PerformanceSettingPage.Console.Description",
+        ),
+        RuleCondition::Session => (
+            "Portal.PerformanceSettingPage.Session",
+            "Portal.PerformanceSettingPage.Session.Description",
+        ),
+        RuleCondition::ScreenSaver => (
+            "Portal.PerformanceSettingPage.ScreenSaver",
+            "Portal.PerformanceSettingPage.ScreenSaver.Description",
+        ),
+        RuleCondition::Battery => (
+            "Portal.PerformanceSettingPage.Battery",
+            "Portal.PerformanceSettingPage.Battery.Description",
+        ),
+        RuleCondition::BatterySaver => (
+            "Portal.PerformanceSettingPage.BatterySaver",
+            "Portal.PerformanceSettingPage.BatterySaver.Description",
+        ),
+        RuleCondition::Virtual => (
+            "Portal.PerformanceSettingPage.Virtual",
+            "Portal.PerformanceSettingPage.Virtual.Description",
+        ),
+        RuleCondition::Remote => (
+            "Portal.PerformanceSettingPage.Remote",
+            "Portal.PerformanceSettingPage.Remote.Description",
+        ),
+        RuleCondition::FullScreen => (
+            "Portal.PerformanceSettingPage.FullScreen",
+            "Portal.PerformanceSettingPage.FullScreen.Description",
+        ),
+        RuleCondition::Focus => (
+            "Portal.PerformanceSettingPage.Focus",
+            "Portal.PerformanceSettingPage.Focus.Description",
         ),
     }
+}
+
+/// The title key of every row of the page, in the order the rows are drawn: the counters, the pause rule, then the rules
+/// group by group.
+#[cfg(test)]
+pub fn row_keys() -> Vec<&'static str> {
+    let mut keys = vec![
+        "Portal.PerformanceSettingPage.Counter",
+        "Portal.PerformanceSettingPage.Pause",
+    ];
+    for (_, conditions) in GROUPS {
+        keys.extend(conditions.iter().map(|condition| rule_keys(*condition).0));
+    }
+    keys
 }
 
 /// What `condition` does according to `settings`; Resume (the legacy default) for a rule the service did not list.
@@ -76,33 +200,155 @@ pub fn pause_choices() -> Vec<Choice<PauseKind>> {
     .collect()
 }
 
-/// The percentage fields of the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Usage {
-    /// Processor Usage (%).
-    Processor,
+/// The options of the Affects select of the Full Screen row: only the screen of the application, or every screen.
+pub fn scope_choices() -> Vec<Choice<FullScreenScope>> {
+    [
+        (
+            FullScreenScope::AffectedMonitor,
+            "Portal.PerformanceSettingPage.FullScreen.Scope.Screen",
+        ),
+        (
+            FullScreenScope::AllMonitors,
+            "Portal.PerformanceSettingPage.FullScreen.Scope.All",
+        ),
+    ]
+    .into_iter()
+    .map(|(scope, key)| Choice::new(scope, tr(key)))
+    .collect()
 }
 
-impl Usage {
-    /// Every field, in the order of `PerformancePage::usages`.
-    const ALL: [Self; 1] = [Self::Processor];
+/// Whether the row of `condition` carries the Affects select: the scope is read for Full Screen only.
+pub fn shows_scope(condition: RuleCondition) -> bool {
+    condition == RuleCondition::FullScreen
+}
 
-    /// The least and the most value the field takes (the legacy NumberBox range).
-    pub fn range(self) -> (u8, u8) {
-        (0, 100)
+/// The options of the unit selects of the upload and download sizes, smallest first.
+pub fn unit_choices() -> Vec<Choice<String>> {
+    STORAGE_UNITS
+        .iter()
+        .map(|unit| Choice::new((*unit).to_owned(), tr(&format!("Portal.Enum.StorageType.{unit}"))))
+        .collect()
+}
+
+/// The options of the host select of the ping value; the hosts are names of services, not words, so they are not
+/// translated.
+pub fn host_choices() -> Vec<Choice<String>> {
+    PING_HOSTS
+        .iter()
+        .map(|host| Choice::new((*host).to_owned(), SharedString::from(*host)))
+        .collect()
+}
+
+/// The options of an adapter select: the adapter names whole, or the one legacy empty-list text (`empty_key`) while the
+/// machine has none.
+pub fn adapter_choices(list: &[String], empty_key: &str) -> Vec<Choice<String>> {
+    if list.is_empty() {
+        vec![Choice::new(String::new(), tr(empty_key))]
+    } else {
+        list.iter()
+            .map(|name| Choice::new(name.clone(), SharedString::from(name.clone())))
+            .collect()
+    }
+}
+
+/// Whether an adapter select is disabled: it has nothing to choose from.
+pub fn adapter_disabled(list: &[String]) -> bool {
+    list.is_empty()
+}
+
+/// The adapter an adapter select shows: the stored one while the machine still has it, else the one the service
+/// measures, else the first; nothing while the list is empty.
+pub fn adapter_selected(list: &[String], stored: &str, effective: &str) -> Option<String> {
+    [stored, effective]
+        .into_iter()
+        .find(|name| !name.is_empty() && list.iter().any(|known| known == name))
+        .map(str::to_owned)
+        .or_else(|| list.first().cloned())
+}
+
+/// The battery icon for a charge threshold: empty at zero, then low, medium and full (the legacy icon followed the value
+/// in steps of ten).
+pub fn battery_icon(value: u8) -> IconName {
+    match value {
+        0 => IconName::BatteryWarning,
+        1..=20 => IconName::BatteryLow,
+        21..=60 => IconName::BatteryMedium,
+        _ => IconName::BatteryFull,
+    }
+}
+
+/// The largest size of an upload or download threshold.
+const SIZE_MAX: u32 = 99_999_999;
+
+/// The numeric fields of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// Processor Usage (%).
+    Processor,
+    /// Graphics Usage (%).
+    Graphic,
+    /// Memory Usage (%).
+    Memory,
+    /// Battery Status (%).
+    Battery,
+    /// Ping Value (MS).
+    Ping,
+    /// Upload Size.
+    Upload,
+    /// Download Size.
+    Download,
+}
+
+impl Field {
+    /// Every field, in the order of `PerformancePage::fields`.
+    pub const ALL: [Self; 7] = [
+        Self::Processor,
+        Self::Graphic,
+        Self::Memory,
+        Self::Battery,
+        Self::Ping,
+        Self::Upload,
+        Self::Download,
+    ];
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|field| *field == self).unwrap_or_default()
     }
 
-    /// The value the service reported for this field.
-    pub fn value(self, settings: &PortalSettings) -> u8 {
+    /// The least and the most value the field takes (the legacy NumberBox ranges).
+    pub fn range(self) -> (u32, u32) {
         match self {
-            Self::Processor => settings.performance.processor_usage,
+            Self::Processor | Self::Graphic | Self::Memory | Self::Battery => (0, 100),
+            Self::Ping => (0, 1000),
+            Self::Upload | Self::Download => (0, SIZE_MAX),
         }
     }
 
-    /// The change that sets this field to `value`.
-    pub fn change(self, value: u8) -> SettingChange {
+    /// The value the service reported for this field.
+    pub fn value(self, settings: &PortalSettings) -> u32 {
+        let view = &settings.performance;
         match self {
-            Self::Processor => SettingChange::ProcessorUsage(value),
+            Self::Processor => u32::from(view.processor_usage),
+            Self::Graphic => u32::from(view.graphic_usage),
+            Self::Memory => u32::from(view.memory_usage),
+            Self::Battery => u32::from(view.battery_usage),
+            Self::Ping => u32::from(view.ping_value),
+            Self::Upload => view.upload_value,
+            Self::Download => view.download_value,
+        }
+    }
+
+    /// The change that sets this field to `value`; a value past the range of the key is cut to its largest.
+    pub fn change(self, value: u32) -> SettingChange {
+        let percent = || u8::try_from(value.min(100)).unwrap_or(100);
+        match self {
+            Self::Processor => SettingChange::ProcessorUsage(percent()),
+            Self::Graphic => SettingChange::GraphicUsage(percent()),
+            Self::Memory => SettingChange::MemoryUsage(percent()),
+            Self::Battery => SettingChange::BatteryUsage(percent()),
+            Self::Ping => SettingChange::PingValue(u16::try_from(value.min(1000)).unwrap_or(1000)),
+            Self::Upload => SettingChange::UploadValue(value.min(SIZE_MAX)),
+            Self::Download => SettingChange::DownloadValue(value.min(SIZE_MAX)),
         }
     }
 
@@ -110,13 +356,13 @@ impl Usage {
     pub fn of(change: &SettingChange) -> Option<Self> {
         match change {
             SettingChange::ProcessorUsage(_) => Some(Self::Processor),
+            SettingChange::GraphicUsage(_) => Some(Self::Graphic),
+            SettingChange::MemoryUsage(_) => Some(Self::Memory),
+            SettingChange::BatteryUsage(_) => Some(Self::Battery),
+            SettingChange::PingValue(_) => Some(Self::Ping),
+            SettingChange::UploadValue(_) => Some(Self::Upload),
+            SettingChange::DownloadValue(_) => Some(Self::Download),
             _ => None,
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Processor => 0,
         }
     }
 }
@@ -126,22 +372,65 @@ pub struct PerformancePage {
     link: ServiceLink,
     settings: Option<PortalSettings>,
     connected: bool,
+    /// The adapters the service listed last (empty until it answers).
+    adapters: AdapterLists,
     /// The Pause Rule select.
     pause: ChoiceSelect<PauseKind>,
     /// The action select of each rule, in the order of [`RULES`].
     actions: Vec<(RuleCondition, ChoiceSelect<FullScreenAction>)>,
-    /// The percentage fields, in the order of `Usage::ALL`.
-    usages: [NumberField; 1],
+    /// The Affects select of the Full Screen row.
+    scope: ChoiceSelect<FullScreenScope>,
+    /// The graphics adapter select.
+    graphic_adapter: ChoiceSelect<String>,
+    /// The network adapter select.
+    network_adapter: ChoiceSelect<String>,
+    /// The unit select of the upload size.
+    upload_unit: ChoiceSelect<String>,
+    /// The unit select of the download size.
+    download_unit: ChoiceSelect<String>,
+    /// The host select of the ping value.
+    ping_host: ChoiceSelect<String>,
+    /// The numeric fields, in the order of [`Field::ALL`].
+    fields: [NumberField; 7],
     _subscriptions: Vec<Subscription>,
 }
+
+const GRAPHIC_EMPTY: &str = "Portal.PerformanceSettingPage.Graphic.GraphicAdapter.Empty";
+const NETWORK_EMPTY: &str = "Portal.PerformanceSettingPage.Network.NetworkAdapter.Empty";
 
 impl PerformancePage {
     /// A page that shows skeletons until the service reports the settings.
     pub fn new(link: ServiceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pause = choice_select(pause_choices(), None, window, cx);
-        let mut subscriptions = vec![on_choice(&pause, window, cx, |this, kind, _, _| {
-            this.send(SettingChange::PausePerformanceType(kind));
-        })];
+        let scope = choice_select(scope_choices(), None, window, cx);
+        let graphic_adapter = choice_select(adapter_choices(&[], GRAPHIC_EMPTY), None, window, cx);
+        let network_adapter = choice_select(adapter_choices(&[], NETWORK_EMPTY), None, window, cx);
+        let upload_unit = choice_select(unit_choices(), None, window, cx);
+        let download_unit = choice_select(unit_choices(), None, window, cx);
+        let ping_host = choice_select(host_choices(), None, window, cx);
+        let mut subscriptions = vec![
+            on_choice(&pause, window, cx, |this, kind, _, _| {
+                this.send(SettingChange::PausePerformanceType(kind));
+            }),
+            on_choice(&scope, window, cx, |this, scope, _, _| {
+                this.send(SettingChange::FullScreenScope(scope));
+            }),
+            on_choice(&graphic_adapter, window, cx, |this, name, _, _| {
+                this.send(SettingChange::GraphicAdapter(name));
+            }),
+            on_choice(&network_adapter, window, cx, |this, name, _, _| {
+                this.send(SettingChange::NetworkAdapter(name));
+            }),
+            on_choice(&upload_unit, window, cx, |this, unit, _, _| {
+                this.send(SettingChange::UploadType(unit));
+            }),
+            on_choice(&download_unit, window, cx, |this, unit, _, _| {
+                this.send(SettingChange::DownloadType(unit));
+            }),
+            on_choice(&ping_host, window, cx, |this, host, _, _| {
+                this.send(SettingChange::PingType(host));
+            }),
+        ];
         let mut actions = Vec::new();
         for condition in RULES {
             let select = choice_select(action_choices(), None, window, cx);
@@ -150,18 +439,18 @@ impl PerformancePage {
             }));
             actions.push((condition, select));
         }
-        let usages = Usage::ALL.map(|usage| {
-            let (min, max) = usage.range();
+        let fields = Field::ALL.map(|field| {
+            let (min, max) = field.range();
             NumberField::new(min, max, window, cx)
         });
         // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
-        for usage in Usage::ALL {
+        for field in Field::ALL {
             subscriptions.push(cx.subscribe_in(
-                &usages[usage.index()].state,
+                &fields[field.index()].state,
                 window,
                 move |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.commit(usage, window, cx);
+                        this.commit(field, window, cx);
                     }
                 },
             ));
@@ -170,9 +459,16 @@ impl PerformancePage {
             link,
             settings: None,
             connected: false,
+            adapters: AdapterLists::default(),
             pause,
             actions,
-            usages,
+            scope,
+            graphic_adapter,
+            network_adapter,
+            upload_unit,
+            download_unit,
+            ping_host,
+            fields,
             _subscriptions: subscriptions,
         }
     }
@@ -188,14 +484,61 @@ impl PerformancePage {
     /// The service reported every setting (Welcome): every control shows its value.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
-        show_choice(&self.pause, &settings.performance.pause, window, cx);
+        let view = &settings.performance;
+        show_choice(&self.pause, &view.pause, window, cx);
+        show_choice(&self.scope, &view.scope, window, cx);
         for (condition, select) in &self.actions {
             show_choice(select, &action_of(settings, *condition), window, cx);
         }
-        for usage in Usage::ALL {
-            self.usages[usage.index()].show(usage.value(settings), window, cx);
+        show_choice(&self.upload_unit, &view.upload_type, window, cx);
+        show_choice(&self.download_unit, &view.download_type, window, cx);
+        show_choice(&self.ping_host, &view.ping_type, window, cx);
+        for field in Field::ALL {
+            self.fields[field.index()].show(field.value(settings), window, cx);
         }
+        self.show_adapters(true, window, cx);
         cx.notify();
+    }
+
+    /// The service listed the adapters of the machine: both adapter selects offer them and show the one measured.
+    pub fn set_adapters(&mut self, adapters: &AdapterLists, window: &mut Window, cx: &mut Context<Self>) {
+        self.adapters = adapters.clone();
+        self.show_adapters(true, window, cx);
+        cx.notify();
+    }
+
+    /// Shows the adapter selections, with their lists when `items` is set.
+    fn show_adapters(&self, items: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (graphic, network) = self.settings.as_ref().map_or(("", ""), |settings| {
+            (
+                settings.performance.graphic_adapter.as_str(),
+                settings.performance.network_adapter.as_str(),
+            )
+        });
+        for (select, list, stored, effective, empty) in [
+            (
+                &self.graphic_adapter,
+                &self.adapters.graphics,
+                graphic,
+                self.adapters.graphic_selected.as_str(),
+                GRAPHIC_EMPTY,
+            ),
+            (
+                &self.network_adapter,
+                &self.adapters.network,
+                network,
+                self.adapters.network_selected.as_str(),
+                NETWORK_EMPTY,
+            ),
+        ] {
+            if items {
+                select.update(cx, |state, cx| {
+                    state.set_items(adapter_choices(list, empty), window, cx)
+                });
+            }
+            let shown = adapter_selected(list, stored, effective).unwrap_or_default();
+            show_choice(select, &shown, window, cx);
+        }
     }
 
     /// A setting changed or its change was refused: `settings` holds the broadcast values, and the control of `change`
@@ -208,18 +551,24 @@ impl PerformancePage {
         cx: &mut Context<Self>,
     ) {
         self.settings = Some(settings.clone());
+        let view = &settings.performance;
         match change {
-            SettingChange::PausePerformanceType(_) => {
-                show_choice(&self.pause, &settings.performance.pause, window, cx);
-            }
+            SettingChange::PausePerformanceType(_) => show_choice(&self.pause, &view.pause, window, cx),
+            SettingChange::FullScreenScope(_) => show_choice(&self.scope, &view.scope, window, cx),
             SettingChange::PerformanceAction { condition, .. } => {
                 if let Some((_, select)) = self.actions.iter().find(|(known, _)| known == condition) {
                     show_choice(select, &action_of(settings, *condition), window, cx);
                 }
             }
+            SettingChange::UploadType(_) => show_choice(&self.upload_unit, &view.upload_type, window, cx),
+            SettingChange::DownloadType(_) => show_choice(&self.download_unit, &view.download_type, window, cx),
+            SettingChange::PingType(_) => show_choice(&self.ping_host, &view.ping_type, window, cx),
+            SettingChange::GraphicAdapter(_) | SettingChange::NetworkAdapter(_) => {
+                self.show_adapters(false, window, cx);
+            }
             other => {
-                if let Some(usage) = Usage::of(other) {
-                    self.usages[usage.index()].show(usage.value(settings), window, cx);
+                if let Some(field) = Field::of(other) {
+                    self.fields[field.index()].show(field.value(settings), window, cx);
                 }
             }
         }
@@ -228,12 +577,18 @@ impl PerformancePage {
 
     /// Whether the cursor is in a field or select of this page (Escape then belongs to it).
     pub fn field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.usages.iter().any(|field| field.focused(window, cx))
-            || self.pause.read(cx).focus_handle(cx).contains_focused(window, cx)
-            || self
-                .actions
-                .iter()
-                .any(|(_, select)| select.read(cx).focus_handle(cx).contains_focused(window, cx))
+        fn inside<T: Clone + PartialEq + 'static>(select: &ChoiceSelect<T>, window: &Window, cx: &App) -> bool {
+            select.read(cx).focus_handle(cx).contains_focused(window, cx)
+        }
+        self.fields.iter().any(|field| field.focused(window, cx))
+            || inside(&self.pause, window, cx)
+            || inside(&self.scope, window, cx)
+            || inside(&self.graphic_adapter, window, cx)
+            || inside(&self.network_adapter, window, cx)
+            || inside(&self.upload_unit, window, cx)
+            || inside(&self.download_unit, window, cx)
+            || inside(&self.ping_host, window, cx)
+            || self.actions.iter().any(|(_, select)| inside(select, window, cx))
     }
 
     fn state(&self) -> ControlState {
@@ -247,24 +602,126 @@ impl PerformancePage {
         }
     }
 
-    /// Commits a percentage field: the clamped value is shown and sent when it differs from the broadcast one.
-    fn commit(&mut self, usage: Usage, window: &mut Window, cx: &mut Context<Self>) {
+    /// Commits a numeric field: the clamped value is shown and sent when it differs from the broadcast one.
+    fn commit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = &self.settings else { return };
-        let previous = usage.value(settings);
-        let field = &self.usages[usage.index()];
+        let previous = field.value(settings);
+        let input = &self.fields[field.index()];
         if self.state() != ControlState::Enabled {
-            field.show(previous, window, cx);
+            input.show(previous, window, cx);
             return;
         }
-        if let Some(value) = field.commit(previous, window, cx) {
-            self.link.send(PortalRequest::Change(usage.change(value)));
+        if let Some(value) = input.commit(previous, window, cx) {
+            self.link.send(PortalRequest::Change(field.change(value)));
         }
     }
 
-    fn number_input(&self, usage: Usage) -> impl IntoElement {
+    fn number_input(&self, field: Field) -> AnyElement {
         div()
             .w(px(NUMBER_WIDTH))
-            .child(Input::new(&self.usages[usage.index()].state).disabled(self.state().disabled()))
+            .child(Input::new(&self.fields[field.index()].state).disabled(self.state().disabled()))
+            .into_any_element()
+    }
+
+    /// A footer line with a percentage field.
+    fn usage_line(&self, label_key: &str, field: Field) -> AnyElement {
+        footer_line(label_text(label_key), self.number_input(field))
+    }
+
+    /// A footer line with a size or ping field and the select of its unit or host beside it.
+    fn sized_line(&self, label_key: &str, field: Field, select: &ChoiceSelect<String>) -> AnyElement {
+        footer_line(
+            label_text(label_key),
+            h_flex()
+                .gap_2()
+                .child(self.number_input(field))
+                .child(select_box(select, self.state().disabled())),
+        )
+    }
+
+    /// A footer line with an adapter select, disabled while the list is empty.
+    fn adapter_line(&self, label_key: &str, select: &ChoiceSelect<String>, list: &[String]) -> AnyElement {
+        let disabled = self.state().disabled() || adapter_disabled(list);
+        footer_line(
+            label_text(label_key),
+            div().w(px(SELECT_WIDTH)).flex_shrink_0().child(
+                Select::new(select)
+                    .menu_width(px(ADAPTER_MENU_WIDTH))
+                    .disabled(disabled),
+            ),
+        )
+    }
+
+    /// The footer of a rule's row: its sub-fields, whatever the action is (they stay editable).
+    fn rule_footer(&self, condition: RuleCondition, cx: &App) -> Vec<AnyElement> {
+        match condition {
+            RuleCondition::Processor => vec![self.usage_line(
+                "Portal.PerformanceSettingPage.Processor.ProcessorUsage",
+                Field::Processor,
+            )],
+            RuleCondition::Graphic => vec![
+                self.adapter_line(
+                    "Portal.PerformanceSettingPage.Graphic.GraphicAdapter",
+                    &self.graphic_adapter,
+                    &self.adapters.graphics,
+                ),
+                self.usage_line("Portal.PerformanceSettingPage.Graphic.GraphicUsage", Field::Graphic),
+            ],
+            RuleCondition::Memory => {
+                vec![self.usage_line("Portal.PerformanceSettingPage.Memory.MemoryUsage", Field::Memory)]
+            }
+            RuleCondition::Network => vec![
+                self.adapter_line(
+                    "Portal.PerformanceSettingPage.Network.NetworkAdapter",
+                    &self.network_adapter,
+                    &self.adapters.network,
+                ),
+                self.sized_line(
+                    "Portal.PerformanceSettingPage.Network.NetworkUpload",
+                    Field::Upload,
+                    &self.upload_unit,
+                ),
+                self.sized_line(
+                    "Portal.PerformanceSettingPage.Network.NetworkDownload",
+                    Field::Download,
+                    &self.download_unit,
+                ),
+                self.sized_line(
+                    "Portal.PerformanceSettingPage.Network.NetworkPing",
+                    Field::Ping,
+                    &self.ping_host,
+                ),
+            ],
+            RuleCondition::Battery => {
+                let charge = self.settings.as_ref().map_or(0, |settings| {
+                    u8::try_from(Field::Battery.value(settings)).unwrap_or(100)
+                });
+                vec![footer_line(
+                    label_text("Portal.PerformanceSettingPage.Battery.BatteryUsage"),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(battery_icon(charge))
+                                .with_size(px(20.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(self.number_input(Field::Battery)),
+                )]
+            }
+            condition if shows_scope(condition) => vec![
+                footer_line(
+                    label_text("Portal.PerformanceSettingPage.FullScreen.Scope"),
+                    select_box(&self.scope, self.state().disabled()),
+                ),
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("Portal.PerformanceSettingPage.FullScreen.Scope.Description"))
+                    .into_any_element(),
+            ],
+            _ => Vec::new(),
+        }
     }
 
     /// The action select of `condition`.
@@ -276,14 +733,14 @@ impl PerformancePage {
     }
 
     /// The row of a rule: its title and description over the action select, then its footer lines.
-    fn rule_row(&self, condition: RuleCondition, footer: Vec<AnyElement>, cx: &App) -> AnyElement {
+    fn rule_row(&self, condition: RuleCondition, cx: &App) -> AnyElement {
         let (title, description) = rule_keys(condition);
         let state = self.state();
         let mut row = SettingRow::new(tr(title), Some(tr(description))).state(state);
         if let Some(select) = self.action_select(condition) {
             row = row.control(select_box(select, state.disabled()), SELECT_WIDTH);
         }
-        for line in footer {
+        for line in self.rule_footer(condition, cx) {
             row = row.footer(line);
         }
         row.build(cx)
@@ -332,33 +789,27 @@ impl PerformancePage {
 
 impl Render for PerformancePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let processor = self.rule_row(
-            RuleCondition::Processor,
-            vec![footer_line(
-                label_text("Portal.PerformanceSettingPage.Processor.ProcessorUsage"),
-                self.number_input(Usage::Processor).into_any_element(),
-            )],
-            cx,
-        );
-        super::column(
-            "settings-performance",
-            vec![
-                super::group(
-                    tr("Portal.MainWindow.MenuPerformance"),
-                    vec![self.counter_row(cx), self.pause_row(cx)],
-                ),
-                super::group(tr("Portal.Area.SystemResources"), vec![processor]),
-            ],
-        )
+        let mut groups = vec![super::group(
+            tr("Portal.MainWindow.MenuPerformance"),
+            vec![self.counter_row(cx), self.pause_row(cx)],
+        )];
+        for (title, conditions) in GROUPS {
+            let rows = conditions
+                .iter()
+                .map(|condition| self.rule_row(*condition, cx))
+                .collect();
+            groups.push(super::group(tr(title), rows));
+        }
+        super::column("settings-performance", groups)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sucrose_core::settings::{FullScreenAction, PauseKind, RuleCondition};
+    use sucrose_core::settings::{FullScreenAction, FullScreenScope, PauseKind, RuleCondition};
     use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
-    use super::{RULES, Usage, action_change, action_choices, action_of, pause_choices, rule_keys};
+    use super::{RULES, action_change, action_choices, action_of, pause_choices, rule_keys};
 
     fn settings() -> PortalSettings {
         PortalSettings {
@@ -456,18 +907,19 @@ mod tests {
 
     #[test]
     fn performance_the_processor_field_follows_the_broadcast_value_within_zero_to_a_hundred() {
+        use super::Field;
         let mut shown = settings();
         shown.performance.apply(&SettingChange::ProcessorUsage(70));
-        assert_eq!(Usage::Processor.value(&shown), 70);
-        assert_eq!(Usage::Processor.range(), (0, 100));
-        assert_eq!(Usage::Processor.change(55), SettingChange::ProcessorUsage(55));
-        assert_eq!(Usage::of(&SettingChange::ProcessorUsage(1)), Some(Usage::Processor));
-        assert_eq!(Usage::of(&SettingChange::MemoryUsage(1)), None);
+        assert_eq!(Field::Processor.value(&shown), 70);
+        assert_eq!(Field::Processor.range(), (0, 100));
+        assert_eq!(Field::Processor.change(55), SettingChange::ProcessorUsage(55));
+        assert_eq!(Field::of(&SettingChange::ProcessorUsage(1)), Some(Field::Processor));
+        assert_eq!(Field::of(&SettingChange::PerformanceCounter(true)), None);
     }
 
     #[test]
-    fn performance_the_first_rows_are_the_processor_rule_with_its_legacy_keys() {
-        assert_eq!(RULES, [RuleCondition::Processor]);
+    fn performance_the_first_rule_is_the_processor_with_its_legacy_keys() {
+        assert_eq!(RULES[0], RuleCondition::Processor);
         let (title, description) = rule_keys(RuleCondition::Processor);
         assert_eq!(&*crate::i18n::tr(title), "Processor Usage");
         assert!(crate::i18n::tr(description).starts_with("What happens to the wallpaper"));
@@ -480,5 +932,166 @@ mod tests {
             "Note: None of the performance rules below will work."
         );
         assert!(crate::i18n::tr("Portal.PerformanceSettingPage.Pause.Hint").starts_with("Light pauses playback"));
+    }
+
+    #[test]
+    fn performance_rows_follow_the_legacy_order_in_their_groups() {
+        assert_eq!(
+            super::row_keys(),
+            [
+                "Portal.PerformanceSettingPage.Counter",
+                "Portal.PerformanceSettingPage.Pause",
+                "Portal.PerformanceSettingPage.Processor",
+                "Portal.PerformanceSettingPage.Graphic",
+                "Portal.PerformanceSettingPage.Memory",
+                "Portal.PerformanceSettingPage.Network",
+                "Portal.PerformanceSettingPage.Lock",
+                "Portal.PerformanceSettingPage.Sleep",
+                "Portal.PerformanceSettingPage.Console",
+                "Portal.PerformanceSettingPage.Session",
+                "Portal.PerformanceSettingPage.ScreenSaver",
+                "Portal.PerformanceSettingPage.Battery",
+                "Portal.PerformanceSettingPage.BatterySaver",
+                "Portal.PerformanceSettingPage.Virtual",
+                "Portal.PerformanceSettingPage.Remote",
+                "Portal.PerformanceSettingPage.FullScreen",
+                "Portal.PerformanceSettingPage.Focus",
+            ]
+        );
+        assert_eq!(
+            super::GROUPS.map(|(title, _)| title),
+            [
+                "Portal.Area.SystemResources",
+                "Portal.Area.OperatingSystem",
+                "Portal.Area.Laptop",
+                "Portal.Area.System"
+            ]
+        );
+        // The rewrite has no communication type (D-26): no row, no key.
+        assert!(super::row_keys().iter().all(|key| !key.contains("Communication")));
+        assert_eq!(RULES.len(), 15);
+    }
+
+    #[test]
+    fn performance_every_rule_has_a_title_and_a_description_text() {
+        for condition in RULES {
+            let (title, description) = rule_keys(condition);
+            assert_ne!(&*crate::i18n::tr(title), title, "{condition:?}");
+            assert_ne!(&*crate::i18n::tr(description), description, "{condition:?}");
+            assert!(title.contains(&format!("{condition:?}")), "{title} names {condition:?}");
+        }
+    }
+
+    #[test]
+    fn performance_sizes_take_zero_to_99999999_ping_zero_to_1000_and_usages_zero_to_100() {
+        use super::Field;
+        assert_eq!(Field::Upload.range(), (0, 99_999_999));
+        assert_eq!(Field::Download.range(), (0, 99_999_999));
+        assert_eq!(Field::Ping.range(), (0, 1000));
+        for field in [Field::Processor, Field::Graphic, Field::Memory, Field::Battery] {
+            assert_eq!(field.range(), (0, 100), "{field:?}");
+        }
+        assert_eq!(Field::Upload.change(800), SettingChange::UploadValue(800));
+        assert_eq!(Field::Download.change(10), SettingChange::DownloadValue(10));
+        assert_eq!(Field::Ping.change(321), SettingChange::PingValue(321));
+        assert_eq!(Field::Battery.change(50), SettingChange::BatteryUsage(50));
+        assert_eq!(Field::Graphic.change(70), SettingChange::GraphicUsage(70));
+        assert_eq!(Field::Memory.change(80), SettingChange::MemoryUsage(80));
+        // A value past the range of a small key is cut, never wrapped.
+        assert_eq!(Field::Ping.change(70_000), SettingChange::PingValue(1000));
+        assert_eq!(Field::Memory.change(900), SettingChange::MemoryUsage(100));
+        for field in Field::ALL {
+            assert_eq!(Field::of(&field.change(1)), Some(field));
+        }
+    }
+
+    #[test]
+    fn performance_the_units_the_hosts_and_the_scope_come_from_the_service_lists() {
+        let units: Vec<String> = super::unit_choices().iter().map(|c| c.title.to_string()).collect();
+        assert_eq!(
+            units,
+            [
+                "Bit",
+                "Byte",
+                "Kilobyte",
+                "Megabyte",
+                "Gigabyte",
+                "Terabyte",
+                "Petabyte",
+                "Exabyte",
+                "Zetabyte",
+                "Yottabyte"
+            ]
+        );
+        let hosts: Vec<String> = super::host_choices().iter().map(|c| c.value.clone()).collect();
+        assert_eq!(hosts, sucrose_ipc::portal::PING_HOSTS);
+        let scopes: Vec<(FullScreenScope, String)> = super::scope_choices()
+            .iter()
+            .map(|c| (c.value, c.title.to_string()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                (FullScreenScope::AffectedMonitor, "Only that screen".to_owned()),
+                (FullScreenScope::AllMonitors, "All screens".to_owned())
+            ]
+        );
+        // The Affects select belongs to the Full Screen row alone.
+        for condition in RULES {
+            assert_eq!(super::shows_scope(condition), condition == RuleCondition::FullScreen);
+        }
+    }
+
+    #[test]
+    fn performance_an_empty_adapter_list_shows_the_legacy_empty_text_in_a_disabled_select() {
+        let empty = super::adapter_choices(&[], "Portal.PerformanceSettingPage.Graphic.GraphicAdapter.Empty");
+        assert_eq!(empty.len(), 1);
+        assert_eq!(
+            &*empty[0].title,
+            "The graphic processing units list has not been created yet"
+        );
+        assert!(super::adapter_disabled(&[]));
+        assert!(!super::adapter_disabled(&["A".to_owned()]));
+        let network = super::adapter_choices(&[], "Portal.PerformanceSettingPage.Network.NetworkAdapter.Empty");
+        assert_eq!(&*network[0].title, "The network adapters list has not been created yet");
+    }
+
+    #[test]
+    fn performance_the_adapter_shown_is_the_stored_one_then_the_services_choice_then_the_first() {
+        let list = ["Adapter A".to_owned(), "Adapter B".to_owned()];
+        assert_eq!(
+            super::adapter_selected(&list, "Adapter B", "Adapter A"),
+            Some("Adapter B".to_owned())
+        );
+        assert_eq!(
+            super::adapter_selected(&list, "", "Adapter B"),
+            Some("Adapter B".to_owned())
+        );
+        assert_eq!(
+            super::adapter_selected(&list, "Gone", "Adapter B"),
+            Some("Adapter B".to_owned())
+        );
+        assert_eq!(super::adapter_selected(&list, "", ""), Some("Adapter A".to_owned()));
+        assert_eq!(super::adapter_selected(&[], "Adapter A", "Adapter A"), None);
+    }
+
+    #[test]
+    fn performance_long_adapter_names_stay_whole_in_the_choices() {
+        let long =
+            "Intel(R) Wi-Fi 6 AX201 160MHz Wireless Network Adapter With A Very Long Descriptive Name".to_owned();
+        let choices = super::adapter_choices(std::slice::from_ref(&long), "x");
+        assert_eq!(&*choices[0].title, long.as_str());
+    }
+
+    #[test]
+    fn performance_the_battery_icon_follows_the_value() {
+        use gpui_kit::assets::IconName;
+        assert_eq!(super::battery_icon(0), IconName::BatteryWarning);
+        assert_eq!(super::battery_icon(1), IconName::BatteryLow);
+        assert_eq!(super::battery_icon(20), IconName::BatteryLow);
+        assert_eq!(super::battery_icon(21), IconName::BatteryMedium);
+        assert_eq!(super::battery_icon(60), IconName::BatteryMedium);
+        assert_eq!(super::battery_icon(61), IconName::BatteryFull);
+        assert_eq!(super::battery_icon(100), IconName::BatteryFull);
     }
 }

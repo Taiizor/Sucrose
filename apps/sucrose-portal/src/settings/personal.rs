@@ -96,7 +96,7 @@ impl PersonalPage {
     pub fn new(link: ServiceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = Number::ALL.map(|number| {
             let (min, max) = number.range();
-            NumberField::new(min, max, window, cx)
+            NumberField::new(u32::from(min), u32::from(max), window, cx)
         });
         let sort_mode = choice_select(sort_mode_choices(), None, window, cx);
         let sort_kind = choice_select(sort_kind_choices(), None, window, cx);
@@ -144,7 +144,7 @@ impl PersonalPage {
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
         for number in Number::ALL {
-            self.fields[number.index()].show(number.value(settings), window, cx);
+            self.fields[number.index()].show(u32::from(number.value(settings)), window, cx);
         }
         show_choice(&self.sort_mode, &settings.library_sort_mode, window, cx);
         show_choice(&self.sort_kind, &settings.library_sort_kind, window, cx);
@@ -162,7 +162,7 @@ impl PersonalPage {
     ) {
         self.settings = Some(settings.clone());
         if let Some(number) = Number::of(change) {
-            self.fields[number.index()].show(number.value(settings), window, cx);
+            self.fields[number.index()].show(u32::from(number.value(settings)), window, cx);
         }
         match change {
             SettingChange::LibrarySortMode(_) => show_choice(&self.sort_mode, &settings.library_sort_mode, window, cx),
@@ -213,10 +213,14 @@ impl PersonalPage {
         let previous = number.value(settings);
         let field = &self.fields[number.index()];
         if self.state() != ControlState::Enabled {
-            field.show(previous, window, cx);
+            field.show(u32::from(previous), window, cx);
             return;
         }
-        if let Some(value) = field.commit(previous, window, cx) {
+        // The field clamps to the range of the number, which fits a byte.
+        if let Some(value) = field
+            .commit(u32::from(previous), window, cx)
+            .and_then(|value| u8::try_from(value).ok())
+        {
             self.link.send(PortalRequest::Change(number.change(value)));
         }
     }

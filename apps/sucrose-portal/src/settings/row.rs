@@ -28,7 +28,7 @@ const ROW_ALPHA: f32 = 0.55;
 const SUFFIX_OPACITY: f32 = 0.6;
 
 /// The number a numeric field commits: its text clamped to `min..=max`; an empty or non-numeric text keeps `previous`.
-pub fn commit_number(text: &str, min: u8, max: u8, previous: u8) -> u8 {
+pub fn commit_number(text: &str, min: u32, max: u32, previous: u32) -> u32 {
     let text = text.trim();
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return previous;
@@ -36,7 +36,7 @@ pub fn commit_number(text: &str, min: u8, max: u8, previous: u8) -> u8 {
     // A text of only digits that is too long for a number is simply too large.
     let value = text.parse::<u64>().unwrap_or(u64::MAX);
     let clamped = value.clamp(u64::from(min), u64::from(max));
-    u8::try_from(clamped).unwrap_or(max)
+    u32::try_from(clamped).unwrap_or(max)
 }
 
 /// The most a debugging port can be.
@@ -345,34 +345,35 @@ pub fn select_box<T: Clone + PartialEq + 'static>(select: &ChoiceSelect<T>, disa
         .into_any_element()
 }
 
-/// A numeric field: digits only, at most three, committed with [`commit_number`].
+/// A numeric field: digits only, no more than the digits of its largest value, committed with [`commit_number`].
 pub struct NumberField {
     /// The text box.
     pub state: Entity<InputState>,
     /// The least value.
-    pub min: u8,
+    pub min: u32,
     /// The most value.
-    pub max: u8,
+    pub max: u32,
 }
 
 impl NumberField {
     /// A field for `min..=max`.
-    pub fn new<V: 'static>(min: u8, max: u8, window: &mut Window, cx: &mut Context<V>) -> Self {
+    pub fn new<V: 'static>(min: u32, max: u32, window: &mut Window, cx: &mut Context<V>) -> Self {
+        let digits = max.to_string().len();
         let state = cx.new(|cx| {
             InputState::new(window, cx)
-                .validate(|text, _| text.len() <= 3 && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .validate(move |text, _| text.len() <= digits && text.bytes().all(|byte| byte.is_ascii_digit()))
         });
         Self { state, min, max }
     }
 
     /// Shows `value` without raising a change.
-    pub fn show(&self, value: u8, window: &mut Window, cx: &mut App) {
+    pub fn show(&self, value: u32, window: &mut Window, cx: &mut App) {
         let text = SharedString::from(value.to_string());
         self.state.update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
     /// Commits the text: the field shows the clamped value and the value is returned when it differs from `previous`.
-    pub fn commit(&self, previous: u8, window: &mut Window, cx: &mut App) -> Option<u8> {
+    pub fn commit(&self, previous: u32, window: &mut Window, cx: &mut App) -> Option<u32> {
         let text = self.state.read(cx).value();
         let value = commit_number(&text, self.min, self.max, previous);
         if text.as_ref() != value.to_string() {
@@ -475,6 +476,14 @@ mod tests {
         assert_eq!(commit_number("42", 1, 100, 30), 42);
         assert_eq!(commit_number(" 7 ", 0, 100, 30), 7);
         assert_eq!(commit_number("0", 0, 100, 30), 0);
+    }
+
+    #[test]
+    fn settings_number_wide_ranges_keep_their_last_digit_and_cut_the_rest() {
+        assert_eq!(commit_number("99999999", 0, 99_999_999, 800), 99_999_999);
+        assert_eq!(commit_number("100000000", 0, 99_999_999, 800), 99_999_999);
+        assert_eq!(commit_number("4294967296", 0, 99_999_999, 800), 99_999_999);
+        assert_eq!(commit_number("1001", 0, 1000, 100), 1000);
     }
 
     #[test]

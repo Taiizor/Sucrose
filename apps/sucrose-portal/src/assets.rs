@@ -10,6 +10,10 @@ gpui_kit::assets::icon_assets!(
     PageIcons,
     [
         ArrowLeft,
+        BatteryFull,
+        BatteryLow,
+        BatteryMedium,
+        BatteryWarning,
         BookOpen,
         Bug,
         CircleCheck,
