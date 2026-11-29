@@ -767,6 +767,13 @@ impl Render for PortalApp {
                     banner::connection_banner(self.state, cx.listener(|this, _: &ClickEvent, _, _| this.link.retry())),
                     |column, banner| column.child(banner),
                 )
+                // The rule banner belongs to the Performance tab only (D-27).
+                .when_some(
+                    matches!(self.mode, Mode::Settings(SettingsTab::Performance))
+                        .then(|| banner::rule_banner(self.runtime.as_ref()))
+                        .flatten(),
+                    |column, banner| column.child(banner),
+                )
                 .child(v_flex().flex_1().min_h_0().child(match self.mode {
                     Mode::Library => self.library.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Personal) => self.personal.clone().into_any_element(),

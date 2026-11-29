@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use sucrose_core::{
     library::{Compatibility, LibraryTheme},
-    settings::{DisplayScreenType, EngineType},
+    settings::{DisplayScreenType, EngineType, RuleCondition},
     theme::WallpaperType,
 };
 use sucrose_ipc::portal::{
@@ -20,6 +20,7 @@ use super::layout::{Arrow, CARD_HEIGHT};
 use crate::{
     i18n::{tr, tr_count_with, tr_with},
     ipc::ServiceLink,
+    settings::performance::rule_keys,
 };
 
 /// Height of the strip with the title and the description.
@@ -174,10 +175,10 @@ pub enum DisabledReason {
     NoEngine,
     /// The theme is the selected one and the wallpaper plays.
     Selected,
-    /// A fullscreen rule paused the wallpaper (D-23).
-    Paused,
-    /// A fullscreen rule closed the wallpaper (D-23).
-    Closed,
+    /// A performance rule paused the wallpaper (D-23); the condition is the first match the service names (D-27).
+    Paused(Option<RuleCondition>),
+    /// A performance rule closed the wallpaper (D-23); the condition is the first match the service names (D-27).
+    Closed(Option<RuleCondition>),
     /// The library is being moved to another folder (LIB-09); the service refuses Use until it ends.
     Moving,
 }
@@ -191,10 +192,26 @@ impl DisabledReason {
             Self::UnsupportedType => tr("Portal.LibraryCard.UnsupportedType"),
             Self::NoEngine => tr("Portal.LibraryCard.NoEngine"),
             Self::Selected => use_with("Portal.LibraryCard.Selected"),
-            Self::Paused => use_with("Portal.LibraryCard.Paused"),
-            Self::Closed => use_with("Portal.LibraryCard.Closed"),
+            Self::Paused(condition) => by_rule("Portal.LibraryCard.PausedBy", "Portal.LibraryCard.Paused", condition),
+            Self::Closed(condition) => by_rule("Portal.LibraryCard.ClosedBy", "Portal.LibraryCard.Closed", condition),
             Self::Moving => tr("Portal.GeneralSettingPage.PrivateLibrary.LibraryLocation.Move"),
         }
+    }
+}
+
+/// "Use (<state>): <condition>" for a card a rule disables; "Use (<state>)" while the service names no condition. The
+/// condition is the localized title of its Performance row, the same words the tray and the banner use.
+fn by_rule(by_key: &str, state_key: &str, condition: Option<RuleCondition>) -> SharedString {
+    match condition {
+        Some(condition) => tr_with(
+            by_key,
+            &[
+                ("use", &tr("Portal.LibraryCard.MenuUse")),
+                ("state", &tr(state_key)),
+                ("condition", &tr(rule_keys(condition).0)),
+            ],
+        ),
+        None => use_with(state_key),
     }
 }
 
@@ -256,8 +273,8 @@ pub fn use_state(
     }
     match runtime.rule {
         RuleState::None => CardUse::Enabled,
-        RuleState::Paused => CardUse::Disabled(DisabledReason::Paused),
-        RuleState::Closed => CardUse::Disabled(DisabledReason::Closed),
+        RuleState::Paused => CardUse::Disabled(DisabledReason::Paused(runtime.rule_condition)),
+        RuleState::Closed => CardUse::Disabled(DisabledReason::Closed(runtime.rule_condition)),
     }
 }
 
@@ -646,7 +663,7 @@ mod tests {
     };
     use image::{Delay, Frame, Rgba, RgbaImage};
     use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
-    use sucrose_core::settings::{DisplayScreenType, EngineType};
+    use sucrose_core::settings::{DisplayScreenType, EngineType, RuleCondition};
     use sucrose_core::{
         library::{Compatibility, LibraryTheme},
         theme::{SucroseInfo, WallpaperType},
@@ -1022,12 +1039,12 @@ mod tests {
         let paused = runtime(Some("Snow"), true, RuleState::Paused);
         assert_eq!(
             state(&video(), &paused, true),
-            CardUse::Disabled(DisabledReason::Paused)
+            CardUse::Disabled(DisabledReason::Paused(None))
         );
         let closed = runtime(None, false, RuleState::Closed);
         assert_eq!(
             state(&video(), &closed, true),
-            CardUse::Disabled(DisabledReason::Closed)
+            CardUse::Disabled(DisabledReason::Closed(None))
         );
         let selected = runtime(Some("Rain"), true, RuleState::Paused);
         assert_eq!(
@@ -1035,6 +1052,43 @@ mod tests {
             CardUse::Disabled(DisabledReason::Selected),
             "selected and running comes before the rule"
         );
+    }
+
+    #[test]
+    fn a_card_a_rule_disables_names_the_condition_the_service_reports() {
+        let mut paused = runtime(Some("Snow"), true, RuleState::Paused);
+        paused.rule_condition = Some(RuleCondition::Processor);
+        let CardUse::Disabled(reason) = state(&video(), &paused, true) else {
+            panic!("a paused wallpaper disables Use");
+        };
+        assert_eq!(reason, DisabledReason::Paused(Some(RuleCondition::Processor)));
+        assert_eq!(&*reason.tooltip(), "Use (Paused): Processor Usage");
+
+        let mut closed = runtime(None, false, RuleState::Closed);
+        closed.rule_condition = Some(RuleCondition::Lock);
+        let CardUse::Disabled(reason) = state(&video(), &closed, true) else {
+            panic!("a closed wallpaper disables Use");
+        };
+        assert_eq!(&*reason.tooltip(), "Use (Closed): Session Lock");
+    }
+
+    #[test]
+    fn every_condition_reads_the_same_in_the_use_tooltip_as_in_the_tray() {
+        for condition in RuleCondition::ORDER {
+            let tooltip = DisabledReason::Paused(Some(condition)).tooltip();
+            assert!(
+                tooltip.ends_with(&format!(": {}", condition.title())),
+                "{tooltip} does not end with the tray's {}",
+                condition.title()
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_without_an_active_rule_has_no_suffix_and_stays_enabled() {
+        let mut none = runtime(None, false, RuleState::None);
+        none.rule_condition = Some(RuleCondition::Memory);
+        assert_eq!(state(&video(), &none, true), CardUse::Enabled);
     }
 
     #[test]
@@ -1061,8 +1115,8 @@ mod tests {
             "No installed engine can play this wallpaper. Check Wallpaper settings."
         );
         assert_eq!(&*DisabledReason::Selected.tooltip(), "Use (Selected)");
-        assert_eq!(&*DisabledReason::Paused.tooltip(), "Use (Paused)");
-        assert_eq!(&*DisabledReason::Closed.tooltip(), "Use (Closed)");
+        assert_eq!(&*DisabledReason::Paused(None).tooltip(), "Use (Paused)");
+        assert_eq!(&*DisabledReason::Closed(None).tooltip(), "Use (Closed)");
         assert_eq!(
             &*DisabledReason::Moving.tooltip(),
             "Please wait while the location is being changed"

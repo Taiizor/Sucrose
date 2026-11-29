@@ -447,6 +447,16 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Enum.StorageType.Exabyte",
     "Portal.Enum.StorageType.Zetabyte",
     "Portal.Enum.StorageType.Yottabyte",
+    // The rule state: the card tooltip and the banner of the Performance tab, then the Sound group of General.
+    "Portal.LibraryCard.PausedBy",
+    "Portal.LibraryCard.ClosedBy",
+    "Portal.PerformanceSettingPage.Banner",
+    "Portal.Area.Sound",
+    "Portal.GeneralSettingPage.EngineVolume",
+    "Portal.GeneralSettingPage.EngineVolume.Description",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeActive",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeDesktop",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity",
 ];
 
 #[cfg(test)]
