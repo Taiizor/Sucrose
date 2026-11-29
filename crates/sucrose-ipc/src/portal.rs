@@ -850,8 +850,8 @@ pub struct PortalSettings {
     pub screen_type: ScreenArea,
     /// How the wallpaper is fitted to its surface.
     pub stretch: Stretch,
-    /// The performance rules and their thresholds (PERF-01).
-    pub performance: PerformanceView,
+    /// The performance rules and their thresholds (PERF-01); boxed so that the Welcome event stays small.
+    pub performance: Box<PerformanceView>,
 }
 
 impl PortalSettings {
@@ -1142,7 +1142,7 @@ mod tests {
             display_screen_type: DisplayScreenType::PerDisplay,
             screen_type: ScreenArea::default(),
             stretch: Stretch::default(),
-            performance: PerformanceView::default(),
+            performance: Box::default(),
         }
     }
 

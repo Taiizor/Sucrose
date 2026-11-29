@@ -4990,6 +4990,8 @@ fn current_runtime(host: &SettingsHost, fleet: &Fleet, supervisor: &Supervisor, 
     runtime.selected = fleet
         .shown_theme(&host.settings().library.selected)
         .map(|theme| clip(&theme));
+    // Every surface names the same first match (D-25, D-27).
+    runtime.rule_condition = fleet.rule().map(|(condition, _)| condition);
     runtime
 }
 

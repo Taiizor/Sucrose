@@ -3218,6 +3218,7 @@ fn a_memory_rule_pauses_the_wallpaper() {
     );
     let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
     assert_eq!(runtime.rule, RuleState::Paused);
+    assert_eq!(runtime.rule_condition, Some(RuleCondition::Memory));
     assert_eq!(
         use_theme(&mut portal, "gif-anim"),
         UseOutcome::Refused(UseRefusal::RulePaused),
@@ -3308,7 +3309,7 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     });
     wait_for_renderer_log(&service, "the service asked this renderer to close", 15);
     let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Closed);
-    assert_eq!(runtime.rule, RuleState::Closed);
+    assert_eq!(runtime.rule_condition, Some(RuleCondition::Memory));
     let before = total_engine_starts(&service);
 
     // The counter switch off releases everything the rules did.
@@ -3323,7 +3324,7 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::None);
-    assert_eq!(runtime.rule, RuleState::None);
+    assert_eq!(runtime.rule_condition, None);
     for line in renderer_logs(&service)
         .lines()
         .filter(|line| line.contains("engine started"))

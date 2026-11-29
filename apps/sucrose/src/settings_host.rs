@@ -15,11 +15,11 @@ use sucrose_config::{
 use sucrose_core::settings::{EngineType, PerformanceType, RuleCondition};
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
-    MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PerformanceView, PortalEvent, PortalSettings,
-    SettingChange, SwitchView,
+    MAX_ADAPTER_TEXT, MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PING_HOSTS, PerformanceView,
+    PortalEvent, PortalSettings, STORAGE_UNITS, SettingChange, SwitchView,
 };
 
-use crate::portal_link::clip;
+use crate::{governor::RuleSet, portal_link::clip};
 
 /// What the Portal is told when a change could not be written (UI-SPEC "Setting not saved").
 pub const NOT_SAVED: &str = "Your setting couldn't be saved. Try again.";
@@ -131,8 +131,65 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
         SettingChange::CefArguments(list) => SettingChange::CefArguments(check_switches(list)?),
         SettingChange::WebArguments(list) => SettingChange::WebArguments(check_switches(list)?),
         SettingChange::ScreenDevice(device) => SettingChange::ScreenDevice(check_device(device)?),
+        SettingChange::ProcessorUsage(value) => SettingChange::ProcessorUsage(value.min(MAX_USAGE)),
+        SettingChange::GraphicUsage(value) => SettingChange::GraphicUsage(value.min(MAX_USAGE)),
+        SettingChange::MemoryUsage(value) => SettingChange::MemoryUsage(value.min(MAX_USAGE)),
+        SettingChange::BatteryUsage(value) => SettingChange::BatteryUsage(value.min(MAX_USAGE)),
+        SettingChange::PingValue(value) => SettingChange::PingValue(value.min(MAX_PING)),
+        SettingChange::UploadValue(value) => SettingChange::UploadValue(value.min(MAX_SIZE)),
+        SettingChange::DownloadValue(value) => SettingChange::DownloadValue(value.min(MAX_SIZE)),
+        SettingChange::UploadType(unit) => SettingChange::UploadType(check_unit(unit)?),
+        SettingChange::DownloadType(unit) => SettingChange::DownloadType(check_unit(unit)?),
+        SettingChange::PingType(host) => SettingChange::PingType(check_ping_host(host)?),
+        SettingChange::GraphicAdapter(name) => SettingChange::GraphicAdapter(check_adapter(name)?),
+        SettingChange::NetworkAdapter(name) => SettingChange::NetworkAdapter(check_adapter(name)?),
         other => other,
     })
+}
+
+/// The highest load or charge threshold, in percent (legacy Backgroundog).
+const MAX_USAGE: u8 = 100;
+
+/// The highest ping threshold in milliseconds (legacy Backgroundog).
+const MAX_PING: u16 = 1000;
+
+/// The highest upload or download threshold in its unit (legacy Backgroundog).
+const MAX_SIZE: u32 = 99_999_999;
+
+/// What the Portal is told when a threshold unit is none of the legacy storage types.
+pub const UNIT_UNKNOWN: &str = "This unit is not known.";
+
+/// What the Portal is told when a ping host is none of the legacy hosts.
+pub const PING_HOST_UNKNOWN: &str = "This ping host is not known.";
+
+/// What the Portal is told when an adapter text is too long or holds a control character.
+pub const ADAPTER_INVALID: &str = "The adapter name is not valid.";
+
+/// A threshold unit is one of the ten legacy storage type names, written exactly.
+fn check_unit(unit: String) -> Result<String, String> {
+    if STORAGE_UNITS.contains(&unit.as_str()) {
+        Ok(unit)
+    } else {
+        Err(UNIT_UNKNOWN.to_owned())
+    }
+}
+
+/// A ping host is one of the legacy hosts, written exactly: nothing a client sends reaches a query unchecked (T-04-127).
+fn check_ping_host(host: String) -> Result<String, String> {
+    if PING_HOSTS.contains(&host.as_str()) {
+        Ok(host)
+    } else {
+        Err(PING_HOST_UNKNOWN.to_owned())
+    }
+}
+
+/// An adapter is the default (empty) or a text of at most [`MAX_ADAPTER_TEXT`] characters without a control
+/// character, so it can neither forge a log line nor garble a counter query.
+fn check_adapter(name: String) -> Result<String, String> {
+    if name.chars().count() > MAX_ADAPTER_TEXT || name.chars().any(char::is_control) {
+        return Err(ADAPTER_INVALID.to_owned());
+    }
+    Ok(name)
 }
 
 /// What the Portal is told when a switch name is not letters, digits and dashes (UI-SPEC E4).
@@ -360,20 +417,20 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
         SettingChange::DeveloperPort(value) => settings.engine.developer_port = *value,
         SettingChange::PerformanceCounter(value) => settings.backgroundog.performance_counter = *value,
-        SettingChange::PausePerformanceType(_)
-        | SettingChange::FullScreenScope(_)
-        | SettingChange::ProcessorUsage(_)
-        | SettingChange::GraphicUsage(_)
-        | SettingChange::MemoryUsage(_)
-        | SettingChange::BatteryUsage(_)
-        | SettingChange::PingValue(_)
-        | SettingChange::PingType(_)
-        | SettingChange::UploadValue(_)
-        | SettingChange::UploadType(_)
-        | SettingChange::DownloadValue(_)
-        | SettingChange::DownloadType(_)
-        | SettingChange::GraphicAdapter(_)
-        | SettingChange::NetworkAdapter(_) => {}
+        SettingChange::PausePerformanceType(value) => settings.backgroundog.pause = *value,
+        SettingChange::FullScreenScope(value) => settings.backgroundog.full_screen_scope = *value,
+        SettingChange::ProcessorUsage(value) => settings.backgroundog.processor_usage = *value,
+        SettingChange::GraphicUsage(value) => settings.backgroundog.graphic_usage = *value,
+        SettingChange::MemoryUsage(value) => settings.backgroundog.memory_usage = *value,
+        SettingChange::BatteryUsage(value) => settings.backgroundog.battery_usage = *value,
+        SettingChange::PingValue(value) => settings.backgroundog.ping_value = *value,
+        SettingChange::PingType(value) => settings.backgroundog.ping_type.clone_from(value),
+        SettingChange::UploadValue(value) => settings.backgroundog.upload_value = *value,
+        SettingChange::UploadType(value) => settings.backgroundog.upload_type.clone_from(value),
+        SettingChange::DownloadValue(value) => settings.backgroundog.download_value = *value,
+        SettingChange::DownloadType(value) => settings.backgroundog.download_type.clone_from(value),
+        SettingChange::GraphicAdapter(value) => settings.backgroundog.graphic_adapter.clone_from(value),
+        SettingChange::NetworkAdapter(value) => settings.backgroundog.network_adapter.clone_from(value),
         SettingChange::PerformanceAction { condition, action } => {
             *action_of(&mut settings.backgroundog, *condition) = *action;
         }
@@ -452,7 +509,33 @@ fn view_of(settings: &Settings) -> PortalSettings {
         display_screen_type: settings.engine.display_screen_type,
         screen_type: settings.engine.screen,
         stretch: settings.engine.stretch,
-        performance: PerformanceView::default(),
+        performance: Box::new(performance_view(&settings.backgroundog)),
+    }
+}
+
+/// The performance keys as the Portal shows them: what each condition does in the legacy order and the thresholds.
+fn performance_view(section: &Backgroundog) -> PerformanceView {
+    let rules = RuleSet::from_settings(section);
+    PerformanceView {
+        counter: section.performance_counter,
+        pause: section.pause,
+        scope: section.full_screen_scope,
+        actions: RuleCondition::ORDER
+            .into_iter()
+            .map(|condition| (condition, rules.action(condition)))
+            .collect(),
+        processor_usage: section.processor_usage,
+        graphic_usage: section.graphic_usage,
+        memory_usage: section.memory_usage,
+        battery_usage: section.battery_usage,
+        ping_value: section.ping_value,
+        ping_type: clip(&section.ping_type),
+        upload_value: section.upload_value,
+        upload_type: clip(&section.upload_type),
+        download_value: section.download_value,
+        download_type: clip(&section.download_type),
+        graphic_adapter: clip(&section.graphic_adapter),
+        network_adapter: clip(&section.network_adapter),
     }
 }
 
