@@ -2,7 +2,7 @@
 gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
-status: verifying
+status: executing
 stopped_at: Completed 04-71-PLAN.md
 last_updated: "2026-11-29T20:19:59.111Z"
 last_activity: 2026-11-29
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 71 of 71
-Status: Phase complete — ready for verification
-Last activity: 2026-11-29 — Phase 04 execution started
-Next step: Execute Round D with /gsd-execute-phase 04 (04-57..04-71, waves 56..70); the final maintainer checkpoint 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03, and PLAY-01..05 complete in Round E. Then plan Round E; phase verification and code review run only after Round E. Round C is executed (DESK-03, DESK-04, PROP-01..04 Complete; DESK-02, DESK-05, PROP-05 complete in Round E). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Status: Round D executed (04-57..04-71); the 04-71 defects are open for /gsd-debug; Round E is not planned yet
+Last activity: 2026-11-29 — Phase 04 Round D executed (04-57..04-71)
+Next step: Round D is executed (04-57..04-71, 2026-11-29): PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete. Open from the 04-71 maintainer run: PERF-01 (H1 mpv shows a black gap on a Heavy resume, H3 the CEF page stays black after a Heavy resume), PERF-02 (S7 sleep and S8 user switch skipped), PERF-03 (S5 the screen saver did not start, not checked) and PERF-08 (S4 the battery saver rule never fires: saver=false with Windows 11 Energy Saver on); also V1/V4 (the first-start level is low with Engine Volume 100) and V5 (loop switched on again after the end stays black); CEF Heavy private bytes are above Light (for /gsd-verify-work). Before Round E: /gsd-debug the 04-71 defects, then a re-check plan of the failed and unchecked steps (as 04-39 did for Round B), then plan Round E with /gsd-plan-phase 4; PLAY-01..05 complete in Round E. Phase verification and code review run only after Round E. Debug session engine-volume-ignored-on-empty-start (fixed in 844f02cc) awaits the maintainer's confirmation. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
 
