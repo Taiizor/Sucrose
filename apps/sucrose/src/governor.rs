@@ -5,7 +5,9 @@
 use sucrose_config::model::Backgroundog;
 use sucrose_core::settings::{PerformanceType, RuleCondition};
 
-use crate::fullscreen::{ActionScope, Debounce, RuleAction, action_scope};
+use crate::fullscreen::{
+    ActionScope, Debounce, RECOVER_SAMPLES, RuleAction, TRIGGER_SAMPLES, action_scope, plan_action,
+};
 
 /// The loop timer that evaluates the rules. It only exists while a rule is armed (D-008).
 pub const GOVERNOR_TIMER: u32 = 3;
@@ -65,7 +67,9 @@ impl RuleSet {
 
     /// Whether any condition is evaluated; with none, no governor and no timer exist (D-008).
     pub fn armed(&self) -> bool {
-        RuleCondition::ORDER.into_iter().any(|condition| self.is_armed(condition))
+        RuleCondition::ORDER
+            .into_iter()
+            .any(|condition| self.is_armed(condition))
     }
 }
 
@@ -88,6 +92,9 @@ struct Active {
     acted: Vec<String>,
 }
 
+/// The samples an event condition needs to act or recover: one, the OS already said it happened.
+const IMMEDIATE_SAMPLES: u8 = 1;
+
 /// The state machine of all conditions: one debounce each, the first completed one in the legacy order acts.
 #[derive(Debug, Clone)]
 pub struct Governor {
@@ -101,7 +108,7 @@ impl Governor {
     pub fn new(rules: RuleSet) -> Self {
         Self {
             rules,
-            debounces: Vec::new(),
+            debounces: RuleCondition::ORDER.into_iter().map(debounce_of).collect(),
             active: None,
         }
     }
@@ -113,8 +120,97 @@ impl Governor {
 
     /// One evaluation: `all` are the monitors that have a renderer, `poll` is true on the 1 s tick. Returns what to
     /// do to the renderers, empty except when a condition becomes active or recovers.
-    pub fn evaluate(&mut self, _signals: &Signals, _all: &[String], _poll: bool) -> Vec<(String, RuleAction)> {
-        Vec::new()
+    ///
+    /// Each condition counts its own polls: one that is still counting does not hold back a later one that has
+    /// completed, and when several complete together the legacy order wins (D-25). While a condition is active only
+    /// its recovery is evaluated.
+    pub fn evaluate(&mut self, signals: &Signals, all: &[String], poll: bool) -> Vec<(String, RuleAction)> {
+        if let Some(active) = &self.active {
+            return self.recover(active.condition, signals, all, poll);
+        }
+        let mut winner = None;
+        for condition in RuleCondition::ORDER {
+            if !self.rules.is_armed(condition) || !(poll || condition.is_immediate()) {
+                continue;
+            }
+            let Some(holds) = self.holds(condition, signals) else {
+                continue;
+            };
+            if self.debounces[condition as usize].feed(holds) == Some(true) && winner.is_none() {
+                winner = Some(condition);
+            }
+        }
+        let Some(condition) = winner else {
+            return Vec::new();
+        };
+        // The others start over: while this one acts only its recovery counts.
+        for other in RuleCondition::ORDER {
+            if other != condition {
+                self.debounces[other as usize] = debounce_of(other);
+            }
+        }
+        let action = self.rules.action(condition);
+        let scope = if condition == RuleCondition::FullScreen {
+            self.rules.scope
+        } else {
+            ActionScope::AllMonitors
+        };
+        let affected: &[String] = if condition == RuleCondition::FullScreen {
+            &signals.fullscreen
+        } else {
+            all
+        };
+        let plan = plan_action(action, scope, true, affected, all);
+        self.active = Some(Active {
+            condition,
+            action,
+            scope,
+            acted: plan.iter().map(|(id, _)| id.clone()).collect(),
+        });
+        plan
+    }
+
+    /// One evaluation while `condition` acts: its recovery debounce advances, and a recovery undoes what was done, on the
+    /// monitors it was done to.
+    fn recover(
+        &mut self,
+        condition: RuleCondition,
+        signals: &Signals,
+        all: &[String],
+        poll: bool,
+    ) -> Vec<(String, RuleAction)> {
+        if !(poll || condition.is_immediate()) {
+            return Vec::new();
+        }
+        let still = if self.rules.is_armed(condition) {
+            self.holds(condition, signals)
+        } else {
+            // The rule was switched off while it acted.
+            Some(false)
+        };
+        let Some(still) = still else {
+            return Vec::new();
+        };
+        if self.debounces[condition as usize].feed(still) != Some(false) {
+            return Vec::new();
+        }
+        let Some(active) = self.active.take() else {
+            return Vec::new();
+        };
+        plan_action(active.action, active.scope, false, &active.acted, all)
+    }
+
+    /// Whether `condition` holds in `signals`; `None` when its signal was not read, which neither triggers nor recovers.
+    fn holds(&self, condition: RuleCondition, signals: &Signals) -> Option<bool> {
+        match condition {
+            RuleCondition::Memory => {
+                let load = signals.memory_load?;
+                let limit = self.rules.memory_usage;
+                Some(limit > 0 && load >= f32::from(limit))
+            }
+            RuleCondition::FullScreen => Some(!signals.fullscreen.is_empty()),
+            _ => None,
+        }
     }
 
     /// The condition that acts now and its action.
@@ -137,6 +233,15 @@ impl Governor {
     }
 }
 
+/// The debounce of `condition`: the event conditions act at once, the polled ones after 5 samples and recover after 3.
+fn debounce_of(condition: RuleCondition) -> Debounce {
+    if condition.is_immediate() {
+        Debounce::new(IMMEDIATE_SAMPLES, IMMEDIATE_SAMPLES)
+    } else {
+        Debounce::new(TRIGGER_SAMPLES, RECOVER_SAMPLES)
+    }
+}
+
 impl Active {
     fn acts_on(&self, monitor: &str) -> bool {
         self.scope == ActionScope::AllMonitors || self.acted.iter().any(|id| id == monitor)
@@ -146,7 +251,6 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fullscreen::{RECOVER_SAMPLES, TRIGGER_SAMPLES};
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|id| (*id).to_owned()).collect()

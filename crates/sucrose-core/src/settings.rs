@@ -457,13 +457,32 @@ impl RuleCondition {
 
     /// The legacy English row title of the condition, as the tray tooltip and the Portal name it.
     pub fn title(self) -> &'static str {
-        todo!("RED: the row titles")
+        match self {
+            Self::Lock => "Session Lock",
+            Self::Focus => "Focus Mode",
+            Self::Sleep => "Sleep Mode",
+            Self::Memory => "Memory Usage",
+            Self::Remote => "Remote Desktop",
+            Self::Battery => "Battery Power",
+            Self::Console => "User Switch",
+            Self::Graphic => "Graphics Usage",
+            Self::Network => "Network Usage",
+            Self::Session => "Log Out",
+            Self::Virtual => "Virtualization",
+            Self::Processor => "Processor Usage",
+            Self::FullScreen => "Full Screen Mode",
+            Self::ScreenSaver => "Screen Saver",
+            Self::BatterySaver => "Battery Saver",
+        }
     }
 
     /// Whether the OS announces the condition as an event, so the governor acts on it at once instead of counting
     /// polls: lock, sleep, console (user switch), session (log out) and the screen saver.
     pub fn is_immediate(self) -> bool {
-        todo!("RED: the immediate conditions")
+        matches!(
+            self,
+            Self::Lock | Self::Sleep | Self::Console | Self::Session | Self::ScreenSaver
+        )
     }
 }
 
@@ -543,7 +562,10 @@ mod tests {
             ]
         );
         for (index, condition) in RuleCondition::ORDER.iter().enumerate() {
-            assert_eq!(*condition as usize, index, "{condition:?} is declared at its place in the order");
+            assert_eq!(
+                *condition as usize, index,
+                "{condition:?} is declared at its place in the order"
+            );
         }
     }
 

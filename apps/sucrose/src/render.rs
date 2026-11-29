@@ -671,11 +671,10 @@ fn wait_for_close(
                 tracing::info!("the service asked this renderer to close");
                 return;
             }
-            Ok(ToRenderer::Pause(paused)) => {
-                if let Err(error) = engine.set_paused(paused, pause_level) {
-                    tracing::warn!(%error, paused, "cannot change the pause state");
-                }
-            }
+            Ok(ToRenderer::Pause(paused)) => match engine.set_paused(paused, pause_level) {
+                Ok(()) => tracing::info!(paused, level = ?pause_level, "pause changed"),
+                Err(error) => tracing::warn!(%error, paused, "cannot change the pause state"),
+            },
             Ok(ToRenderer::SetVolume(volume)) => {
                 sync.volume.store(volume, Ordering::SeqCst);
                 if let Err(error) = engine.set_volume(volume) {

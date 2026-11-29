@@ -21,8 +21,8 @@ use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, FallbackView, Launch, LaunchReply, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome, RuntimeState, SettingChange,
-        StartupInfo, StartupMode, UseOutcome, UseRefusal,
+        PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome, RuleState, RuntimeState,
+        SettingChange, StartupInfo, StartupMode, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -3141,5 +3141,81 @@ fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
         std::fs::read(&theme_file).expect("the theme file"),
         source,
         "the source is never written"
+    );
+}
+
+/// A memory rule pauses the playing wallpaper (PERF-01, PERF-06, D-25): with PerformanceCounter on, MemoryPerformance
+/// Pause and MemoryUsage 1 (any machine is above it) and every other rule Resume, the governor acts after 5 polls: the
+/// service log says `rule active` for Memory with Pause, the renderer logs `pause changed` at the Light level, the Portal's
+/// runtime state says Paused and a Use is refused with RulePaused. It plays a real GIF wallpaper on the desktop from a
+/// scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 57 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_memory_rule_pauses_the_wallpaper() {
+    const NAME: &str = "a_memory_rule_pauses_the_wallpaper";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(
+        "memory-rule",
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": {
+                "PerformanceCounter": true,
+                "MemoryPerformance": "Pause",
+                "MemoryUsage": 1,
+                "PausePerformanceType": "Light",
+                "FullScreenPerformance": "Resume",
+                "BatterySaverPerformance": "Resume",
+                "ScreenSaverPerformance": "Resume",
+                "ProcessorPerformance": "Resume",
+                "VirtualPerformance": "Resume",
+                "NetworkPerformance": "Resume",
+                "GraphicPerformance": "Resume",
+                "BatteryPerformance": "Resume",
+                "RemotePerformance": "Resume",
+                "FocusPerformance": "Resume",
+                "SessionPerformance": "Resume",
+                "ConsolePerformance": "Resume",
+                "SleepPerformance": "Resume",
+                "LockPerformance": "Resume",
+            },
+        }),
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    let first = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &first {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"BuiltInGif\""),
+            "the built-in GIF renderer plays on slot {slot}: {log}"
+        );
+    }
+
+    let log = wait_for_service_log(&service, "the memory rule becoming active", |log| {
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Memory") && line.contains("Pause"))
+    });
+    assert!(
+        !log.contains("rule recovered"),
+        "the load stays above the threshold: {log}"
+    );
+    wait_for_renderer_log(&service, "pause changed", 20);
+    let logs = renderer_logs(&service);
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("pause changed") && line.contains("paused=true") && line.contains("Light")),
+        "a renderer paused at the Light level: {logs}"
+    );
+    let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
+    assert_eq!(runtime.rule, RuleState::Paused);
+    assert_eq!(
+        use_theme(&mut portal, "gif-anim"),
+        UseOutcome::Refused(UseRefusal::RulePaused),
+        "a Use is refused while a rule holds the wallpaper"
     );
 }

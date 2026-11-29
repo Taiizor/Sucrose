@@ -1,15 +1,9 @@
-//! The legacy fullscreen rule (PERF-05): a foreground window that covers a whole monitor makes the wallpaper step
-//! aside. Everything here is pure: the service reads the foreground window and the monitors, feeds them in and
-//! performs what comes out, so the rule is tested without a desktop.
+//! The fullscreen condition (PERF-05) and the pieces every performance rule shares: a foreground window that covers a
+//! whole monitor makes the wallpaper step aside. Everything here is pure: the service reads the foreground window and
+//! the monitors, the governor decides, so the rules are tested without a desktop.
 
 use sucrose_core::settings::{FullScreenAction, FullScreenScope};
 use sucrose_platform::{ForegroundWindow, MonitorInfo};
-
-/// The loop timer that samples the foreground window. It only exists while the rule is on (D-008).
-pub const FULLSCREEN_TIMER: u32 = 3;
-
-/// How often the foreground window is sampled, as in the legacy Backgroundog.
-pub const FULLSCREEN_POLL_MS: u32 = 1000;
 
 /// Consecutive positive samples that switch the rule on.
 pub const TRIGGER_SAMPLES: u8 = 5;
@@ -83,11 +77,6 @@ impl Debounce {
         }
     }
 
-    /// Whether the rule is currently on.
-    pub fn is_on(&self) -> bool {
-        self.on
-    }
-
     /// Takes one sample; returns the new state only when it flipped.
     pub fn feed(&mut self, active: bool) -> Option<bool> {
         if active == self.on {
@@ -158,58 +147,6 @@ pub fn plan_action(
         ActionScope::AffectedMonitor => affected,
     };
     targets.iter().map(|id| (id.clone(), step)).collect()
-}
-
-/// The fullscreen rule while it is on: the debounce of the samples and the monitors it acted on.
-#[derive(Debug, Clone)]
-pub struct Rule {
-    action: FullScreenAction,
-    scope: ActionScope,
-    debounce: Debounce,
-    acted: Vec<String>,
-}
-
-impl Rule {
-    /// A rule that is off until five samples in a row see a fullscreen window.
-    pub fn new(action: FullScreenAction, scope: ActionScope) -> Self {
-        Self {
-            action,
-            scope,
-            debounce: Debounce::new(TRIGGER_SAMPLES, RECOVER_SAMPLES),
-            acted: Vec::new(),
-        }
-    }
-
-    /// Takes one sample: `covered` are the monitors a fullscreen window covers now, `all` the monitors that have a
-    /// renderer. Returns what to do, which is empty except on a flip.
-    pub fn tick(&mut self, covered: &[String], all: &[String]) -> Vec<(String, RuleAction)> {
-        let Some(active) = self.debounce.feed(!covered.is_empty()) else {
-            return Vec::new();
-        };
-        if active {
-            let plan = plan_action(self.action, self.scope, true, covered, all);
-            self.acted = plan.iter().map(|(id, _)| id.clone()).collect();
-            plan
-        } else {
-            // Undo what was done, on the monitors it was done to, even if the window has moved since.
-            let acted = std::mem::take(&mut self.acted);
-            plan_action(self.action, self.scope, false, &acted, all)
-        }
-    }
-
-    /// Whether the renderer of `monitor` has to stay closed, for a monitor that appears while the rule is on.
-    pub fn closes(&self, monitor: &str) -> bool {
-        self.action == FullScreenAction::Close && self.acts_on(monitor)
-    }
-
-    fn acts_on(&self, monitor: &str) -> bool {
-        self.debounce.is_on() && (self.scope == ActionScope::AllMonitors || self.acted.iter().any(|id| id == monitor))
-    }
-
-    /// Whether the renderer of `monitor` has to be paused, for a renderer that connects while the rule is on.
-    pub fn pauses(&self, monitor: &str) -> bool {
-        self.action == FullScreenAction::Pause && self.acts_on(monitor)
-    }
 }
 
 #[cfg(test)]
@@ -488,79 +425,5 @@ mod tests {
                 assert!(plan_action(FullScreenAction::Resume, scope, active, &affected, &all).is_empty());
             }
         }
-    }
-
-    #[test]
-    fn a_rule_acts_on_the_fifth_positive_sample_and_undoes_it_on_the_third_negative_one() {
-        let mut rule = Rule::new(FullScreenAction::Pause, ActionScope::AllMonitors);
-        let (covered, all) = (ids(&["A"]), ids(&["A", "B"]));
-
-        for _ in 0..4 {
-            assert!(rule.tick(&covered, &all).is_empty());
-        }
-        assert_eq!(
-            rule.tick(&covered, &all),
-            acts(&[("A", RuleAction::Pause), ("B", RuleAction::Pause)])
-        );
-        assert!(rule.pauses("A") && rule.pauses("B"));
-        assert!(rule.tick(&covered, &all).is_empty());
-        assert!(rule.tick(&[], &all).is_empty());
-        assert!(rule.tick(&[], &all).is_empty());
-        assert_eq!(
-            rule.tick(&[], &all),
-            acts(&[("A", RuleAction::Resume), ("B", RuleAction::Resume)])
-        );
-        assert!(!rule.pauses("A"));
-    }
-
-    #[test]
-    fn a_rule_with_the_affected_scope_resumes_the_monitor_it_paused_even_if_the_window_moved() {
-        let mut rule = Rule::new(FullScreenAction::Pause, ActionScope::AffectedMonitor);
-        let all = ids(&["A", "B"]);
-        for _ in 0..TRIGGER_SAMPLES {
-            rule.tick(&ids(&["A"]), &all);
-        }
-
-        assert!(rule.pauses("A"));
-        assert!(!rule.pauses("B"));
-        // The window moved to B, then went away: the recovery still undoes what was done, on A.
-        rule.tick(&ids(&["B"]), &all);
-        rule.tick(&[], &all);
-        rule.tick(&[], &all);
-        assert_eq!(rule.tick(&[], &all), acts(&[("A", RuleAction::Resume)]));
-    }
-
-    #[test]
-    fn a_resume_rule_never_acts() {
-        let mut rule = Rule::new(FullScreenAction::Resume, ActionScope::AllMonitors);
-        let all = ids(&["A"]);
-
-        for _ in 0..10 {
-            assert!(rule.tick(&ids(&["A"]), &all).is_empty());
-        }
-        assert!(!rule.pauses("A"));
-    }
-
-    #[test]
-    fn a_close_rule_does_not_ask_for_a_pause() {
-        let mut rule = Rule::new(FullScreenAction::Close, ActionScope::AllMonitors);
-        let all = ids(&["A"]);
-        for _ in 0..TRIGGER_SAMPLES {
-            rule.tick(&ids(&["A"]), &all);
-        }
-
-        assert!(!rule.pauses("A"));
-    }
-
-    #[test]
-    fn a_close_rule_keeps_a_monitor_that_appears_meanwhile_closed() {
-        let mut rule = Rule::new(FullScreenAction::Close, ActionScope::AllMonitors);
-        let all = ids(&["A"]);
-        assert!(!rule.closes("NEW"));
-        for _ in 0..TRIGGER_SAMPLES {
-            rule.tick(&ids(&["A"]), &all);
-        }
-
-        assert!(rule.closes("A") && rule.closes("NEW"));
     }
 }

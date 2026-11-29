@@ -45,7 +45,7 @@ use sucrose_platform::{
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
-    DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, GpuPreference, PauseKind, ScreenArea, ThemeMode,
+    DisplayScreenType, EngineType, GpuPreference, PauseKind, PerformanceType, RuleCondition, ScreenArea, ThemeMode,
 };
 use sucrose_engine::EngineId;
 use sucrose_engine_web::{args, profile::ProfileKind};
@@ -54,9 +54,8 @@ use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
     data_hub::{DataModule, Delivery, Thumbnails, system_sampling_with_thumbnails},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
-    fullscreen::{
-        ActionScope, FULLSCREEN_POLL_MS, FULLSCREEN_TIMER, Rule, RuleAction, covered_monitors, covered_surfaces,
-    },
+    fullscreen::{RuleAction, covered_monitors, covered_surfaces},
+    governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals},
     install::{InstallStage, InstallWorker, Prerequisite, SystemSteps},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
     lifecycle::{Closing, OPEN_LABEL, exit_label, should_exit, start_actions},
@@ -275,7 +274,7 @@ fn start_legacy_check(notifier: &Notifier) -> bool {
     }
 }
 
-/// The loop timer of a library move (1 and 2 belong to the topology debounce, 3 to the fullscreen rule, 4 to the memory
+/// The loop timer of a library move (1 and 2 belong to the topology debounce, 3 to the performance governor, 4 to the memory
 /// report, 5 to Close Applications): the renderers get this long to leave before the move ends them.
 const MOVE_TIMER: u32 = 6;
 
@@ -1058,6 +1057,12 @@ fn limit(text: &str) -> String {
     printable(&text.chars().take(MAX_REPORT_CHARS).collect::<String>())
 }
 
+/// The memory load in percent (the legacy `MemoryLoad`), `None` when the OS cannot say.
+fn memory_load() -> Option<f32> {
+    let snapshot = sucrose_sysinfo::memory_snapshot().ok()?;
+    snapshot["MemoryLoad"].as_f64().map(|load| load as f32)
+}
+
 /// `text` with every control character (a newline, an escape sequence) replaced by U+FFFD. Text that comes from a
 /// theme or a renderer reaches the log and the tray tooltip, where it must not forge a log line or garble a tooltip
 /// (IN-08).
@@ -1067,17 +1072,20 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-/// Starts the fullscreen rule through the module gate (D-008): with FullScreenPerformance Resume, or with no wallpaper
-/// to act on, nothing is built and the module logs that it is off. `true` when the rule is on and its timer has to run.
-fn start_fullscreen(fleet: &mut Fleet, action: FullScreenAction, scope: ActionScope, pause: PauseKind) -> bool {
-    let wanted = action != FullScreenAction::Resume && fleet.has_jobs();
-    start_module("fullscreen", wanted, || {
-        Ok(fleet.enable_fullscreen(action, scope, pause))
-    })
+/// Starts the performance governor through the module gate (D-008): with PerformanceCounter off, every action Resume
+/// or no wallpaper to act on, nothing is built and the module logs that it is off. `true` when the governor is on and
+/// its timer has to run.
+fn start_governor(fleet: &mut Fleet, rules: &RuleSet, pause: PauseKind) -> bool {
+    let wanted = rules.armed() && fleet.has_jobs();
+    start_module(
+        "performance",
+        wanted,
+        || Ok(fleet.enable_governor(rules.clone(), pause)),
+    )
     .unwrap_or(false)
 }
 
-/// The loop timer of Close Applications (1 and 2 belong to the topology debounce, 3 to the fullscreen rule, 4 to the
+/// The loop timer of Close Applications (1 and 2 belong to the topology debounce, 3 to the performance governor, 4 to the
 /// memory report): the Portal gets this long to close before it is ended.
 const CLOSE_TIMER: u32 = 5;
 
@@ -1338,8 +1346,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Arc::new(move |slot, id, bytes| deliver_blob(&renderers, slot, id, bytes))
         },
     });
-    if start_fullscreen(&mut fleet, plan.fullscreen, plan.scope, plan.pause) {
-        timers.set(FULLSCREEN_TIMER, FULLSCREEN_POLL_MS);
+    if start_governor(&mut fleet, &plan.rules, plan.pause) {
+        timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS);
     }
     let loop_end = event_loop.run(|event| match event {
         LoopEvent::Wake => {
@@ -1693,8 +1701,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             renderers: &renderers,
                                         },
                                     );
-                                    if done.arm_fullscreen {
-                                        timers.set(FULLSCREEN_TIMER, FULLSCREEN_POLL_MS);
+                                    if done.arm_governor {
+                                        timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS);
                                     }
                                     if let Some(next) = done.status {
                                         status = next;
@@ -2096,7 +2104,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 worker.cancel();
                             }
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
-                            for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, FULLSCREEN_TIMER, MEMORY_TIMER] {
+                            for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER] {
                                 timers.kill(id);
                             }
                             closing_portal = portals.registered_pid();
@@ -2207,7 +2215,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
-                for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, FULLSCREEN_TIMER, MEMORY_TIMER] {
+                for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER] {
                     timers.kill(id);
                 }
                 start_shutdown(&renderers, &supervisor, &notifier);
@@ -2278,11 +2286,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }
             Flow::Continue
         }
-        LoopEvent::Timer(FULLSCREEN_TIMER) => {
+        LoopEvent::Timer(GOVERNOR_TIMER) => {
             if quitting {
-                timers.kill(FULLSCREEN_TIMER);
+                timers.kill(GOVERNOR_TIMER);
             } else if fleet.library_move.is_none() {
-                fleet.fullscreen_tick(
+                fleet.governor_tick(
                     platform.as_ref(),
                     &Ctx {
                         supervisor: &supervisor,
@@ -3413,10 +3421,8 @@ struct Plan {
     /// Whether the selected theme has a folder in the library. A theme the gate rejects still counts, like in the
     /// legacy Launcher (D-12).
     selected_exists: bool,
-    /// Backgroundog.json FullScreenPerformance: what a fullscreen app in front does to the wallpaper.
-    fullscreen: FullScreenAction,
-    /// Backgroundog.FullScreenScope: which monitors the fullscreen rule acts on.
-    scope: ActionScope,
+    /// The performance rules of Backgroundog.json: what each condition does to the wallpaper.
+    rules: RuleSet,
     /// Backgroundog.json PausePerformanceType.
     pause: PauseKind,
     /// Engine.json GraphicPreference: the GPU Windows is asked to give the renderers (DESK-12).
@@ -3638,8 +3644,8 @@ struct Fleet {
     stopped: HashSet<u8>,
     /// The recovery after explorer.exe restarted (D-11).
     shell: ShellRestart,
-    /// The fullscreen rule; `None` when FullScreenPerformance is Resume (the legacy default) or nothing plays.
-    fullscreen: Option<Rule>,
+    /// The performance governor; `None` when PerformanceCounter is off, every rule is Resume or nothing plays.
+    governor: Option<Governor>,
     /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
@@ -3759,7 +3765,7 @@ impl Fleet {
             budgets: HashMap::new(),
             stopped: HashSet::new(),
             shell: ShellRestart::default(),
-            fullscreen: None,
+            governor: None,
             rule_closed: RuleClosed::default(),
             playing: HashSet::new(),
             library_move: None,
@@ -3942,40 +3948,52 @@ impl Fleet {
         self.share_time_base(theme, None, renderers);
     }
 
-    /// Switches the fullscreen rule on for `action` unless it is Resume, which disables it: then no timer and no
-    /// state exist at all (D-008). `true` when the rule is on and its timer has to run.
-    fn enable_fullscreen(&mut self, action: FullScreenAction, scope: ActionScope, pause: PauseKind) -> bool {
-        if action == FullScreenAction::Resume || !self.has_jobs() {
+    /// Switches the performance governor on for `rules` unless none is armed (PerformanceCounter off or every action
+    /// Resume): then no timer and no state exist at all (D-008). `true` when the governor is on and its timer has to
+    /// run.
+    fn enable_governor(&mut self, rules: RuleSet, pause: PauseKind) -> bool {
+        if !rules.armed() || !self.has_jobs() {
             return false;
         }
         if pause == PauseKind::Heavy {
             tracing::info!("PausePerformanceType Heavy is handled like Light in M1");
         }
-        tracing::info!(?action, "fullscreen rule on");
-        self.fullscreen = Some(Rule::new(action, scope));
+        tracing::info!("performance governor on");
+        self.governor = Some(Governor::new(rules));
         true
     }
 
-    /// One 1 s sample of the foreground window: after enough equal samples the renderers are paused, resumed, closed
-    /// or started again.
-    fn fullscreen_tick(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
-        let Some(rule) = self.fullscreen.as_mut() else {
+    /// One 1 s evaluation: the signals of the armed conditions are read, and after enough equal samples the renderers
+    /// are paused, resumed, closed or started again (D-24 reads nothing for a condition that is not armed).
+    fn governor_tick(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
+        let Some(governor) = self.governor.as_mut() else {
             return;
         };
-        let mut own_pids: Vec<u32> = ctx.supervisor.pids().into_keys().collect();
-        own_pids.push(std::process::id());
-        let foreground = platform.foreground_window();
-        // The whole monitor rectangles, not the work areas the surfaces may cover: a maximized window must not count.
         let all: Vec<String> = self.monitors.iter().map(|monitor| monitor.id.clone()).collect();
-        // In Span one surface lies over every monitor: a fullscreen window on any of them covers it.
-        let covered = covered_surfaces(
-            covered_monitors(foreground.as_ref(), &platform.monitors(), &own_pids),
-            &all,
-            SPAN_TARGET,
-        );
-        let actions = rule.tick(&covered, &all);
-        if !actions.is_empty() {
-            tracing::info!(action = ?actions.first().map(|(_, step)| *step), monitors = ?covered, renderers = actions.len(), "fullscreen rule changed");
+        let mut signals = Signals::default();
+        if governor.reads(RuleCondition::Memory) {
+            signals.memory_load = memory_load();
+        }
+        if governor.reads(RuleCondition::FullScreen) {
+            let mut own_pids: Vec<u32> = ctx.supervisor.pids().into_keys().collect();
+            own_pids.push(std::process::id());
+            let foreground = platform.foreground_window();
+            // The whole monitor rectangles, not the work areas the surfaces may cover: a maximized window must not
+            // count. In Span one surface lies over every monitor: a fullscreen window on any of them covers it.
+            signals.fullscreen = covered_surfaces(
+                covered_monitors(foreground.as_ref(), &platform.monitors(), &own_pids),
+                &all,
+                SPAN_TARGET,
+            );
+        }
+        let before = governor.state();
+        let actions = governor.evaluate(&signals, &all, true);
+        match (before, governor.state()) {
+            (None, Some((condition, action))) => {
+                tracing::info!(?condition, ?action, monitors = ?actions.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), "rule active");
+            }
+            (Some((condition, _)), None) => tracing::info!(?condition, "rule recovered"),
+            _ => {}
         }
         let mut resumed: Vec<(u8, Duration)> = Vec::new();
         for (monitor, action) in actions {
@@ -4103,8 +4121,8 @@ impl Fleet {
     fn catch_up_renderer(&self, slot: u8, renderers: &SharedRenderers) {
         if self.rule_closed.awaiting_exit(slot) {
             send_to(renderers, slot, &ToRenderer::Close);
-        } else if let (Some(rule), Some(monitor)) = (&self.fullscreen, self.slots.monitor_of(slot))
-            && rule.pauses(monitor)
+        } else if let (Some(governor), Some(monitor)) = (&self.governor, self.slots.monitor_of(slot))
+            && governor.pauses(monitor)
         {
             send_to(renderers, slot, &ToRenderer::Pause(true));
         }
@@ -4358,10 +4376,14 @@ impl Fleet {
         self.share_time_base(&theme, Some(slot), ctx.renderers);
         self.budgets.remove(&slot);
         self.stopped.remove(&slot);
-        if self.fullscreen.as_ref().is_some_and(|rule| rule.closes(&monitor.id)) {
-            // A monitor that appears while a fullscreen app has the renderers closed gets its renderer with the others.
+        if self
+            .governor
+            .as_ref()
+            .is_some_and(|governor| governor.closes(&monitor.id))
+        {
+            // A monitor that appears while a rule has the renderers closed gets its renderer with the others.
             self.rule_closed.close(slot, true);
-            tracing::info!(slot, monitor = %monitor.id, "a fullscreen app is in front, the renderer of the new monitor waits");
+            tracing::info!(slot, monitor = %monitor.id, "a rule holds the wallpaper closed, the renderer of the new monitor waits");
             return true;
         }
         match ctx.supervisor.spawn(slot) {
@@ -4560,8 +4582,8 @@ struct UseDone {
     outcome: UseOutcome,
     /// The new tray status, when it changed.
     status: Option<Status>,
-    /// Whether the fullscreen timer has to start: the rule was off because no theme played, and is on now.
-    arm_fullscreen: bool,
+    /// Whether the governor timer has to start: the governor was off because no theme played, and is on now.
+    arm_governor: bool,
 }
 
 impl UseDone {
@@ -4569,7 +4591,7 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Refused(reason),
             status: None,
-            arm_fullscreen: false,
+            arm_governor: false,
         }
     }
 
@@ -4577,7 +4599,7 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Applied,
             status,
-            arm_fullscreen: false,
+            arm_governor: false,
         }
     }
 
@@ -4585,7 +4607,7 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Failed { reason },
             status: None,
-            arm_fullscreen: false,
+            arm_governor: false,
         }
     }
 }
@@ -4751,12 +4773,11 @@ fn handle_use(
             fleet.apply_snapshot(covered, ctx)
         }
     };
-    let arm_fullscreen = fleet.fullscreen.is_none() && {
+    let arm_governor = fleet.governor.is_none() && {
         let settings = host.settings();
-        start_fullscreen(
+        start_governor(
             fleet,
-            settings.backgroundog.fullscreen,
-            action_scope(settings.backgroundog.full_screen_scope),
+            &RuleSet::from_settings(&settings.backgroundog),
             settings.backgroundog.pause,
         )
     };
@@ -4769,11 +4790,11 @@ fn handle_use(
                 reason,
                 hint: CHECK_THE_LOG.to_owned(),
             }),
-            arm_fullscreen,
+            arm_governor,
         };
     }
     UseDone {
-        arm_fullscreen,
+        arm_governor,
         ..UseDone::applied(Some(Status::Starting { title, fallback }))
     }
 }
@@ -5051,17 +5072,13 @@ impl Fleet {
                 .any(|slot| !self.stopped.contains(slot) || self.rule_closed.is_closed(*slot))
     }
 
-    /// What the fullscreen rule does to the wallpaper now, read from the rule itself: no second record to keep in step.
+    /// What a performance rule does to the wallpaper now, read from the governor itself: no second record to keep in
+    /// step.
     fn rule_state(&self) -> RuleState {
-        let Some(rule) = &self.fullscreen else {
-            return RuleState::None;
-        };
-        if self.monitors.iter().any(|monitor| rule.closes(&monitor.id)) {
-            RuleState::Closed
-        } else if self.monitors.iter().any(|monitor| rule.pauses(&monitor.id)) {
-            RuleState::Paused
-        } else {
-            RuleState::None
+        match self.governor.as_ref().and_then(Governor::state) {
+            Some((_, PerformanceType::Close)) => RuleState::Closed,
+            Some((_, PerformanceType::Pause)) => RuleState::Paused,
+            _ => RuleState::None,
         }
     }
 
@@ -5310,8 +5327,7 @@ fn plan_wallpapers(engines: &EngineReport) -> (Plan, SettingsHost) {
             },
             app_visible: true,
             selected_exists: false,
-            fullscreen: FullScreenAction::default(),
-            scope: ActionScope::AllMonitors,
+            rules: RuleSet::from_settings(&Settings::default().backgroundog),
             pause: PauseKind::default(),
             gpu: GpuPreference::default(),
         };
@@ -5384,8 +5400,7 @@ fn plan_from(settings: &Settings, legacy_root: &std::path::Path, engines: &Engin
         status,
         app_visible: settings.general.app_visible,
         selected_exists: !settings.library.selected.is_empty() && location.join(&settings.library.selected).is_dir(),
-        fullscreen: settings.backgroundog.fullscreen,
-        scope: action_scope(settings.backgroundog.full_screen_scope),
+        rules: RuleSet::from_settings(&settings.backgroundog),
         pause: settings.backgroundog.pause,
         gpu: settings.engine.gpu_preference,
     }
@@ -5416,14 +5431,6 @@ fn other_jobs(settings: &Settings, legacy_root: &Path, engines: &EngineReport) -
         }
     }
     jobs
-}
-
-/// The monitors the fullscreen rule acts on for `Backgroundog.FullScreenScope` (Phase 2 D-05).
-fn action_scope(scope: FullScreenScope) -> ActionScope {
-    match scope {
-        FullScreenScope::AllMonitors => ActionScope::AllMonitors,
-        FullScreenScope::AffectedMonitor => ActionScope::AffectedMonitor,
-    }
 }
 
 /// Writes the GPU preference for this executable, which the renderers are spawned from (legacy
@@ -5724,9 +5731,9 @@ fn playback_settings(engine: &Engine, pause: PauseKind) -> PlaybackSettings {
 
 #[cfg(test)]
 mod tests {
-    use sucrose_config::model::DisplayAssignment;
+    use sucrose_config::model::{Backgroundog, DisplayAssignment};
     use sucrose_core::{
-        settings::{InputModuleType, InputType, Stretch},
+        settings::{FullScreenScope, InputModuleType, InputType, Stretch},
         theme::ThemeRejection,
     };
 
@@ -7896,12 +7903,7 @@ mod tests {
             supervisor: &supervisor,
             renderers: &renderers,
         };
-        let mut rule = Rule::new(FullScreenAction::Pause, ActionScope::AllMonitors);
-        let all = [D1.to_owned(), D9.to_owned()];
-        for _ in 0..5 {
-            rule.tick(&[D1.to_owned()], &all);
-        }
-        fleet.fullscreen = Some(rule);
+        fleet.governor = Some(triggered(PerformanceType::Pause, &[D1, D9]));
         assert_eq!(fleet.rule_state(), RuleState::Paused);
         duplicate_of_main(&mut fleet);
 
@@ -8130,53 +8132,98 @@ mod tests {
         assert_eq!(fleet.master_slot("absent", None), None);
     }
 
-    #[test]
-    fn enable_fullscreen_resume_keeps_the_rule_and_its_timer_off() {
-        let mut fleet = fleet_with_a_job();
+    /// The rules of the fullscreen condition alone with `action`, the counter on.
+    fn fullscreen_rules(action: PerformanceType) -> RuleSet {
+        RuleSet::from_settings(&Backgroundog {
+            performance_counter: true,
+            fullscreen: action,
+            screen_saver_performance: PerformanceType::Resume,
+            session_performance: PerformanceType::Resume,
+            console_performance: PerformanceType::Resume,
+            sleep_performance: PerformanceType::Resume,
+            lock_performance: PerformanceType::Resume,
+            ..Backgroundog::default()
+        })
+    }
 
-        assert!(!fleet.enable_fullscreen(FullScreenAction::Resume, ActionScope::AllMonitors, PauseKind::Light));
-        assert!(fleet.fullscreen.is_none(), "a Resume rule left state behind");
+    /// A governor whose fullscreen condition acted on `monitors` with `action`.
+    fn triggered(action: PerformanceType, monitors: &[&str]) -> Governor {
+        let mut governor = Governor::new(fullscreen_rules(action));
+        let all: Vec<String> = monitors.iter().map(|id| (*id).to_owned()).collect();
+        let signals = Signals {
+            fullscreen: all.clone(),
+            ..Signals::default()
+        };
+        for _ in 0..50 {
+            if !governor.evaluate(&signals, &all, true).is_empty() {
+                return governor;
+            }
+        }
+        panic!("the rule never acted");
     }
 
     #[test]
-    fn enable_fullscreen_pause_turns_the_rule_and_its_timer_on() {
+    fn enable_governor_with_every_rule_resume_keeps_it_and_its_timer_off() {
         let mut fleet = fleet_with_a_job();
 
-        assert!(fleet.enable_fullscreen(FullScreenAction::Pause, ActionScope::AllMonitors, PauseKind::Light));
-        assert!(fleet.fullscreen.is_some());
+        assert!(!fleet.enable_governor(fullscreen_rules(PerformanceType::Resume), PauseKind::Light));
+        assert!(fleet.governor.is_none(), "a Resume rule left state behind");
     }
 
     #[test]
-    fn enable_fullscreen_close_turns_the_rule_and_its_timer_on_for_heavy_pause() {
+    fn enable_governor_with_the_counter_off_keeps_it_and_its_timer_off() {
         let mut fleet = fleet_with_a_job();
+        let rules = RuleSet::from_settings(&Backgroundog {
+            performance_counter: false,
+            fullscreen: PerformanceType::Pause,
+            ..Backgroundog::default()
+        });
 
-        assert!(fleet.enable_fullscreen(FullScreenAction::Close, ActionScope::AllMonitors, PauseKind::Heavy));
-        assert!(fleet.fullscreen.is_some());
+        assert!(!fleet.enable_governor(rules, PauseKind::Light));
+        assert!(fleet.governor.is_none());
     }
 
     #[test]
-    fn enable_fullscreen_without_a_job_stays_off() {
+    fn enable_governor_pause_turns_it_and_its_timer_on() {
+        let mut fleet = fleet_with_a_job();
+
+        assert!(fleet.enable_governor(fullscreen_rules(PerformanceType::Pause), PauseKind::Light));
+        assert!(fleet.governor.is_some());
+    }
+
+    #[test]
+    fn enable_governor_close_turns_it_and_its_timer_on_for_heavy_pause() {
+        let mut fleet = fleet_with_a_job();
+
+        assert!(fleet.enable_governor(fullscreen_rules(PerformanceType::Close), PauseKind::Heavy));
+        assert!(fleet.governor.is_some());
+    }
+
+    #[test]
+    fn enable_governor_without_a_job_stays_off() {
         let mut fleet = Fleet::new(None, SharedAssignments::default(), installed_engines());
 
-        assert!(!fleet.enable_fullscreen(FullScreenAction::Pause, ActionScope::AllMonitors, PauseKind::Light));
-        assert!(fleet.fullscreen.is_none());
+        assert!(!fleet.enable_governor(fullscreen_rules(PerformanceType::Pause), PauseKind::Light));
+        assert!(fleet.governor.is_none());
     }
 
     #[test]
-    fn the_plan_carries_the_fullscreen_scope_of_the_settings() {
+    fn the_plan_carries_the_rules_of_the_settings() {
         let mut settings = Settings::default();
         let root = std::path::Path::new("no-such-legacy-root");
 
-        assert_eq!(
-            plan_from(&settings, root, &installed_engines()).scope,
-            ActionScope::AllMonitors
+        let plan = plan_from(&settings, root, &installed_engines());
+        assert_eq!(plan.rules, RuleSet::from_settings(&settings.backgroundog));
+        assert!(
+            plan.rules.armed(),
+            "the legacy defaults close on lock, sleep, user switch and log out"
         );
 
         settings.backgroundog.full_screen_scope = FullScreenScope::AffectedMonitor;
-        assert_eq!(
-            plan_from(&settings, root, &installed_engines()).scope,
-            ActionScope::AffectedMonitor
-        );
+        settings.backgroundog.performance_counter = false;
+        let plan = plan_from(&settings, root, &installed_engines());
+        assert_eq!(plan.rules, RuleSet::from_settings(&settings.backgroundog));
+        assert!(!plan.rules.armed());
     }
 
     /// A Platform that records every GPU preference write and answers with a configured capability and result.
@@ -9018,12 +9065,7 @@ mod tests {
     #[test]
     fn a_stretch_change_while_the_wallpaper_is_paused_is_applied_and_kept_for_the_resume() {
         let (mut fleet, renderers, logs) = recording_fleet(&both_monitors());
-        let mut rule = Rule::new(FullScreenAction::Pause, ActionScope::AllMonitors);
-        let all = [D1.to_owned(), D9.to_owned()];
-        for _ in 0..5 {
-            rule.tick(&[D1.to_owned()], &all);
-        }
-        fleet.fullscreen = Some(rule);
+        fleet.governor = Some(triggered(PerformanceType::Pause, &[D1, D9]));
         assert_eq!(fleet.rule_state(), RuleState::Paused);
 
         let told = fleet.apply_live(&ToRenderer::SetStretch(Stretch::None), &renderers);
@@ -9380,37 +9422,24 @@ mod tests {
         assert_eq!(USE_TRANSITION, UseTransition::LoadSource);
     }
 
-    /// Feeds the rule fullscreen samples on every monitor until it acts.
-    fn trigger(rule: &mut Rule, monitors: &[&str]) {
-        let all: Vec<String> = monitors.iter().map(|id| (*id).to_owned()).collect();
-        for _ in 0..50 {
-            if !rule.tick(&all, &all).is_empty() {
-                return;
-            }
-        }
-        panic!("the rule never acted");
-    }
-
     #[test]
-    fn the_fullscreen_rule_state_is_none_without_a_rule_or_while_it_is_quiet() {
+    fn the_rule_state_is_none_without_a_governor_or_while_it_is_quiet() {
         let mut fleet = fleet_of(&[("D1", true)], &[]);
         assert_eq!(fleet.rule_state(), RuleState::None);
 
-        fleet.fullscreen = Some(Rule::new(FullScreenAction::Pause, ActionScope::AllMonitors));
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
 
         assert_eq!(fleet.rule_state(), RuleState::None);
     }
 
     #[test]
-    fn the_fullscreen_rule_state_reads_paused_and_closed_from_the_rule() {
+    fn the_rule_state_reads_paused_and_closed_from_the_governor() {
         for (action, expected) in [
-            (FullScreenAction::Pause, RuleState::Paused),
-            (FullScreenAction::Close, RuleState::Closed),
+            (PerformanceType::Pause, RuleState::Paused),
+            (PerformanceType::Close, RuleState::Closed),
         ] {
             let mut fleet = fleet_of(&[("D1", true)], &[]);
-            let mut rule = Rule::new(action, ActionScope::AllMonitors);
-            trigger(&mut rule, &["D1"]);
-            fleet.fullscreen = Some(rule);
+            fleet.governor = Some(triggered(action, &["D1"]));
 
             assert_eq!(fleet.rule_state(), expected, "{action:?}");
         }
