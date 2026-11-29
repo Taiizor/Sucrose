@@ -276,7 +276,7 @@ Plans:
   3. User can show a wallpaper per display, spanned or duplicated, put a different wallpaper on each monitor, and choose the working area or the full display bounds and a stretch mode, with every engine.
   4. Changing a value in the properties editor (all ten control types, texts in the user's language) changes the running wallpaper immediately; the user can restore defaults, turn on developer mode with a remote debugging port, and add, remove or reset web engine arguments.
   5. Each performance condition (lock, sleep, user switch, screen saver, focus, fullscreen, CPU/memory/GPU, network, battery, remote desktop/VM) runs its configured Close, Pause or Resume with the legacy timings; pausing goes through the engine and never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine.
-**Plans**: 59/71 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E is planned after Round D has executed, 04-CONTEXT D-31 "Planning rounds")
+**Plans**: 60/71 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E is planned after Round D has executed, 04-CONTEXT D-31 "Planning rounds")
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — D-32 CEF delay-load spike, part 1: pinned CEF via fetch-engines and CEF_PATH, delay-loaded libcef.dll, CEF subprocess routing, fixture Web library
@@ -454,7 +454,7 @@ Plans:
 - [x] 04-59-PLAN.md — Session lock, user switch, log out, sleep, screen saver and focus rules from Windows notifications and polls
 
 **Wave 59** *(blocked on Wave 58 completion)*
-- [ ] 04-60-PLAN.md — D-36 spike (Win32_ProcessStartTrace) and the Remote and Virtual rules with the legacy lists
+- [x] 04-60-PLAN.md — D-36 spike (Win32_ProcessStartTrace) and the Remote and Virtual rules with the legacy lists
 
 **Wave 60** *(blocked on Wave 59 completion)*
 - [ ] 04-61-PLAN.md — Processor and graphics (per adapter) rules and the Graphic data group
@@ -559,7 +559,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 1. M0 — Foundation | 0/0 | Complete    | 2026-11-22 |
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
-| 4. M3 — Engines and the wallpaper API | 59/71 | In Progress | - |
+| 4. M3 — Engines and the wallpaper API | 60/71 | In Progress | - |
 | 5. M4 — Product features | 0/TBD | Not started | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
