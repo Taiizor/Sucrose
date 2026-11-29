@@ -42,8 +42,9 @@ use windows::{
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             Pipes::DisconnectNamedPipe,
             SystemInformation::OSVERSIONINFOW,
-            Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken},
+            Threading::{CREATE_NO_WINDOW, GetCurrentProcess, GetCurrentThreadId, OpenProcessToken},
         },
+        UI::WindowsAndMessaging::{GetWindowThreadProcessId, SW_HIDE, ShowWindow},
     },
     core::PWSTR,
 };
@@ -102,6 +103,10 @@ impl Platform for Current {
 
     fn set_window_backdrop(&self, window: &dyn HasWindowHandle, backdrop: Backdrop) -> Result<(), PlatformError> {
         set_window_backdrop(window, backdrop)
+    }
+
+    fn hide_window(&self, window: RawWindowHandle) -> Result<(), PlatformError> {
+        hide_window(window)
     }
 
     fn gpu_adapters(&self) -> Vec<GpuAdapter> {
@@ -281,6 +286,27 @@ fn set_window_backdrop(window: &dyn HasWindowHandle, backdrop: Backdrop) -> Resu
     .map_err(|error| os_error("setting the window's system backdrop type", &error))
 }
 
+/// Hides `window` with `ShowWindow`, which on the owning thread delivers its messages before it returns.
+fn hide_window(window: RawWindowHandle) -> Result<(), PlatformError> {
+    let RawWindowHandle::Win32(handle) = window else {
+        return Err(PlatformError::Unsupported("hiding a non-Win32 window"));
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
+    // SAFETY: the call accepts any value, answering 0 for one that names no window; no pointer is passed.
+    let owner = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    // SAFETY: the call has no preconditions.
+    if owner != unsafe { GetCurrentThreadId() } {
+        return Err(PlatformError::Failed {
+            context: "hiding a window",
+            message: "not a window of the calling thread".to_owned(),
+        });
+    }
+    // SAFETY: `hwnd` names a window of the calling thread, so its window procedure runs on this thread inside the call;
+    // no pointer is passed. The returned value only says whether the window was visible before.
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    Ok(())
+}
+
 /// The build number of this Windows, or 0 when the OS does not answer. `RtlGetVersion` is the call the window system
 /// itself makes: unlike `GetVersionEx` it is not shimmed by an application manifest.
 pub(crate) fn windows_build() -> u32 {
@@ -296,7 +322,13 @@ pub(crate) fn windows_build() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use raw_window_handle::{HandleError, WindowHandle};
+    use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_STYLE, GetWindowLongW, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+        },
+        core::w,
+    };
 
     use super::*;
 
@@ -326,6 +358,76 @@ mod tests {
         assert_eq!(system_backdrop_type(Backdrop::Acrylic), DWMSBT_NONE);
         assert_eq!(system_backdrop_type(Backdrop::Mica), DWMSBT_MAINWINDOW);
         assert_eq!(system_backdrop_type(Backdrop::Tabbed), DWMSBT_TABBEDWINDOW);
+    }
+
+    /// A window of the built-in STATIC class (no window procedure of ours), a child of `parent` when given. The child
+    /// has `WS_VISIBLE` and its parent has not, so nothing of either is ever on screen.
+    fn static_window(parent: Option<HWND>) -> HWND {
+        let style = if parent.is_some() {
+            WS_CHILD | WS_VISIBLE
+        } else {
+            WS_POPUP
+        };
+        // SAFETY: a system class and literal strings; no menu, instance or creation data.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                style,
+                0,
+                0,
+                10,
+                10,
+                parent,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a STATIC window")
+    }
+
+    fn raw_handle(hwnd: HWND) -> RawWindowHandle {
+        let value = std::num::NonZeroIsize::new(hwnd.0 as isize).expect("a window handle is not null");
+        RawWindowHandle::Win32(Win32WindowHandle::new(value))
+    }
+
+    fn has_visible_style(hwnd: HWND) -> bool {
+        // SAFETY: `hwnd` is a live window of this test; the call returns the style bits and keeps no pointer.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+        style as u32 & WS_VISIBLE.0 != 0
+    }
+
+    #[test]
+    fn hide_window_hides_a_window_of_this_thread_and_no_other_threads_window() {
+        let parent = static_window(None);
+        let child = static_window(Some(parent));
+        let window = raw_handle(child);
+        assert!(has_visible_style(child));
+
+        let value = child.0 as isize;
+        let elsewhere = std::thread::spawn(move || {
+            let value = std::num::NonZeroIsize::new(value).expect("a window handle is not null");
+            Current.hide_window(RawWindowHandle::Win32(Win32WindowHandle::new(value)))
+        })
+        .join()
+        .expect("the other thread ran");
+        assert!(matches!(elsewhere, Err(PlatformError::Failed { .. })), "{elsewhere:?}");
+        assert!(has_visible_style(child), "another thread's call changes nothing");
+
+        Current.hide_window(window).expect("a window of this thread");
+        assert!(!has_visible_style(child));
+        Current
+            .hide_window(window)
+            .expect("hiding a hidden window does nothing");
+
+        // SAFETY: `parent` was created by this thread and is destroyed once, with its child.
+        unsafe { DestroyWindow(parent) }.expect("destroy the test windows");
+        assert!(
+            matches!(Current.hide_window(window), Err(PlatformError::Failed { .. })),
+            "a window that no longer exists"
+        );
     }
 
     #[test]

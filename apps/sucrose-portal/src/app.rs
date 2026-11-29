@@ -15,6 +15,7 @@ use sucrose_ipc::portal::UseOutcome;
 use crate::{
     background::BackgroundImage,
     banner,
+    close::close_portal,
     dialogs::{
         display::DisplayPreferences,
         install::{self, open_install_dialog},
@@ -228,11 +229,17 @@ impl PortalApp {
                 .ok()
                 .filter(|folder| !folder.is_empty()),
         };
-        // The first close with the hint on explains the tray (UI-05); every other close goes through.
+        // The first close with the hint on explains the tray (UI-05); every other close goes through. The answer is always
+        // false: the Portal closes its window itself (close.rs).
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |app, cx| app.on_close_requested(window, cx))
-                .unwrap_or(true)
+            let close = this
+                .update(cx, |app, cx| app.on_close_requested(window, cx))
+                .unwrap_or(true);
+            if close {
+                close_portal(window, cx);
+            }
+            false
         });
         for event in early {
             app.on_link_event(event, window, cx);
@@ -314,7 +321,7 @@ impl PortalApp {
         self.closing_after_hint = true;
         self._hint_timer = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(HINT_WRITE_WAIT).await;
-            this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            this.update_in(cx, |_, window, cx| close_portal(window, cx)).ok();
         }));
     }
 
@@ -473,7 +480,7 @@ impl PortalApp {
                         self.apply_backdrop(window, cx);
                     }
                     if self.closing_after_hint && matches!(change, SettingChange::HintTrayIcon(_)) {
-                        window.remove_window();
+                        close_portal(window, cx);
                     }
                     // Stretch and opacity apply live to the image that is shown; a new path decodes again.
                     match change {
@@ -559,7 +566,7 @@ impl PortalApp {
                     }
                     if self.closing_after_hint {
                         // The hint stays on and shows again next time; the user asked to close.
-                        window.remove_window();
+                        close_portal(window, cx);
                     }
                     let text = if placement {
                         tr("Portal.DisplayPreferences.PlacementFailed")
@@ -712,9 +719,35 @@ impl Render for PortalApp {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use sucrose_ipc::portal::PortalPage;
     use sucrose_platform::PlatformError;
 
-    use super::dwm_result_text;
+    use super::{PortalApp, dwm_result_text};
+    use crate::{close::HIDDEN_BEFORE_CLOSE, ipc::ServiceLink};
+
+    #[gpui_kit::test]
+    fn a_close_request_without_the_tray_hint_keeps_the_portal_window_from_being_destroyed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+        let (_sender, events) = async_channel::bounded(1);
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, Vec::new(), events, window, cx));
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+
+        assert!(!window.simulate_close(), "the OS must not destroy the window");
+        window.executor().advance_clock(HIDDEN_BEFORE_CLOSE);
+        window.run_until_parked();
+
+        // The Portal quits with the window alive (the test platform has no process to end).
+        assert_eq!(
+            window.windows().len(),
+            1,
+            "the window is not destroyed while the app runs"
+        );
+    }
 
     #[test]
     fn app_dwm_result_text_names_each_outcome() {

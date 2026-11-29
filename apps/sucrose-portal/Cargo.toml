@@ -14,6 +14,7 @@ crossbeam-channel = { workspace = true }
 gpui-kit = { workspace = true }
 image = { workspace = true }
 jpeg-decoder = { workspace = true }
+raw-window-handle = { workspace = true }
 rust-i18n = { workspace = true }
 sucrose-core = { workspace = true }
 sucrose-ipc = { workspace = true }

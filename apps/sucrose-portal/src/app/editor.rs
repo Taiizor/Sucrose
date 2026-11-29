@@ -42,6 +42,7 @@ use sucrose_ipc::{
 use sucrose_platform::{MonitorInfo, RectPx};
 
 use crate::{
+    close::close_window,
     dialogs::{DIALOG_WIDTH, body, close_footer},
     i18n::{tr, tr_with},
     ipc::ServiceLink,
@@ -327,6 +328,11 @@ impl PropertiesEditor {
     pub fn new(folder: &str, title: &str, link: ServiceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // The view is only ever the root of the editor window, which closes itself on a close request (close.rs).
+        window.on_window_should_close(cx, |window, cx| {
+            close_window(window, cx);
+            false
+        });
         let mut editor = Self {
             folder: String::new(),
             title: SharedString::default(),
@@ -1009,6 +1015,8 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
 #[cfg(test)]
 mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
+    use crate::close::HIDDEN_BEFORE_CLOSE;
+
     use super::{
         Content, Gate, MonitorInfo, PortalEvent, PortalRequest, PropertiesEditor, PropertiesFailure, PropertiesView,
         PropertyFileOutcome, RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, controls,
@@ -2067,6 +2075,42 @@ mod tests {
             "File in Use"
         );
         assert!(controls::file_dialog_keys(PropertyFileOutcome::Added).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_close_request_removes_the_editor_window_through_gpui(cx: &mut TestAppContext) {
+        // The X button, Alt+F4 and the taskbar ask the window to close. Were the OS to destroy it, gpui-pre-windows
+        // could no longer revoke its drop target and the renderer and atlas would stay in memory (docs/GPUI.md).
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        drop(editor);
+
+        assert!(!window.simulate_close(), "the OS must not destroy the window");
+        window.executor().advance_clock(HIDDEN_BEFORE_CLOSE);
+        window.run_until_parked();
+
+        assert!(window.windows().is_empty(), "GPUI removed the window");
+        let sent = requests(&queue);
+        assert!(sent.contains(&PortalRequest::EditorClosed), "{sent:?}");
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_editor_window_the_same_way(cx: &mut TestAppContext) {
+        let (editor, window, queue) = all_controls_editor(cx, None);
+        drop(editor);
+
+        window.simulate_keystrokes("escape");
+        // Hidden first and removed afterwards (close.rs): an immediate removal logs "window not found" on Windows.
+        assert_eq!(
+            window.windows().len(),
+            1,
+            "not removed while it may still be the active window"
+        );
+        window.executor().advance_clock(HIDDEN_BEFORE_CLOSE);
+        window.run_until_parked();
+
+        assert!(window.windows().is_empty(), "GPUI removed the window");
+        let sent = requests(&queue);
+        assert!(sent.contains(&PortalRequest::EditorClosed), "{sent:?}");
     }
 
     #[gpui_kit::test]

@@ -434,6 +434,16 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("window backdrop"))
     }
 
+    /// Hides `window`, a top-level window of this process, at once. Call it on the thread that owns the window: what the
+    /// hide sends to it (its deactivation) and to the window the OS activates instead reaches their window procedures
+    /// before the call returns, so the caller must hold nothing those borrow. Hiding a hidden window does nothing. Fails
+    /// with [`PlatformError::Failed`] for a window of another thread or one that no longer exists, and with
+    /// [`PlatformError::Unsupported`] where the OS offers no such call here.
+    fn hide_window(&self, window: raw_window_handle::RawWindowHandle) -> Result<(), PlatformError> {
+        let _ = window;
+        Err(PlatformError::Unsupported("hiding a window"))
+    }
+
     /// Every GPU adapter, to name a LUID. The order is the OS's enumeration order and is not evidence of which
     /// adapter a device of this process uses (see [`Platform::default_gpu_adapter`]). Empty where the OS has none to
     /// report.

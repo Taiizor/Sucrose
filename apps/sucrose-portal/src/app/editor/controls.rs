@@ -25,6 +25,7 @@ use sucrose_ipc::portal::{PortalRequest, PropertyFileOutcome};
 
 use super::{PropertiesEditor, localized};
 use crate::{
+    close::close_window,
     dialogs::{DIALOG_WIDTH, body},
     i18n::{tr, tr_with},
     settings::row::{Choice, ChoiceSelect, choice_select, on_choice},
@@ -738,7 +739,7 @@ impl PropertiesEditor {
                 }
             }
             EscapeAction::Nothing => {}
-            EscapeAction::CloseWindow => window.remove_window(),
+            EscapeAction::CloseWindow => close_window(window, cx),
         }
     }
 

@@ -17,6 +17,7 @@ mod assets;
 mod atlas;
 mod background;
 mod banner;
+mod close;
 mod dialogs;
 mod header;
 #[allow(dead_code, reason = "the Portal pages of the following plans call these helpers")]
