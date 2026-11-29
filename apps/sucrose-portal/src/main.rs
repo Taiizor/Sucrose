@@ -43,7 +43,7 @@ struct Args {
 }
 
 /// Reads the arguments (without the program name). Only `--no-focus`, `GeneralSetting`, `SystemSetting`,
-/// `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens General
+/// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens General
 /// too until the System page exists (UI-03).
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut page = None;
@@ -52,14 +52,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--no-focus" if !no_focus => no_focus = true,
             "GeneralSetting" | "SystemSetting" if page.is_none() => page = Some(PortalPage::General),
+            "PerformanceSetting" if page.is_none() => page = Some(PortalPage::Performance),
             "WallpaperSetting" if page.is_none() => page = Some(PortalPage::Wallpaper),
             "OtherSetting" if page.is_none() => page = Some(PortalPage::Other),
-            "--no-focus" | "GeneralSetting" | "SystemSetting" | "WallpaperSetting" | "OtherSetting" => {
+            "--no-focus" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting" | "WallpaperSetting"
+            | "OtherSetting" => {
                 return Err(format!("{arg} is given more than once"));
             }
             _ => {
                 return Err(format!(
-                    "unknown argument {arg:?}; use --no-focus, GeneralSetting, SystemSetting, WallpaperSetting or OtherSetting"
+                    "unknown argument {arg:?}; use --no-focus, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
                 ));
             }
         }
@@ -230,6 +232,26 @@ mod tests {
         );
         assert!(parse_args(&args(&["WallpaperSetting", "GeneralSetting"])).is_err());
         assert!(parse_args(&args(&["wallpapersetting"])).is_err());
+    }
+
+    #[test]
+    fn performance_setting_opens_the_performance_page() {
+        assert_eq!(
+            parse_args(&args(&["PerformanceSetting"])),
+            Ok(Args {
+                page: PortalPage::Performance,
+                no_focus: false
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["--no-focus", "PerformanceSetting"])),
+            Ok(Args {
+                page: PortalPage::Performance,
+                no_focus: true
+            })
+        );
+        assert!(parse_args(&args(&["PerformanceSetting", "OtherSetting"])).is_err());
+        assert!(parse_args(&args(&["performancesetting"])).is_err());
     }
 
     #[test]

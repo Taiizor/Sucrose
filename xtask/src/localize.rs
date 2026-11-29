@@ -19,7 +19,7 @@ const XAML_ROOTS: [&str; 2] = [
 /// Folder of the Portal's locale files, relative to the workspace root.
 const OUT_DIR: &str = "apps/sucrose-portal/locales";
 /// Key prefixes of the UI-SPEC String Inventory; every other legacy key (store, wallpaper cycling, ...) stays out of Phase 3.
-const PREFIXES: [&str; 17] = [
+const PREFIXES: [&str; 18] = [
     "Portal.MainWindow.",
     "Portal.EmptyLibraryPage.",
     "Portal.SearchLibraryPage.",
@@ -30,6 +30,7 @@ const PREFIXES: [&str; 17] = [
     "Portal.OtherAbout.",
     "Portal.GeneralSettingPage.",
     "Portal.PersonalSettingPage.",
+    "Portal.PerformanceSettingPage.",
     "Portal.WallpaperSettingPage.",
     "Portal.DisplayPreferences.",
     "Portal.OtherSettingPage.Developer",
@@ -43,9 +44,12 @@ const EXACT_KEYS: [&str; 2] = ["Portal.Release", "Portal.Copyright"];
 /// Legacy keys whose English text Phase 3 words differently (the corrupt themes go to the system bin, not away for good).
 /// They are left out of the generated file and defined in the Portal's hand-written `sucrose.en.yml` instead, so no key is
 /// defined in two files.
-const REPLACED_KEYS: [&str; 5] = [
+const REPLACED_KEYS: [&str; 6] = [
     "Portal.PersonalSettingPage.Delete.Description",
     "Portal.PersonalSettingPage.Delete.DeleteHint",
+    // The Performance page's counter hint says that none of the rules work without the counters; the legacy text is
+    // about Web themes and the pipe-based wallpaper messages, which the rewrite does not have (D-26).
+    "Portal.PerformanceSettingPage.Counter.CounterHint",
     // The editor's color picker buttons read Discard Color and Apply Color (UI-SPEC), and the unsupported-control line
     // takes its type as the named placeholder %{type}, not {0}.
     "Property.ColorPicker.Cancel",
@@ -380,6 +384,13 @@ mod tests {
         assert!(keep_key("Portal.PersonalSettingPage.Delete"));
         assert!(!keep_key("Portal.PersonalSettingPage.Delete.Description"));
         assert!(!keep_key("Portal.PersonalSettingPage.Delete.DeleteHint"));
+    }
+
+    #[test]
+    fn keep_key_keeps_the_performance_page_and_drops_the_counter_hint_phase_4_rewords() {
+        assert!(keep_key("Portal.PerformanceSettingPage.Processor"));
+        assert!(keep_key("Portal.PerformanceSettingPage.Counter.Description"));
+        assert!(!keep_key("Portal.PerformanceSettingPage.Counter.CounterHint"));
     }
 
     #[test]

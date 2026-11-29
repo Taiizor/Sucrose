@@ -30,6 +30,7 @@ use crate::{
         arguments::saved_list,
         general::GeneralPage,
         other::OtherPage,
+        performance::PerformancePage,
         personal::PersonalPage,
         wallpaper::{WallpaperPage, engine_install_action, engine_label_key},
     },
@@ -82,6 +83,8 @@ pub struct PortalApp {
     pub general: Entity<GeneralPage>,
     /// The Personal settings page.
     pub personal: Entity<PersonalPage>,
+    /// The Performance settings page.
+    pub performance: Entity<PerformancePage>,
     /// The Wallpaper settings page.
     pub wallpaper: Entity<WallpaperPage>,
     /// The Other settings page.
@@ -167,6 +170,10 @@ impl PortalApp {
             let link = link.clone();
             |cx| PersonalPage::new(link, window, cx)
         });
+        let performance = cx.new({
+            let link = link.clone();
+            |cx| PerformancePage::new(link, window, cx)
+        });
         let wallpaper = cx.new({
             let link = link.clone();
             |cx| WallpaperPage::new(link, window, cx)
@@ -226,6 +233,7 @@ impl PortalApp {
             display,
             general,
             personal,
+            performance,
             wallpaper,
             other,
             status_bar,
@@ -301,6 +309,7 @@ impl PortalApp {
         match self.mode {
             Mode::Settings(SettingsTab::Personal) => self.personal.read(cx).field_focused(window, cx),
             Mode::Settings(SettingsTab::General) => self.general.read(cx).field_focused(window, cx),
+            Mode::Settings(SettingsTab::Performance) => self.performance.read(cx).field_focused(window, cx),
             Mode::Settings(SettingsTab::Wallpaper) => self.wallpaper.read(cx).field_focused(window, cx),
             Mode::Settings(SettingsTab::Other) => self.other.read(cx).field_focused(window, cx),
             Mode::Library => false,
@@ -428,6 +437,8 @@ impl PortalApp {
             .update(cx, |library, cx| library.set_connected(connected, cx));
         self.personal.update(cx, |page, cx| page.set_connected(connected, cx));
         self.general.update(cx, |page, cx| page.set_connected(connected, cx));
+        self.performance
+            .update(cx, |page, cx| page.set_connected(connected, cx));
         self.wallpaper.update(cx, |page, cx| page.set_connected(connected, cx));
         self.other.update(cx, |page, cx| page.set_connected(connected, cx));
         if !connected {
@@ -442,6 +453,7 @@ impl PortalApp {
                         library.set_runtime(runtime.clone(), cx);
                     });
                     self.personal.update(cx, |page, cx| page.load(&settings, window, cx));
+                    self.performance.update(cx, |page, cx| page.load(&settings, window, cx));
                     self.wallpaper.update(cx, |page, cx| page.load(&settings, window, cx));
                     self.general.update(cx, |page, cx| {
                         page.load(&settings, window, cx);
@@ -478,6 +490,8 @@ impl PortalApp {
                         self.personal
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.general
+                            .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
+                        self.performance
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.wallpaper
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
@@ -574,6 +588,8 @@ impl PortalApp {
                         self.personal
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.general
+                            .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
+                        self.performance
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.wallpaper
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
@@ -743,6 +759,7 @@ impl Render for PortalApp {
                     Mode::Library => self.library.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Personal) => self.personal.clone().into_any_element(),
                     Mode::Settings(SettingsTab::General) => self.general.clone().into_any_element(),
+                    Mode::Settings(SettingsTab::Performance) => self.performance.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Wallpaper) => self.wallpaper.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Other) => self.other.clone().into_any_element(),
                 }))

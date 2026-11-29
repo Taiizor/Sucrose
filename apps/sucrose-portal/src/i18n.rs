@@ -375,6 +375,23 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Property.FileDropDown.Access.Close",
     "Property.Localization.Volume",
     "Property.Localization.Volume.Help",
+    // The Performance page: the legacy keys it shows, then the new ones.
+    "Portal.MainWindow.MenuPerformance",
+    "Portal.Area.SystemResources",
+    "Portal.PerformanceSettingPage.Counter",
+    "Portal.PerformanceSettingPage.Counter.Description",
+    "Portal.PerformanceSettingPage.Pause",
+    "Portal.PerformanceSettingPage.Pause.Description",
+    "Portal.PerformanceSettingPage.Processor",
+    "Portal.PerformanceSettingPage.Processor.Description",
+    "Portal.PerformanceSettingPage.Processor.ProcessorUsage",
+    "Portal.Enum.PerformanceType.Close",
+    "Portal.Enum.PerformanceType.Pause",
+    "Portal.Enum.PerformanceType.Resume",
+    "Portal.Enum.PausePerformanceType.Light",
+    "Portal.Enum.PausePerformanceType.Heavy",
+    "Portal.PerformanceSettingPage.Counter.CounterHint",
+    "Portal.PerformanceSettingPage.Pause.Hint",
 ];
 
 #[cfg(test)]

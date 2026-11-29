@@ -46,6 +46,8 @@ pub enum PortalPage {
     Wallpaper,
     /// The other settings: the Developer group in this phase.
     Other,
+    /// The performance rules (`PerformanceSetting`, PERF-01). Appended after [`PortalPage::Other`].
+    Performance,
 }
 
 /// What a launcher asks of the service (the first message of a connection that is neither a renderer nor a Portal).
@@ -1778,10 +1780,11 @@ mod tests {
                 PortalPage::General,
                 PortalPage::Personal,
                 PortalPage::Wallpaper,
-                PortalPage::Other
+                PortalPage::Other,
+                PortalPage::Performance
             ]
             .map(|page| index(&page)),
-            [0, 1, 2, 3, 4]
+            [0, 1, 2, 3, 4, 5]
         );
         assert_eq!(
             [RuleState::None, RuleState::Paused, RuleState::Closed].map(|state| index(&state)),

@@ -184,3 +184,5 @@
 "Property.FileDropDown.Refused.Message": "This control does not accept the selected file."
 "Property.Localization.Volume": "Volume"
 "Property.Localization.Volume.Help": "Adjusts this wallpaper's volume. The result is multiplied by the Sound volume in Settings."
+"Portal.PerformanceSettingPage.Counter.CounterHint": "Note: None of the performance rules below will work."
+"Portal.PerformanceSettingPage.Pause.Hint": "Light pauses playback and resumes at once. Heavy also frees memory and graphics resources, so resuming can take a moment."
