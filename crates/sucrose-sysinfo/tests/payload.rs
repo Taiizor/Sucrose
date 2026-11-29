@@ -6,8 +6,9 @@ use std::{thread, time::Duration};
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, ProcessorSampler, bios_snapshot, bios_unavailable, graphic_unavailable, memory_snapshot,
-    memory_unavailable, motherboard_snapshot, motherboard_unavailable, processor_unavailable,
+    GraphicSampler, PowerSources, ProcessorSampler, battery_snapshot, battery_unavailable, bios_snapshot,
+    bios_unavailable, graphic_unavailable, memory_snapshot, memory_unavailable, motherboard_snapshot,
+    motherboard_unavailable, processor_unavailable, read_power_sources,
 };
 
 /// The keys of the legacy `Data.cs` objects, in the order it writes them.
@@ -50,6 +51,30 @@ const BIOS_KEYS: [&str; 9] = [
     "CurrentLanguage",
 ];
 const MOTHERBOARD_KEYS: [&str; 5] = ["Name", "State", "Product", "Version", "Manufacturer"];
+const BATTERY_KEYS: [&str; 22] = [
+    "Name",
+    "State",
+    "Status",
+    "Chemistry",
+    "SavingMode",
+    "BatteryFlag",
+    "Description",
+    "LifePercent",
+    "SaverStatus",
+    "FullLifetime",
+    "ACPowerStatus",
+    "DesignVoltage",
+    "LifeRemaining",
+    "ChargeStatus",
+    "BatteryLifeTime",
+    "PowerPlanType",
+    "EstimatedRunTime",
+    "EnergySaverType",
+    "PowerLineStatus",
+    "BatteryLifePercent",
+    "BatteryFullLifeTime",
+    "EstimatedChargeRemaining",
+];
 /// The fields of the legacy `CoreSensor` struct, in declaration order (Newtonsoft writes fields that way).
 const CORE_KEYS: [&str; 7] = ["Index", "IsMax", "IsMin", "Now", "Name", "TypeText", "Type"];
 
@@ -129,6 +154,58 @@ fn the_unavailable_bios_and_motherboard_groups_are_the_legacy_default() {
             .filter(|key| **key != "State")
             .all(|key| board[*key] == "")
     );
+}
+
+#[test]
+fn the_unavailable_battery_group_has_the_22_legacy_keys_in_order() {
+    let value = battery_unavailable();
+
+    assert_eq!(keys(&value), BATTERY_KEYS);
+    assert_eq!(
+        value,
+        battery_snapshot(&PowerSources::default()),
+        "no source is the legacy default"
+    );
+    assert_eq!(value["State"], false);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_battery_group_of_this_machine_has_the_legacy_keys_and_value_types() {
+    let value = battery_snapshot(&read_power_sources().expect("the power sources read"));
+
+    assert_eq!(keys(&value), BATTERY_KEYS);
+    for text in [
+        "Name",
+        "Status",
+        "BatteryFlag",
+        "Description",
+        "SaverStatus",
+        "ACPowerStatus",
+        "ChargeStatus",
+        "PowerPlanType",
+        "EnergySaverType",
+        "PowerLineStatus",
+    ] {
+        assert!(value[text].is_string(), "{text} is text: {}", value[text]);
+    }
+    for whole in [
+        "Chemistry",
+        "FullLifetime",
+        "DesignVoltage",
+        "LifeRemaining",
+        "BatteryLifeTime",
+        "EstimatedRunTime",
+        "BatteryLifePercent",
+        "BatteryFullLifeTime",
+        "EstimatedChargeRemaining",
+    ] {
+        assert!(value[whole].is_i64(), "{whole} is a whole number: {}", value[whole]);
+    }
+    assert!(value["State"].is_boolean() && value["SavingMode"].is_boolean());
+    let life = value["LifePercent"].as_f64().expect("a number");
+    assert!((0.0..=1.0).contains(&life), "LifePercent is a fraction: {life}");
+    eprintln!("battery group of this machine: {value}");
 }
 
 #[cfg(windows)]
@@ -288,6 +365,15 @@ fn other_systems_report_bios_and_motherboard_as_unsupported() {
     ));
     assert!(matches!(
         motherboard_snapshot(),
+        Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
+    ));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn other_systems_report_the_battery_sources_as_unsupported() {
+    assert!(matches!(
+        read_power_sources(),
         Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
     ));
 }

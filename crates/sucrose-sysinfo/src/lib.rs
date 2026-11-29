@@ -26,7 +26,10 @@ pub use date::date_snapshot;
 pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_adapter, vendor_name};
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
-pub use power::{PowerStatus, power_status};
+pub use power::{
+    BatteryRow, PowerPlan, PowerSources, PowerStatus, battery_snapshot, battery_unavailable, power_status,
+    read_power_sources,
+};
 pub use process_watch::ProcessWatch;
 pub use processor::{ProcessorSampler, processor_unavailable};
 pub use wmi_info::{bios_snapshot, bios_unavailable, motherboard_snapshot, motherboard_unavailable};
