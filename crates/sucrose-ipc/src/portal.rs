@@ -18,7 +18,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 12;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 13;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -691,6 +691,18 @@ pub enum SettingChange {
     GraphicAdapter(String),
     /// The network adapter that is measured, empty for the default (`Backgroundog.NetworkAdapter`).
     NetworkAdapter(String),
+    /// The Engine Volume, 0..=100 (`Engine.WallpaperVolume`, PLAY-02): the service clamps and saves it and every running
+    /// wallpaper follows at once, multiplied with the volume of its own set. Appended after [`SettingChange::NetworkAdapter`].
+    WallpaperVolume(u8),
+    /// Whether the wallpaper plays sound only while the desktop is the foreground window (`Engine.VolumeDesktop`,
+    /// PLAY-03): saved and applied at once. Appended after [`SettingChange::WallpaperVolume`].
+    VolumeDesktop(bool),
+    /// Whether the wallpaper plays sound only while no other application plays sound (`Engine.VolumeSilent`, PLAY-04):
+    /// saved and applied at once. Appended after [`SettingChange::VolumeDesktop`].
+    VolumeSilent(bool),
+    /// How often, in seconds, the others-silent rule looks for another application's sound, 1..=10
+    /// (`Engine.VolumeSilentSensitivity`, PLAY-04). Appended after [`SettingChange::VolumeSilent`].
+    VolumeSilentSensitivity(u8),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -789,6 +801,32 @@ impl PerformanceView {
     }
 }
 
+/// The sound keys the Portal shows (PLAY-02..04): the service is their only writer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct SoundView {
+    /// The Engine Volume, 0..=100.
+    pub volume: u8,
+    /// Whether sound plays only while the desktop is the foreground window.
+    pub desktop: bool,
+    /// Whether sound plays only while no other application plays sound.
+    pub silent: bool,
+    /// The scan period of the others-silent rule in seconds, 1..=10.
+    pub sensitivity: u8,
+}
+
+impl SoundView {
+    /// Applies `change` when it is a sound key; every other change leaves the view as it is.
+    pub fn apply(&mut self, change: &SettingChange) {
+        match change {
+            SettingChange::WallpaperVolume(value) => self.volume = *value,
+            SettingChange::VolumeDesktop(value) => self.desktop = *value,
+            SettingChange::VolumeSilent(value) => self.silent = *value,
+            SettingChange::VolumeSilentSensitivity(value) => self.sensitivity = *value,
+            _ => {}
+        }
+    }
+}
+
 /// The settings the Portal shows: a view of the service's settings, never the file (D-11).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PortalSettings {
@@ -872,6 +910,8 @@ pub struct PortalSettings {
     pub stretch: Stretch,
     /// The performance rules and their thresholds (PERF-01); boxed so that the Welcome event stays small.
     pub performance: Box<PerformanceView>,
+    /// The volume and the two sound rules (PLAY-02..04).
+    pub sound: SoundView,
 }
 
 impl PortalSettings {
@@ -917,6 +957,10 @@ impl PortalSettings {
             SettingChange::DisplayScreenType(value) => self.display_screen_type = *value,
             SettingChange::ScreenType(value) => self.screen_type = *value,
             SettingChange::StretchType(value) => self.stretch = *value,
+            sound @ (SettingChange::WallpaperVolume(_)
+            | SettingChange::VolumeDesktop(_)
+            | SettingChange::VolumeSilent(_)
+            | SettingChange::VolumeSilentSensitivity(_)) => self.sound.apply(sound),
             performance => self.performance.apply(performance),
         }
     }
@@ -1163,6 +1207,7 @@ mod tests {
             screen_type: ScreenArea::default(),
             stretch: Stretch::default(),
             performance: Box::default(),
+            sound: SoundView::default(),
         }
     }
 
@@ -1201,8 +1246,41 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_is_at_version_twelve_since_the_view_carries_the_performance_rules() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 12);
+    fn the_portal_protocol_is_at_version_thirteen_since_the_view_carries_the_sound_keys() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 13);
+    }
+
+    #[test]
+    fn every_sound_change_round_trips_and_changes_only_the_sound_view() {
+        let mut shown = view();
+        for change in [
+            SettingChange::WallpaperVolume(42),
+            SettingChange::VolumeDesktop(true),
+            SettingChange::VolumeSilent(true),
+            SettingChange::VolumeSilentSensitivity(7),
+        ] {
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let before = shown.clone();
+
+            shown.apply(&change);
+
+            assert_ne!(shown.sound, before.sound, "{change:?} changed nothing");
+            let outside = PortalSettings {
+                sound: before.sound.clone(),
+                ..shown.clone()
+            };
+            assert_eq!(outside, before, "{change:?} touched a field outside the sound view");
+        }
+        assert_eq!(
+            shown.sound,
+            SoundView {
+                volume: 42,
+                desktop: true,
+                silent: true,
+                sensitivity: 7
+            }
+        );
     }
 
     fn performance_changes() -> Vec<SettingChange> {
@@ -1673,6 +1751,10 @@ mod tests {
             SettingChange::DownloadType(String::new()),
             SettingChange::GraphicAdapter(String::new()),
             SettingChange::NetworkAdapter(String::new()),
+            SettingChange::WallpaperVolume(0),
+            SettingChange::VolumeDesktop(false),
+            SettingChange::VolumeSilent(false),
+            SettingChange::VolumeSilentSensitivity(0),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");

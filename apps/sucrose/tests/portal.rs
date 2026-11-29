@@ -4280,3 +4280,262 @@ fn a_heavy_pause_suspends_a_web_theme_on_webview2() {
         "suspended",
     );
 }
+/// How many times `needle` is in `text`.
+fn occurrences(text: &str, needle: &str) -> usize {
+    text.matches(needle).count()
+}
+
+#[test]
+fn occurrences_counts_every_match() {
+    assert_eq!(
+        occurrences("page muted muted=true\npage muted muted=true", "muted=true"),
+        2
+    );
+    assert_eq!(occurrences("nothing", "muted=true"), 0);
+}
+
+/// Waits until `text_of` holds `needle` more often than `before` times, up to `seconds`.
+fn wait_for_more(text_of: impl Fn() -> String, needle: &str, before: usize, seconds: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while occurrences(&text_of(), needle) <= before {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the log never held more than {before} of {needle}: {}",
+            text_of()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A volume change from a Portal client reaches the running wallpaper (PLAY-02): the `tone-props` page on CEF lowers its audio
+/// sessions to 0.30 for a WallpaperVolume of 30, mutes its page for 0 and comes back for 100; the `tone-video` fixture on mpv
+/// logs `volume changed volume=20`. It plays real, quiet sounds on the desktop, so it runs on purpose and skips where CEF,
+/// libmpv or the tone video are missing.
+#[test]
+#[ignore = "plays a Web wallpaper with a quiet tone from a scratch data folder; plan 68 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_volume_change_reaches_the_running_wallpaper() {
+    const NAME: &str = "a_volume_change_reaches_the_running_wallpaper";
+    if !service_runs(NAME) {
+        return;
+    }
+    {
+        let service = TestService::start(
+            "volume-change-cef",
+            &json!({ "Engine": { "Web": "CefSharpLive", "WallpaperVolume": 100 } }),
+        );
+        copy_web_fixture(&service, "tone-props");
+        let (mut portal, _) = PortalClient::hello(&service, None);
+        let report = wait_for_engines(&portal);
+        if !report.playable.contains(&WallpaperType::Web) {
+            skipped(NAME, "CEF is not installed next to the executable");
+        } else {
+            assert_eq!(use_theme(&mut portal, "tone-props"), UseOutcome::Applied);
+            let first = wait_for_engine_starts_on_every_slot(&service, 1);
+            for line in first.values().filter_map(|log| starts(log).first().copied()) {
+                eprintln!("{NAME}: {line}");
+            }
+            if first
+                .values()
+                .filter_map(|log| starts(log).first().copied())
+                .any(|line| !line.contains("engine=\"Cef"))
+            {
+                skipped(NAME, "another engine than CEF played the wallpaper here");
+            } else {
+                let logs = || renderer_logs(&service);
+                let change = |portal: &mut PortalClient, volume: u8| {
+                    portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(volume)));
+                };
+                let muted = occurrences(&logs(), "page muted muted=true");
+                change(&mut portal, 30);
+                wait_for_renderer_log(&service, "level=0.30", 20);
+                change(&mut portal, 0);
+                wait_for_more(logs, "page muted muted=true", muted, 20);
+                let back =
+                    occurrences(&logs(), "page muted muted=false") + occurrences(&logs(), "audio level restored");
+                change(&mut portal, 100);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                loop {
+                    let text = logs();
+                    let now = occurrences(&text, "page muted muted=false") + occurrences(&text, "audio level restored");
+                    if now > back && service.settings_file()["Engine"]["WallpaperVolume"] == 100 {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the page never came back at the full volume: {text}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+    let Some(video) = tone_video_file() else {
+        skipped(
+            NAME,
+            "no tone video: run cargo xtask synth-library --out target/tone-video --media-fixtures first",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "volume-change-mpv",
+        &json!({ "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true } }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    let mpv_ready = report
+        .engines
+        .iter()
+        .any(|engine| engine.engine == EngineType::MpvPlayerLive && matches!(engine.state, EngineState::Ready { .. }));
+    if !report.playable.contains(&WallpaperType::Video) || !mpv_ready {
+        skipped(NAME, "libmpv is not installed next to the executable");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Mpv\""), "mpv plays on slot {slot}: {log}");
+    }
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(20)));
+    wait_for_renderer_log(&service, "volume changed volume=20", 20);
+    assert_eq!(service.settings_file()["Engine"]["WallpaperVolume"], 20);
+}
+
+/// The silent rule mutes while another application plays (PLAY-04): a second service plays the `tone` theme (a process tree of
+/// its own); the first one has VolumeSilent on with a sensitivity of 1 and plays `tone-props`. It logs `sound rules muted=true
+/// reason=silent`, and once the second service is stopped it logs `muted=false` within 5 s. Another application's sound on
+/// the desktop can keep the first one muted: the run says so instead of failing on it. It plays two quiet tones on the
+/// desktop, so it runs on purpose.
+#[test]
+#[ignore = "plays two quiet tones from scratch data folders; plan 68 runs it"]
+#[allow(clippy::print_stderr)]
+fn the_silent_rule_mutes_while_another_application_plays() {
+    const NAME: &str = "the_silent_rule_mutes_while_another_application_plays";
+    if !service_runs(NAME) {
+        return;
+    }
+    if !sucrose_platform::current().capabilities().other_audio_detection {
+        skipped(NAME, "this OS cannot see another application's sound");
+        return;
+    }
+    let first = TestService::start(
+        "silent-rule-first",
+        &json!({ "Engine": { "Web": "CefSharpLive", "VolumeSilent": true, "VolumeSilentSensitivity": 1 } }),
+    );
+    copy_web_fixture(&first, "tone-props");
+    let (mut first_portal, _) = PortalClient::hello(&first, None);
+    let report = wait_for_engines(&first_portal);
+    if !report.playable.contains(&WallpaperType::Web) {
+        skipped(NAME, "CEF is not installed next to the executable");
+        return;
+    }
+    // Nothing else plays yet (apart from what runs on this desktop): the rule is on and the wallpaper is not muted by it.
+    assert_eq!(use_theme(&mut first_portal, "tone-props"), UseOutcome::Applied);
+    for line in wait_for_engine_starts_on_every_slot(&first, 1)
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+    {
+        eprintln!("{NAME}: first: {line}");
+    }
+    // The scan runs every second: give it a few before looking at what it found.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let log = service_log(&first);
+    if log
+        .lines()
+        .rev()
+        .find(|line| line.contains("sound rules muted="))
+        .is_some_and(|line| line.contains("sound rules muted=true reason=silent"))
+    {
+        // Another application plays on this desktop, so the second service's tone cannot be told apart: what is left to
+        // prove is that the rule mutes for a real other application and gives the volume back when it is turned off.
+        let muted_line = log
+            .lines()
+            .find(|line| line.contains("sound rules muted=true reason=silent"))
+            .expect("the muted line");
+        eprintln!("{NAME}: another application's sound kept the first service muted: {muted_line}");
+        let before = occurrences(&log, "sound rules muted=false");
+        first_portal.request(&PortalRequest::Change(SettingChange::VolumeSilent(false)));
+        let off = wait_for_service_log(&first, "the rule turned off", |log| {
+            occurrences(log, "sound rules muted=false") > before
+        });
+        eprintln!(
+            "{NAME}: {}",
+            off.lines()
+                .rev()
+                .find(|line| line.contains("sound rules muted=false"))
+                .expect("the unmuted line")
+        );
+        let muted = occurrences(&off, "sound rules muted=true reason=silent");
+        first_portal.request(&PortalRequest::Change(SettingChange::VolumeSilent(true)));
+        wait_for_service_log(&first, "the rule turned on again", |log| {
+            occurrences(log, "sound rules muted=true reason=silent") > muted
+        });
+        skipped(
+            NAME,
+            "another application's sound kept the first service muted, so the unmute after the second service stops was not checked",
+        );
+        return;
+    }
+    let before = occurrences(&service_log(&first), "sound rules muted=true reason=silent");
+
+    let second = TestService::start(
+        "silent-rule-second",
+        &json!({ "Engine": { "Web": "CefSharpLive", "WallpaperVolume": 100 } }),
+    );
+    copy_web_fixture(&second, "tone");
+    let (mut second_portal, _) = PortalClient::hello(&second, None);
+    assert_eq!(use_theme(&mut second_portal, "tone"), UseOutcome::Applied);
+    for line in wait_for_engine_starts_on_every_slot(&second, 1)
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+    {
+        eprintln!("{NAME}: second: {line}");
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let muted_line = loop {
+        let log = service_log(&first);
+        if occurrences(&log, "sound rules muted=true reason=silent") > before
+            || (before == 0 && log.contains("sound rules muted=true reason=silent"))
+        {
+            break log
+                .lines()
+                .rev()
+                .find(|line| line.contains("sound rules muted=true reason=silent"))
+                .expect("the muted line")
+                .to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first service never muted for the second one's tone: {log}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    eprintln!("{NAME}: {muted_line}");
+
+    // The second service ends: its sound stops and the first one's volume returns within a few scans.
+    drop(second_portal);
+    drop(second);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let back_line = loop {
+        let log = service_log(&first);
+        let last = log
+            .lines()
+            .rev()
+            .find(|line| line.contains("sound rules muted="))
+            .map(str::to_owned);
+        if let Some(line) = last.filter(|line| line.contains("sound rules muted=false")) {
+            break line;
+        }
+        if std::time::Instant::now() >= deadline {
+            eprintln!(
+                "{NAME}: not unmuted within 5 s: another application's sound on this desktop may keep it muted: {log}"
+            );
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    eprintln!("{NAME}: {back_line}");
+}

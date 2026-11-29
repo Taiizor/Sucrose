@@ -16,7 +16,7 @@ use sucrose_core::settings::{EngineType, PerformanceType, RuleCondition};
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
     MAX_ADAPTER_TEXT, MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PING_HOSTS, PerformanceView,
-    PortalEvent, PortalSettings, STORAGE_UNITS, SettingChange, SwitchView,
+    PortalEvent, PortalSettings, STORAGE_UNITS, SettingChange, SoundView, SwitchView,
 };
 
 use crate::{governor::RuleSet, portal_link::clip};
@@ -143,9 +143,20 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
         SettingChange::PingType(host) => SettingChange::PingType(check_ping_host(host)?),
         SettingChange::GraphicAdapter(name) => SettingChange::GraphicAdapter(check_adapter(name)?),
         SettingChange::NetworkAdapter(name) => SettingChange::NetworkAdapter(check_adapter(name)?),
+        SettingChange::WallpaperVolume(value) => SettingChange::WallpaperVolume(value.min(MAX_VOLUME)),
+        SettingChange::VolumeSilentSensitivity(value) => {
+            SettingChange::VolumeSilentSensitivity(value.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY))
+        }
         other => other,
     })
 }
+
+/// The highest Engine Volume (legacy `WallpaperVolume`).
+const MAX_VOLUME: u8 = 100;
+
+/// The shortest and the longest scan period of the others-silent rule in seconds (legacy `VolumeSilentSensitivity`).
+const MIN_SENSITIVITY: u8 = 1;
+const MAX_SENSITIVITY: u8 = 10;
 
 /// The highest load or charge threshold, in percent (legacy Backgroundog).
 const MAX_USAGE: u8 = 100;
@@ -412,6 +423,10 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::DisplayScreenType(value) => settings.engine.display_screen_type = *value,
         SettingChange::ScreenType(value) => settings.engine.screen = *value,
         SettingChange::StretchType(value) => settings.engine.stretch = *value,
+        SettingChange::WallpaperVolume(value) => settings.engine.volume = *value,
+        SettingChange::VolumeDesktop(value) => settings.engine.volume_desktop = *value,
+        SettingChange::VolumeSilent(value) => settings.engine.volume_silent = *value,
+        SettingChange::VolumeSilentSensitivity(value) => settings.engine.volume_silent_sensitivity = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -510,6 +525,12 @@ fn view_of(settings: &Settings) -> PortalSettings {
         screen_type: settings.engine.screen,
         stretch: settings.engine.stretch,
         performance: Box::new(performance_view(&settings.backgroundog)),
+        sound: SoundView {
+            volume: settings.engine.volume,
+            desktop: settings.engine.volume_desktop,
+            silent: settings.engine.volume_silent,
+            sensitivity: settings.engine.volume_silent_sensitivity,
+        },
     }
 }
 
@@ -739,6 +760,76 @@ mod tests {
             json["Backgroundog"]["SleepPerformance"], "Close",
             "an untouched rule keeps its value"
         );
+    }
+
+    #[test]
+    fn validate_clamps_the_volume_and_the_scan_period_to_the_legacy_ranges() {
+        for (asked, stored) in [
+            (SettingChange::WallpaperVolume(130), SettingChange::WallpaperVolume(100)),
+            (SettingChange::WallpaperVolume(100), SettingChange::WallpaperVolume(100)),
+            (SettingChange::WallpaperVolume(0), SettingChange::WallpaperVolume(0)),
+            (
+                SettingChange::VolumeSilentSensitivity(0),
+                SettingChange::VolumeSilentSensitivity(1),
+            ),
+            (
+                SettingChange::VolumeSilentSensitivity(11),
+                SettingChange::VolumeSilentSensitivity(10),
+            ),
+            (
+                SettingChange::VolumeSilentSensitivity(5),
+                SettingChange::VolumeSilentSensitivity(5),
+            ),
+            (SettingChange::VolumeDesktop(true), SettingChange::VolumeDesktop(true)),
+            (SettingChange::VolumeSilent(true), SettingChange::VolumeSilent(true)),
+        ] {
+            assert_eq!(validate(asked.clone()), Ok(stored), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_sound_change_is_stored_under_its_legacy_key_and_shown() {
+        let scratch = Scratch::new("sound-keys");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let defaults = host.view().sound;
+        assert_eq!(
+            (defaults.volume, defaults.desktop, defaults.silent, defaults.sensitivity),
+            (100, false, false, 5),
+            "the legacy defaults"
+        );
+
+        assert_eq!(
+            host.apply(SettingChange::WallpaperVolume(130)),
+            Ok(SettingChange::WallpaperVolume(100))
+        );
+        assert_eq!(
+            host.apply(SettingChange::WallpaperVolume(35)),
+            Ok(SettingChange::WallpaperVolume(35))
+        );
+        assert_eq!(
+            host.apply(SettingChange::VolumeDesktop(true)),
+            Ok(SettingChange::VolumeDesktop(true))
+        );
+        assert_eq!(
+            host.apply(SettingChange::VolumeSilent(true)),
+            Ok(SettingChange::VolumeSilent(true))
+        );
+        assert_eq!(
+            host.apply(SettingChange::VolumeSilentSensitivity(0)),
+            Ok(SettingChange::VolumeSilentSensitivity(1))
+        );
+
+        let sound = host.view().sound;
+        assert_eq!(
+            (sound.volume, sound.desktop, sound.silent, sound.sensitivity),
+            (35, true, true, 1)
+        );
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Engine"]["WallpaperVolume"], 35);
+        assert_eq!(json["Engine"]["VolumeDesktop"], true);
+        assert_eq!(json["Engine"]["VolumeSilent"], true);
+        assert_eq!(json["Engine"]["VolumeSilentSensitivity"], 1);
     }
 
     #[test]

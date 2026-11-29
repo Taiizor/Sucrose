@@ -71,6 +71,7 @@ use crate::{
     },
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
+    sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
     startup::{SystemStartup, set_startup, startup_info},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
@@ -136,6 +137,8 @@ enum Event {
     StartupLegacy(bool),
     /// The install worker reached a stage of the install the Portal asked for.
     Install(InstallStage),
+    /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
+    SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
     /// The worker that copies a file into a filedropdown's folder finished.
@@ -1234,6 +1237,80 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+/// Starts, stops or retunes the sound module for the sound rules saved in the Engine section and applies what it says
+/// (PLAY-03, PLAY-04).
+fn follow_sound(
+    sound: &mut SoundModule,
+    engine: &Engine,
+    platform: &dyn sucrose_platform::Platform,
+    timers: &LoopTimers,
+    notifier: &Notifier,
+    fleet: &mut Fleet,
+    renderers: &SharedRenderers,
+) {
+    let rules = SoundRules::from_engine(engine);
+    let own = std::process::id();
+    let commands = sound.follow(
+        rules,
+        engine.volume_silent_sensitivity,
+        platform.capabilities().other_audio_detection,
+        |period| {
+            let notifier = notifier.clone();
+            let mut failed = false;
+            Scanner::start(
+                period,
+                move || match sucrose_platform::current().other_audio_playing(own) {
+                    Ok(playing) => {
+                        failed = false;
+                        playing
+                    }
+                    Err(error) => {
+                        // Nothing is named: only that the sessions could not be read, once until a read works again.
+                        if !failed {
+                            failed = true;
+                            tracing::warn!(%error, "the audio sessions cannot be read, the silent rule sees no sound");
+                        }
+                        false
+                    }
+                },
+                move |playing| {
+                    notifier.send(Event::SoundOthers(playing));
+                },
+            )
+        },
+    );
+    run_timers(timers, commands);
+    if rules.desktop {
+        // The first reading is taken now, not after the first tick of the timer.
+        let foreground = platform.foreground_window();
+        sound.poll_desktop(foreground.as_ref().map(|window| window.class_name.as_str()));
+    }
+    sync_sound(sound, fleet, renderers);
+}
+
+/// Tells the renderers what the sound rules say when it differs from what they were last told, and logs it.
+fn sync_sound(sound: &SoundModule, fleet: &mut Fleet, renderers: &SharedRenderers) {
+    let silence = sound.silence();
+    if silence == fleet.silence {
+        return;
+    }
+    match silence {
+        Some(reason) => tracing::info!(
+            muted = true,
+            reason = %reason.reason(),
+            volume = sound.effective_volume(fleet.volume),
+            "sound rules"
+        ),
+        None => tracing::info!(
+            muted = false,
+            volume = sound.effective_volume(fleet.volume),
+            "sound rules"
+        ),
+    }
+    let told = fleet.set_sound(None, silence, renderers);
+    tracing::debug!(renderers = told.len(), "the sound rules were sent to the renderers");
+}
+
 /// Starts the performance governor through the module gate (D-008): with PerformanceCounter off, every action Resume
 /// or no wallpaper to act on, nothing is built and the module logs that it is off. `true` when the governor is on and
 /// its timer has to run.
@@ -1691,6 +1768,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The memory report exists only while a Portal is connected (D-19): nothing runs until one registers.
     let mut memory = MemoryModule::default();
     module_off("memory");
+    // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
+    let mut sound = SoundModule::new();
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
     let data_settings = DataSettings::default();
     let (data_sample, data_release, data_take) = system_sampling_with_thumbnails(data_settings.clone());
@@ -1734,6 +1813,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         &network_adapters,
     );
     inputs.sync(&mut fleet, false, platform.as_ref(), &timers, &loop_signals);
+    // The renderers above started with the saved volume; the rules that are on silence them from here on.
+    if SoundRules::from_engine(&host.settings().engine).any() {
+        follow_sound(
+            &mut sound,
+            &host.settings().engine,
+            platform.as_ref(),
+            &timers,
+            &notifier,
+            &mut fleet,
+            &renderers,
+        );
+    } else {
+        module_off("sound");
+    }
     let loop_end = event_loop.run(|event| {
         let flow = (|| match event {
         LoopEvent::Wake => {
@@ -2059,6 +2152,33 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                     },
                                                 );
                                                 sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
+                                            }
+                                            // The Engine Volume reaches every wallpaper at once (PLAY-02); the two sound rules
+                                            // start, stop or retune their module (PLAY-03, PLAY-04).
+                                            match &stored {
+                                                SettingChange::WallpaperVolume(volume) => {
+                                                    let silence = fleet.silence;
+                                                    let told = fleet.set_sound(Some(*volume), silence, &renderers);
+                                                    tracing::info!(
+                                                        volume = *volume,
+                                                        renderers = told.len(),
+                                                        "the wallpaper volume was sent to the renderers"
+                                                    );
+                                                }
+                                                SettingChange::VolumeDesktop(_)
+                                                | SettingChange::VolumeSilent(_)
+                                                | SettingChange::VolumeSilentSensitivity(_) => {
+                                                    follow_sound(
+                                                        &mut sound,
+                                                        &host.settings().engine,
+                                                        platform.as_ref(),
+                                                        &timers,
+                                                        &notifier,
+                                                        &mut fleet,
+                                                        &renderers,
+                                                    );
+                                                }
+                                                _ => {}
                                             }
                                             // The Screen Layout moves every surface onto its new area, no restart (DESK-04).
                                             if let SettingChange::ScreenType(screen) = &stored {
@@ -2395,6 +2515,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             legacy_startup,
                         )));
                     }
+                    Event::SoundOthers(playing) => {
+                        sound.set_others(playing);
+                        sync_sound(&sound, &mut fleet, &renderers);
+                    }
                     Event::LibraryMove(step) => {
                         let progress = MoveEnv {
                             host: &mut host,
@@ -2513,7 +2637,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 worker.cancel();
                             }
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
-                            for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER] {
+                            for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                                 timers.kill(id);
                             }
                             closing_portal = portals.registered_pid();
@@ -2624,7 +2748,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
-                for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER] {
+                for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                     timers.kill(id);
                 }
                 start_shutdown(&renderers, &supervisor, &notifier);
@@ -2710,6 +2834,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
             }
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
+            Flow::Continue
+        }
+        LoopEvent::Timer(SOUND_TIMER) => {
+            if quitting || !sound.polling() {
+                timers.kill(SOUND_TIMER);
+            } else {
+                let foreground = platform.foreground_window();
+                sound.poll_desktop(foreground.as_ref().map(|window| window.class_name.as_str()));
+                sync_sound(&sound, &mut fleet, &renderers);
+            }
             Flow::Continue
         }
         LoopEvent::Timer(PROPERTIES_TIMER) => {
@@ -4188,6 +4322,11 @@ struct Fleet {
     /// A display mode change was saved while a fullscreen rule had the wallpaper paused or closed: the fleet places the
     /// renderers again when the rule lets go (D-02).
     replan_pending: bool,
+    /// The Engine Volume as saved, 0..=100: what the wallpapers play at while no sound rule silences them (PLAY-02).
+    volume: u8,
+    /// What the sound rules silence the wallpapers for now, if anything (PLAY-03, PLAY-04): every volume that reaches a
+    /// renderer is 0 while this is set.
+    silence: Option<Silence>,
 }
 
 /// The renderers the service closed on purpose: by the fullscreen rule (FullScreenPerformance = Close, D-06), a restart
@@ -4270,7 +4409,9 @@ impl Fleet {
         let mut fallbacks = Fallbacks::default();
         let mut jobs = BTreeMap::new();
         let mut selected = String::new();
+        let mut volume = 100;
         if let Some(job) = job {
+            volume = job.settings.volume;
             fallbacks.set(job.kind, job.fallback.clone());
             selected = job.folder();
             jobs.insert(selected.clone(), job);
@@ -4302,7 +4443,37 @@ impl Fleet {
             time_bases: HashMap::new(),
             paused_since: HashMap::new(),
             replan_pending: false,
+            volume,
+            silence: None,
         }
+    }
+
+    /// The volume a renderer gets: the saved Engine Volume, or exactly 0 while a sound rule silences the wallpapers.
+    fn heard(&self) -> u8 {
+        heard_volume(self.volume, self.silence)
+    }
+
+    /// Puts a new Engine Volume (`volume`) and what the sound rules say now (`silence`) into the jobs, the assignments of the
+    /// renderers that are running or starting and the renderers themselves, which all follow at once. Returns the slots
+    /// that were told.
+    fn set_sound(&mut self, volume: Option<u8>, silence: Option<Silence>, renderers: &SharedRenderers) -> Vec<u8> {
+        if let Some(volume) = volume {
+            self.volume = volume.min(100);
+            for job in self.jobs.values_mut() {
+                job.settings.volume = self.volume;
+            }
+        }
+        self.silence = silence;
+        let heard = self.heard();
+        for assignment in lock_assignments(&self.assignments).values_mut() {
+            assignment.settings.volume = heard;
+        }
+        let message = ToRenderer::SetVolume(heard);
+        self.slots
+            .active_slots()
+            .into_iter()
+            .filter(|slot| send_to(renderers, *slot, &message))
+            .collect()
     }
 
     /// Takes the placement of the settings and the jobs of the themes it names besides the selected one.
@@ -4914,7 +5085,7 @@ impl Fleet {
                 }
             }
             tracing::info!(?old, new = ?wanted, "master clock elected");
-            let volume = self.jobs.get(&group).map_or(100, |job| job.settings.volume);
+            let volume = self.heard();
             for (slot, message) in role_changes(old, wanted, &self.slots.active_slots(), volume) {
                 if let Some(link) = state.connections.get(&slot)
                     && link.offer(message) == Offer::Failed
@@ -5106,7 +5277,10 @@ impl Fleet {
         let web_profile = self.web_profile_for(&monitor.id);
         let time_base = self.time_base_for(&theme);
         if let Some(job) = self.jobs.get(&theme) {
-            lock_assignments(&self.assignments).insert(slot, job.assignment(slot, monitor, web_profile, time_base));
+            let mut assignment = job.assignment(slot, monitor, web_profile, time_base);
+            // A renderer starts with the volume the sound rules allow now.
+            assignment.settings.volume = self.heard();
+            lock_assignments(&self.assignments).insert(slot, assignment);
         }
         // The renderer joins the group of its theme: one master clock and one sound per theme (D-04, D-05). A theme that
         // now plays on more than one monitor tells the renderers that were there first (D-043).
@@ -7985,6 +8159,53 @@ mod tests {
         let assignments = lock_assignments(&fleet.assignments);
         assert_eq!(assignments[&slot_first].rect, [0, 0, 1920, 1080]);
         assert_eq!(assignments[&slot_second].rect, [-1920, 0, 0, 1080]);
+    }
+
+    #[test]
+    fn a_volume_change_reaches_the_jobs_the_assignments_and_every_renderer_and_a_rule_silences_them_to_exactly_zero() {
+        let first = "\\\\.\\DISPLAY1";
+        let second = "\\\\.\\DISPLAY9";
+        let (mut fleet, renderers, logs) = recording_fleet(&[
+            monitor_at(first, true, [0, 0, 1920, 1080]),
+            monitor_at(second, false, [1920, 0, 3840, 1080]),
+        ]);
+        let slots = [
+            fleet.slots.slot_of(first).expect("a slot"),
+            fleet.slots.slot_of(second).expect("a slot"),
+        ];
+        let volumes = |fleet: &Fleet| {
+            let assignments = lock_assignments(&fleet.assignments);
+            (
+                fleet.job().expect("a job").settings.volume,
+                slots.map(|slot| assignments[&slot].settings.volume),
+            )
+        };
+
+        assert_eq!(fleet.set_sound(Some(40), None, &renderers), slots.to_vec());
+        assert_eq!(volumes(&fleet), (40, [40, 40]));
+
+        // A rule silences: the renderers get 0, the job keeps the saved volume for when the rule lets go.
+        assert_eq!(fleet.set_sound(None, Some(Silence::Desktop), &renderers).len(), 2);
+        assert_eq!(volumes(&fleet), (40, [0, 0]));
+        // A volume saved while silenced stays silent and is remembered.
+        fleet.set_sound(Some(70), Some(Silence::Others), &renderers);
+        assert_eq!(volumes(&fleet), (70, [0, 0]));
+        assert_eq!(fleet.heard(), 0);
+        // The rule lets go: the saved volume returns.
+        fleet.set_sound(None, None, &renderers);
+        assert_eq!(volumes(&fleet), (70, [70, 70]));
+        assert_eq!(fleet.heard(), 70);
+        // A value above 100 is held to 100.
+        fleet.set_sound(Some(250), None, &renderers);
+        assert_eq!(fleet.heard(), 100);
+
+        for slot in slots {
+            assert_eq!(
+                sent_to(&renderers, &logs, slot),
+                [40, 0, 0, 70, 100].map(ToRenderer::SetVolume),
+                "slot {slot}"
+            );
+        }
     }
 
     #[test]

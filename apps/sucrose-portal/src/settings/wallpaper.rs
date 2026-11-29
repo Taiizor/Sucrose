@@ -1244,6 +1244,7 @@ mod tests {
             screen_type: sucrose_core::settings::ScreenArea::default(),
             stretch: sucrose_core::settings::Stretch::default(),
             performance: Box::default(),
+            sound: sucrose_ipc::portal::SoundView::default(),
         }
     }
 

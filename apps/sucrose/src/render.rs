@@ -717,8 +717,11 @@ fn wait_for_close(
                 // A web engine's volume is the audio controller's: it tells the engine what the user hears (D-045).
                 if let Some(audio) = audio {
                     audio.set_global(volume);
-                } else if let Err(error) = engine.set_volume(volume) {
-                    tracing::warn!(%error, volume, "cannot change the volume");
+                } else {
+                    match engine.set_volume(volume) {
+                        Ok(()) => tracing::info!(volume, "volume changed"),
+                        Err(error) => tracing::warn!(%error, volume, "cannot change the volume"),
+                    }
                 }
             }
             Ok(ToRenderer::SetRect([left, top, right, bottom])) => {

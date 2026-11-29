@@ -23,6 +23,7 @@ mod render;
 mod service;
 mod settings_host;
 mod signals;
+mod sound;
 mod startup;
 mod supervisor;
 mod topology;
