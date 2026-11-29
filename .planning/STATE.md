@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-60-PLAN.md
-last_updated: "2026-11-29T13:12:32.523Z"
+stopped_at: Completed 04-61-PLAN.md
+last_updated: "2026-11-29T13:37:58.484Z"
 last_activity: 2026-11-29
 last_activity_desc: Phase 04 execution started
-state_head: 2269452c3f0ac8a94ca2bd7a9c65cf41045fa87d
+state_head: 9ade45b86fa617b5e1aa7c0b668c0ef211d8656f
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 150
-  completed_plans: 139
+  completed_plans: 140
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 61 of 71
+Plan: 62 of 71
 Status: Ready to execute
 Last activity: 2026-11-29 — Phase 04 execution started
 Next step: Execute Round D with /gsd-execute-phase 04 (04-57..04-71, waves 56..70); the final maintainer checkpoint 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03, and PLAY-01..05 complete in Round E. Then plan Round E; phase verification and code review run only after Round E. Round C is executed (DESK-03, DESK-04, PROP-01..04 Complete; DESK-02, DESK-05, PROP-05 complete in Round E). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
@@ -194,6 +194,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P58 | 21 min | 3 tasks | 13 files |
 | Phase 04 P59 | 15 min | 3 tasks | 12 files |
 | Phase 04 P60 | 12 min | 3 tasks | 11 files |
+| Phase 04 P61 | 19 min | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -422,6 +423,7 @@ Recent decisions affecting current work:
 - [Phase 04]: A rejected performance value answers with its own sentence (unknown unit, ping host, adapter name); the generic not-saved text stays for a host that cannot write
 - [Phase 04]: 04-59: event-only rule sets (lock, sleep, user switch, log out) run no governor timer; GovernorInputs::sync is the single owner of the timer and the session and power notifications, and the session state is read once when the notifications go on
 - [Phase 04]: D-36: Win32_ProcessStartTrace is denied (0x80041003) on a non-elevated session, so the process watcher takes a ToolHelp snapshot every 2 s, only while Remote or Virtual is armed
+- [Phase 04]: 04-61: the signal worker publishes processor and graphics loads as unread-or-percent; the tick that opens a PDH sampler reports no load, and the service resolves the graphics adapter (stored, else first non-software, saved) only when the stored name or the armed state changes
 
 ### Pending Todos
 
@@ -483,6 +485,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T13:12:07.725Z
-Stopped at: Completed 04-60-PLAN.md
+Last session: 2026-11-29T13:37:33.666Z
+Stopped at: Completed 04-61-PLAN.md
 Resume file: None
