@@ -3228,6 +3228,153 @@ fn a_memory_rule_pauses_the_wallpaper() {
     );
 }
 
+/// Every rule of the Backgroundog section at Resume except the ones in `except`, the base of the scratch settings of a test
+/// that checks one rule: a migrated file carries the maintainer's rules, and a rule that must not be disturbed is Resume.
+fn rules_resume_except(except: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    let mut section = json!({
+        "PerformanceCounter": true,
+        "PausePerformanceType": "Light",
+        "FullScreenPerformance": "Resume",
+        "BatterySaverPerformance": "Resume",
+        "ScreenSaverPerformance": "Resume",
+        "ProcessorPerformance": "Resume",
+        "VirtualPerformance": "Resume",
+        "NetworkPerformance": "Resume",
+        "GraphicPerformance": "Resume",
+        "BatteryPerformance": "Resume",
+        "RemotePerformance": "Resume",
+        "FocusPerformance": "Resume",
+        "SessionPerformance": "Resume",
+        "ConsolePerformance": "Resume",
+        "MemoryPerformance": "Resume",
+        "SleepPerformance": "Resume",
+        "LockPerformance": "Resume",
+    });
+    for (key, value) in except {
+        section[*key] = value.clone();
+    }
+    section
+}
+
+/// A processor rule pauses the playing wallpaper (PERF-01, PERF-06, D-24): ProcessorPerformance Pause and ProcessorUsage 1
+/// (any machine is above it) with every other rule Resume; the worker reads `\Processor(_Total)\% Processor Time` once a
+/// second and the governor acts after 5 polls: the service log says `rule active` for Processor with Pause. It plays a
+/// real GIF wallpaper on the desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 61 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_processor_rule_pauses_the_wallpaper() {
+    const NAME: &str = "a_processor_rule_pauses_the_wallpaper";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(
+        "processor-rule",
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": rules_resume_except(&[
+                ("ProcessorPerformance", json!("Pause")),
+                ("ProcessorUsage", json!(1)),
+            ]),
+        }),
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"BuiltInGif\""),
+            "the built-in GIF renderer plays on slot {slot}: {log}"
+        );
+    }
+
+    let log = wait_for_service_log(&service, "the processor rule becoming active", |log| {
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Processor") && line.contains("Pause"))
+    });
+    let active = log
+        .lines()
+        .find(|line| line.contains("rule active") && line.contains("Processor"))
+        .expect("the line was just found");
+    eprintln!("{NAME}: {active}");
+    assert!(
+        log.lines().any(|line| line.contains("module started")
+            && line.contains("process watch")
+            && line.contains("processor=true")),
+        "the worker was started for the processor rule: {log}"
+    );
+    let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
+    assert_eq!(runtime.rule_condition, Some(RuleCondition::Processor));
+}
+
+/// The graphics rule measures the adapter of the machine (PERF-06, D-24): GraphicPerformance Pause, GraphicUsage 1 and no
+/// GraphicAdapter stored; the service chooses the first hardware adapter and saves it (the legacy auto-fill), and the worker
+/// reads the 3D load of that adapter once a second (the debug line `graphics load sampled` names it). Whether the rule
+/// fired depends on what the GPU does, so it is printed, not asserted. It plays a real GIF wallpaper on the desktop from a
+/// scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 61 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_graphics_rule_samples_the_selected_adapter() {
+    const NAME: &str = "a_graphics_rule_samples_the_selected_adapter";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start_logging(
+        "graphics-rule",
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": rules_resume_except(&[
+                ("GraphicPerformance", json!("Pause")),
+                ("GraphicUsage", json!(1)),
+                ("GraphicAdapter", json!("")),
+            ]),
+        }),
+        "info,sucrose::signals=debug",
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"BuiltInGif\""),
+            "the built-in GIF renderer plays on slot {slot}: {log}"
+        );
+    }
+
+    let log = wait_for_service_log(&service, "a graphics load sample", |log| {
+        log.contains("graphics load sampled")
+    });
+    let chosen = log
+        .lines()
+        .find(|line| line.contains("graphics adapter chosen"))
+        .unwrap_or_else(|| panic!("the service chose an adapter: {log}"));
+    eprintln!("{NAME}: {chosen}");
+    let saved = service.settings_file()["Backgroundog"]["GraphicAdapter"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!saved.is_empty(), "the chosen adapter was saved");
+    let sampled = log
+        .lines()
+        .find(|line| line.contains("graphics load sampled"))
+        .expect("the line was just found");
+    eprintln!("{NAME}: {sampled}");
+    assert!(
+        sampled.contains(&saved),
+        "the sample names the saved adapter {saved:?}: {sampled}"
+    );
+    eprintln!(
+        "{NAME}: the graphics rule fired: {}",
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Graphic"))
+    );
+}
+
 /// A rule change from a Portal client takes effect at once (PERF-01, D-24): with a memory rule that pauses the playing
 /// GIF wallpaper (MemoryUsage 1, so any machine is above it), Resume releases it after the recovery debounce, Close
 /// closes it after the five polls, and switching PerformanceCounter off starts the closed renderer again and stops the

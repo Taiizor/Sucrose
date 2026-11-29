@@ -49,8 +49,13 @@ pub fn vendor_name(vendor_id: u32) -> &'static str {
 /// stored name was empty or unknown, so the choice has to be saved. `None` when there is no adapter to measure.
 #[must_use]
 pub fn resolve_adapter(stored: &str, adapters: &[GraphicTarget]) -> Option<(GraphicTarget, bool)> {
-    let _ = (stored, adapters);
-    None
+    if let Some(found) = adapters.iter().find(|adapter| adapter.name == stored) {
+        return Some((found.clone(), false));
+    }
+    adapters
+        .iter()
+        .find(|adapter| adapter.vendor_id != VENDOR_MICROSOFT)
+        .map(|adapter| (adapter.clone(), true))
 }
 
 /// Whether `instance` is a 3D engine instance of the adapter with `luid` (both compared ignoring ASCII case).
@@ -62,8 +67,12 @@ fn is_3d_of(instance: &str, luid: &str) -> bool {
 /// The load of the adapter with `luid`: the sum of the values of its 3D engine instances, clamped to 0..=100.
 /// Instances of other adapters and of other engine types do not count; no matching instance is a load of 0.
 pub(crate) fn summed_load<S: AsRef<str>>(instances: impl IntoIterator<Item = (S, f64)>, luid: &str) -> f32 {
-    let _ = (instances, luid);
-    0.0
+    let total: f64 = instances
+        .into_iter()
+        .filter(|(name, value)| value.is_finite() && is_3d_of(name.as_ref(), luid))
+        .map(|(_, value)| value)
+        .sum();
+    (total as f32).clamp(0.0, 100.0)
 }
 
 /// Keeps the figures between samples and writes the legacy object.

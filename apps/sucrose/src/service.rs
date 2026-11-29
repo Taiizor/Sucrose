@@ -52,7 +52,7 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
-    data_hub::{DataModule, Delivery, Thumbnails, system_sampling_with_thumbnails},
+    data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
     governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
@@ -69,7 +69,7 @@ use crate::{
         spawn_pending,
     },
     settings_host::{SettingsHost, arguments_answer, describe},
-    signals::{SignalWorker, Wants},
+    signals::{GraphicTarget, SignalWorker, Wants, graphic_targets},
     startup::{SystemStartup, set_startup, startup_info},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
@@ -1246,6 +1246,60 @@ fn start_governor(fleet: &mut Fleet, rules: &RuleSet, pause: PauseKind) -> bool 
     .unwrap_or(false)
 }
 
+/// Keeps the graphics adapter in step with the stored `GraphicAdapter` (PERF-06): the data hub is told the stored name, and
+/// while the Graphic rule is armed the adapter it measures is resolved: the stored one when the machine has it, else the
+/// first adapter that is not the software renderer, which is saved (the legacy auto-fill) and announced to the Portal.
+/// `resolved_for` is the stored name the last resolution was made for, so the adapter list is read only when the setting
+/// or the rule changes, never on every event.
+fn sync_graphic_adapter(
+    resolved_for: &mut Option<String>,
+    fleet: &mut Fleet,
+    host: &mut SettingsHost,
+    platform: &dyn sucrose_platform::Platform,
+    data: &DataSettings,
+    portals: &mut PortalRegistry,
+    quitting: bool,
+) {
+    let stored = host.settings().backgroundog.graphic_adapter.clone();
+    data.set_graphic_adapter(&stored);
+    let armed = !quitting
+        && fleet
+            .governor
+            .as_ref()
+            .is_some_and(|governor| governor.reads(RuleCondition::Graphic));
+    if !armed {
+        *resolved_for = None;
+        fleet.graphic_target = None;
+        return;
+    }
+    if resolved_for.as_deref() == Some(stored.as_str()) {
+        return;
+    }
+    *resolved_for = Some(stored.clone());
+    let adapters = graphic_targets(&platform.gpu_adapters());
+    let Some((target, replaced)) = sucrose_sysinfo::resolve_adapter(&stored, &adapters) else {
+        tracing::warn!("no graphics adapter to measure: the Graphic rule sees no load");
+        fleet.graphic_target = None;
+        return;
+    };
+    if replaced {
+        tracing::info!(adapter = %target.name, previous = %stored, "graphics adapter chosen");
+        match host.apply(SettingChange::GraphicAdapter(target.name.clone())) {
+            Ok(saved) => {
+                if let SettingChange::GraphicAdapter(name) = &saved {
+                    data.set_graphic_adapter(name);
+                    *resolved_for = Some(name.clone());
+                }
+                portals.send(PortalEvent::Changed(saved));
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, adapter = %target.name, "the chosen graphics adapter could not be saved")
+            }
+        }
+    }
+    fleet.graphic_target = Some(target);
+}
+
 /// The loop timer of Close Applications (1 and 2 belong to the topology debounce, 3 to the performance governor, 4 to the
 /// memory report): the Portal gets this long to close before it is ended.
 const CLOSE_TIMER: u32 = 5;
@@ -1503,7 +1557,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut memory = MemoryModule::default();
     module_off("memory");
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
-    let (data_sample, data_release, data_take) = system_sampling_with_thumbnails();
+    let data_settings = DataSettings::default();
+    let (data_sample, data_release, data_take) = system_sampling_with_thumbnails(data_settings.clone());
+    // The stored graphics adapter the Graphic rule last resolved its adapter for (see `sync_graphic_adapter`).
+    let mut graphic_resolved: Option<String> = None;
     let mut data = DataModule::new(data_sample, {
         let renderers = Arc::clone(&renderers);
         Arc::new(move |slot, batch| deliver_data(&renderers, slot, batch))
@@ -1521,6 +1578,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // armed rules need them (D-008).
     let mut inputs = GovernorInputs::default();
     let loop_signals = event_loop.signals();
+    sync_graphic_adapter(
+        &mut graphic_resolved,
+        &mut fleet,
+        &mut host,
+        platform.as_ref(),
+        &data_settings,
+        &mut portals,
+        false,
+    );
     inputs.sync(&mut fleet, false, platform.as_ref(), &timers, &loop_signals);
     let loop_end = event_loop.run(|event| {
         let flow = (|| match event {
@@ -2604,6 +2670,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Flow::Continue
         }
         })();
+        sync_graphic_adapter(
+            &mut graphic_resolved,
+            &mut fleet,
+            &mut host,
+            platform.as_ref(),
+            &data_settings,
+            &mut portals,
+            quitting,
+        );
         inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
         flow
     });
@@ -3881,6 +3956,9 @@ struct Fleet {
     /// The worker of the slow signals (the process list for the Remote and Virtual rules): it exists only while one of
     /// those rules is armed (D-008, D-36).
     signal_worker: Option<SignalWorker>,
+    /// The graphics adapter the Graphic rule measures while that rule is armed, resolved from the stored `GraphicAdapter`
+    /// by [`sync_graphic_adapter`].
+    graphic_target: Option<GraphicTarget>,
     /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
@@ -4003,6 +4081,7 @@ impl Fleet {
             governor: None,
             event_signals: Signals::default(),
             signal_worker: None,
+            graphic_target: None,
             rule_closed: RuleClosed::default(),
             playing: HashSet::new(),
             library_move: None,
@@ -4249,15 +4328,19 @@ impl Fleet {
             let slow = worker.latest();
             signals.remote_tool = slow.remote_tool;
             signals.virtual_app = slow.virtual_app;
+            signals.cpu_load = slow.cpu_load;
+            signals.gpu_load = slow.gpu_load;
             self.event_signals.remote_tool = slow.remote_tool;
             self.event_signals.virtual_app = slow.virtual_app;
+            self.event_signals.cpu_load = slow.cpu_load;
+            self.event_signals.gpu_load = slow.gpu_load;
         }
         self.governor_evaluate(&signals, true, platform, ctx);
     }
 
-    /// Puts the worker of the slow signals in step with the armed rules: it runs while the Remote or the Virtual rule is
-    /// armed (D-008, D-36), looks only at the list of each armed rule, and is gone with the governor or while the
-    /// service quits. A worker that runs for other rules is replaced.
+    /// Puts the worker of the slow signals in step with the armed rules: it runs while the Remote, Virtual, Processor or
+    /// Graphic rule is armed (D-008, D-36), looks only at the list or the counters of each armed rule, and is gone with
+    /// the governor or while the service quits. A worker that runs for other rules is replaced.
     fn sync_signal_worker(&mut self, quitting: bool) {
         let wants = self
             .governor
@@ -4266,15 +4349,22 @@ impl Fleet {
             .map(|governor| Wants {
                 remote_tool: governor.reads(RuleCondition::Remote),
                 virtual_app: governor.reads(RuleCondition::Virtual),
+                processor: governor.reads(RuleCondition::Processor),
+                graphic: governor
+                    .reads(RuleCondition::Graphic)
+                    .then(|| self.graphic_target.clone())
+                    .flatten(),
             })
             .unwrap_or_default();
-        if self.signal_worker.as_ref().map(SignalWorker::wants) == wants.any().then_some(wants) {
+        if self.signal_worker.as_ref().map(SignalWorker::wants) == wants.any().then(|| wants.clone()) {
             return;
         }
         // The old worker is joined before a new one starts, so two never read the list at once.
         self.signal_worker = None;
         self.event_signals.remote_tool = false;
         self.event_signals.virtual_app = false;
+        self.event_signals.cpu_load = None;
+        self.event_signals.gpu_load = None;
         if wants.any() {
             self.signal_worker = Some(SignalWorker::start(wants));
         }
@@ -10118,7 +10208,8 @@ mod tests {
             fleet.signal_worker.as_ref().map(SignalWorker::wants),
             Some(Wants {
                 remote_tool: true,
-                virtual_app: false
+                virtual_app: false,
+                ..Wants::default()
             })
         );
 
@@ -10132,7 +10223,8 @@ mod tests {
             fleet.signal_worker.as_ref().map(SignalWorker::wants),
             Some(Wants {
                 remote_tool: true,
-                virtual_app: true
+                virtual_app: true,
+                ..Wants::default()
             })
         );
 
@@ -10144,6 +10236,138 @@ mod tests {
         fleet.sync_signal_worker(false);
         assert!(fleet.signal_worker.is_none(), "no governor, no worker");
         assert!(!fleet.event_signals.remote_tool && !fleet.event_signals.virtual_app);
+    }
+
+    #[test]
+    fn the_signal_worker_reads_the_processor_and_graphics_loads_only_while_their_rules_are_armed() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let adapter = GraphicTarget {
+            name: "Test GPU".to_owned(),
+            luid: "0x00000000_0x00000001".to_owned(),
+            vendor_id: 0x10DE,
+        };
+
+        let processor = Backgroundog {
+            processor_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&processor)));
+        fleet.sync_signal_worker(false);
+        assert_eq!(
+            fleet.signal_worker.as_ref().map(SignalWorker::wants),
+            Some(Wants {
+                processor: true,
+                ..Wants::default()
+            })
+        );
+
+        // The graphics rule with no adapter resolved reads nothing: no worker for it.
+        let graphic = Backgroundog {
+            graphic_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&graphic)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none());
+
+        fleet.graphic_target = Some(adapter.clone());
+        fleet.sync_signal_worker(false);
+        assert_eq!(
+            fleet.signal_worker.as_ref().map(SignalWorker::wants),
+            Some(Wants {
+                graphic: Some(adapter),
+                ..Wants::default()
+            })
+        );
+
+        // A rule that is not armed reads nothing, whatever adapter is resolved.
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none());
+        assert!(fleet.event_signals.cpu_load.is_none() && fleet.event_signals.gpu_load.is_none());
+    }
+
+    /// A platform that lists the given graphics adapters.
+    struct AdaptersFake(Vec<sucrose_platform::GpuAdapter>);
+
+    impl sucrose_platform::Platform for AdaptersFake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities::default()
+        }
+
+        fn gpu_adapters(&self) -> Vec<sucrose_platform::GpuAdapter> {
+            self.0.clone()
+        }
+    }
+
+    fn gpu(name: &str, luid: &str, vendor_id: u32) -> sucrose_platform::GpuAdapter {
+        sucrose_platform::GpuAdapter {
+            name: name.to_owned(),
+            luid: luid.to_owned(),
+            dedicated_video_memory_mb: 1024,
+            vendor_id,
+        }
+    }
+
+    #[test]
+    fn the_graphics_adapter_is_resolved_while_the_rule_is_armed_and_an_unknown_one_is_replaced_and_saved() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let platform = AdaptersFake(vec![
+            gpu("Basic Render", "0x0_0x1", 0x1414),
+            gpu("Real GPU", "0x0_0x2", 0x10DE),
+        ]);
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-graphic-adapter", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut host, _) = SettingsHost::open(&dir, None);
+        let data = DataSettings::default();
+        let mut portals = PortalRegistry::default();
+        let mut resolved = None;
+        let mut sync = |fleet: &mut Fleet, host: &mut SettingsHost, quitting: bool| {
+            sync_graphic_adapter(&mut resolved, fleet, host, &platform, &data, &mut portals, quitting);
+        };
+
+        // Not armed: nothing is resolved and nothing is saved.
+        sync(&mut fleet, &mut host, false);
+        assert!(fleet.graphic_target.is_none());
+        assert_eq!(host.settings().backgroundog.graphic_adapter, "");
+
+        // Armed with an empty setting: the first hardware adapter is measured and saved.
+        let graphic = Backgroundog {
+            graphic_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&graphic)));
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(
+            fleet.graphic_target.as_ref().map(|target| target.name.as_str()),
+            Some("Real GPU")
+        );
+        assert_eq!(host.settings().backgroundog.graphic_adapter, "Real GPU");
+
+        // A stored adapter the machine has is kept, software or not.
+        host.apply(SettingChange::GraphicAdapter("Basic Render".to_owned()))
+            .expect("a valid adapter name");
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(
+            fleet.graphic_target.as_ref().map(|target| target.name.as_str()),
+            Some("Basic Render")
+        );
+        assert_eq!(host.settings().backgroundog.graphic_adapter, "Basic Render");
+
+        // An adapter that is gone is replaced again.
+        host.apply(SettingChange::GraphicAdapter("Unplugged GPU".to_owned()))
+            .expect("a valid adapter name");
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(host.settings().backgroundog.graphic_adapter, "Real GPU");
+
+        // While the service quits nothing is measured.
+        sync(&mut fleet, &mut host, true);
+        assert!(fleet.graphic_target.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A one-monitor recording fleet with a governor for `settings`, and what is needed to feed it events.

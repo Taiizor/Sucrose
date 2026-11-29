@@ -51,6 +51,8 @@ pub struct TestService {
     /// The data folder the service runs on.
     pub dir: PathBuf,
     child: Child,
+    /// The `SUCROSE_LOG` filter the service was started with, kept for a restart; `None` keeps the default (info).
+    log_filter: Option<String>,
 }
 
 impl TestService {
@@ -59,6 +61,16 @@ impl TestService {
     /// waits for its endpoint. Per display would play on one monitor only (D-03), and these tests exercise the
     /// renderer of every connected monitor.
     pub fn start(name: &str, overrides: &Value) -> Self {
+        Self::start_filtered(name, overrides, None)
+    }
+
+    /// [`TestService::start`] with the log filter `filter` (the `SUCROSE_LOG` syntax), for a test that reads a line the
+    /// default level does not write.
+    pub fn start_logging(name: &str, overrides: &Value, filter: &str) -> Self {
+        Self::start_filtered(name, overrides, Some(filter.to_owned()))
+    }
+
+    fn start_filtered(name: &str, overrides: &Value, log_filter: Option<String>) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
@@ -80,7 +92,7 @@ impl TestService {
         )
         .expect("the scratch settings can be written");
 
-        Self::spawn_on(dir)
+        Self::spawn_on(dir, log_filter)
     }
 
     /// Starts the service on `<target tmp>/portal/<name>` with no settings file at all, so it migrates the legacy
@@ -92,28 +104,32 @@ impl TestService {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }
         fs::create_dir_all(&dir).expect("the scratch folder can be created");
-        Self::spawn_on(dir)
+        Self::spawn_on(dir, None)
     }
 
     /// Stops this service and starts a new one on the same data folder, as a restart of Sucrose would.
     pub fn restart(self) -> Self {
         let dir = self.dir.clone();
+        let log_filter = self.log_filter.clone();
         // Dropping kills the process and waits for it, so its endpoint is gone before the next one opens.
         drop(self);
-        Self::spawn_on(dir)
+        Self::spawn_on(dir, log_filter)
     }
 
-    fn spawn_on(dir: PathBuf) -> Self {
+    fn spawn_on(dir: PathBuf, log_filter: Option<String>) -> Self {
         // `--no-portal`: the start rule opens a Portal otherwise, and no test may open a window.
-        let child = Command::new(env!("CARGO_BIN_EXE_sucrose"))
-            .arg("--no-portal")
-            .env("SUCROSE_DATA_DIR", &dir)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sucrose"));
+        command.arg("--no-portal").env("SUCROSE_DATA_DIR", &dir);
+        if let Some(filter) = &log_filter {
+            command.env("SUCROSE_LOG", filter);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("the sucrose binary starts");
-        let mut service = Self { dir, child };
+        let mut service = Self { dir, child, log_filter };
         service.wait_for_endpoint();
         service
     }

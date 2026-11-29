@@ -15,9 +15,12 @@ use serde_json::Value;
 use sucrose_core::compatible::DataGroup;
 use sucrose_ipc::blob::BLOB_MAX;
 use sucrose_platform::PlatformError;
-use sucrose_sysinfo::{AudioCapture, MediaSession, ProcessorSampler, SysInfoError};
+use sucrose_sysinfo::{AudioCapture, GraphicSampler, MediaSession, ProcessorSampler, SysInfoError};
 
-use crate::modules::{module_off, start_module};
+use crate::{
+    modules::{module_off, start_module},
+    signals::graphic_targets,
+};
 
 const _: () = assert!(
     sucrose_sysinfo::THUMBNAIL_TEXT_MAX <= BLOB_MAX,
@@ -413,6 +416,30 @@ impl DataModule {
     }
 }
 
+/// The settings the groups of the hub depend on, shared with the service, which updates them when a setting changes (the
+/// hub never reads the settings file itself).
+#[derive(Debug, Clone, Default)]
+pub struct DataSettings {
+    graphic_adapter: Arc<Mutex<String>>,
+}
+
+impl DataSettings {
+    /// The stored `GraphicAdapter`: the adapter the Graphic group measures; empty for the first hardware adapter.
+    pub fn set_graphic_adapter(&self, name: &str) {
+        let mut stored = self.graphic_adapter.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stored != name {
+            name.clone_into(&mut stored);
+        }
+    }
+
+    fn graphic_adapter(&self) -> String {
+        self.graphic_adapter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// How long a source that failed (WMI unavailable, a counter missing) is left alone before the next attempt.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -437,10 +464,16 @@ impl<T> Held<T> {
 }
 
 /// What the system sampler keeps between readings: the processor counters (open while a page wants the Processor group),
+/// the GPU counters of the selected adapter (open while a page wants the Graphic group),
 /// the loopback capture of the Audio group (open while a page wants Audio), the BIOS and motherboard texts (read once from
 /// WMI) and which groups already logged a failure.
 struct SystemState {
     processor: Held<ProcessorSampler>,
+    /// The GPU counters of the selected adapter, open while a page wants the Graphic group.
+    graphic: Held<GraphicSampler>,
+    /// The stored adapter name the held graphics sampler was made for: another name makes a new sampler.
+    graphic_for: String,
+    settings: DataSettings,
     audio: Held<AudioCapture>,
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
     media: Held<MediaSession>,
@@ -450,9 +483,17 @@ struct SystemState {
 }
 
 impl SystemState {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_settings(DataSettings::default())
+    }
+
+    fn with_settings(settings: DataSettings) -> Self {
         Self {
             processor: Held::Empty,
+            graphic: Held::Empty,
+            graphic_for: String::new(),
+            settings,
             audio: Held::Empty,
             media: Held::Empty,
             bios: Held::Empty,
@@ -479,6 +520,7 @@ impl SystemState {
                 Some(sucrose_sysinfo::memory_unavailable()),
             ),
             DataGroup::Processor => self.processor(),
+            DataGroup::Graphic => self.graphic(),
             DataGroup::Audio => self.audio(),
             DataGroup::Bios => {
                 let mut held = std::mem::replace(&mut self.bios, Held::Empty);
@@ -580,6 +622,49 @@ impl SystemState {
         }
     }
 
+    /// The Graphic group: the counters of the selected adapter are opened by the first reading and kept until the group is
+    /// released. The adapter is the stored one when the machine has it, else the first hardware adapter; a changed setting
+    /// makes a new sampler. Nothing is sampled while no page wants the group (D-24).
+    fn graphic(&mut self) -> Option<Value> {
+        let stored = self.settings.graphic_adapter();
+        if matches!(self.graphic, Held::Ready(_)) && self.graphic_for != stored {
+            self.graphic = Held::Empty;
+        }
+        if self.graphic.may_try() {
+            let adapters = graphic_targets(&sucrose_platform::current().gpu_adapters());
+            match sucrose_sysinfo::resolve_adapter(&stored, &adapters) {
+                Some((target, _)) => match GraphicSampler::new(&target.luid, &target.name, target.vendor_id) {
+                    Ok(sampler) => {
+                        self.graphic_for = stored;
+                        self.graphic = Held::Ready(sampler);
+                    }
+                    Err(SysInfoError::Unsupported(what)) => {
+                        tracing::debug!(group = ?DataGroup::Graphic, what, "the data group has no provider on this OS");
+                        return None;
+                    }
+                    Err(error) => {
+                        self.failed(DataGroup::Graphic, &error);
+                        self.graphic = Held::Failed(Instant::now());
+                    }
+                },
+                None => {
+                    self.failed(
+                        DataGroup::Graphic,
+                        &SysInfoError::Os {
+                            call: "gpu_adapters",
+                            message: "no graphics adapter".to_owned(),
+                        },
+                    );
+                    self.graphic = Held::Failed(Instant::now());
+                }
+            }
+        }
+        match &mut self.graphic {
+            Held::Ready(sampler) => Some(sampler.sample()),
+            _ => Some(sucrose_sysinfo::graphic_unavailable()),
+        }
+    }
+
     /// The Audio group: the loopback capture is opened by the first reading and kept until the group is released (D-24). A
     /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`].
     fn audio(&mut self) -> Option<Value> {
@@ -646,6 +731,7 @@ impl SystemState {
     fn release(&mut self, group: DataGroup) {
         match group {
             DataGroup::Processor => self.processor = Held::Empty,
+            DataGroup::Graphic => self.graphic = Held::Empty,
             DataGroup::Audio => {
                 if matches!(self.audio, Held::Ready(_)) {
                     tracing::info!("audio capture stopped");
@@ -672,14 +758,14 @@ impl SystemState {
 #[cfg(test)]
 #[must_use]
 pub fn system_sampling() -> (Sampler, Release) {
-    let (sample, release, _take) = system_sampling_with_thumbnails();
+    let (sample, release, _take) = system_sampling_with_thumbnails(DataSettings::default());
     (sample, release)
 }
 
 /// [`system_sampling`] with the source of the album art of the Audio group, which shares the sampler's media session.
 #[must_use]
-pub fn system_sampling_with_thumbnails() -> (Sampler, Release, TakeThumbnail) {
-    let state = Arc::new(Mutex::new(SystemState::new()));
+pub fn system_sampling_with_thumbnails(settings: DataSettings) -> (Sampler, Release, TakeThumbnail) {
+    let state = Arc::new(Mutex::new(SystemState::with_settings(settings)));
     let sample: Sampler = {
         let state = Arc::clone(&state);
         Arc::new(move |group| {
@@ -1294,6 +1380,40 @@ mod tests {
         release(DataGroup::Processor);
         let again = sample(DataGroup::Processor).expect("a later page opens the counters afresh");
         assert!(again.contains("\"Cores\""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_graphic_group_opens_the_counters_on_the_first_reading_and_lets_them_go_on_release() {
+        let settings = DataSettings::default();
+        let mut state = SystemState::with_settings(settings.clone());
+        assert!(
+            matches!(state.graphic, Held::Empty),
+            "nothing is held before a page wants the group"
+        );
+
+        let first = state.read(DataGroup::Graphic).expect("the group reads");
+
+        let keys: Vec<&str> = first
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["Max", "Min", "Now", "Name", "State", "Manufacturer"]);
+        assert!(matches!(state.graphic, Held::Ready(_)));
+        thread::sleep(Duration::from_millis(300));
+        let second = state.read(DataGroup::Graphic).expect("the group reads");
+        assert_eq!(second["State"], true, "the second reading has real figures");
+        assert!(second["Name"].as_str().is_some_and(|name| !name.is_empty()));
+
+        // A stored name the machine does not have still measures the first hardware adapter, with a new sampler.
+        settings.set_graphic_adapter("No Such Adapter");
+        let _ = state.read(DataGroup::Graphic);
+        assert_eq!(state.graphic_for, "No Such Adapter");
+
+        state.release(DataGroup::Graphic);
+        assert!(matches!(state.graphic, Held::Empty));
     }
 
     #[test]
