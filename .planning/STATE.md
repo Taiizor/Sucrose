@@ -4,10 +4,10 @@ current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
 stopped_at: Completed 04-56-PLAN.md
-last_updated: "2026-11-29T02:07:18.894Z"
-last_activity: 2026-11-28
+last_updated: "2026-11-29T02:12:30.013Z"
+last_activity: 2026-11-29
 last_activity_desc: Phase 04 execution started
-state_head: fa01f6132888d789b22b86e1affc4d19c8f8d9aa
+state_head: 2b1cf0d5f2f9489fed15656f1115e3c3ee07d963
 progress:
   total_phases: 8
   completed_phases: 3
@@ -31,7 +31,7 @@ Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 56 of 56
 Status: Round C executed; Rounds D and E are not planned yet
 Last activity: 2026-11-29 - Completed quick task 261129-6zn: Neutral service log message for a renderer the service closed (no longer names the fullscreen app; 04-56 finding)
-Next step: Round C is executed (04-56 done 2026-11-29): DESK-03, DESK-04 and PROP-01..04 are Complete; DESK-02, DESK-05 and PROP-05 are partial and complete in Round E. Next: plan Round D (performance and sound rules, PERF-*, PLAY-*, the rest of WAPI-03) with /gsd-plan-phase 4, then Round E; phase verification runs only after Round E, not now. Two 04-56 findings, the Portal's memory after editor use (152 MB working set above never opened) and the editor-close ERROR lines, are resolved (2026-11-29, /gsd-debug portal-editor-memory-not-freed, 3b47c91a; see Blockers/Concerns). The misleading "closed for the fullscreen app" log message is fixed (quick 261129-6zn, fa01f613). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off, D5 a (one sound in Duplicate) not checked, the 04-51 shared WebView2 audio-session decision still open. Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (Round D), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Next step: Round C is executed (04-56 done 2026-11-29): DESK-03, DESK-04 and PROP-01..04 are Complete; DESK-02, DESK-05 and PROP-05 are partial and complete in Round E. Next: plan Round D (performance and sound rules, PERF-*, PLAY-*, the rest of WAPI-03) with /gsd-plan-phase 4, then Round E; phase verification runs only after Round E, not now. Two 04-56 findings, the Portal's memory after editor use (152 MB working set above never opened) and the editor-close ERROR lines, are resolved (2026-11-29, /gsd-debug portal-editor-memory-not-freed, 3b47c91a; see Blockers/Concerns). The misleading "closed for the fullscreen app" log message is fixed (quick 261129-6zn, fa01f613), and so is its respawn counterpart "the fullscreen app is gone" (/gsd-fast, df9777bb). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off, D5 a (one sound in Duplicate) not checked, the 04-51 shared WebView2 audio-session decision still open. Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (Round D), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
 
@@ -458,6 +458,7 @@ Recent decisions affecting current work:
 | 261127-uov | General.UserAgent applied on CEF and WebView2 like the legacy app | 2026-11-27 | a4048b8f | [261127-uov-apply-the-general-useragent-setting-on-both-web-engines-cef](./quick/261127-uov-apply-the-general-useragent-setting-on-both-web-engines-cef/) |
 | 261128-0du | (e) WebView2 SmartScreen setting per D-041: user-selectable, off by default, toggle under the WebView2 row | 2026-11-28 | 9e5c67e6 | [261128-0du-e-webview2-smartscreen-setting-per-d-041](./quick/261128-0du-e-webview2-smartscreen-setting-per-d-041/) |
 | 261129-6zn | Neutral service log message for a renderer the service closed (no longer names the fullscreen app; 04-56 finding) | 2026-11-29 | fa01f613 | [261129-6zn-make-the-service-log-message-for-an-inte](./quick/261129-6zn-make-the-service-log-message-for-an-inte/) |
+| 9 | Respawn log messages and closed-renderer comments no longer credit the fullscreen rule alone (follow-up of 261129-6zn; df9777bb, 2b1cf0d5) | 2026-11-29 | 2b1cf0d5 | — |
 
 ## Deferred Items
 
