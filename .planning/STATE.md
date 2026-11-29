@@ -4,14 +4,14 @@ current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
 stopped_at: Completed 04-56-PLAN.md
-last_updated: "2026-11-29T02:12:30.013Z"
+last_updated: "2026-11-29T03:13:13.680Z"
 last_activity: 2026-11-29
 last_activity_desc: Phase 04 execution started
-state_head: 2b1cf0d5f2f9489fed15656f1115e3c3ee07d963
+state_head: 2da63a03d0748fb616bd5cd6ef82984a7285a1b7
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 135
+  total_plans: 150
   completed_plans: 135
   percent: 38
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 ## Current Position
 
-Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 56 of 56
-Status: Round C executed; Rounds D and E are not planned yet
-Last activity: 2026-11-29 - Completed quick task 261129-6zn: Neutral service log message for a renderer the service closed (no longer names the fullscreen app; 04-56 finding)
-Next step: Round C is executed (04-56 done 2026-11-29): DESK-03, DESK-04 and PROP-01..04 are Complete; DESK-02, DESK-05 and PROP-05 are partial and complete in Round E. Next: plan Round D (performance and sound rules, PERF-*, PLAY-*, the rest of WAPI-03) with /gsd-plan-phase 4, then Round E; phase verification runs only after Round E, not now. Two 04-56 findings, the Portal's memory after editor use (152 MB working set above never opened) and the editor-close ERROR lines, are resolved (2026-11-29, /gsd-debug portal-editor-memory-not-freed, 3b47c91a; see Blockers/Concerns). The misleading "closed for the fullscreen app" log message is fixed (quick 261129-6zn, fa01f613), and so is its respawn counterpart "the fullscreen app is gone" (/gsd-fast, df9777bb). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off, D5 a (one sound in Duplicate) not checked, the 04-51 shared WebView2 audio-session decision still open. Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (Round D), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Phase: 04 (M3 — Engines and the wallpaper API) — READY TO EXECUTE
+Plan: 56 of 71
+Status: Round D planned (04-57..04-71); Round E is not planned yet
+Last activity: 2026-11-29 - Phase 04 Round D planned (performance and sound rules, 04-57..04-71)
+Next step: Execute Round D with /gsd-execute-phase 04 (04-57..04-71, waves 56..70); the final maintainer checkpoint 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03, and PLAY-01..05 complete in Round E. Then plan Round E; phase verification and code review run only after Round E. Round C is executed (DESK-03, DESK-04, PROP-01..04 Complete; DESK-02, DESK-05, PROP-05 complete in Round E). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
 
@@ -352,6 +352,8 @@ Recent decisions affecting current work:
 - [Phase 04]: Round B re-check planned (2026-11-28): 04-39 (wave 38, after 04-38) re-runs the 04-37 steps that failed or were not checked after the 04-37 debug batch and quick batch 261127-uor, plus the D-040 storage eye check and fast WebView2 switching (maintainer choices); threat IDs T-04-82..T-04-87. It can mark TYPE-03, TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-05, WAPI-06 and WAPI-08; its "Requirement parts per engine" table names the proof of every requirement part on CEF and WebView2. Coverage gate override as for Round B (approved deferral, 04-CONTEXT D-31): the same 21 Round C–E requirements and 16 decisions stay deferred to their round. Plan checker: 9 passes (the haiku checker found a new item at each full pass; the maintainer chose "fix and check" each time); the final pass had 0 blockers and 0 warnings.
 - [Phase 04]: Round C planned (2026-11-28): 04-40..04-56 (waves 39..55) for D-31 slices 4 and 5 (display modes and per-monitor wallpapers with Display Preferences; the properties editor), threat IDs T-04-88..T-04-124. Maintainer decisions: add plans and leave 04-01..04-39 unchanged; D-08 confirmed (`Engine.DisplayAssignments` of `{MonitorId, DeviceName, Theme}`, monitorDevicePath with the GDI name as fallback, an EDID second key only if the 04-40 spike needs it); measurement unattended inside the final checkpoint 04-56 (no separate maintainer measurement plan, no C# comparison). 04-56 can mark DESK-03, DESK-04 and PROP-01..04; DESK-02, DESK-05 and PROP-05 are partial in Round C and complete in Round E. Planned decision entries: D-042 (per-monitor assignments) and D-043 (web pages and the built-in GIF follow a shared time base kept by the service; mpv keeps D-030). Plan checker: 1 pass, 0 blockers, 0 warnings, 3 info (the haiku checker said it checked structure and coverage, not every task action line by line).
 - [Phase 04]: Round C coverage gate override (approved deferral, 04-CONTEXT D-31): the 14 requirements of Rounds D and E (TYPE-06, ENG-04, ENG-05, PLAY-02..04, PERF-01..04, PERF-06..09) and their 7 CONTEXT decisions (D-23, D-25, D-27..D-30, D-36) are deferred to their round, not dropped; every Round C requirement is covered.
+- [Phase 04]: Round D planned (2026-11-29): 04-57..04-71 (waves 56..70) for D-31 slice 6 (performance and sound rules), threat IDs T-04-125..T-04-154. Maintainer decisions: add plans and leave 04-01..04-56 unchanged; web mutes use the engine's per-page mute and the 0..100 level stays on audio sessions (closes the open 04-51 decision); the WebView2 VP9 software decode is a separate /gsd-debug; measurement unattended inside 04-71; manual checks include sleep, a user switch, unplugging the charger and battery saver, and a remote tool or VM app; D-25 amended (each condition counts its polls on its own); the legacy Virtual list stays whole (vmms/vmwp included); a Heavy pause with no captured frame stays at Light. 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03; PLAY-01..05 are partial and complete in Round E. Planned decision entries: D-044 (Heavy pause releases engine resources and keeps the last picture), D-045 (every web mute is a per-page mute). Plan checker: 2 passes; pass 1 had 0 blockers, 1 warning (the Heavy fallback, accepted by the maintainer), 2 info; pass 2 had 0 blockers, 1 advisory warning (all 15 plans are estimated at 105k-145k tokens against the 100k budget, low confidence; the maintainer chose to proceed), 1 info. The haiku checker said in pass 1 that it did not read every task action in full.
+- [Phase 04]: Round D coverage gate override (approved deferral, 04-CONTEXT D-31): TYPE-06, ENG-04 and ENG-05 and the CONTEXT decisions D-28..D-30 are deferred to Round E, not dropped; every Round D requirement and decision is covered.
 - [Phase 04]: 04-22: WebView2 answers the virtual origin through sucrose_engine_web::serve::plan (shared with CEF); a Range request gets the whole file and 200 until 04-23
 - [Phase 04]: 04-22: the WebView2 page gets no host object and no message channel; environment creation retries once after 2 s with a 30 s capped message pump
 - [Phase 04]: 04-23: a WebView2 range body is a memory stream of at most 4 MiB (serve::MAX_RANGE_BODY) whose Content-Range names the bytes sent; whole files stream from disk
@@ -413,6 +415,7 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
+- [Phase 4]: (maintainer, 2026-11-29, Round D planning) The WebView2 software decode of the 4K60 VP9 video-clip fixture (VpxVideoDecoder, about half of the frames dropped; see Blockers/Concerns) is not part of Round D: run it as a separate /gsd-debug.
 - [Phase 4]: Small tasks after the 04-37 debug batch (asked by the maintainer on 2026-11-27):
   - DONE 2026-11-27 (quick 261127-uos, bd84d9af..93e3f099; D-040): (a) D9 + D10: give the persistent web profile to the primary monitor (the D9 decision, amends 04-CONTEXT D-33) and fix the slot-1 WebView2 profile folder that is still locked after a quick switch (os error 32)
   - DONE 2026-11-27 (quick 261127-uot, 5de6cf69..e54c0523; maintainer saw the FLAC cover, 3145928 -> 167404 chars, 768x768): (b) 04-29 album art over the 2 MiB blob cap: re-encode (downscale) the art so it fits under BLOB_MAX instead of replacing it with an empty ThumbnailString; the cap stays. Seen in a real run on 2026-11-27 (audio-bars-silent maintainer check, both engines): while a local FLAC track played, the cover did not show; the service logged "the album art is too large for the renderer, the page gets none size=3145928" at each page start (10 times, 5 on WebView2 and 5 on CEF), i.e. 3.0 MiB of base64 for about 2.25 MiB of art, and no thumbnail read error

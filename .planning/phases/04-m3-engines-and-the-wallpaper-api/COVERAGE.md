@@ -104,3 +104,38 @@
 | legacy js api: live PropertyListener calls (04-48, 04-49) | INTEGRATE | over IPC instead of the legacy delta watcher files (PROP-02) |
 | legacy property files: one-time import of the C# copies (04-48) | INTEGRATE | from Cache\Properties; delta files skipped, the C# folder never written (D-20) |
 | legacy vlc property set | OPT-OUT | not needed yet: libVLC arrives in Round E (PROP-05) |
+
+## Round D (D-31 slice 6: Windows session and power notifications, performance counters and system queries, the network and audio session APIs, web engine suspend and mute)
+
+> Same rule: full coverage by default, every opt-out reasoned. The rows above stay as written; where a Round D row decides a capability an earlier round marked "not needed yet", the Round D row is the decision.
+
+| capability | decision | reason |
+|---|---|---|
+| wts: WTSRegisterSessionNotification and WM_WTSSESSION_CHANGE (04-59) | INTEGRATE | lock, unlock, console and remote connect and disconnect, logon and logoff |
+| wts: WTSGetActiveConsoleSessionId and SM_REMOTESESSION (04-59) | INTEGRATE | the state at start |
+| power: RegisterSuspendResumeNotification and WM_POWERBROADCAST suspend and resume (04-59) | INTEGRATE | also reports on Modern Standby machines |
+| power: RegisterPowerSettingNotification power settings (battery saver, power source) | OPT-OUT | not needed: the legacy 1 s polls of GetSystemPowerStatus keep the legacy debounce |
+| user32: SystemParametersInfo SPI_GETSCREENSAVERRUNNING (04-59) | INTEGRATE | |
+| wmi: Win32_ProcessStartTrace (04-60) | INTEGRATE | the D-36 spike; when a non-elevated subscription is refused the ToolHelp snapshot row applies instead; decides the Round A row |
+| toolhelp: process snapshot with executable names (04-60) | INTEGRATE | Remote and Virtual every 2 s only while armed (D-36) |
+| pdh: GPU Engine wildcard counters (04-61) | INTEGRATE | per adapter LUID, 3D engines; decides the Round A row |
+| dxgi: adapter description and vendor id (04-61) | INTEGRATE | |
+| kernel32: GetSystemPowerStatus (04-62) | INTEGRATE | battery and battery saver rules and payload |
+| powrprof: PowerGetActiveScheme; registry EnergySaverState (04-62) | INTEGRATE | the legacy Battery payload keys |
+| wmi: Win32_Battery (04-62) and Win32_LogicalDisk (04-64) | INTEGRATE | decides the Round A rows |
+| pdh: Network Interface counters and object items (04-63) | INTEGRATE | decides the Round A row |
+| iphlpapi: IcmpSendEcho; TCP port 80 fallback (04-63) | INTEGRATE | the legacy ping |
+| pdh: LogicalDisk and PhysicalDisk counters (04-64) | INTEGRATE | decides the Round A row |
+| user32: PrintWindow with PW_RENDERFULLCONTENT (04-65) | INTEGRATE | the held frame of Heavy pause |
+| mpv: stop and loadfile with start, exact seek (04-65) | INTEGRATE | Heavy releases the decoder and video output; measured against Light |
+| mpv: dropping only the video track (vid=no) | OPT-OUT | not usable: a silent video or a follower would be left without a selected stream and mpv ends the file |
+| webview2: TrySuspend and IsVisible (04-66) | INTEGRATE | Heavy; decides the Round B row |
+| webview2: CapturePreview; cef: CDP Page.captureScreenshot; mpv: screenshot-raw | OPT-OUT | not needed unless PrintWindow returns a black frame for that engine (04-65 or 04-66 then integrates it) |
+| cef: CDP Page.setWebLifecycleState and Emulation.setCPUThrottlingRate (04-66) | INTEGRATE | Heavy; decides the Round C row |
+| cef: WasHidden | OPT-OUT | stays: documented for windowless rendering only |
+| cef: SetAudioMuted (04-67) | INTEGRATE | every web mute; decides the earlier rows |
+| webview2: IsMuted (04-67) | INTEGRATE | every web mute; decides the earlier rows |
+| cef and webview2: per-browser volume level | OPT-OUT | the 0..100 level stays on the renderer's audio sessions (maintainer, D-045) |
+| core audio: other applications' session state and volume (04-68) | INTEGRATE | the others-silent rule, read only |
+| core audio: IAudioSessionNotification and session events | OPT-OUT | not needed: the legacy poll at VolumeSilentSensitivity seconds |
+| legacy js api: SystemGraphic, SystemNetwork, SystemStorage, SystemBattery (04-61..04-64) | INTEGRATE | decides the Round A rows |
