@@ -32,6 +32,7 @@ key-decisions:
   - "Complete rule case 1 for PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03: every cell of their rows passed (U3, U4, U5, P2, S1, S2)"
   - "Complete rule case 2 for PERF-01 (H1 and H3 failed), PERF-02 (S7 and S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 failed): left out of requirements-completed, failures and unchecked steps recorded verbatim below"
   - "Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery (both passed) and chose to mark PERF-08 Complete on those checks (rule case 1)"
+  - "Addendum (2026-11-30): after the debug fix 98d0495f the maintainer re-checked V5 on the fixed build (passed); PLAY-01 stays partial and is not listed (Round E)"
   - "PLAY-01..05 stay partial and are never listed (Round E)"
   - "CEF Heavy private bytes (534 MB) above its Light ones (514 MB) are recorded as found and flagged, nothing is tuned here"
 requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08]
@@ -88,6 +89,9 @@ coverage:
       - kind: manual_procedural
         ref: "V1 ok with a first-start level defect, V2 and V2b ok, V3 ok but 5-6 s, V4 ok with the same defect, V5 loop on loops and off stops, loop on again stays black"
         status: unknown
+      - kind: manual_procedural
+        ref: "Addendum 2026-11-30: V5 re-checked on the fixed build 98d0495f, loop on after the end played again from position 0.0 1.47 s and 1.26 s later, two cycles (target/round-d/Log)"
+        status: pass
     human_judgment: true
     rationale: "Partial in Round D; sound and loop behavior is judged by ear and eye and nothing is claimed here"
 ---
@@ -333,8 +337,32 @@ No ERROR or panicked line in either run's logs (`target/saver-check/Log-ac` and 
 
 **Complete rule re-applied (case 1):** every cell of PERF-08 (battery level, battery saver) has now passed, so **PERF-08 is listed in `requirements-completed`**. PERF-01, PERF-02 and PERF-03 stay open as recorded above; the re-check plan no longer needs S4.
 
+## Addendum (2026-11-30, V5 after the mpv loop fix)
+
+After this plan, V5 went through /gsd-debug and was fixed on develop-rust:
+
+- **V5 DEFECT (loop switched on again after the end stays black): fix `98d0495f`**, session `.planning/debug/resolved/mpv-loop-reenable-stays-black.md`. Root cause: with `keep-open=no` and `idle=yes` (the legacy options, kept) mpv unloads a file that ends with the loop off, and `Player::set_looping` only wrote `loop-file=inf`, which acts on a loaded file only; the port had dropped the legacy SetLoop branch that reloads the source when `Remaining <= 0`. Turning the loop on now loads the source again from its start when mpv is idle and no Heavy pause released the file. The black screen at the end with the loop off is legacy parity and stays. Three new ignored real-engine tests in `crates/sucrose-engine-mpv/tests/options.rs`; `cargo xtask ci` passed.
+
+**Maintainer re-check of V5 on the fixed release build** (target/release/sucrose.exe rebuilt from the fix on 2026-11-30 02:20 +03:00, Portal with focus, scratch data `target/round-d`, tone-video on mpv; log times are UTC):
+
+| Cycle | Logs |
+|---|---|
+| 1 (2026-11-29 23:28Z) | `WallpaperLoop(false)` 23:28:51.372Z; `WallpaperLoop(true)` 23:29:07.636Z; `the file had played to its end, it starts again for the loop` 23:29:07.637Z; `playback started on the new source position=0.0` 23:29:09.107Z (1.47 s) |
+| 2 (2026-11-29 23:29Z, after several Use clicks) | `WallpaperLoop(false)` 23:29:54.285Z; `WallpaperLoop(true)` 23:29:57.812Z; the reload line 23:29:57.812Z; `playback started on the new source position=0.0` 23:29:59.075Z (1.26 s) |
+
+Asked whether the video started again from its start and kept looping when Loop Mode was turned on again, the maintainer answered "Evet, düzeldi" (translation: yes, it is fixed). No ERROR or panicked line in the Portal, Renderer-0 and Service logs (`target/round-d/Log`; the earlier logs moved to `target/round-d/Log-before-v5-check`); `taskkill.exe` stopped the Portal and the service and `tasklist.exe` showed no Sucrose process.
+
+**Cells changed by this addendum:**
+
+| Cell | Before | After |
+|---|---|---|
+| PLAY-01 (partial): loop through pauses | V5: loop on and off passed, **loop on again stays black (defect)** | V5 on the fixed build: loop on, off and on again after the end pass |
+
+**No requirement marked:** PLAY-01..05 stay partial and are never listed (Round E); `requirements-completed` is unchanged. The re-check plan no longer needs V5.
+
 ## Self-Check: PASSED
 
 - docs/MEASUREMENTS.md and docs/FEATURES.md present with the rows, the paragraph and the statuses; target/measure/round-d-*.json (15 files) and target/round-d-logs (Service, Renderer, Portal and CefRenderer logs, none empty) present.
 - Commit 45b8ed2a is an ancestor of HEAD (measured: 1 commit since plan_head_before 2be13437); no Rust Sucrose process runs (tasklist.exe shows none).
 - Addendum (2026-11-30) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `7c9018ed` is an ancestor of HEAD; both runs' logs exist in `target/saver-check/Log-ac` and `target/saver-check/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
+- Addendum (2026-11-30, V5) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `98d0495f` is an ancestor of HEAD; the run's logs exist in `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
