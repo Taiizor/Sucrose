@@ -4458,6 +4458,15 @@ impl Fleet {
         heard_volume(self.volume, self.silence)
     }
 
+    /// The playback settings a renderer of `job` gets, in its assignment or a LoadSource: the job's, at the volume the
+    /// sound rules allow now ([`Fleet::heard`]). The job itself keeps the saved Engine Volume for when they let go.
+    fn playback_for(&self, job: &Job) -> PlaybackSettings {
+        PlaybackSettings {
+            volume: self.heard(),
+            ..job.settings
+        }
+    }
+
     /// Puts a new Engine Volume (`volume`) and what the sound rules say now (`silence`) into the jobs, the assignments of the
     /// renderers that are running or starting and the renderers themselves, which all follow at once. Returns the slots
     /// that were told.
@@ -5284,7 +5293,7 @@ impl Fleet {
         if let Some(job) = self.jobs.get(&theme) {
             let mut assignment = job.assignment(slot, monitor, web_profile, time_base);
             // A renderer starts with the volume the sound rules allow now.
-            assignment.settings.volume = self.heard();
+            assignment.settings = self.playback_for(job);
             lock_assignments(&self.assignments).insert(slot, assignment);
         }
         // The renderer joins the group of its theme: one master clock and one sound per theme (D-04, D-05). A theme that
@@ -6007,6 +6016,7 @@ impl Fleet {
     fn adopt_job(&mut self, job: Job) {
         let folder = job.folder();
         let slots = self.slots_of(&folder);
+        let settings = self.playback_for(&job);
         {
             let mut assignments = lock_assignments(&self.assignments);
             for assignment in assignments
@@ -6014,7 +6024,7 @@ impl Fleet {
                 .filter(|assignment| slots.contains(&assignment.slot))
             {
                 assignment.source.clone_from(&job.source);
-                assignment.settings = job.settings;
+                assignment.settings = settings;
                 assignment.kind = job.kind;
                 assignment.theme_dir.clone_from(&job.theme_dir);
                 // A restart reads the engine and the web options as saved now: the certificate switch, the switches and
@@ -6137,7 +6147,7 @@ impl Fleet {
         };
         let message = ToRenderer::LoadSource {
             source: job.source.clone(),
-            settings: job.settings,
+            settings: self.playback_for(job),
         };
         send_to(renderers, slot, &message)
     }
@@ -6181,7 +6191,7 @@ impl Fleet {
     fn load_source(&mut self, job: Job, renderers: &SharedRenderers) -> Vec<u8> {
         let message = ToRenderer::LoadSource {
             source: job.source.clone(),
-            settings: job.settings,
+            settings: self.playback_for(&job),
         };
         let folder = job.folder();
         self.adopt_job(job);
@@ -8238,6 +8248,64 @@ mod tests {
             assert_eq!(lock_assignments(&fleet.assignments)[&slot].settings.volume, saved);
             assert_eq!(fleet.heard(), saved, "what a promoted master is told");
         }
+    }
+
+    #[test]
+    fn a_use_while_a_sound_rule_silences_hands_the_renderers_and_their_assignments_zero() {
+        let (mut fleet, renderers, logs) = recording_fleet(&[
+            monitor_at(D1, true, [0, 0, 1920, 1080]),
+            monitor_at(D9, false, [1920, 0, 3840, 1080]),
+        ]);
+        let [one, nine] = [D1, D9].map(|id| fleet.slots.slot_of(id).expect("a slot"));
+        let assigned = |fleet: &Fleet| {
+            let assignments = lock_assignments(&fleet.assignments);
+            [assignments[&one].settings.volume, assignments[&nine].settings.volume]
+        };
+        // What a job built from the settings carries: the saved Engine Volume, 50.
+        let saved = |theme_dir: &str, source: &str| Job {
+            settings: PlaybackSettings {
+                volume: 50,
+                ..PlaybackSettings::default()
+            },
+            theme_dir: theme_dir.to_owned(),
+            ..use_job(source)
+        };
+        // The desktop rule silences (the Portal has the focus while the user picks a theme).
+        fleet.set_sound(Some(50), Some(Silence::Desktop), &renderers);
+
+        // A Use that loads in place on every monitor (D-26).
+        let used = saved("C:/themes/new", "C:/themes/new/video.mp4");
+        fleet.put_everywhere(&used.folder(), &renderers);
+        fleet.load_source(used, &renderers);
+        assert_eq!(assigned(&fleet), [0, 0]);
+        // A Per display Use that loads only the target monitor's renderer.
+        let other = saved("C:/themes/other", "C:/themes/other/video.mp4");
+        let moved = fleet.retarget(D9, other, &renderers).expect("D9 has a renderer");
+        assert!(fleet.load_slot(moved, &renderers));
+        assert_eq!(assigned(&fleet), [0, 0]);
+        // The jobs keep the saved volume for when the rule lets go.
+        assert!(fleet.jobs.values().all(|job| job.settings.volume == 50));
+        // The rule lets go: the next Use loads at the saved volume.
+        fleet.set_sound(None, None, &renderers);
+        fleet.load_source(saved("C:/themes/new", "C:/themes/new/again.mp4"), &renderers);
+        assert_eq!(assigned(&fleet), [50, 50]);
+
+        let loaded = |slot: u8| -> Vec<u8> {
+            sent_to(&renderers, &logs, slot)
+                .into_iter()
+                .filter_map(|message| match message {
+                    ToRenderer::LoadSource { settings, .. } => Some(settings.volume),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(loaded(one), [0, 50], "silenced, then after the rule let go");
+        assert_eq!(loaded(nine), [0, 0], "the Use everywhere and its own Use");
+
+        // The Restart transition while the other rule silences: the renderers come back reading their assignments.
+        fleet.set_sound(None, Some(Silence::Others), &renderers);
+        fleet.restart_with(saved("C:/themes/new", "C:/themes/new/video.mp4"), &renderers);
+        assert_eq!(assigned(&fleet), [0, 0]);
     }
 
     #[test]
@@ -10523,13 +10591,16 @@ mod tests {
         let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
         let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
         let mut job = use_job("C:/themes/new/video.mp4");
-        job.settings.volume = 12;
+        job.settings.looping = false;
+        job.settings.stretch = Stretch::Fill;
+        // The volume is the one the sound rules allow now (here the saved 100, nothing silences).
+        let expected = job.settings;
 
         fleet.put_everywhere(&job.folder(), &renderers);
         fleet.load_source(job, &renderers);
 
         let slot = fleet.slots.slot_of("D1").expect("a slot");
-        assert_eq!(lock_assignments(&fleet.assignments)[&slot].settings.volume, 12);
+        assert_eq!(lock_assignments(&fleet.assignments)[&slot].settings, expected);
     }
 
     #[test]
