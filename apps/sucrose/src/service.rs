@@ -706,7 +706,13 @@ fn resume_wallpaper(
 }
 
 /// Folds what a library move step did into the tray status and the exit check.
-fn settle_move(progress: MoveProgress, status: &mut Status, tray: Option<&Tray>, check_exit: &mut bool) {
+fn settle_move(
+    progress: MoveProgress,
+    status: &mut Status,
+    tray: Option<&Tray>,
+    rule: ActiveRule,
+    check_exit: &mut bool,
+) {
     if let Some(next) = progress.status {
         *status = next;
         if status.is_failure() {
@@ -715,7 +721,7 @@ fn settle_move(progress: MoveProgress, status: &mut Status, tray: Option<&Tray>,
             tracing::info!(status = %status.text(), "wallpaper status");
         }
         if let Some(tray) = tray {
-            tray.set_tooltip(&status.tooltip());
+            show_tray(tray, status, rule);
         }
     }
     if progress.ended {
@@ -891,6 +897,43 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The tray icon the service shows (the C# Launcher's image, D-14).
 const TRAY_ICON: &[u8] = include_bytes!("../assets/TrayIcon.ico");
+
+/// The grey tray icon shown while a performance rule pauses or closes the wallpaper (the C# Launcher's grayscale
+/// image, D-27).
+const TRAY_ICON_GRAY: &[u8] = include_bytes!("../assets/TrayIconGray.ico");
+
+/// The rule that holds the wallpaper: its condition and what it does.
+type ActiveRule = Option<(RuleCondition, PerformanceType)>;
+
+/// The tray tooltip while `condition` pauses or closes the wallpaper: the action and the condition first (D-27), cut
+/// to what the notification area keeps.
+fn rule_tooltip(action: PerformanceType, condition: RuleCondition) -> String {
+    let verb = if action == PerformanceType::Close {
+        "Closed"
+    } else {
+        "Paused"
+    };
+    sucrose_platform::truncate_tooltip(&format!("{verb}: {}", condition.title()))
+}
+
+/// The tooltip the tray shows: the rule that holds the wallpaper, else the status.
+fn tray_tooltip(status: &Status, rule: ActiveRule) -> String {
+    match rule {
+        Some((condition, action)) => rule_tooltip(action, condition),
+        None => status.tooltip(),
+    }
+}
+
+/// The icon the tray shows: grey while a rule holds the wallpaper.
+fn tray_icon(rule: ActiveRule) -> &'static [u8] {
+    if rule.is_some() { TRAY_ICON_GRAY } else { TRAY_ICON }
+}
+
+/// Puts the look of the tray in step with the status and the rule, the one place every tooltip update goes through.
+fn show_tray(tray: &Tray, status: &Status, rule: ActiveRule) {
+    tray.set_tooltip(&tray_tooltip(status, rule));
+    tray.set_icon(tray_icon(rule));
+}
 
 /// Why no wallpaper plays while the OS reports no monitor.
 const NO_MONITOR: &str = "the OS reports no monitor";
@@ -1098,13 +1141,14 @@ const OPEN_FAILED_TOOLTIP: &str = "Sucrose couldn't open its window";
 /// Builds the tray icon with the tooltip of `status` and the exit item labelled for `app_exit`. What the user
 /// chooses reaches the main thread as `Event::Tray`. Without the icon Sucrose can only be stopped from Task Manager,
 /// so a failure says so.
-fn create_tray(status: &Status, app_exit: bool, notifier: &Notifier) -> Result<Tray, PlatformError> {
+fn create_tray(status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Notifier) -> Result<Tray, PlatformError> {
     let labels = TrayLabels {
         open: OPEN_LABEL.to_owned(),
         exit: exit_label(app_exit).to_owned(),
     };
     let notifier = notifier.clone();
-    let tray = Tray::new(TRAY_ICON, &status.tooltip(), &labels, move |action| {
+    // A tray built while a rule holds the wallpaper starts grey.
+    let tray = Tray::new(tray_icon(rule), &tray_tooltip(status, rule), &labels, move |action| {
         notifier.send(Event::Tray(action));
     })
     .inspect_err(|_| {
@@ -1115,8 +1159,8 @@ fn create_tray(status: &Status, app_exit: bool, notifier: &Notifier) -> Result<T
 }
 
 /// The tray as a module (D-008): not built at all when `enabled` is false.
-fn build_tray(enabled: bool, status: &Status, app_exit: bool, notifier: &Notifier) -> Option<Tray> {
-    start_module("tray", enabled, || create_tray(status, app_exit, notifier))
+fn build_tray(enabled: bool, status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Notifier) -> Option<Tray> {
+    start_module("tray", enabled, || create_tray(status, rule, app_exit, notifier))
 }
 
 /// The Portal executable that sits next to this one.
@@ -1273,7 +1317,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
 
     let tray_proxy = event_loop.proxy();
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
-    let mut tray = build_tray(plan.app_visible, &status, host.settings().general.app_exit, &notifier);
+    let mut tray = build_tray(
+        plan.app_visible,
+        &status,
+        fleet.rule(),
+        host.settings().general.app_exit,
+        &notifier,
+    );
+    // The rule the tray shows, so that only a change of it touches the icon.
+    let mut tray_rule: ActiveRule = None;
     // Whether the Open item is enabled: it is greyed out while the Portal is open.
     let mut open_enabled = true;
     // Startup with the OS: the entry is always this executable's own, and the C# entry is looked up only when the
@@ -1444,7 +1496,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 tracing::info!(status = %status.text(), "wallpaper status");
                             }
                             if let Some(tray) = &tray {
-                                tray.set_tooltip(&status.tooltip());
+                                show_tray(tray, &status, fleet.rule());
                             }
                         }
                     }
@@ -1549,7 +1601,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         if let Some(next) = next {
                             status = next;
                             if let Some(tray) = &tray {
-                                tray.set_tooltip(&status.tooltip());
+                                show_tray(tray, &status, fleet.rule());
                             }
                         }
                     }
@@ -1616,6 +1668,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                         tray = build_tray(
                                                             true,
                                                             &status,
+                                                            fleet.rule(),
                                                             host.settings().general.app_exit,
                                                             &notifier,
                                                         );
@@ -1712,7 +1765,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             tracing::info!(status = %status.text(), "wallpaper status");
                                         }
                                         if let Some(tray) = &tray {
-                                            tray.set_tooltip(&status.tooltip());
+                                            show_tray(tray, &status, fleet.rule());
                                         }
                                     }
                                     portals.send(PortalEvent::UseResult {
@@ -1734,7 +1787,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         status = next;
                                         tracing::info!(status = %status.text(), "wallpaper status");
                                         if let Some(tray) = &tray {
-                                            tray.set_tooltip(&status.tooltip());
+                                            show_tray(tray, &status, fleet.rule());
                                         }
                                     }
                                 }
@@ -2001,7 +2054,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             quitting,
                         }
                         .step(step);
-                        settle_move(progress, &mut status, tray.as_ref(), &mut check_exit);
+                        settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
                     }
                     Event::PropertiesImported(result) => {
                         props_import = ImportPhase::Done;
@@ -2127,7 +2180,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         // A launch while the tray is wanted but was removed by Exit shows it again (the legacy
                         // relaunch does the same).
                         if !quitting && tray.is_none() && host.settings().general.app_visible {
-                            tray = build_tray(true, &status, host.settings().general.app_exit, &notifier);
+                            tray = build_tray(true, &status, fleet.rule(), host.settings().general.app_exit, &notifier);
                             open_enabled = true;
                         }
                         let answer = if quitting {
@@ -2172,7 +2225,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 quitting,
             }
             .drive();
-            settle_move(progress, &mut status, tray.as_ref(), &mut check_exit);
+            settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
             let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
             if settle_exit(finished, fleet.library_move.is_some(), &mut exit_held) {
                 tracing::info!("the renderers ended and the Portal is gone, the service exits");
@@ -2297,6 +2350,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         renderers: &renderers,
                     },
                 );
+                // The tray turns grey while a rule holds the wallpaper and comes back with it (D-27).
+                let rule = fleet.rule();
+                if rule != tray_rule {
+                    tray_rule = rule;
+                    if let Some(tray) = &tray {
+                        show_tray(tray, &status, rule);
+                    }
+                    match rule {
+                        Some((condition, action)) => {
+                            tracing::info!(tooltip = %rule_tooltip(action, condition), "tray shows the rule");
+                        }
+                        None => tracing::info!("tray restored"),
+                    }
+                }
             }
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             Flow::Continue
@@ -2351,7 +2418,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         };
                     }
                     if let Some(tray) = &tray {
-                        tray.set_tooltip(&status.tooltip());
+                        show_tray(tray, &status, fleet.rule());
                     }
                 }
             }
@@ -2370,7 +2437,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 if acted && let Some(next) = status.restarting(fleet.any_job().map(Job::current)) {
                     status = next;
                     if let Some(tray) = &tray {
-                        tray.set_tooltip(&status.tooltip());
+                        show_tray(tray, &status, fleet.rule());
                     }
                 }
             }
@@ -5070,6 +5137,11 @@ impl Fleet {
             || slots
                 .iter()
                 .any(|slot| !self.stopped.contains(slot) || self.rule_closed.is_closed(*slot))
+    }
+
+    /// The rule that holds the wallpaper now, with what it does.
+    fn rule(&self) -> ActiveRule {
+        self.governor.as_ref().and_then(Governor::state)
     }
 
     /// What a performance rule does to the wallpaper now, read from the governor itself: no second record to keep in
@@ -8160,6 +8232,48 @@ mod tests {
             }
         }
         panic!("the rule never acted");
+    }
+
+    #[test]
+    fn the_rule_tooltip_names_the_action_and_the_condition_first() {
+        assert_eq!(
+            rule_tooltip(PerformanceType::Pause, RuleCondition::Memory),
+            "Paused: Memory Usage"
+        );
+        assert_eq!(
+            rule_tooltip(PerformanceType::Close, RuleCondition::FullScreen),
+            "Closed: Full Screen Mode"
+        );
+        for condition in RuleCondition::ORDER {
+            for action in [PerformanceType::Pause, PerformanceType::Close] {
+                let tooltip = rule_tooltip(action, condition);
+
+                assert!(tooltip.ends_with(condition.title()), "{tooltip}");
+                assert!(tooltip.encode_utf16().count() <= 127, "{tooltip}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tray_icon_files_are_icons_with_a_small_image() {
+        for ico in [TRAY_ICON, TRAY_ICON_GRAY] {
+            assert!(sucrose_platform::icon::pick_ico_entry(ico, 16).is_some());
+        }
+        assert_ne!(TRAY_ICON, TRAY_ICON_GRAY);
+    }
+
+    #[test]
+    fn the_fleet_decides_the_tray_icon_and_tooltip_from_its_rule() {
+        let status = starting();
+        let mut fleet = fleet_of(&[("D1", true)], &[]);
+
+        assert_eq!(tray_tooltip(&status, fleet.rule()), status.tooltip());
+        assert_eq!(tray_icon(fleet.rule()), TRAY_ICON);
+
+        fleet.governor = Some(triggered(PerformanceType::Pause, &["D1"]));
+
+        assert_eq!(tray_tooltip(&status, fleet.rule()), "Paused: Full Screen Mode");
+        assert_eq!(tray_icon(fleet.rule()), TRAY_ICON_GRAY);
     }
 
     #[test]

@@ -119,6 +119,9 @@ impl Tray {
     }
 
     /// Does nothing on this OS.
+    pub fn set_icon(&self, _ico: &[u8]) {}
+
+    /// Does nothing on this OS.
     pub fn set_tooltip(&self, _tooltip: &str) {}
 
     /// Does nothing on this OS.

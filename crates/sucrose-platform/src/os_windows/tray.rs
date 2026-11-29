@@ -151,6 +151,19 @@ impl Tray {
         Ok(Self { icon: tray, open, exit })
     }
 
+    /// Replaces the icon with the best entry of the ICO file `ico`; a file that cannot be read leaves the icon as it
+    /// was and is logged.
+    pub fn set_icon(&self, ico: &[u8]) {
+        match load_icon(ico) {
+            Ok(icon) => {
+                if let Err(error) = self.icon.set_icon(Some(icon)) {
+                    tracing::warn!(%error, "cannot update the tray icon");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "cannot load the tray icon"),
+        }
+    }
+
     /// Replaces the tooltip, cut to what the notification area keeps (127 UTF-16 units).
     pub fn set_tooltip(&self, tooltip: &str) {
         if let Err(error) = self.icon.set_tooltip(Some(icon::truncate_tooltip(tooltip))) {

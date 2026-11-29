@@ -3204,6 +3204,11 @@ fn a_memory_rule_pauses_the_wallpaper() {
         !log.contains("rule recovered"),
         "the load stays above the threshold: {log}"
     );
+    assert!(
+        log.lines()
+            .any(|line| line.contains("tray shows the rule") && line.contains("Paused: Memory Usage")),
+        "the tray shows the rule: {log}"
+    );
     wait_for_renderer_log(&service, "pause changed", 20);
     let logs = renderer_logs(&service);
     assert!(
