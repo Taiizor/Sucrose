@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-65-PLAN.md
-last_updated: "2026-11-29T15:49:58.992Z"
+stopped_at: Completed 04-66-PLAN.md
+last_updated: "2026-11-29T16:11:05.627Z"
 last_activity: 2026-11-29
 last_activity_desc: Phase 04 execution started
-state_head: bf5eb093a2875443632be14f5396c232e98be347
+state_head: e10bb511c163fd1e78ff150baba719f5f6be648b
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 150
-  completed_plans: 144
+  completed_plans: 145
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 66 of 71
+Plan: 67 of 71
 Status: Ready to execute
 Last activity: 2026-11-29 — Phase 04 execution started
 Next step: Execute Round D with /gsd-execute-phase 04 (04-57..04-71, waves 56..70); the final maintainer checkpoint 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03, and PLAY-01..05 complete in Round E. Then plan Round E; phase verification and code review run only after Round E. Round C is executed (DESK-03, DESK-04, PROP-01..04 Complete; DESK-02, DESK-05, PROP-05 complete in Round E). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
@@ -199,6 +199,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P63 | 30 min | 3 tasks | 13 files |
 | Phase 04 P64 | 17 min | 3 tasks | 12 files |
 | Phase 04 P65 | 38 min | 3 tasks | 15 files |
+| Phase 04 P66 | 11 min | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -437,6 +438,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-65: a Heavy pause is two steps for every engine: Light, a PrintWindow copy held by the desktop surface, then the engine releases; no release without a frame (D-044)
 - [Phase 04]: 04-65: the Heavy call into the engine runs on its own thread and every pause or resume holds one gate with a pause number, so a resume waits for a running Heavy step and a late Heavy step is dropped
 - [Phase 04]: 04-65: mpv resumes with loadfile start=<position> and clears start at the first playback restart because loop-file returns to the start option
+- [Phase 04]: 04-66: the Heavy pause order of both web engines lives in sucrose_engine_web::pause::PauseState; the held picture is the 04-65 PrintWindow copy on CEF and WebView2 (frame 1.0), no engine snapshot needed
 
 ### Pending Todos
 
@@ -498,6 +500,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T15:49:35.360Z
-Stopped at: Completed 04-65-PLAN.md
+Last session: 2026-11-29T16:10:41.826Z
+Stopped at: Completed 04-66-PLAN.md
 Resume file: None
