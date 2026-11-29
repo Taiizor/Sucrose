@@ -5,10 +5,10 @@
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_NOT_FOUND, RPC_E_CHANGED_MODE},
+        Foundation::{CloseHandle, ERROR_NOT_FOUND, RPC_E_CHANGED_MODE, S_OK},
         Media::Audio::{
-            IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-            eMultimedia, eRender,
+            AudioSessionStateActive, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
+            IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
         },
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
@@ -21,7 +21,10 @@ use windows::{
 };
 
 use super::os_error;
-use crate::{PlatformError, audio};
+use crate::{
+    PlatformError, audio,
+    audio::{SessionReading, plays_for_another},
+};
 
 /// COM on the calling thread for the length of one call. A thread that is a single-threaded apartment already (a window
 /// thread of an engine) keeps its apartment: the audio session interfaces are free-threaded and work in either.
@@ -80,17 +83,16 @@ fn process_parents() -> Result<Vec<(u32, u32)>, PlatformError> {
     Ok(processes)
 }
 
-/// Sets the volume and mute of every session of the default render device whose process is in `tree`; returns how many it
-/// changed. A session that ends between the listing and the change is skipped.
-fn set_sessions(tree: &[u32], level: f32, muted: bool) -> Result<usize, PlatformError> {
+/// The sessions of the default render device, `None` when the machine has no render device: no page can play a sound
+/// then, so there is nothing to change or to read.
+fn session_enumerator() -> Result<Option<IAudioSessionEnumerator>, PlatformError> {
     // SAFETY: COM is initialised on this thread by the caller; MMDeviceEnumerator is the documented class of the interface.
     let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
         .map_err(|error| os_error("creating the audio device enumerator", &error))?;
     // SAFETY: `enumerator` is a live COM interface.
     let device = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
         Ok(device) => device,
-        // No render device: no page can play a sound, so there is nothing to change.
-        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(0),
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
         Err(error) => return Err(os_error("finding the default render device", &error)),
     };
     // SAFETY: `device` is a live COM interface; Activate fills a new interface of the type asked for.
@@ -99,6 +101,15 @@ fn set_sessions(tree: &[u32], level: f32, muted: bool) -> Result<usize, Platform
     // SAFETY: `manager` is a live COM interface.
     let sessions =
         unsafe { manager.GetSessionEnumerator() }.map_err(|error| os_error("listing the audio sessions", &error))?;
+    Ok(Some(sessions))
+}
+
+/// Sets the volume and mute of every session of the default render device whose process is in `tree`; returns how many it
+/// changed. A session that ends between the listing and the change is skipped.
+fn set_sessions(tree: &[u32], level: f32, muted: bool) -> Result<usize, PlatformError> {
+    let Some(sessions) = session_enumerator()? else {
+        return Ok(0);
+    };
     // SAFETY: `sessions` is a live COM interface.
     let count = unsafe { sessions.GetCount() }.map_err(|error| os_error("counting the audio sessions", &error))?;
     let mut changed = 0;
@@ -131,6 +142,60 @@ fn set_sessions(tree: &[u32], level: f32, muted: bool) -> Result<usize, Platform
     Ok(changed)
 }
 
+/// What every session of the default render device says about itself. Nothing is changed and no name is read: a session that
+/// ends between the listing and the reading is skipped.
+fn read_sessions() -> Result<Vec<SessionReading>, PlatformError> {
+    let Some(sessions) = session_enumerator()? else {
+        return Ok(Vec::new());
+    };
+    // SAFETY: `sessions` is a live COM interface.
+    let count = unsafe { sessions.GetCount() }.map_err(|error| os_error("counting the audio sessions", &error))?;
+    let mut readings = Vec::new();
+    for index in 0..count {
+        // SAFETY: `sessions` is live and `index` is below its count; a session that ended since is an error, skipped.
+        let Ok(control) = (unsafe { sessions.GetSession(index) }) else {
+            continue;
+        };
+        let Ok(control) = control.cast::<IAudioSessionControl2>() else {
+            continue;
+        };
+        let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
+            continue;
+        };
+        // SAFETY: `control` is a live COM interface; S_OK means this is the system sounds session, S_FALSE that it is not.
+        let system_sounds = unsafe { control.IsSystemSoundsSession() } == S_OK;
+        // SAFETY: `control` is a live COM interface.
+        let (Ok(process), Ok(state)) = (unsafe { control.GetProcessId() }, unsafe { control.GetState() }) else {
+            continue;
+        };
+        // SAFETY: `volume` is a live COM interface.
+        let (Ok(level), Ok(muted)) = (unsafe { volume.GetMasterVolume() }, unsafe { volume.GetMute() }) else {
+            continue;
+        };
+        readings.push(SessionReading {
+            process,
+            system_sounds,
+            active: state == AudioSessionStateActive,
+            muted: muted.as_bool(),
+            volume: level,
+        });
+    }
+    Ok(readings)
+}
+
+/// See [`crate::Platform::other_audio_playing`].
+pub(super) fn other_audio_playing(own_root: u32) -> Result<bool, PlatformError> {
+    if own_root == 0 {
+        return Err(PlatformError::Failed {
+            context: "looking for another application's sound",
+            message: "process id 0 is not a process of this application".to_owned(),
+        });
+    }
+    let tree = audio::descendants(own_root, &process_parents()?);
+    let _com = Com::enter()?;
+    Ok(plays_for_another(&read_sessions()?, &tree))
+}
+
 /// See [`crate::Platform::set_process_tree_volume`].
 pub(super) fn set_process_tree_volume(root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
     if root_pid == 0 {
@@ -142,4 +207,108 @@ pub(super) fn set_process_tree_volume(root_pid: u32, level: f32, muted: bool) ->
     let tree = audio::descendants(root_pid, &process_parents()?);
     let _com = Com::enter()?;
     set_sessions(&tree, audio::clamp_level(level), muted)
+}
+
+/// Held by the tests that count or open the sessions of this test process, so that one test's stream is not another's change.
+#[cfg(test)]
+pub(super) static SESSION_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::{
+        Media::Audio::{AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioClient, IAudioRenderClient},
+        System::Com::CoTaskMemFree,
+    };
+
+    use super::*;
+
+    /// The processes that have an active session on the default render device now.
+    fn active_session_processes() -> Result<Vec<u32>, PlatformError> {
+        let _com = Com::enter()?;
+        Ok(read_sessions()?
+            .into_iter()
+            .filter(|session| session.active)
+            .map(|session| session.process)
+            .collect())
+    }
+
+    /// A shared-mode render stream of this test process that plays one buffer of silence and keeps running until it is
+    /// dropped. `None` when the machine has no render device.
+    struct SilentStream {
+        client: IAudioClient,
+        // Declared last so the stream is stopped before COM goes.
+        _com: Com,
+    }
+
+    impl SilentStream {
+        fn open() -> Option<Self> {
+            let com = Com::enter().ok()?;
+            // SAFETY: COM is initialised on this thread by `com`; MMDeviceEnumerator is the documented class of the interface.
+            let enumerator: IMMDeviceEnumerator =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+            // SAFETY: `enumerator` is a live COM interface.
+            let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }.ok()?;
+            // SAFETY: `device` is a live COM interface; Activate fills a new interface of the type asked for.
+            let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?;
+            // SAFETY: `client` is a live COM interface; the mix format it returns is a COM allocation that is used for the
+            // Initialize call and freed with CoTaskMemFree, as the documentation asks.
+            let started = unsafe {
+                let format = client.GetMixFormat().ok()?;
+                let initialised = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, None);
+                CoTaskMemFree(Some(format.cast_const().cast()));
+                initialised.ok()?;
+                let frames = client.GetBufferSize().ok()?;
+                let render: IAudioRenderClient = client.GetService().ok()?;
+                render.GetBuffer(frames).ok()?;
+                render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32).ok()?;
+                client.Start()
+            };
+            started.ok()?;
+            Some(Self { client, _com: com })
+        }
+    }
+
+    impl Drop for SilentStream {
+        fn drop(&mut self) {
+            // SAFETY: `client` is a live COM interface; a failed Stop only leaves the stream to end with the process.
+            let _ = unsafe { self.client.Stop() };
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn a_session_that_renders_a_silent_buffer_is_listed_and_is_nobody_elses_sound_under_its_own_root() {
+        let _serial = SESSION_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(_stream) = SilentStream::open() else {
+            eprintln!("no render device, the audio session test is not run");
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let own = std::process::id();
+
+        let active = active_session_processes().expect("the sessions are listed");
+        assert!(active.contains(&own), "this process has an active session: {active:?}");
+
+        let _com = Com::enter().expect("COM");
+        let ours: Vec<SessionReading> = read_sessions()
+            .expect("the sessions are read")
+            .into_iter()
+            .filter(|session| session.process == own)
+            .collect();
+        assert!(!ours.is_empty());
+        assert!(
+            plays_for_another(&ours, &[]),
+            "without the own root the session of this process is another application's sound"
+        );
+        assert!(
+            !plays_for_another(&ours, &[own]),
+            "with this process as the root its session is not counted"
+        );
+        assert!(other_audio_playing(own).is_ok());
+    }
+
+    #[test]
+    fn process_id_zero_is_never_the_own_root_of_the_others_query() {
+        assert!(other_audio_playing(0).is_err());
+    }
 }

@@ -205,6 +205,9 @@ pub struct Capabilities {
     /// The volume and mute of the audio sessions of one process tree can be set ([`Platform::set_process_tree_volume`]):
     /// the per-wallpaper volume of web pages. Where this is `false` the call is unsupported and the caller says so once.
     pub audio_session_volume: bool,
+    /// Whether another application's sound can be detected ([`Platform::other_audio_playing`]): the "play sound only
+    /// while all applications are silent" rule. Where this is `false` the rule logs that once and stays off (D-002).
+    pub other_audio_detection: bool,
     /// Session, power and screen saver state can be read and announced ([`Platform::session_snapshot`],
     /// [`Platform::screen_saver_running`], [`LoopSignals`]): the lock, sleep, user switch, log out and screen saver
     /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
@@ -546,6 +549,16 @@ pub trait Platform: Send + Sync {
     fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
         let _ = (root_pid, level, muted);
         Err(PlatformError::Unsupported("per-process audio session volume"))
+    }
+
+    /// Whether any application outside the process tree of `own_root` plays sound now: an active, unmuted session above
+    /// volume 0 on the default render device that is not the system sounds. The sessions are only read, never changed, and
+    /// no application is named. No render device or no session is `false`. Fails with [`PlatformError::Unsupported`] where
+    /// [`Capabilities::other_audio_detection`] is false; `own_root` is the caller's own process id, never a value that came
+    /// over IPC.
+    fn other_audio_playing(&self, own_root: u32) -> Result<bool, PlatformError> {
+        let _ = own_root;
+        Err(PlatformError::Unsupported("detecting another application's sound"))
     }
 
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where

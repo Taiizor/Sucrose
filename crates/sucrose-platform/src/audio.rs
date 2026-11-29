@@ -31,6 +31,36 @@ pub fn descendants(root: u32, processes: &[(u32, u32)]) -> Vec<u32> {
     tree.into_iter().collect()
 }
 
+/// What one audio session of the default render device says about itself, read without changing it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionReading {
+    /// The process that owns the session; 0 for the system sounds.
+    pub process: u32,
+    /// Whether this is the system sounds session (the Windows notification sounds).
+    pub system_sounds: bool,
+    /// Whether the session is active: it has a stream that runs now.
+    pub active: bool,
+    /// Whether the session is muted.
+    pub muted: bool,
+    /// The session volume, 0.0 to 1.0.
+    pub volume: f32,
+}
+
+/// Whether any of `sessions` is sound of another application: active, unmuted, above volume 0.0, owned by a process that is
+/// not in `tree` (the service's own process tree) and not the system sounds (PLAY-04). With no session the answer is no,
+/// and it does not depend on the order of the sessions. Only these fields are read; no name is ever looked at.
+#[must_use]
+pub fn plays_for_another(sessions: &[SessionReading], tree: &[u32]) -> bool {
+    sessions.iter().any(|session| {
+        session.active
+            && !session.muted
+            && session.volume > 0.0
+            && !session.system_sounds
+            && session.process != 0
+            && !tree.contains(&session.process)
+    })
+}
+
 /// `level` held to the range of a session volume, 0.0 to 1.0; a value that is not a number is silence.
 #[must_use]
 pub fn clamp_level(level: f32) -> f32 {
@@ -97,6 +127,86 @@ mod tests {
     fn process_id_zero_is_never_a_root() {
         // The idle process is its own parent and owns the system sounds session: nothing of it is ever changed.
         assert!(descendants(0, &[(0, 0), (4, 0), (10, 4)]).is_empty());
+    }
+
+    fn playing(process: u32) -> SessionReading {
+        SessionReading {
+            process,
+            system_sounds: false,
+            active: true,
+            muted: false,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn no_session_means_nobody_plays() {
+        assert!(!plays_for_another(&[], &[10]));
+    }
+
+    #[test]
+    fn an_active_unmuted_session_of_another_process_counts() {
+        assert!(plays_for_another(&[playing(20)], &[10, 11]));
+    }
+
+    #[test]
+    fn a_session_of_the_own_process_tree_never_counts() {
+        assert!(!plays_for_another(&[playing(10), playing(11)], &[10, 11]));
+    }
+
+    #[test]
+    fn the_system_sounds_and_process_zero_never_count() {
+        let system = SessionReading {
+            system_sounds: true,
+            ..playing(20)
+        };
+        assert!(!plays_for_another(&[system, playing(0)], &[10]));
+    }
+
+    #[test]
+    fn an_inactive_or_muted_session_does_not_count() {
+        let idle = SessionReading {
+            active: false,
+            ..playing(20)
+        };
+        let muted = SessionReading {
+            muted: true,
+            ..playing(21)
+        };
+        assert!(!plays_for_another(&[idle, muted], &[10]));
+    }
+
+    #[test]
+    fn any_volume_above_zero_counts_and_zero_does_not() {
+        let faint = SessionReading {
+            volume: 0.0001,
+            ..playing(20)
+        };
+        let silent = SessionReading {
+            volume: 0.0,
+            ..playing(21)
+        };
+        let unknown = SessionReading {
+            volume: f32::NAN,
+            ..playing(22)
+        };
+        assert!(plays_for_another(&[faint], &[10]));
+        assert!(!plays_for_another(&[silent, unknown], &[10]));
+    }
+
+    #[test]
+    fn the_answer_does_not_depend_on_the_order_of_the_sessions() {
+        let own = playing(10);
+        let other = playing(20);
+        let muted = SessionReading {
+            muted: true,
+            ..playing(30)
+        };
+        assert!(plays_for_another(&[own, muted, other], &[10]));
+        assert!(plays_for_another(&[other, muted, own], &[10]));
+        assert!(plays_for_another(&[muted, other, own], &[10]));
+        assert!(!plays_for_another(&[own, muted], &[10]));
+        assert!(!plays_for_another(&[muted, own], &[10]));
     }
 
     #[test]
