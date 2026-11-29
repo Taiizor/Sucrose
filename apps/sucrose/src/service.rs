@@ -4330,17 +4330,20 @@ impl Fleet {
             signals.virtual_app = slow.virtual_app;
             signals.cpu_load = slow.cpu_load;
             signals.gpu_load = slow.gpu_load;
+            signals.power = slow.power;
             self.event_signals.remote_tool = slow.remote_tool;
             self.event_signals.virtual_app = slow.virtual_app;
             self.event_signals.cpu_load = slow.cpu_load;
             self.event_signals.gpu_load = slow.gpu_load;
+            self.event_signals.power = slow.power;
         }
         self.governor_evaluate(&signals, true, platform, ctx);
     }
 
-    /// Puts the worker of the slow signals in step with the armed rules: it runs while the Remote, Virtual, Processor or
-    /// Graphic rule is armed (D-008, D-36), looks only at the list or the counters of each armed rule, and is gone with
-    /// the governor or while the service quits. A worker that runs for other rules is replaced.
+    /// Puts the worker of the slow signals in step with the armed rules: it runs while the Remote, Virtual, Processor,
+    /// Graphic, Battery or Battery saver rule is armed (D-008, D-36), looks only at the list, the counters or the power
+    /// state of each armed rule, and is gone with the governor or while the service quits. A worker that runs for other
+    /// rules is replaced.
     fn sync_signal_worker(&mut self, quitting: bool) {
         let wants = self
             .governor
@@ -4354,6 +4357,7 @@ impl Fleet {
                     .reads(RuleCondition::Graphic)
                     .then(|| self.graphic_target.clone())
                     .flatten(),
+                power: governor.reads(RuleCondition::Battery) || governor.reads(RuleCondition::BatterySaver),
             })
             .unwrap_or_default();
         if self.signal_worker.as_ref().map(SignalWorker::wants) == wants.any().then(|| wants.clone()) {
@@ -4365,6 +4369,7 @@ impl Fleet {
         self.event_signals.virtual_app = false;
         self.event_signals.cpu_load = None;
         self.event_signals.gpu_load = None;
+        self.event_signals.power = None;
         if wants.any() {
             self.signal_worker = Some(SignalWorker::start(wants));
         }
@@ -10285,6 +10290,42 @@ mod tests {
         fleet.sync_signal_worker(false);
         assert!(fleet.signal_worker.is_none());
         assert!(fleet.event_signals.cpu_load.is_none() && fleet.event_signals.gpu_load.is_none());
+    }
+
+    #[test]
+    fn the_signal_worker_reads_the_power_state_only_while_a_battery_rule_is_armed() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        for (battery, saver) in [(true, false), (false, true), (true, true)] {
+            let rules = Backgroundog {
+                battery_performance: if battery {
+                    PerformanceType::Pause
+                } else {
+                    PerformanceType::Resume
+                },
+                battery_saver_performance: if saver {
+                    PerformanceType::Close
+                } else {
+                    PerformanceType::Resume
+                },
+                ..all_resume()
+            };
+            fleet.governor = Some(Governor::new(RuleSet::from_settings(&rules)));
+            fleet.sync_signal_worker(false);
+            assert_eq!(
+                fleet.signal_worker.as_ref().map(SignalWorker::wants),
+                Some(Wants {
+                    power: true,
+                    ..Wants::default()
+                }),
+                "battery {battery} saver {saver}"
+            );
+        }
+
+        // Another rule reads no power state, and a worker that only read it is gone.
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none());
+        assert!(fleet.event_signals.power.is_none());
     }
 
     /// A platform that lists the given graphics adapters.

@@ -8,6 +8,8 @@ use crate::SysInfoError;
 const NO_SYSTEM_BATTERY: u8 = 128;
 /// The battery flag, the charge and the line status the API gives when it does not know.
 const UNKNOWN: u8 = 255;
+/// `ACLineStatus` when the charger is plugged in.
+const AC_ONLINE: u8 = 1;
 
 /// What `GetSystemPowerStatus` reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +43,7 @@ impl PowerStatus {
             ac_line,
             flag,
             percent,
-            saver_on: false,
+            saver_on: system_status_flag == 1,
             life_time_s: life_time as i32,
             full_life_time_s: full_life_time as i32,
         }
@@ -50,19 +52,19 @@ impl PowerStatus {
     /// Whether the PC has a battery: the flag says neither "no system battery" nor "unknown".
     #[must_use]
     pub fn present(&self) -> bool {
-        true
+        self.flag != UNKNOWN && self.flag & NO_SYSTEM_BATTERY == 0
     }
 
     /// Whether the charger is plugged in (the line status is Online).
     #[must_use]
     pub fn on_ac(&self) -> bool {
-        false
+        self.ac_line == AC_ONLINE
     }
 
     /// The charge in percent, `None` when the OS does not know it.
     #[must_use]
     pub fn charge_percent(&self) -> Option<u8> {
-        Some(self.percent)
+        (self.percent <= 100).then_some(self.percent)
     }
 }
 
@@ -71,6 +73,31 @@ impl PowerStatus {
 /// # Errors
 /// [`SysInfoError::Os`] when the OS refuses the call, [`SysInfoError::Unsupported`] on an OS without a provider.
 pub fn power_status() -> Result<PowerStatus, SysInfoError> {
+    read_status()
+}
+
+#[cfg(windows)]
+fn read_status() -> Result<PowerStatus, SysInfoError> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut raw = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `raw` is a valid, exclusively borrowed SYSTEM_POWER_STATUS, the only thing the call needs.
+    unsafe { GetSystemPowerStatus(&mut raw) }.map_err(|error| SysInfoError::Os {
+        call: "GetSystemPowerStatus",
+        message: error.to_string(),
+    })?;
+    Ok(PowerStatus::from_raw(
+        raw.ACLineStatus,
+        raw.BatteryFlag,
+        raw.BatteryLifePercent,
+        raw.SystemStatusFlag,
+        raw.BatteryLifeTime,
+        raw.BatteryFullLifeTime,
+    ))
+}
+
+#[cfg(not(windows))]
+fn read_status() -> Result<PowerStatus, SysInfoError> {
     Err(SysInfoError::Unsupported("the power status"))
 }
 

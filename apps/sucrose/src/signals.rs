@@ -1,7 +1,8 @@
 //! The worker of the slow signals of the performance rules (D-008, D-23, D-36): the signals that cost a scan or a counter
 //! read of the OS and are not announced by an event. Today that is the process list, for the Remote rule (a remote-control
 //! tool runs) and the Virtual rule (a virtual machine or emulator runs), and the processor and graphics loads, for the
-//! Processor and Graphic rules (PERF-06).
+//! Processor and Graphic rules (PERF-06), and the power state (`GetSystemPowerStatus`), for the Battery and Battery saver
+//! rules (PERF-08).
 //!
 //! A [`SignalWorker`] exists only while one of its rules is armed. It samples on its own thread and cadence and
 //! publishes the latest answer through atomics, which the governor tick copies without ever waiting for the worker; the
@@ -20,9 +21,9 @@ use std::{
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use sucrose_core::process_lists::{REMOTE_TOOLS, VIRTUAL_APPS, matched};
 pub use sucrose_sysinfo::GraphicTarget;
-use sucrose_sysinfo::{GraphicSampler, ProcessWatch, ProcessorSampler};
+use sucrose_sysinfo::{GraphicSampler, PowerStatus, ProcessWatch, ProcessorSampler, power_status};
 
-use crate::modules::module_off;
+use crate::{governor::PowerSample, modules::module_off};
 
 /// How often the loads are read.
 pub const LOAD_POLL: Duration = Duration::from_secs(1);
@@ -63,12 +64,14 @@ pub struct Wants {
     pub processor: bool,
     /// The Graphic rule is armed and the adapter to measure is known: read its 3D load.
     pub graphic: Option<GraphicTarget>,
+    /// The Battery or the Battery saver rule is armed: read the power state.
+    pub power: bool,
 }
 
 impl Wants {
     /// Whether anything is wanted at all; with nothing no worker exists.
     pub fn any(&self) -> bool {
-        self.remote_tool || self.virtual_app || self.processor || self.graphic.is_some()
+        self.remote_tool || self.virtual_app || self.processor || self.graphic.is_some() || self.power
     }
 
     fn processes(&self) -> bool {
@@ -91,6 +94,8 @@ pub struct SlowSignals {
     pub cpu_load: Option<f32>,
     /// The 3D load of the selected graphics adapter in percent, `None` until it was read.
     pub gpu_load: Option<f32>,
+    /// The power state, `None` until it was read or when it could not be.
+    pub power: Option<PowerSample>,
 }
 
 #[derive(Debug)]
@@ -99,6 +104,7 @@ struct Shared {
     virtual_app: AtomicBool,
     cpu_load: AtomicU32,
     gpu_load: AtomicU32,
+    power: AtomicU32,
 }
 
 impl Default for Shared {
@@ -108,7 +114,62 @@ impl Default for Shared {
             virtual_app: AtomicBool::new(false),
             cpu_load: AtomicU32::new(NO_LOAD),
             gpu_load: AtomicU32::new(NO_LOAD),
+            power: AtomicU32::new(NO_POWER),
         }
+    }
+}
+
+/// The stored form of a power state that was not read.
+const NO_POWER: u32 = 0;
+const POWER_READ: u32 = 1 << 31;
+const POWER_BATTERY: u32 = 1 << 0;
+const POWER_AC: u32 = 1 << 1;
+const POWER_SAVER: u32 = 1 << 2;
+const POWER_PERCENT_KNOWN: u32 = 1 << 3;
+const POWER_PERCENT_SHIFT: u32 = 8;
+
+/// A power sample in one word, so the governor tick copies it without a lock.
+fn pack_power(sample: PowerSample) -> u32 {
+    let mut bits = POWER_READ;
+    if sample.has_battery {
+        bits |= POWER_BATTERY;
+    }
+    if sample.on_ac {
+        bits |= POWER_AC;
+    }
+    if sample.saver_on {
+        bits |= POWER_SAVER;
+    }
+    if let Some(percent) = sample.percent {
+        bits |= POWER_PERCENT_KNOWN | (u32::from(percent) << POWER_PERCENT_SHIFT);
+    }
+    bits
+}
+
+fn unpack_power(bits: u32) -> Option<PowerSample> {
+    if bits & POWER_READ == 0 {
+        return None;
+    }
+    Some(PowerSample {
+        has_battery: bits & POWER_BATTERY != 0,
+        on_ac: bits & POWER_AC != 0,
+        percent: (bits & POWER_PERCENT_KNOWN != 0).then_some(((bits >> POWER_PERCENT_SHIFT) & 0xFF) as u8),
+        saver_on: bits & POWER_SAVER != 0,
+    })
+}
+
+fn store_power(slot: &AtomicU32, sample: Option<PowerSample>) {
+    slot.store(sample.map_or(NO_POWER, pack_power), Ordering::Relaxed);
+}
+
+/// What the rules take from a `GetSystemPowerStatus` reading: a battery exists, the charger is plugged in, the charge
+/// when the OS knows it, and whether battery saver is on.
+pub fn power_sample(status: &PowerStatus) -> PowerSample {
+    PowerSample {
+        has_battery: status.present(),
+        on_ac: status.on_ac(),
+        percent: status.charge_percent(),
+        saver_on: status.saver_on,
     }
 }
 
@@ -136,11 +197,15 @@ struct Loads {
 /// Reads the loads of the armed rules once.
 type LoadSource = Box<dyn FnMut() -> Loads + Send>;
 
+/// Reads the power state once; `None` when the OS could not say.
+type PowerSource = Box<dyn FnMut() -> Option<PowerSample> + Send>;
+
 /// What a worker reads: the process names when the Remote or the Virtual rule is armed, the loads when the Processor or
-/// the Graphic rule is.
+/// the Graphic rule is, the power state when the Battery or the Battery saver rule is.
 struct Sources {
     names: Option<NameSource>,
     loads: Option<LoadSource>,
+    power: Option<PowerSource>,
 }
 
 /// The running worker; none of its lists is looked at unless its rule is armed.
@@ -172,10 +237,27 @@ impl SignalWorker {
             let mut real = RealLoads::new(&wants);
             Box::new(move || real.read()) as LoadSource
         });
-        if names.is_none() && loads.is_none() {
+        let power: Option<PowerSource> = wants.power.then(|| {
+            let mut failed = false;
+            Box::new(move || match power_status() {
+                Ok(status) => {
+                    failed = false;
+                    Some(power_sample(&status))
+                }
+                Err(error) => {
+                    // An unreadable state triggers nothing; the failure is logged once until a read works again.
+                    if !failed {
+                        failed = true;
+                        tracing::warn!(%error, "the power state cannot be read, the Battery rules see nothing");
+                    }
+                    None
+                }
+            }) as PowerSource
+        });
+        if names.is_none() && loads.is_none() && power.is_none() {
             return Self::inert(wants);
         }
-        Self::spawn(wants, LOAD_POLL, PROCESS_EVERY, Sources { names, loads })
+        Self::spawn(wants, LOAD_POLL, PROCESS_EVERY, Sources { names, loads, power })
     }
 
     fn inert(wants: Wants) -> Self {
@@ -210,6 +292,7 @@ impl SignalWorker {
                     virtual_app = wants.virtual_app,
                     processor = wants.processor,
                     graphic = wants.graphic.is_some(),
+                    power = wants.power,
                     "module started"
                 );
                 Self {
@@ -238,6 +321,7 @@ impl SignalWorker {
             virtual_app: self.shared.virtual_app.load(Ordering::Relaxed),
             cpu_load: read_load(&self.shared.cpu_load),
             gpu_load: read_load(&self.shared.gpu_load),
+            power: unpack_power(self.shared.power.load(Ordering::Relaxed)),
         }
     }
 }
@@ -380,6 +464,7 @@ fn run(
     let mut remote = LastMatch::default();
     let mut virtual_app = LastMatch::default();
     let mut failed = false;
+    let mut last_power: Option<PowerSample> = None;
     let mut tick = 0_u32;
     loop {
         if let Some(source) = sources.names.as_mut()
@@ -432,6 +517,23 @@ fn run(
             store_load(&shared.cpu_load, loads.cpu);
             store_load(&shared.gpu_load, loads.gpu);
         }
+        if let Some(source) = sources.power.as_mut() {
+            let sample = source();
+            if sample != last_power {
+                match sample {
+                    Some(power) => tracing::info!(
+                        battery = power.has_battery,
+                        ac = power.on_ac,
+                        percent = ?power.percent,
+                        saver = power.saver_on,
+                        "power sampled"
+                    ),
+                    None => tracing::info!("power gone"),
+                }
+                last_power = sample;
+            }
+            store_power(&shared.power, sample);
+        }
         tick = tick.wrapping_add(1);
         match stopped.recv_timeout(interval) {
             Err(RecvTimeoutError::Timeout) => {}
@@ -447,7 +549,12 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use super::{GraphicTarget, LoadSource, Loads, SignalWorker, SlowSignals, Sources, Wants};
+    use sucrose_sysinfo::PowerStatus;
+
+    use super::{
+        GraphicTarget, LoadSource, Loads, PowerSample, SignalWorker, SlowSignals, Sources, Wants, pack_power,
+        power_sample, unpack_power,
+    };
 
     const FAST: Duration = Duration::from_millis(10);
 
@@ -474,6 +581,7 @@ mod tests {
                     names.lock().unwrap_or_else(PoisonError::into_inner).clone()
                 })),
                 loads: None,
+                power: None,
             },
         )
     }
@@ -628,6 +736,7 @@ mod tests {
             Sources {
                 names: None,
                 loads: Some(source),
+                power: None,
             },
         )
     }
@@ -663,6 +772,92 @@ mod tests {
                 ..SlowSignals::default()
             }
         ));
+    }
+
+    fn power_worker(source: super::PowerSource) -> SignalWorker {
+        SignalWorker::spawn(
+            Wants {
+                power: true,
+                ..Wants::default()
+            },
+            FAST,
+            1,
+            Sources {
+                names: None,
+                loads: None,
+                power: Some(source),
+            },
+        )
+    }
+
+    fn battery(on_ac: bool, percent: Option<u8>, saver_on: bool) -> PowerSample {
+        PowerSample {
+            has_battery: true,
+            on_ac,
+            percent,
+            saver_on,
+        }
+    }
+
+    #[test]
+    fn the_power_state_is_published_and_an_unread_one_stays_unknown() {
+        assert!(
+            Wants {
+                power: true,
+                ..Wants::default()
+            }
+            .any()
+        );
+        let mut reads = 0_u32;
+        let worker = power_worker(Box::new(move || {
+            reads += 1;
+            // The first reading fails, then the machine runs on the battery.
+            (reads > 1).then(|| battery(false, Some(37), true))
+        }));
+        assert!(wait_for(
+            &worker,
+            SlowSignals {
+                power: Some(battery(false, Some(37), true)),
+                ..SlowSignals::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn a_power_sample_survives_the_word_it_is_stored_in() {
+        assert_eq!(unpack_power(0), None, "nothing stored is nothing read");
+        for has_battery in [false, true] {
+            for on_ac in [false, true] {
+                for saver_on in [false, true] {
+                    for percent in [None, Some(0), Some(1), Some(50), Some(100), Some(255)] {
+                        let sample = PowerSample {
+                            has_battery,
+                            on_ac,
+                            percent,
+                            saver_on,
+                        };
+                        assert_eq!(unpack_power(pack_power(sample)), Some(sample));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rules_take_the_battery_the_charger_the_charge_and_the_saver_from_the_status() {
+        let status = |ac_line, flag, percent, saver| PowerStatus::from_raw(ac_line, flag, percent, saver, 600, 3600);
+
+        assert_eq!(power_sample(&status(0, 2, 18, 1)), battery(false, Some(18), true));
+        assert_eq!(power_sample(&status(1, 9, 80, 0)), battery(true, Some(80), false));
+        assert_eq!(
+            power_sample(&status(0, 1, 255, 0)),
+            battery(false, None, false),
+            "an unknown charge stays unknown"
+        );
+        assert!(
+            !power_sample(&status(1, 128, 255, 0)).has_battery,
+            "a desktop PC has no battery"
+        );
     }
 
     #[test]
@@ -707,6 +902,7 @@ mod tests {
                     load_reads.lock().unwrap_or_else(PoisonError::into_inner).1 += 1;
                     Loads::default()
                 })),
+                power: None,
             },
         );
         std::thread::sleep(Duration::from_millis(200));
