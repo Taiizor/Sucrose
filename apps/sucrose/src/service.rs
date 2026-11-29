@@ -1729,7 +1729,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 );
                                                 last_engines = None;
                                             }
-                                            // Loop Mode, Shuffle Mode and Stretch Mode reach the playing wallpapers at once; the other
+                                            // Loop Mode, Shuffle Mode, Stretch Mode and the Pause Rule reach the playing wallpapers at once; the other
                                             // Wallpaper settings are read when the next wallpaper starts.
                                             if let Some(message) = live_message(&stored) {
                                                 let told = fleet.apply_live(&message, &renderers);
@@ -5673,7 +5673,7 @@ fn engine_change_kind(change: &SettingChange) -> Option<WallpaperType> {
 }
 
 /// The message a saved setting sends to the running renderers at once, `None` for a setting that is read when the next
-/// wallpaper starts (PLAY-01): Loop Mode, Shuffle Mode and Stretch Mode reach what plays, while Hardware Acceleration and
+/// wallpaper starts (PLAY-01): Loop Mode, Shuffle Mode, Stretch Mode and the Pause Rule reach what plays, while Hardware Acceleration and
 /// the interaction settings are read by the next renderer that starts. Screen Layout is no renderer message: it moves
 /// the surfaces (`Fleet::change_screen`).
 fn live_message(change: &SettingChange) -> Option<ToRenderer> {
@@ -5681,17 +5681,19 @@ fn live_message(change: &SettingChange) -> Option<ToRenderer> {
         SettingChange::WallpaperLoop(looping) => Some(ToRenderer::SetLoop(*looping)),
         SettingChange::WallpaperShuffle(shuffle) => Some(ToRenderer::SetShuffle(*shuffle)),
         SettingChange::StretchType(stretch) => Some(ToRenderer::SetStretch(*stretch)),
+        SettingChange::PausePerformanceType(pause) => Some(ToRenderer::SetPauseLevel(*pause)),
         _ => None,
     }
 }
 
-/// Puts the value of a live setting `message` (loop, shuffle or stretch) into the playback settings and web options a
+/// Puts the value of a live setting `message` (loop, shuffle, stretch or pause level) into the playback settings and web options a
 /// job or an assignment carries; every other message changes nothing.
 fn put_live(settings: &mut PlaybackSettings, web: &mut WebOptions, message: &ToRenderer) {
     match message {
         ToRenderer::SetLoop(looping) => settings.looping = *looping,
         ToRenderer::SetShuffle(shuffle) => web.shuffle = *shuffle,
         ToRenderer::SetStretch(stretch) => settings.stretch = *stretch,
+        ToRenderer::SetPauseLevel(pause) => settings.pause = *pause,
         _ => {}
     }
 }

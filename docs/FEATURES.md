@@ -46,7 +46,7 @@ Every feature of the C# app, where it goes in the rewrite, and what each OS allo
 
 ## Performance rules (legacy Backgroundog)
 
-Actions Close / Pause / Resume per condition; trigger after 5 consecutive 1 s polls, recover after 3 (some are immediate). Light vs. Heavy pause. Details: `services.md` §1.1.
+Actions Close / Pause / Resume per condition; trigger after 5 consecutive 1 s polls, recover after 3 (some are immediate). Light vs. Heavy pause. Details: `services.md` §1.1. Rust (Phase 4 Round D, 04-58): every performance key is settable over IPC (`SettingChange::PerformanceCounter`, `PerformanceAction`, `PausePerformanceType`, `FullScreenScope`, the four usages, ping, upload and download values and units, the two adapters) and the service, the only writer, validates it (usages 0..100, ping 0..1000, sizes 0..99999999, units and ping hosts from the legacy lists, adapter text without control characters), saves it in `Setting/Sucrose.json` and broadcasts it. A saved rule change takes effect at once: a new action applies from the next trigger, Resume lets the wallpaper go after the usual 3 polls, and `PerformanceCounter` off releases at once whatever a rule paused or closed (the closed renderers start again), restores the tray and removes the governor and its timer (D-008, D-24: the switch disables only the rules). The Pause Rule (`PausePerformanceType`) reaches the running renderers without a restart (`pause level changed` in the renderer log) and applies from their next pause. The runtime state names the condition that holds the wallpaper (`rule_condition`, D-25, D-27). The Portal shows none of this until the Performance page (04-69).
 
 | Condition | Win | mac | Linux | Notes | Status |
 |---|---|---|---|---|---|
