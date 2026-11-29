@@ -1,0 +1,18 @@
+{
+  "LoopMode": "",
+  "ThemeType": "",
+  "SystemBios": "",
+  "SystemDate": "",
+  "ShuffleMode": "",
+  "StretchMode": "",
+  "SystemAudio": "",
+  "SystemTheme": "",
+  "VolumeLevel": "",
+  "SystemMemory": "",
+  "SystemBattery": "Sucrose('SystemBattery', {0});",
+  "SystemGraphic": "Sucrose('SystemGraphic', {0});",
+  "SystemNetwork": "Sucrose('SystemNetwork', {0});",
+  "SystemStorage": "Sucrose('SystemStorage', {0});",
+  "SystemProcessor": "",
+  "SystemMotherboard": ""
+}

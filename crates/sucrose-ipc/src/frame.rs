@@ -28,6 +28,17 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> Resul
     Ok(())
 }
 
+/// The payload size of `message` in bytes, as [`write_frame`] would send it; a message above [`MAX_FRAME`] is one the peer
+/// would refuse.
+///
+/// # Errors
+/// [`IpcError::Encode`] when the message cannot be encoded.
+pub fn encoded_len<T: Serialize>(message: &T) -> Result<usize, IpcError> {
+    postcard::to_stdvec(message)
+        .map(|payload| payload.len())
+        .map_err(IpcError::Encode)
+}
+
 /// Reads one frame and decodes it.
 ///
 /// Returns [`IpcError::Closed`] when the peer is gone at a frame boundary (or in the middle of one),
@@ -117,6 +128,20 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(reader.position(), 4, "only the header may be consumed");
+    }
+
+    #[test]
+    fn the_encoded_length_is_the_payload_a_frame_would_carry() {
+        let message = ToService::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            pid: 4242,
+            slot: 3,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &message).expect("write");
+
+        assert_eq!(encoded_len(&message).expect("length"), bytes.len() - 4);
+        assert!(encoded_len(&vec![0_u8; MAX_FRAME as usize + 1]).expect("length") > MAX_FRAME as usize);
     }
 
     #[test]

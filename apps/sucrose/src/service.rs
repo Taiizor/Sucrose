@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -28,6 +28,7 @@ use sucrose_core::{
 };
 use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
+    frame::{MAX_FRAME, encoded_len},
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
         MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
@@ -4004,16 +4005,65 @@ fn unix_now_ms() -> u64 {
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Offers a data snapshot to the renderer of `slot` through its writer queue, never waiting for it (T-04-24).
-fn deliver_data(renderers: &Mutex<Renderers>, slot: u8, batch: Vec<(DataGroup, String)>) -> Delivery {
-    match lock(renderers).connections.get(&slot) {
-        Some(link) => match link.offer(ToRenderer::Data(batch)) {
-            Offer::Queued => Delivery::Sent,
-            Offer::Dropped => Delivery::Dropped,
-            Offer::Failed => Delivery::Gone,
-        },
-        None => Delivery::Gone,
+/// Whether the renderer link takes `message` as one frame.
+fn fits_a_frame(message: &ToRenderer) -> bool {
+    encoded_len(message).is_ok_and(|length| length <= MAX_FRAME as usize)
+}
+
+/// The messages that carry `batch` to a renderer: one message when the whole batch fits a frame, else one message per
+/// group in group order. A single group that does not fit a frame is left out and logged once per group: a frame above
+/// [`MAX_FRAME`] makes the writer stop and so ends the connection (T-04-141).
+fn split_data(batch: Vec<(DataGroup, String)>) -> Vec<ToRenderer> {
+    static LOGGED: OnceLock<Mutex<HashSet<DataGroup>>> = OnceLock::new();
+    let whole = ToRenderer::Data(batch);
+    if fits_a_frame(&whole) {
+        return vec![whole];
     }
+    let ToRenderer::Data(batch) = whole else {
+        return Vec::new();
+    };
+    batch
+        .into_iter()
+        .filter_map(|(group, text)| {
+            let length = text.len();
+            let one = ToRenderer::Data(vec![(group, text)]);
+            if fits_a_frame(&one) {
+                return Some(one);
+            }
+            let first = LOGGED
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(group);
+            if first {
+                tracing::warn!(
+                    ?group,
+                    length,
+                    "a data group is larger than one IPC frame and is not sent"
+                );
+            }
+            None
+        })
+        .collect()
+}
+
+/// Offers a data snapshot to the renderer of `slot` through its writer queue, never waiting for it (T-04-24). A batch
+/// larger than one frame goes as one message per group; the answer is the worst of the offers (gone, then dropped).
+fn deliver_data(renderers: &Mutex<Renderers>, slot: u8, batch: Vec<(DataGroup, String)>) -> Delivery {
+    let messages = split_data(batch);
+    let renderers = lock(renderers);
+    let Some(link) = renderers.connections.get(&slot) else {
+        return Delivery::Gone;
+    };
+    let mut delivery = Delivery::Sent;
+    for message in messages {
+        match link.offer(message) {
+            Offer::Queued => {}
+            Offer::Dropped => delivery = Delivery::Dropped,
+            Offer::Failed => return Delivery::Gone,
+        }
+    }
+    delivery
 }
 
 /// Offers the album art `bytes` (blob `id`) to the renderer of `slot` as chunks through its writer queue, never waiting
@@ -7803,6 +7853,104 @@ mod tests {
             assert!(Instant::now() < deadline, "the messages were not written");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn text_of(length: usize) -> String {
+        "x".repeat(length)
+    }
+
+    fn data_groups(message: &ToRenderer) -> Vec<DataGroup> {
+        match message {
+            ToRenderer::Data(batch) => batch.iter().map(|(group, _)| *group).collect(),
+            other => panic!("expected Data, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deliver_data_splitting_keeps_a_batch_that_fits_one_frame_whole() {
+        let batch = vec![(DataGroup::Date, text_of(100)), (DataGroup::Memory, text_of(2_000))];
+
+        let messages = split_data(batch.clone());
+
+        assert_eq!(messages, [ToRenderer::Data(batch)]);
+    }
+
+    #[test]
+    fn deliver_data_splitting_sends_a_batch_above_one_frame_as_one_message_per_group_in_order() {
+        let batch = vec![
+            (DataGroup::Date, text_of(30_000)),
+            (DataGroup::Memory, text_of(30_000)),
+            (DataGroup::Storage, text_of(30_000)),
+        ];
+
+        let messages = split_data(batch.clone());
+
+        assert_eq!(messages.len(), 3, "one message per group");
+        assert_eq!(
+            messages.iter().flat_map(data_groups).collect::<Vec<_>>(),
+            [DataGroup::Date, DataGroup::Memory, DataGroup::Storage]
+        );
+        assert!(messages.iter().all(fits_a_frame), "each message fits a frame");
+        assert_eq!(messages[1], ToRenderer::Data(vec![batch[1].clone()]));
+    }
+
+    #[test]
+    fn deliver_data_splitting_drops_a_single_group_above_one_frame_and_keeps_the_others() {
+        let batch = vec![
+            (DataGroup::Date, text_of(100)),
+            (DataGroup::Storage, text_of(MAX_FRAME as usize + 1)),
+            (DataGroup::Memory, text_of(100)),
+        ];
+
+        let messages = split_data(batch);
+
+        assert_eq!(
+            messages.iter().flat_map(data_groups).collect::<Vec<_>>(),
+            [DataGroup::Date, DataGroup::Memory]
+        );
+    }
+
+    #[test]
+    fn deliver_data_with_an_oversized_group_leaves_the_connection_working() {
+        let renderers = SharedRenderers::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&log);
+        let link = Link::start("test-writer".to_owned(), 0, move |message| {
+            // The real writer ends the connection on a frame the IPC limit refuses; the test writer does the same.
+            let sendable = fits_a_frame(&message);
+            record.lock().unwrap_or_else(PoisonError::into_inner).push(message);
+            sendable
+        })
+        .expect("the writer thread starts");
+        lock(&renderers).connections.insert(0, link);
+
+        let delivery = deliver_data(
+            &renderers,
+            0,
+            vec![
+                (DataGroup::Date, text_of(40_000)),
+                (DataGroup::Storage, text_of(MAX_FRAME as usize + 10)),
+                (DataGroup::Memory, text_of(40_000)),
+            ],
+        );
+        assert_eq!(delivery, Delivery::Sent);
+        let after = deliver_data(&renderers, 0, vec![(DataGroup::Date, text_of(10))]);
+        assert_eq!(after, Delivery::Sent, "the link still takes messages");
+        assert_eq!(
+            deliver_data(&renderers, 9, vec![(DataGroup::Date, text_of(10))]),
+            Delivery::Gone
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while log.lock().unwrap_or_else(PoisonError::into_inner).len() < 3 {
+            assert!(Instant::now() < deadline, "the messages were not written");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let written = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            written.iter().flat_map(data_groups).collect::<Vec<_>>(),
+            [DataGroup::Date, DataGroup::Memory, DataGroup::Date]
+        );
     }
 
     #[test]

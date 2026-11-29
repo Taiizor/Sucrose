@@ -1,0 +1,16 @@
+{
+  "AppVersion": "26.6.19.0",
+  "Version": "1.0.0.0",
+  "Title": "Sucrose fixture: system data",
+  "Thumbnail": "thumbnail.jpg",
+  "Preview": "preview.gif",
+  "Description": "A fixture Web theme for engine runs: a page that receives the Graphic, Network, Storage and Battery system data and keeps each group in window.__data. Not a real theme.",
+  "Author": "Sucrose",
+  "Contact": "https://example.com/web",
+  "Type": 2,
+  "Source": "index.html",
+  "Tags": [
+    "fixture"
+  ],
+  "Arguments": null
+}

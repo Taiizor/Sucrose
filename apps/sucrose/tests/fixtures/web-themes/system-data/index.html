@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sucrose fixture: system data</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #101418; color: #e6edf3; overflow: hidden; }
+  body { font-family: "Segoe UI", sans-serif; padding: 2vw; box-sizing: border-box; }
+  h1 { font-size: 3vw; margin: 0 0 1vw; }
+  #groups { display: flex; flex-wrap: wrap; gap: 1vw; }
+  table { border-collapse: collapse; font-size: 1.2vw; background: #1a2027; min-width: 20vw; }
+  caption { text-align: left; color: #ffcc80; font-weight: bold; padding: 0.2vw 0.4vw; }
+  td { border-top: 1px solid #2d3640; padding: 0.1vw 0.4vw; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td:first-child { color: #8ab4f8; }
+</style>
+</head>
+<body>
+<h1>Sucrose fixture: system data</h1>
+<div id="groups"></div>
+<script>
+  // Every system group the engine sends is kept whole in window.__data[key] (a run reads it through the developer port) and
+  // shown as a small table that is replaced in place on each tick: the State of the group, the number of entries of each
+  // list and the plain values.
+  window.__data = {};
+  var groups = document.getElementById("groups");
+  var tables = {};
+
+  function show(key, data) {
+    var table = tables[key];
+    if (!table) {
+      table = tables[key] = document.createElement("table");
+      table.appendChild(document.createElement("caption")).textContent = key;
+      table.appendChild(document.createElement("tbody"));
+      groups.appendChild(table);
+    }
+    var body = table.tBodies[0];
+    body.textContent = "";
+    Object.keys(data).forEach(function (name) {
+      var value = data[name];
+      var row = body.insertRow();
+      row.insertCell().textContent = name;
+      var text;
+      if (Array.isArray(value)) text = "[" + value.length + " entries]";
+      else if (value && typeof value === "object") text = "{" + Object.keys(value).length + " keys}";
+      else text = String(value);
+      row.insertCell().textContent = text;
+    });
+  }
+
+  // The compatible function of SucroseCompatible.json: `Sucrose('<key>', {0});`, with the group as an object.
+  function Sucrose(key, data) {
+    window.__data[key] = data;
+    if (data && typeof data === "object") show(key, data);
+  }
+</script>
+</body>
+</html>
