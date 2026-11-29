@@ -4,8 +4,8 @@ current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
 stopped_at: Completed 04-71-PLAN.md
-last_updated: "2026-11-29T20:19:59.111Z"
-last_activity: 2026-11-29
+last_updated: "2026-11-29T21:58:02.008Z"
+last_activity: 2026-11-30
 last_activity_desc: Phase 04 execution started
 state_head: d8ed3553fb1095b4e2c8ea85d7bd8493919b55c6
 progress:
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 71 of 71
 Status: Round D executed (04-57..04-71); the 04-71 defects are open for /gsd-debug; Round E is not planned yet
-Last activity: 2026-11-29 — Phase 04 Round D executed (04-57..04-71)
-Next step: Round D is executed (04-57..04-71, 2026-11-29): PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete. Open from the 04-71 maintainer run: PERF-01 (H1 mpv shows a black gap on a Heavy resume, H3 the CEF page stays black after a Heavy resume), PERF-02 (S7 sleep and S8 user switch skipped), PERF-03 (S5 the screen saver did not start, not checked) and PERF-08 (S4 the battery saver rule never fires: saver=false with Windows 11 Energy Saver on); also V1/V4 (the first-start level is low with Engine Volume 100) and V5 (loop switched on again after the end stays black); CEF Heavy private bytes are above Light (for /gsd-verify-work). Before Round E: /gsd-debug the 04-71 defects, then a re-check plan of the failed and unchecked steps (as 04-39 did for Round B), then plan Round E with /gsd-plan-phase 4; PLAY-01..05 complete in Round E. Phase verification and code review run only after Round E. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b) and battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC, PERF-08 stays for the re-check plan) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Last activity: 2026-11-30 — PERF-08 marked Complete (04-71 addendum after debug battery-saver-rule-never-fires)
+Next step: Round D is executed (04-57..04-71, 2026-11-29): PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-08 Complete via the 04-71 addendum (2026-11-30). Open from the 04-71 maintainer run: PERF-01 (H1 mpv shows a black gap on a Heavy resume, H3 the CEF page stays black after a Heavy resume), PERF-02 (S7 sleep and S8 user switch skipped) and PERF-03 (S5 the screen saver did not start, not checked); also V1/V4 (the first-start level is low with Engine Volume 100) and V5 (loop switched on again after the end stays black); CEF Heavy private bytes are above Light (for /gsd-verify-work). Before Round E: /gsd-debug the 04-71 defects, then a re-check plan of the failed and unchecked steps (as 04-39 did for Round B), then plan Round E with /gsd-plan-phase 4; PLAY-01..05 complete in Round E. Phase verification and code review run only after Round E. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b) and battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC and on battery, PERF-08 marked Complete in the 04-71 addendum) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
 
@@ -451,7 +451,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-70: the rule condition travels inside DisabledReason::Paused and Closed, so the Use tooltip, the banner and the tray name the same condition
 - [Phase 04]: 04-70: no rule banner when the service reports a rule without a condition; the Portal never guesses a name
 - [Phase 04]: 04-70: the Engine Volume slider sends once on release; a drag only repaints the icon and the readout
-- [Phase 04]: 04-71: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-01 (H1 black gap on mpv, H3 black CEF page after Heavy resume), PERF-02 (S7, S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 battery saver never fires) stay open and go to /gsd-debug and /gsd-verify-work
+- [Phase 04]: 04-71: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-01 (H1 black gap on mpv, H3 black CEF page after Heavy resume), PERF-02 (S7, S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 battery saver never fires) stay open and go to /gsd-debug and /gsd-verify-work. Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery, both passed, so PERF-08 is Complete (rule case 1)
 
 ### Pending Todos
 

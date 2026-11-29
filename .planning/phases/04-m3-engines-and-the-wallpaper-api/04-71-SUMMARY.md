@@ -2,13 +2,13 @@
 phase: 04-m3-engines-and-the-wallpaper-api
 plan: 71
 subsystem: performance-rules-and-sound
-tags: [maintainer-checkpoint, round-d, performance-governor, heavy-pause, sound-rules, measurements, perf-04, perf-06, perf-07, perf-09, wapi-03]
+tags: [maintainer-checkpoint, round-d, performance-governor, heavy-pause, sound-rules, measurements, perf-04, perf-06, perf-07, perf-08, perf-09, wapi-03]
 requires:
   - phase: 04-m3-engines-and-the-wallpaper-api
     provides: "Round D plans 04-57..04-70 (the governor, session and process rules, processor, graphics and network thresholds, the data groups, Heavy pause, per-page mute, Engine Volume and the two sound rules, the Performance page)"
 provides:
   - "The final Round D check: Task 1 machine proofs U0..U6 on HEAD fa9c96c3, the maintainer's Parts P, H, V and S on HEAD 2be13437 (with the two volume fixes), the log checks L1..L7 and the unattended measurement of 15 runs"
-  - "Five requirements marked Complete by the Complete rule: PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03"
+  - "Six requirements marked Complete by the Complete rule: PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, and PERF-08 via the 2026-11-30 addendum after the debug fix 7c9018ed"
   - "Four pause-level rows and a governor row with a reading paragraph in docs/MEASUREMENTS.md; the FEATURES statuses of the performance and sound rows"
   - "Five defects for /gsd-debug (Heavy resume black gap on mpv, CEF page black after a Heavy resume, first-start volume level, loop switched back on after the end, battery saver never fires) and the findings for /gsd-verify-work"
 affects: [gsd-debug, verify-work, round-e]
@@ -31,9 +31,10 @@ key-files:
 key-decisions:
   - "Complete rule case 1 for PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03: every cell of their rows passed (U3, U4, U5, P2, S1, S2)"
   - "Complete rule case 2 for PERF-01 (H1 and H3 failed), PERF-02 (S7 and S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 failed): left out of requirements-completed, failures and unchecked steps recorded verbatim below"
+  - "Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery (both passed) and chose to mark PERF-08 Complete on those checks (rule case 1)"
   - "PLAY-01..05 stay partial and are never listed (Round E)"
   - "CEF Heavy private bytes (534 MB) above its Light ones (514 MB) are recorded as found and flagged, nothing is tuned here"
-requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03]
+requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08]
 duration: "Task 1 about 15 min (HEAD fa9c96c3); maintainer run T0 21:57:16 local to about 22:47, unattended measurement 22:48:46 to about 23:14 local"
 completed: 2026-11-29
 status: complete
@@ -69,6 +70,9 @@ coverage:
       - kind: manual_procedural
         ref: "S6 ok, S3 ok, S4 failed (saver=false in every power sampled line), S5 not checked, S7 and S8 skipped"
         status: fail
+      - kind: manual_procedural
+        ref: "Addendum 2026-11-30: S4 re-checked on the fixed build 7c9018ed on AC and on battery, rule active and rule recovered lines at every toggle (target/saver-check/Log-ac, target/saver-check/Log)"
+        status: pass
     human_judgment: true
     rationale: "System events on the maintainer's PC; S4 failed and S5, S7, S8 were not checked"
   - id: D5
@@ -303,8 +307,34 @@ None - no external service configuration required.
 - Round D is closed with five requirements Complete. The defects above and the unchecked steps go to /gsd-debug and /gsd-verify-work; PERF-01, PERF-02, PERF-03 and PERF-08 can be listed after the fixes and a recheck of H1, H3, S4 and S5, S7, S8.
 - Round E (libVLC, Media Foundation, Application wallpapers) is the next planned round. The C# app may be started again.
 
+## Addendum (2026-11-30, PERF-08 after the battery saver fix)
+
+After this plan, S4 went through /gsd-debug and was fixed on develop-rust:
+
+- **S4 FAIL (the Battery saver rule never fired, saver=false in every `power sampled` line): fix `7c9018ed`**, session `.planning/debug/resolved/battery-saver-rule-never-fires.md`. Root cause: 04-62 took the saver state only from the `GetSystemPowerStatus` `SystemStatusFlag`, which the Windows 11 Energy Saver does not set. A read-only probe on the maintainer's build 26300 (nine toggles on AC) saw the `EnergySaverState` registry value and the `GUID_ENERGY_SAVER_STATUS` notification follow every toggle within the same second, while `SystemStatusFlag`, `GUID_POWER_SAVING_STATUS` and the WinRT `PowerManager.EnergySaverStatus` stayed off. The rule now counts the saver as on when the flag is 1 or `EnergySaverState` is 1 (the C# rule's source). New tests in power.rs, signals.rs and governor.rs; `cargo xtask ci` passed.
+
+**Maintainer re-check of S4 on the fixed release build** (target/release/sucrose.exe built after the fix, `--no-portal`, scratch data `target/saver-check`, only Battery Saver = Pause armed, Energy Saver in Standard mode; Service log times are UTC):
+
+| Run | Maintainer's answer | Service log |
+|---|---|---|
+| On AC at 100 % (2026-11-29 21:42Z), one toggle | "Durdu, devam etti" (translation: it paused, then resumed) | `saver=true` 21:42:32Z, `rule active condition=BatterySaver action=Pause` 21:42:37Z (4.9 s); `saver=false` 21:42:44Z, `rule recovered` 21:42:46Z (2.8 s) |
+| On battery, `ac=false` at 99 % (2026-11-29 21:55Z), two toggles | "Durdu, devam etti" | `saver=true` 21:55:39Z, `rule active` 21:55:44Z (4.8 s); `saver=false` 21:55:46Z, `rule recovered` 21:55:49Z (2.7 s); `saver=true` 21:55:54Z, `rule active` 21:55:59Z (4.7 s); `saver=false` 21:56:02Z, `rule recovered` 21:56:05Z (2.5 s) |
+
+No ERROR or panicked line in either run's logs (`target/saver-check/Log-ac` and `target/saver-check/Log`); `taskkill.exe` stopped the service after each run and `tasklist.exe` showed no Sucrose process.
+
+**Maintainer decision (2026-11-30, after the debug session):** offered to mark PERF-08 on the AC check alone, the maintainer chose to check on battery as well first: "pil tasarrufun pilde de deneyelim böylelikle daha sağlıklı olur sonuç. ona göre de tamamlandı işaretleriz" (translation: let's also try the battery saver on battery, the result is sounder that way; then we mark it complete accordingly).
+
+**Cells changed by this addendum:**
+
+| Cell | Before | After |
+|---|---|---|
+| PERF-08: battery level | passed (U3, S3) | unchanged |
+| PERF-08: battery saver | U3 passed, **S4 FAILED** (saver=false) | U3 passed; S4 on the fixed build: pass on AC and on battery |
+
+**Complete rule re-applied (case 1):** every cell of PERF-08 (battery level, battery saver) has now passed, so **PERF-08 is listed in `requirements-completed`**. PERF-01, PERF-02 and PERF-03 stay open as recorded above; the re-check plan no longer needs S4.
+
 ## Self-Check: PASSED
 
 - docs/MEASUREMENTS.md and docs/FEATURES.md present with the rows, the paragraph and the statuses; target/measure/round-d-*.json (15 files) and target/round-d-logs (Service, Renderer, Portal and CefRenderer logs, none empty) present.
 - Commit 45b8ed2a is an ancestor of HEAD (measured: 1 commit since plan_head_before 2be13437); no Rust Sucrose process runs (tasklist.exe shows none).
-
+- Addendum (2026-11-30) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `7c9018ed` is an ancestor of HEAD; both runs' logs exist in `target/saver-check/Log-ac` and `target/saver-check/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.

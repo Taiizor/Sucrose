@@ -110,11 +110,11 @@ verification:
   boundary_neighbors:   "registry value None, 0, 1, 2, 3; flag 0, 1, 2; on AC and on battery; percent 100, 60, 18 and unknown"
   guardrail_verdict:    accepted
 files_changed: [crates/sucrose-sysinfo/src/power.rs, crates/sucrose-sysinfo/src/lib.rs, apps/sucrose/src/signals.rs, apps/sucrose/src/governor.rs, docs/FEATURES.md]
-human_verification: passed - maintainer check on the fixed release build on AC (2026-11-29 local 00:42, "Durdu, devam etti"); Service log saver=true -> rule active 4.9 s later, saver=false -> rule recovered 2.8 s later
+human_verification: passed - maintainer checks on the fixed release build: on AC (2026-11-29T21:42Z, local 00:42 on 2026-11-30, "Durdu, devam etti"; saver=true -> rule active 4.9 s later, saver=false -> rule recovered 2.8 s later) and on battery (2026-11-29T21:55Z, ac=false at 99 %, two toggles, "Durdu, devam etti"; rule active 4.8 and 4.7 s, rule recovered 2.7 and 2.5 s); no ERROR line
 commit: 7c9018ed (fix(04-62): the Battery saver rule follows the Windows 11 Energy Saver)
 docs: docs/FEATURES.md Battery level, battery saver row: source change, the probe finding, the re-check of S4 on the fixed build, status ✅. No DECISIONS entry: the change goes back towards the legacy source (04-62 had recorded the flag as a behavior change)
-s4_note: this check re-proves 04-71 step S4 on the fixed build on AC; the 04-71 SUMMARY and PERF-08 are not edited (the re-check plan marks them, STATE.md)
-blind_spot: High savings mode, battery operation of the fixed build and older Windows 10/11 builds were not observed; EnergySaverState is undocumented (GUID_ENERGY_SAVER_STATUS is the documented notification to move to if a later Windows stops writing it)
+s4_note: these checks re-prove 04-71 step S4 on the fixed build on AC and on battery; at the maintainer's choice PERF-08 was marked Complete in the 04-71 SUMMARY addendum (2026-11-30)
+blind_spot: High savings mode and older Windows 10/11 builds were not observed; EnergySaverState is undocumented (GUID_ENERGY_SAVER_STATUS is the documented notification to move to if a later Windows stops writing it)
 
 ## Prevention
 

@@ -74,7 +74,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **PERF-05**: A fullscreen app triggers the configured action (Win ✅ · mac ✅ · Linux ⚠️ Wayland)
 - [x] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
 - [x] **PERF-07**: Network ping, upload and download thresholds trigger the configured action, without the legacy bug that checks ping first even at threshold 0 (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-08**: Battery level and battery saver trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-08**: Battery level and battery saver trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
 - [x] **PERF-09**: Remote desktop and virtual machine/emulator sessions trigger the configured action, detected through OS session APIs where possible instead of process-name lists (Win ✅ · mac ? · Linux ?)
 
 ### Web wallpaper API (`engines.md` §6–7)
@@ -271,7 +271,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | PERF-05 | Phase 2 | Complete |
 | PERF-06 | Phase 4 | Complete |
 | PERF-07 | Phase 4 | Complete |
-| PERF-08 | Phase 4 | Pending |
+| PERF-08 | Phase 4 | Complete |
 | PERF-09 | Phase 4 | Complete |
 | WAPI-01 | Phase 4 | Complete |
 | WAPI-02 | Phase 4 | Complete |
