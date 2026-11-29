@@ -359,6 +359,7 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
         SettingChange::DeveloperPort(value) => settings.engine.developer_port = *value,
+        SettingChange::PerformanceCounter(_) | SettingChange::PerformanceAction { .. } => {}
     }
 }
 
@@ -421,7 +422,8 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use sucrose_core::settings::{
-        DisplayScreenType, EngineType, InputModuleType, InputType, ScreenArea, Stretch, ThemeMode,
+        DisplayScreenType, EngineType, FullScreenAction, InputModuleType, InputType, RuleCondition, ScreenArea,
+        Stretch, ThemeMode,
     };
     use sucrose_ipc::portal::MAX_PATH_TEXT;
 
@@ -578,6 +580,64 @@ mod tests {
         assert_eq!(json["Engine"]["InputType"], "OnlyKeyboard");
         assert_eq!(json["Engine"]["InputModuleType"], "RawInput");
         assert_eq!(json["Engine"]["InputDesktop"], true);
+    }
+
+    #[test]
+    fn a_performance_change_is_stored_under_its_legacy_key_and_the_other_keys_are_kept() {
+        let scratch = Scratch::new("performance-keys");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        assert!(host.settings().backgroundog.performance_counter);
+
+        for change in [
+            SettingChange::PerformanceCounter(false),
+            SettingChange::PerformanceAction {
+                condition: RuleCondition::Memory,
+                action: FullScreenAction::Pause,
+            },
+            SettingChange::PerformanceAction {
+                condition: RuleCondition::Lock,
+                action: FullScreenAction::Resume,
+            },
+            SettingChange::PerformanceAction {
+                condition: RuleCondition::FullScreen,
+                action: FullScreenAction::Close,
+            },
+        ] {
+            assert_eq!(host.apply(change.clone()), Ok(change));
+        }
+
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Backgroundog"]["PerformanceCounter"], false);
+        assert_eq!(json["Backgroundog"]["MemoryPerformance"], "Pause");
+        assert_eq!(json["Backgroundog"]["LockPerformance"], "Resume");
+        assert_eq!(json["Backgroundog"]["FullScreenPerformance"], "Close");
+        assert_eq!(
+            json["Backgroundog"]["SleepPerformance"], "Close",
+            "an untouched rule keeps its value"
+        );
+    }
+
+    #[test]
+    fn every_condition_has_its_own_action_key() {
+        let mut settings = Settings::default();
+        for (index, condition) in RuleCondition::ORDER.into_iter().enumerate() {
+            let action = [
+                FullScreenAction::Close,
+                FullScreenAction::Pause,
+                FullScreenAction::Resume,
+            ][index % 3];
+            write(&mut settings, &SettingChange::PerformanceAction { condition, action });
+        }
+        let rules = crate::governor::RuleSet::from_settings(&settings.backgroundog);
+        for (index, condition) in RuleCondition::ORDER.into_iter().enumerate() {
+            let expected = [
+                FullScreenAction::Close,
+                FullScreenAction::Pause,
+                FullScreenAction::Resume,
+            ][index % 3];
+            assert_eq!(rules.action(condition), expected, "{condition:?}");
+        }
     }
 
     #[test]

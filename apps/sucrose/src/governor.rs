@@ -235,15 +235,9 @@ impl Governor {
     }
 
     /// Replaces the rules after a settings change: what is active stays until its recovery, which a rule now set to
-    /// Resume or a counter now off lets happen after the usual 3 samples.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the settings that change a rule while it runs arrive with the Portal's rule page"
-        )
-    )]
-    pub fn set_rules(&mut self, rules: RuleSet) {
+    /// Resume or a counter now off lets happen after the usual 3 samples. An active condition whose action changed
+    /// between Close and Pause is still undone the way it was done.
+    pub fn reconfigure(&mut self, rules: RuleSet) {
         self.rules = rules;
         for condition in RuleCondition::ORDER {
             let acts = self.active.as_ref().is_some_and(|active| active.condition == condition);
@@ -251,6 +245,12 @@ impl Governor {
                 self.debounces[condition as usize] = debounce_of(condition);
             }
         }
+    }
+
+    /// Lets go of what the active condition does at once, without the recovery debounce, and forgets every count: the
+    /// PerformanceCounter switch went off. Returns what to do to the renderers, empty when nothing acted.
+    pub fn release(&mut self, all: &[String]) -> Vec<(String, RuleAction)> {
+        Vec::new()
     }
 
     /// Whether the signal of `condition` has to be read.
@@ -1014,7 +1014,7 @@ mod tests {
         let mut governor = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
         run_until_it_acts(&mut governor, &memory(90.0), &all);
 
-        governor.set_rules(only(RuleCondition::Memory, PerformanceType::Resume));
+        governor.reconfigure(only(RuleCondition::Memory, PerformanceType::Resume));
 
         for _ in 0..RECOVER_SAMPLES - 1 {
             assert!(governor.evaluate(&memory(90.0), &all, true).is_empty());
@@ -1031,6 +1031,93 @@ mod tests {
                 "a Resume rule never acts"
             );
         }
+    }
+
+    #[test]
+    fn an_active_condition_whose_action_changed_between_close_and_pause_is_undone_the_way_it_was_done() {
+        let all = ids(&["A", "B"]);
+        let mut governor = Governor::new(only(RuleCondition::Memory, PerformanceType::Close));
+        run_until_it_acts(&mut governor, &memory(90.0), &all);
+
+        governor.reconfigure(only(RuleCondition::Memory, PerformanceType::Pause));
+
+        assert_eq!(governor.state(), Some((RuleCondition::Memory, PerformanceType::Close)));
+        assert!(
+            governor.closes("A"),
+            "the wallpaper stays closed until the rule recovers"
+        );
+        for _ in 0..RECOVER_SAMPLES - 1 {
+            assert!(governor.evaluate(&memory(10.0), &all, true).is_empty());
+        }
+        assert_eq!(
+            governor.evaluate(&memory(10.0), &all, true),
+            acts(&[("A", RuleAction::Respawn), ("B", RuleAction::Respawn)])
+        );
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn a_new_action_applies_to_the_next_trigger() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
+        run_until_it_acts(&mut governor, &memory(90.0), &all);
+        governor.reconfigure(only(RuleCondition::Memory, PerformanceType::Resume));
+        for _ in 0..RECOVER_SAMPLES {
+            governor.evaluate(&memory(90.0), &all, true);
+        }
+        assert_eq!(governor.state(), None);
+
+        governor.reconfigure(only(RuleCondition::Memory, PerformanceType::Close));
+
+        assert_eq!(
+            run_until_it_acts(&mut governor, &memory(90.0), &all),
+            acts(&[("A", RuleAction::Close)])
+        );
+        assert_eq!(governor.state(), Some((RuleCondition::Memory, PerformanceType::Close)));
+    }
+
+    #[test]
+    fn releasing_a_paused_rule_resumes_at_once_and_a_closed_one_comes_back() {
+        let all = ids(&["A", "B"]);
+        let mut paused = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
+        run_until_it_acts(&mut paused, &memory(90.0), &all);
+
+        assert_eq!(
+            paused.release(&all),
+            acts(&[("A", RuleAction::Resume), ("B", RuleAction::Resume)])
+        );
+        assert_eq!(paused.state(), None);
+        assert!(!paused.pauses("A"));
+
+        let mut closed = Governor::new(only(RuleCondition::Memory, PerformanceType::Close));
+        run_until_it_acts(&mut closed, &memory(90.0), &all);
+
+        assert_eq!(
+            closed.release(&all),
+            acts(&[("A", RuleAction::Respawn), ("B", RuleAction::Respawn)])
+        );
+        assert_eq!(closed.state(), None);
+        assert!(!closed.closes("A"));
+    }
+
+    #[test]
+    fn releasing_without_an_active_rule_does_nothing_and_a_released_governor_counts_again_from_zero() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
+        assert!(governor.release(&all).is_empty());
+        for _ in 0..TRIGGER_SAMPLES - 1 {
+            governor.evaluate(&memory(90.0), &all, true);
+        }
+
+        assert!(governor.release(&all).is_empty());
+
+        for _ in 0..TRIGGER_SAMPLES - 1 {
+            assert!(
+                governor.evaluate(&memory(90.0), &all, true).is_empty(),
+                "the counts started over after the release"
+            );
+        }
+        assert!(!governor.evaluate(&memory(90.0), &all, true).is_empty());
     }
 
     #[test]

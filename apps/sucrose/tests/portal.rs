@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sucrose_core::{
     library::scan,
     paths::legacy_data_dir,
-    settings::{DisplayScreenType, EngineType, ScreenArea, Stretch, ThemeMode},
+    settings::{DisplayScreenType, EngineType, FullScreenAction, RuleCondition, ScreenArea, Stretch, ThemeMode},
     theme::{WallpaperType, check_selected},
     version::app_version,
 };
@@ -3223,4 +3223,115 @@ fn a_memory_rule_pauses_the_wallpaper() {
         UseOutcome::Refused(UseRefusal::RulePaused),
         "a Use is refused while a rule holds the wallpaper"
     );
+}
+
+/// A rule change from a Portal client takes effect at once (PERF-01, D-24): with a memory rule that pauses the playing
+/// GIF wallpaper (MemoryUsage 1, so any machine is above it), Resume releases it after the recovery debounce, Close
+/// closes it after the five polls, and switching PerformanceCounter off starts the closed renderer again and stops the
+/// rules; the settings file holds the last values. It plays a real GIF wallpaper on the desktop from a scratch data
+/// folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 58 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_rule_change_from_the_portal_takes_effect_at_once() {
+    const NAME: &str = "a_rule_change_from_the_portal_takes_effect_at_once";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(
+        "rule-change",
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": {
+                "PerformanceCounter": true,
+                "MemoryPerformance": "Pause",
+                "MemoryUsage": 1,
+                "PausePerformanceType": "Light",
+                "FullScreenPerformance": "Resume",
+                "BatterySaverPerformance": "Resume",
+                "ScreenSaverPerformance": "Resume",
+                "ProcessorPerformance": "Resume",
+                "VirtualPerformance": "Resume",
+                "NetworkPerformance": "Resume",
+                "GraphicPerformance": "Resume",
+                "BatteryPerformance": "Resume",
+                "RemotePerformance": "Resume",
+                "FocusPerformance": "Resume",
+                "SessionPerformance": "Resume",
+                "ConsolePerformance": "Resume",
+                "SleepPerformance": "Resume",
+                "LockPerformance": "Resume",
+            },
+        }),
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    let first = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &first {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"BuiltInGif\""),
+            "the built-in GIF renderer plays on slot {slot}: {log}"
+        );
+    }
+    wait_for_service_log(&service, "the memory rule becoming active", |log| {
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Memory") && line.contains("Pause"))
+    });
+    wait_for_renderer_log(&service, "paused=true", 20);
+
+    // Resume releases the wallpaper after the recovery debounce.
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    wait_for_renderer_log(&service, "paused=false", 10);
+    let log = wait_for_service_log(&service, "the memory rule recovering", |log| {
+        log.contains("rule recovered")
+    });
+    assert!(
+        log.lines()
+            .any(|line| line.contains("module off") && line.contains("performance")),
+        "no rule is left, so the module goes off: {log}"
+    );
+
+    // A new action applies to the next trigger: Close closes the wallpaper.
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Close,
+    }));
+    wait_for_service_log(&service, "the memory rule closing the wallpaper", |log| {
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Memory") && line.contains("Close"))
+    });
+    wait_for_renderer_log(&service, "the service asked this renderer to close", 15);
+    let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Closed);
+    assert_eq!(runtime.rule, RuleState::Closed);
+    let before = total_engine_starts(&service);
+
+    // The counter switch off releases everything the rules did.
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceCounter(false)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while total_engine_starts(&service) <= before {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the renderer did not start again after the counter went off: {}",
+            service_log(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::None);
+    assert_eq!(runtime.rule, RuleState::None);
+    for line in renderer_logs(&service)
+        .lines()
+        .filter(|line| line.contains("engine started"))
+    {
+        eprintln!("{NAME}: {line}");
+    }
+
+    let settings = service.settings_file();
+    assert_eq!(settings["Backgroundog"]["PerformanceCounter"], false);
+    assert_eq!(settings["Backgroundog"]["MemoryPerformance"], "Close");
 }

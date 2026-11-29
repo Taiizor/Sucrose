@@ -11,8 +11,8 @@
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
     settings::{
-        Backdrop, DisplayScreenType, EngineType, InputModuleType, InputType, ScreenArea, SortKind, SortMode, Stretch,
-        ThemeMode,
+        Backdrop, DisplayScreenType, EngineType, FullScreenAction, InputModuleType, InputType, RuleCondition,
+        ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
     },
     theme::WallpaperType,
 };
@@ -629,6 +629,19 @@ pub enum SettingChange {
     /// How the wallpaper is fitted to its surface (`Engine.StretchType`, DESK-05): the service saves it and sends it to
     /// every renderer at once, with no restart. Appended after [`SettingChange::ScreenType`].
     StretchType(Stretch),
+    /// Whether the performance rules run at all (`Backgroundog.PerformanceCounter`, PERF-01): the service saves it and
+    /// applies it at once. Off, it releases what a rule holds and no rule is evaluated; on, the rules start again.
+    /// Appended after [`SettingChange::StretchType`].
+    PerformanceCounter(bool),
+    /// What `condition` does to the wallpaper (`Backgroundog.*Performance`, PERF-01): Close, Pause or Resume. The service
+    /// saves it and applies it at once: a new action applies, Resume releases the wallpaper after the recovery
+    /// debounce. Appended after [`SettingChange::PerformanceCounter`].
+    PerformanceAction {
+        /// The rule that is changed.
+        condition: RuleCondition,
+        /// What the rule does while it holds.
+        action: FullScreenAction,
+    },
 }
 
 /// The settings the Portal shows: a view of the service's settings, never the file (D-11).
@@ -757,6 +770,8 @@ impl PortalSettings {
             SettingChange::DisplayScreenType(value) => self.display_screen_type = *value,
             SettingChange::ScreenType(value) => self.screen_type = *value,
             SettingChange::StretchType(value) => self.stretch = *value,
+            // The performance view arrives with the other performance keys.
+            SettingChange::PerformanceCounter(_) | SettingChange::PerformanceAction { .. } => {}
         }
     }
 }
@@ -1328,6 +1343,11 @@ mod tests {
             SettingChange::DisplayScreenType(DisplayScreenType::PerDisplay),
             SettingChange::ScreenType(ScreenArea::default()),
             SettingChange::StretchType(Stretch::default()),
+            SettingChange::PerformanceCounter(false),
+            SettingChange::PerformanceAction {
+                condition: RuleCondition::Lock,
+                action: FullScreenAction::default(),
+            },
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");
