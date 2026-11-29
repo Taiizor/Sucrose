@@ -52,7 +52,16 @@ impl StorageStruct {
     /// The object Newtonsoft writes for the struct: the fields in declaration order, the enums as their numbers.
     #[must_use]
     pub fn json(&self) -> Value {
-        json!({})
+        json!({
+            "ShortText": self.short_text,
+            "TypeText": self.type_text,
+            "LongText": self.long_text,
+            "Value": self.value,
+            "Short": self.short,
+            "Long": self.long,
+            "More": self.more,
+            "Type": self.kind
+        })
     }
 }
 
@@ -60,8 +69,41 @@ impl StorageStruct {
 /// byte. Floating point, so the largest units cannot overflow.
 #[must_use]
 pub fn convert(value: f64, input: usize, output: usize) -> f64 {
-    let _ = (input, output);
-    value
+    const BASE: f64 = 1024.0;
+    // The exponents are at most 9, so they fit an i32 whatever the platform.
+    let power = |exponent: usize| BASE.powi(i32::try_from(exponent).unwrap_or(0));
+    match (input, output) {
+        (BIT, BIT) => value,
+        (BIT, BYTE) => value / 8.0,
+        (BYTE, BIT) => value * 8.0,
+        (BIT, _) => value / (8.0 * power(output - 1)),
+        (_, BIT) => value * 8.0 * power(input - 1),
+        _ if input >= output => value * power(input - output),
+        _ => value / power(output - input),
+    }
+}
+
+/// The text .NET Core gives a `double`: the shortest text that reads back as the same number, in exponent form (`1E-07`,
+/// `1.5E-05`, `1E+15`) below 0.0001 and from 1e15 on.
+fn dotnet_text(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let magnitude = value.abs();
+    if !value.is_finite() || (1e-4..1e15).contains(&magnitude) {
+        return value.to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let scientific = format!("{magnitude:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let exponent_sign = if exponent < 0 { '-' } else { '+' };
+    format!("{sign}{mantissa}E{exponent_sign}{:02}", exponent.abs())
+}
+
+/// Whether the legacy `Numeral(value)` returns the text unchanged: it holds an E, B, + or -.
+fn is_symbolic(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, 'E' | 'B' | '+' | '-'))
 }
 
 /// The legacy `Numeral(value, true, true, 2, '0', None)` with the invariant culture: the number as .NET prints it, the
@@ -69,31 +111,70 @@ pub fn convert(value: f64, input: usize, output: usize) -> f64 {
 /// it is.
 #[must_use]
 pub fn numeral(value: f64) -> String {
-    let _ = value;
-    String::new()
+    let text = dotnet_text(value);
+    if is_symbolic(&text) {
+        return text;
+    }
+    let (whole, fraction) = text.split_once('.').unwrap_or((text.as_str(), ""));
+    let mut grouped = String::with_capacity(whole.len() + whole.len() / 3);
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    let decimals: String = fraction.chars().chain("00".chars()).take(2).collect();
+    format!("{grouped}.{decimals}")
+}
+
+/// Whether the legacy `Numeral(value, false, false, Clear: Decimal)` reads "0": the whole part of the number is 0. A text in
+/// exponent form is returned as it is by `Numeral` and is never "0".
+fn reads_as_zero(value: f64) -> bool {
+    let text = dotnet_text(value);
+    !is_symbolic(&text) && text.split('.').next() == Some("0")
+}
+
+/// Whether the legacy `Numeral(value, false, false, 0, Clear: Decimal)` is anything but "1".
+fn is_more(value: f64) -> bool {
+    let text = dotnet_text(value);
+    is_symbolic(&text) || text.split('.').next() != Some("1")
 }
 
 /// `StorageExtension.AutoConvert(value, Byte, Palila)`: the unit before the first one in which the size has no whole part.
 #[must_use]
 pub fn auto(bytes: f64) -> StorageStruct {
-    let _ = bytes;
+    let bytes = if bytes.is_nan() { 0.0 } else { bytes };
+    let mut active = BYTE;
+    if bytes > 0.0 {
+        for unit in BIT..=YOTTABYTE {
+            if reads_as_zero(convert(bytes, BYTE, unit)) {
+                // The unit before the first one without a whole part; a Bit or a Byte stays itself.
+                active = if unit <= BYTE { unit } else { unit - 1 };
+                break;
+            }
+            if unit >= YOTTABYTE {
+                active = unit;
+            }
+        }
+    }
+    let value = convert(bytes, BYTE, active);
+    let (type_text, short_text, long_text) = UNITS[active];
     StorageStruct {
-        short_text: String::new(),
-        type_text: String::new(),
-        long_text: String::new(),
-        value: 0.0,
-        short: 0,
-        long: 0,
-        more: false,
-        kind: 0,
+        short_text: short_text.to_owned(),
+        type_text: type_text.to_owned(),
+        long_text: long_text.to_owned(),
+        value,
+        short: active,
+        long: active,
+        more: is_more(value),
+        kind: active,
     }
 }
 
 /// The text of a size: the legacy number text, a space and the unit name.
 #[must_use]
 pub fn format(storage: &StorageStruct) -> String {
-    let _ = (UNITS, storage);
-    String::new()
+    format!("{} {}", numeral(storage.value), storage.type_text)
 }
 
 #[cfg(test)]

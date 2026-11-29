@@ -15,7 +15,10 @@ use serde_json::Value;
 use sucrose_core::compatible::DataGroup;
 use sucrose_ipc::blob::BLOB_MAX;
 use sucrose_platform::PlatformError;
-use sucrose_sysinfo::{AudioCapture, GraphicSampler, MediaSession, ProcessorSampler, SysInfoError};
+use sucrose_sysinfo::{
+    AudioCapture, GraphicSampler, MediaSession, NetworkReading, Pinger, ProcessorSampler, SysInfoError,
+    ThroughputSampler,
+};
 
 use crate::{
     modules::{module_off, start_module},
@@ -443,6 +446,10 @@ impl DataSettings {
         }
     }
 
+    fn network(&self) -> (String, String) {
+        self.network.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn graphic_adapter(&self) -> String {
         self.graphic_adapter
             .lock()
@@ -474,6 +481,20 @@ impl<T> Held<T> {
     }
 }
 
+/// What the Network group holds while a page wants it: the selected adapter with its throughput counters, and the pinger of
+/// the stored host (its own thread, so a slow ping never delays a reading). Both go when the last page that wants the group
+/// is gone.
+struct NetworkState {
+    /// The stored adapter and ping host this was made for: another pair makes a new state.
+    made_for: (String, String),
+    /// The effective adapter name: the stored one when the machine lists it, else the first listed one.
+    adapter: String,
+    /// Whether the machine lists the adapter.
+    found: bool,
+    throughput: Option<ThroughputSampler>,
+    pinger: Option<Pinger>,
+}
+
 /// What the system sampler keeps between readings: the processor counters (open while a page wants the Processor group),
 /// the GPU counters of the selected adapter (open while a page wants the Graphic group),
 /// the loopback capture of the Audio group (open while a page wants Audio), the BIOS and motherboard texts (read once from
@@ -484,6 +505,8 @@ struct SystemState {
     graphic: Held<GraphicSampler>,
     /// The stored adapter name the held graphics sampler was made for: another name makes a new sampler.
     graphic_for: String,
+    /// The throughput counters and the pinger of the Network group, open while a page wants it.
+    network: Held<NetworkState>,
     settings: DataSettings,
     audio: Held<AudioCapture>,
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
@@ -504,6 +527,7 @@ impl SystemState {
             processor: Held::Empty,
             graphic: Held::Empty,
             graphic_for: String::new(),
+            network: Held::Empty,
             settings,
             audio: Held::Empty,
             media: Held::Empty,
@@ -532,6 +556,7 @@ impl SystemState {
             ),
             DataGroup::Processor => self.processor(),
             DataGroup::Graphic => self.graphic(),
+            DataGroup::Network => self.network(),
             // Nothing is held between readings: the sources are read when a page asks and not at all otherwise (D-24).
             DataGroup::Battery => self.plain(
                 group,
@@ -682,6 +707,64 @@ impl SystemState {
         }
     }
 
+    /// The Network group: the adapter list is read, the throughput counters of the selected adapter are opened and the ping
+    /// starts at the first reading, and all of it is kept until the group is released. The adapter is the stored one when the
+    /// machine lists it, else the first (the Network rule saves that choice, the group only follows it); a changed setting
+    /// makes a new state. Nothing is sampled and no packet is sent while no page wants the group (D-24, T-04-138).
+    fn network(&mut self) -> Option<Value> {
+        let stored = self.settings.network();
+        if matches!(&self.network, Held::Ready(state) if state.made_for != stored) {
+            self.network = Held::Empty;
+        }
+        if self.network.may_try() {
+            match sucrose_sysinfo::adapters() {
+                Ok(list) => {
+                    let (adapter, found) = sucrose_sysinfo::resolve_network_adapter(&stored.0, &list)
+                        .map_or_else(|| (stored.0.clone(), false), |(name, _)| (name, true));
+                    let throughput = found
+                        .then(|| ThroughputSampler::new(&adapter))
+                        .and_then(|opened| opened.inspect_err(|error| self.failed(DataGroup::Network, error)).ok());
+                    let pinger = Pinger::start(&stored.1)
+                        .inspect_err(|error| tracing::debug!(%error, "no ping on this OS"))
+                        .ok();
+                    self.network = Held::Ready(NetworkState {
+                        made_for: stored,
+                        adapter,
+                        found,
+                        throughput,
+                        pinger,
+                    });
+                }
+                Err(SysInfoError::Unsupported(what)) => {
+                    tracing::debug!(group = ?DataGroup::Network, what, "the data group has no provider on this OS");
+                    return None;
+                }
+                Err(error) => {
+                    self.failed(DataGroup::Network, &error);
+                    self.network = Held::Failed(Instant::now());
+                }
+            }
+        }
+        let Held::Ready(state) = &mut self.network else {
+            return Some(sucrose_sysinfo::network_unavailable());
+        };
+        let (upload, download) = state
+            .throughput
+            .as_mut()
+            .and_then(|sampler| sampler.read().ok())
+            .unwrap_or((0.0, 0.0));
+        let ping = state.pinger.as_ref().and_then(Pinger::latest);
+        Some(sucrose_sysinfo::network_snapshot(&NetworkReading {
+            adapter: state.adapter.clone(),
+            found: state.found,
+            upload,
+            download,
+            online: ping.as_ref().is_some_and(|reading| reading.online),
+            host: ping.as_ref().map(|reading| reading.host.clone()).unwrap_or_default(),
+            ping: ping.and_then(|reading| reading.sent),
+        }))
+    }
+
     /// The Audio group: the loopback capture is opened by the first reading and kept until the group is released (D-24). A
     /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`].
     fn audio(&mut self) -> Option<Value> {
@@ -749,6 +832,8 @@ impl SystemState {
         match group {
             DataGroup::Processor => self.processor = Held::Empty,
             DataGroup::Graphic => self.graphic = Held::Empty,
+            // The pinger ends with its state; the counters close.
+            DataGroup::Network => self.network = Held::Empty,
             DataGroup::Audio => {
                 if matches!(self.audio, Held::Ready(_)) {
                     tracing::info!("audio capture stopped");
@@ -1176,7 +1261,6 @@ mod tests {
     fn the_system_sampler_gives_the_date_and_nothing_for_groups_without_a_provider() {
         let sample = system_sampler();
 
-        assert!(sample(DataGroup::Network).is_none(), "the network has no provider yet");
         assert!(sample(DataGroup::Storage).is_none(), "the storage has no provider yet");
         #[cfg(windows)]
         {
@@ -1185,6 +1269,60 @@ mod tests {
             assert_eq!(value["State"], true);
             assert!(!text.contains('\n'), "compact, as the legacy payload");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_network_group_has_the_legacy_keys_and_its_counters_and_pinger_go_with_the_group() {
+        let mut state = SystemState::new();
+        let value = state.read(DataGroup::Network).expect("the network group reads");
+        let keys: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "Host",
+                "Name",
+                "Ping",
+                "State",
+                "Total",
+                "Online",
+                "Upload",
+                "Download",
+                "PingData",
+                "TotalData",
+                "UploadData",
+                "PingAddress",
+                "DownloadData",
+                "FormatTotalData",
+                "FormatUploadData",
+                "FormatDownloadData"
+            ]
+        );
+        assert!(
+            matches!(state.network, Held::Ready(_)),
+            "the counters and the pinger are held"
+        );
+
+        // Another stored adapter or host makes a new state, and a release drops it.
+        state.settings.set_network("No such adapter", "Google");
+        let other = state.read(DataGroup::Network).expect("the network group reads");
+        assert!(
+            matches!(&state.network, Held::Ready(held) if held.made_for == ("No such adapter".to_owned(), "Google".to_owned())),
+            "a changed setting makes a new state"
+        );
+        // An adapter the machine does not list is replaced by the first one it lists, as the Network rule does.
+        assert_eq!(other["State"], true);
+        assert_ne!(other["Name"], "No such adapter");
+        state.release(DataGroup::Network);
+        assert!(
+            matches!(state.network, Held::Empty),
+            "nothing is held once no page wants the group"
+        );
     }
 
     fn module() -> (DataModule, Arc<Mutex<Vec<DataGroup>>>, Log) {

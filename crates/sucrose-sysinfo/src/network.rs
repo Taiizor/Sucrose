@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::SysInfoError;
+use crate::{SysInfoError, float, storage_units};
 
 /// The hosts the ping can go to, as the legacy `PingType` key and the address (Sucrose.Shared.Space Helper/Network.cs
 /// `GetHost`). The settings validation (04-58) accepts only these keys.
@@ -673,14 +673,74 @@ pub struct NetworkReading {
 /// objects and texts.
 #[must_use]
 pub fn network_unavailable() -> Value {
-    json!({})
+    json!({
+        "Host": "",
+        "Name": "",
+        "Ping": 0,
+        "State": false,
+        "Total": float(0.0),
+        "Online": false,
+        "Upload": float(0.0),
+        "Download": float(0.0),
+        "PingData": {},
+        "TotalData": {},
+        "UploadData": {},
+        "PingAddress": "",
+        "DownloadData": {},
+        "FormatTotalData": "",
+        "FormatUploadData": "",
+        "FormatDownloadData": ""
+    })
+}
+
+/// The size object and the text of one figure, or an empty object and an empty text for an adapter that is not read.
+fn sized(found: bool, bytes: f32) -> (Value, String) {
+    if !found {
+        return (json!({}), String::new());
+    }
+    let storage = storage_units::auto(f64::from(bytes));
+    (storage.json(), storage_units::format(&storage))
 }
 
 /// The Network group for `reading`: the keys of the legacy `GetNetworkInfo` in its order.
 #[must_use]
 pub fn network_snapshot(reading: &NetworkReading) -> Value {
-    let _ = reading;
-    json!({})
+    let (ping, ping_data, ping_address) = match &reading.ping {
+        Some(sent) => (
+            sent.round_trip,
+            sent.json(),
+            format!("{} ({})", sent.address, reading.host),
+        ),
+        None => (0, json!({}), String::new()),
+    };
+    // An adapter the machine does not list is not read: its figures stay at their defaults, as in the legacy task.
+    let (upload, download) = if reading.found {
+        (reading.upload, reading.download)
+    } else {
+        (0.0, 0.0)
+    };
+    let total = upload + download;
+    let (upload_data, format_upload) = sized(reading.found, upload);
+    let (download_data, format_download) = sized(reading.found, download);
+    let (total_data, format_total) = sized(reading.found, total);
+    json!({
+        "Host": reading.host,
+        "Name": reading.adapter,
+        "Ping": ping,
+        "State": reading.found,
+        "Total": float(total),
+        "Online": reading.online,
+        "Upload": float(upload),
+        "Download": float(download),
+        "PingData": ping_data,
+        "TotalData": total_data,
+        "UploadData": upload_data,
+        "PingAddress": ping_address,
+        "DownloadData": download_data,
+        "FormatTotalData": format_total,
+        "FormatUploadData": format_upload,
+        "FormatDownloadData": format_download
+    })
 }
 
 #[cfg(test)]
