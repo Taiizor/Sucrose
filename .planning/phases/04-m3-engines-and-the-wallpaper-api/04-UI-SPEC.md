@@ -315,7 +315,7 @@ All new rows use `SettingRow`: title Body semibold over description Label muted,
 - Engine Volume: slider 0 to 100 (220 px) with a Lucide speaker icon at its start that changes with level (`VolumeX` at 0, `Volume` 1-33, `Volume1` 34-66, `Volume2` 67-100) and a 48 px readout; footer: checkbox "Play sound only when focused on the desktop"; checkbox "Play sound only when all applications are silent"; number 1-10 "Sensitivity (Seconds):". Legacy keys `EngineVolume.*`. The slider sends on Release.
 
 **Performance (new tab), legacy order and groups**
-1. Performance Counters switch with the reworded hint under the description.
+1. Performance Counters switch with the reworded hint under the description, shown only while the counters are off (as the legacy expander did).
 2. Pause Rule select (Light, Heavy) with the hint line in the footer.
 3. Group "System Resources" (`Portal.Area.SystemResources`): Processor Usage (action select; footer number "Processor Usage (%):" 0-100), Graphics Usage (action; footer adapter select then number 0-100), Memory Usage (action; number 0-100), Network Usage (action; footer: adapter select, Upload Size and Download Size each a number 0-99999999 plus a unit select, Ping Value number 0-1000 plus a host select).
 4. Group "Operating System": Session Lock, Sleep Mode, User Switch, Log Out, Screen Saver (action selects only).

@@ -217,6 +217,12 @@ pub fn scope_choices() -> Vec<Choice<FullScreenScope>> {
     .collect()
 }
 
+/// Whether the counters note shows: only while the stored counters are off, as the legacy expander showed it. Nothing
+/// shows before the settings arrive.
+pub fn shows_counter_note(counter: Option<bool>) -> bool {
+    counter == Some(false)
+}
+
 /// Whether the row of `condition` carries the Affects select: the scope is read for Full Screen only.
 pub fn shows_scope(condition: RuleCondition) -> bool {
     condition == RuleCondition::FullScreen
@@ -749,23 +755,23 @@ impl PerformancePage {
     /// The Performance Counters row: the switch and the note that no rule works while it is off.
     fn counter_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
-        let on = self
-            .settings
-            .as_ref()
-            .is_some_and(|settings| settings.performance.counter);
+        let counter = self.settings.as_ref().map(|settings| settings.performance.counter);
+        let on = counter.unwrap_or(false);
         let switch = Switch::new("performance-counter")
             .checked(on)
             .disabled(state.disabled())
             .accessibility_label(tr("Portal.PerformanceSettingPage.Counter"))
             .on_click(cx.listener(|this, value: &bool, _, _| this.send(SettingChange::PerformanceCounter(*value))));
-        SettingRow::new(
+        let mut row = SettingRow::new(
             tr("Portal.PerformanceSettingPage.Counter"),
             Some(tr("Portal.PerformanceSettingPage.Counter.Description")),
         )
         .control(switch, 40.)
-        .footer(info_alert(tr("Portal.PerformanceSettingPage.Counter.CounterHint"), cx))
-        .state(state)
-        .build(cx)
+        .state(state);
+        if shows_counter_note(counter) {
+            row = row.footer(info_alert(tr("Portal.PerformanceSettingPage.Counter.CounterHint"), cx));
+        }
+        row.build(cx)
     }
 
     /// The Pause Rule row: the select and the sentence that says what Light and Heavy do.
@@ -932,6 +938,13 @@ mod tests {
             "Note: None of the performance rules below will work."
         );
         assert!(crate::i18n::tr("Portal.PerformanceSettingPage.Pause.Hint").starts_with("Light pauses playback"));
+    }
+
+    #[test]
+    fn performance_the_counter_note_shows_only_while_the_counters_are_off() {
+        assert!(super::shows_counter_note(Some(false)));
+        assert!(!super::shows_counter_note(Some(true)));
+        assert!(!super::shows_counter_note(None));
     }
 
     #[test]
