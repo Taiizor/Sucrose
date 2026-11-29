@@ -37,6 +37,19 @@ use crate::{
     theme, toast,
 };
 
+/// The adapters the service listed (`PortalRequest::GetAdapters`), kept for the Performance page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdapterLists {
+    /// The graphics adapters of the machine.
+    pub graphics: Vec<String>,
+    /// The network interfaces of the machine.
+    pub network: Vec<String>,
+    /// The graphics adapter the Graphic rule measures.
+    pub graphic_selected: String,
+    /// The network adapter the Network rule measures.
+    pub network_selected: String,
+}
+
 /// The Portal window's content. Later plans add the pages as children.
 #[allow(
     dead_code,
@@ -51,6 +64,8 @@ pub struct PortalApp {
     pub runtime: Option<RuntimeState>,
     /// What the service detected about the engines; the Wallpaper settings page and the cards read it.
     pub engines: Option<EngineReportView>,
+    /// The adapters the service listed last; empty until the Performance page asks.
+    pub adapters: AdapterLists,
     /// The engines whose fallback toast was raised in this run (UI-SPEC E3: once per run per engine).
     announced_fallbacks: Vec<EngineType>,
     /// What the window shows: the library or a settings page.
@@ -202,6 +217,7 @@ impl PortalApp {
             settings: None,
             runtime: None,
             engines: None,
+            adapters: AdapterLists::default(),
             announced_fallbacks: Vec::new(),
             mode,
             link,
@@ -617,6 +633,24 @@ impl PortalApp {
                 PortalEvent::Close => {
                     tracing::info!("the service is stopping, closing the Portal");
                     cx.quit();
+                }
+                PortalEvent::Adapters {
+                    graphics,
+                    network,
+                    graphic_selected,
+                    network_selected,
+                } => {
+                    tracing::debug!(
+                        graphics = graphics.len(),
+                        network = network.len(),
+                        "the service sent the adapter lists"
+                    );
+                    self.adapters = AdapterLists {
+                        graphics,
+                        network,
+                        graphic_selected,
+                        network_selected,
+                    };
                 }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(

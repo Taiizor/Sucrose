@@ -29,9 +29,9 @@ use sucrose_core::{
 use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
     portal::{
-        DisplayView, EngineReportView, Launch, LaunchReply, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome, RuleState,
-        RuntimeState, SettingChange, UseOutcome, UseRefusal,
+        DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
+        MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
+        RuleState, RuntimeState, SettingChange, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -1308,6 +1308,60 @@ fn network_adapters() -> Vec<String> {
     })
 }
 
+/// The answer to a [`PortalRequest::GetAdapters`]: the graphics and network adapters of the machine and the ones the rules
+/// measure. A selection the settings did not hold (empty, or an adapter the machine no longer has) is the first adapter,
+/// which is saved before the answer, so the Portal learns it as a [`PortalEvent::Changed`] ahead of the lists (the legacy
+/// auto-fill). The software renderer is left out of the graphics list.
+fn adapters_events(
+    host: &mut SettingsHost,
+    platform: &dyn sucrose_platform::Platform,
+    network: &dyn Fn() -> Vec<String>,
+) -> Vec<PortalEvent> {
+    let mut events = Vec::new();
+    let graphics = graphic_targets(&platform.gpu_adapters());
+    let stored = host.settings().backgroundog.graphic_adapter.clone();
+    let mut graphic_selected = String::new();
+    if let Some((target, replaced)) = sucrose_sysinfo::resolve_adapter(&stored, &graphics) {
+        graphic_selected.clone_from(&target.name);
+        if replaced {
+            tracing::info!(adapter = %target.name, previous = %stored, "graphics adapter chosen");
+            match host.apply(SettingChange::GraphicAdapter(target.name.clone())) {
+                Ok(saved) => events.push(PortalEvent::Changed(saved)),
+                Err(reason) => {
+                    tracing::warn!(%reason, adapter = %target.name, "the chosen graphics adapter could not be saved");
+                }
+            }
+        }
+    }
+    let network_list = network();
+    let stored = host.settings().backgroundog.network_adapter.clone();
+    let mut network_selected = String::new();
+    if let Some((name, replaced)) = sucrose_sysinfo::resolve_network_adapter(&stored, &network_list) {
+        network_selected.clone_from(&name);
+        if replaced {
+            tracing::info!(adapter = %name, previous = %stored, "network adapter chosen");
+            match host.apply(SettingChange::NetworkAdapter(name.clone())) {
+                Ok(saved) => events.push(PortalEvent::Changed(saved)),
+                Err(reason) => {
+                    tracing::warn!(%reason, adapter = %name, "the chosen network adapter could not be saved");
+                }
+            }
+        }
+    }
+    events.push(PortalEvent::Adapters {
+        graphics: graphics
+            .iter()
+            .filter(|adapter| sucrose_sysinfo::vendor_name(adapter.vendor_id) != "Microsoft")
+            .take(MAX_ADAPTERS)
+            .map(|adapter| adapter.name.clone())
+            .collect(),
+        network: network_list.into_iter().take(MAX_ADAPTERS).collect(),
+        graphic_selected,
+        network_selected,
+    });
+    events
+}
+
 /// What [`sync_network_adapter`] last resolved: the stored adapter, the stored ping host and whether the ping is on.
 type NetworkKey = (String, String, bool);
 
@@ -2206,6 +2260,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             &SystemStartup,
                                             legacy_startup,
                                         )));
+                                    }
+                                }
+                                PortalRequest::GetAdapters => {
+                                    for event in adapters_events(&mut host, platform.as_ref(), &network_adapters) {
+                                        portals.send(event);
                                     }
                                 }
                                 PortalRequest::GetArguments { engine } => {
@@ -10526,6 +10585,57 @@ mod tests {
         // While the service quits nothing is measured.
         sync(&mut fleet, &mut host, true);
         assert!(fleet.graphic_target.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_adapter_lists_leave_out_the_software_renderer_and_save_an_auto_filled_selection() {
+        let platform = AdaptersFake(vec![
+            gpu("Basic Render", "0x0_0x1", 0x1414),
+            gpu("Real GPU", "0x0_0x2", 0x10DE),
+        ]);
+        let list = || vec!["Ethernet".to_owned(), "Wi-Fi".to_owned()];
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-adapter-lists", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut host, _) = SettingsHost::open(&dir, None);
+
+        // Nothing stored: both first adapters are chosen and saved, and the Portal hears of the saves before the lists.
+        let events = adapters_events(&mut host, &platform, &list);
+        assert_eq!(
+            events,
+            vec![
+                PortalEvent::Changed(SettingChange::GraphicAdapter("Real GPU".to_owned())),
+                PortalEvent::Changed(SettingChange::NetworkAdapter("Ethernet".to_owned())),
+                PortalEvent::Adapters {
+                    graphics: vec!["Real GPU".to_owned()],
+                    network: list(),
+                    graphic_selected: "Real GPU".to_owned(),
+                    network_selected: "Ethernet".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(host.settings().backgroundog.graphic_adapter, "Real GPU");
+        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+
+        // A stored selection the machine has is kept and nothing is saved.
+        host.apply(SettingChange::NetworkAdapter("Wi-Fi".to_owned()))
+            .expect("a valid adapter name");
+        let events = adapters_events(&mut host, &platform, &list);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            PortalEvent::Adapters { network_selected, graphic_selected, .. }
+                if network_selected == "Wi-Fi" && graphic_selected == "Real GPU"
+        ));
+
+        // A machine without adapters answers with empty lists and saves nothing.
+        let bare = AdaptersFake(Vec::new());
+        let events = adapters_events(&mut host, &bare, &Vec::new);
+        assert!(matches!(
+            events.last(),
+            Some(PortalEvent::Adapters { graphics, network, graphic_selected, network_selected })
+                if graphics.is_empty() && network.is_empty() && graphic_selected.is_empty() && network_selected.is_empty()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

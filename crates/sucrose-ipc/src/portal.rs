@@ -203,6 +203,9 @@ pub enum PortalRequest {
     /// The editor window closed: every open working copy is written now. Appended after
     /// [`PortalRequest::DeletePropertyFile`].
     EditorClosed,
+    /// Ask for the graphics and network adapters of the machine and the ones that are measured (the Performance page's
+    /// adapter lists). The answer is [`PortalEvent::Adapters`]. Appended after [`PortalRequest::EditorClosed`].
+    GetAdapters,
 }
 
 /// Messages from the service to the Portal.
@@ -320,7 +323,24 @@ pub enum PortalEvent {
         /// How it ended.
         outcome: PropertyFileOutcome,
     },
+    /// The answer to a [`PortalRequest::GetAdapters`]: the adapters the machine has and which of them the Graphic and the
+    /// Network rules measure. A selection the settings did not hold (empty, or an adapter the machine no longer has) is
+    /// the first adapter, which the service saved before answering (the legacy auto-fill). Appended after
+    /// [`PortalEvent::PropertyFileResult`].
+    Adapters {
+        /// The names of the graphics adapters, the software renderer left out, at most [`MAX_ADAPTERS`].
+        graphics: Vec<String>,
+        /// The names of the network interfaces, at most [`MAX_ADAPTERS`].
+        network: Vec<String>,
+        /// The graphics adapter that is measured, empty when the machine has none.
+        graphic_selected: String,
+        /// The network adapter that is measured, empty when the machine has none.
+        network_selected: String,
+    },
 }
+
+/// The most adapter names one [`PortalEvent::Adapters`] carries per list; a machine has a handful.
+pub const MAX_ADAPTERS: usize = 64;
 
 /// How an add or a delete of a filedropdown's file ended.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1350,6 +1370,7 @@ mod tests {
                 file: String::new(),
             },
             PortalRequest::EditorClosed,
+            PortalRequest::GetAdapters,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1428,10 +1449,50 @@ mod tests {
                 key: String::new(),
                 outcome: PropertyFileOutcome::Added,
             },
+            PortalEvent::Adapters {
+                graphics: Vec::new(),
+                network: Vec::new(),
+                graphic_selected: String::new(),
+                network_selected: String::new(),
+            },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
         }
+    }
+
+    #[test]
+    fn the_adapter_lists_survive_the_wire_and_fit_one_frame() {
+        let longest = "N".repeat(255);
+        let event = PortalEvent::Adapters {
+            graphics: vec!["NVIDIA GeForce RTX 3050".to_owned()],
+            network: vec![
+                "Intel[R] Wi-Fi 6 AX201 160MHz".to_owned(),
+                "Realtek Gaming 2.5GbE".to_owned(),
+            ],
+            graphic_selected: "NVIDIA GeForce RTX 3050".to_owned(),
+            network_selected: "Intel[R] Wi-Fi 6 AX201 160MHz".to_owned(),
+        };
+        let bytes = postcard::to_stdvec(&event).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        let request = postcard::to_stdvec(&PortalRequest::GetAdapters).expect("encode");
+        assert_eq!(
+            postcard::from_bytes::<PortalRequest>(&request).expect("decode"),
+            PortalRequest::GetAdapters
+        );
+        // The most a service sends: both lists full of long names.
+        let full = PortalEvent::Adapters {
+            graphics: vec![longest.clone(); MAX_ADAPTERS],
+            network: vec![longest.clone(); MAX_ADAPTERS],
+            graphic_selected: longest.clone(),
+            network_selected: longest,
+        };
+        let bytes = postcard::to_stdvec(&full).expect("encode");
+        assert!(
+            u32::try_from(bytes.len()).is_ok_and(|size| size < crate::frame::MAX_FRAME),
+            "{} bytes",
+            bytes.len()
+        );
     }
 
     #[test]
