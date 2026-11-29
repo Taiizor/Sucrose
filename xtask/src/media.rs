@@ -406,6 +406,134 @@ pub fn counter_parts(width: u32, height: u32, count: u32, delay_ms: u32) -> Vec<
         .collect()
 }
 
+/// The sample rate of the tone video's sound track.
+const TONE_RATE: u32 = 48_000;
+/// The pitch of the tone video's sound track in Hz.
+const TONE_HZ: f64 = 440.0;
+/// The tone's gain: a quiet sine, so a sound check does not startle anybody.
+const TONE_GAIN: f64 = 0.05;
+
+/// Appends a RIFF list: `LIST`, size, the list type, then `data` (already chunks).
+fn riff_list(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    let mut body = Vec::with_capacity(data.len() + 4);
+    body.extend_from_slice(kind);
+    body.extend_from_slice(data);
+    riff_chunk(out, b"LIST", &body);
+}
+
+/// `values` as little-endian 32-bit words.
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
+/// The JPEG of frame `frame` of the counter animation.
+fn counter_jpeg(frame: u32, width: u32, height: u32) -> Outcome<Vec<u8>> {
+    let rgb = image::DynamicImage::ImageRgba8(counter_frame(frame % 24, width, height)).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+        .map_err(|error| format!("cannot encode a video frame: {error}"))?;
+    Ok(jpeg)
+}
+
+/// An AVI file with a motion JPEG video stream (the counter frames of `counter_frame`, `width` x `height`, `frames`
+/// of them at `fps`) and a 16-bit mono PCM sound track, a 440 Hz sine at a gain of 0.05, as long as the video. Nothing
+/// is random and no codec crate is added: `image`'s JPEG encoder makes the frames and the container is written here, so
+/// the same call writes the same bytes on every run. Any player that reads AVI plays it (mpv does).
+///
+/// # Errors
+/// When `frames`, `fps` or a side is zero, or a frame cannot be encoded.
+pub fn tone_video(width: u32, height: u32, frames: u32, fps: u32) -> Outcome<Vec<u8>> {
+    if width == 0 || height == 0 || frames == 0 || fps == 0 {
+        return Err("a tone video needs a size, a frame count and a frame rate".to_owned());
+    }
+    let per_frame = TONE_RATE / fps;
+    let samples = u64::from(per_frame) * u64::from(frames);
+    let mut movie = Vec::new();
+    // Offsets are counted from the start of the `movi` list's type, as the idx1 chunk wants.
+    let mut index = Vec::new();
+    let mut largest = 0_u32;
+    for frame in 0..frames {
+        let jpeg = counter_jpeg(frame, width, height)?;
+        let pcm: Vec<u8> = (0..per_frame)
+            .flat_map(|step| {
+                let at = u64::from(frame) * u64::from(per_frame) + u64::from(step);
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                let sample = ((at as f64 / f64::from(TONE_RATE) * TONE_HZ * std::f64::consts::TAU).sin()
+                    * TONE_GAIN
+                    * f64::from(i16::MAX)) as i16;
+                sample.to_le_bytes()
+            })
+            .collect();
+        for (id, data) in [(b"00dc", &jpeg), (b"01wb", &pcm)] {
+            let offset = u32::try_from(movie.len() + 4).unwrap_or(u32::MAX);
+            let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
+            largest = largest.max(size);
+            index.extend_from_slice(&words(&[u32::from_le_bytes(*id), 0x10, offset, size]));
+            riff_chunk(&mut movie, id, data);
+        }
+    }
+
+    let micros = 1_000_000 / fps;
+    let mut main_header = words(&[micros, 0, 0, 0x10, frames, 0, 2, largest, width, height]);
+    main_header.extend_from_slice(&words(&[0; 4]));
+
+    let mut video_header = Vec::new();
+    video_header.extend_from_slice(b"vidsMJPG");
+    video_header.extend_from_slice(&words(&[0, 0, 0, 1, fps, 0, frames, largest, u32::MAX, 0]));
+    video_header.extend_from_slice(&[0, 0, 0, 0]);
+    video_header.extend_from_slice(&u16::try_from(width).unwrap_or(u16::MAX).to_le_bytes());
+    video_header.extend_from_slice(&u16::try_from(height).unwrap_or(u16::MAX).to_le_bytes());
+    let mut video_format = words(&[40, width, height]);
+    video_format.extend_from_slice(&[1, 0, 24, 0]);
+    video_format.extend_from_slice(b"MJPG");
+    video_format.extend_from_slice(&words(&[width * height * 3, 0, 0, 0, 0]));
+
+    let mut audio_header = Vec::new();
+    audio_header.extend_from_slice(b"auds\0\0\0\0");
+    audio_header.extend_from_slice(&words(&[
+        0,
+        0,
+        0,
+        2,
+        TONE_RATE * 2,
+        0,
+        u32::try_from(samples).unwrap_or(u32::MAX),
+        TONE_RATE * 2 / fps,
+        u32::MAX,
+        2,
+    ]));
+    audio_header.extend_from_slice(&[0; 8]);
+    let mut audio_format = Vec::new();
+    // WAVEFORMATEX: PCM, mono, rate, bytes per second, block align, bits per sample.
+    audio_format.extend_from_slice(&1_u16.to_le_bytes());
+    audio_format.extend_from_slice(&1_u16.to_le_bytes());
+    audio_format.extend_from_slice(&TONE_RATE.to_le_bytes());
+    audio_format.extend_from_slice(&(TONE_RATE * 2).to_le_bytes());
+    audio_format.extend_from_slice(&2_u16.to_le_bytes());
+    audio_format.extend_from_slice(&16_u16.to_le_bytes());
+
+    let mut header_list = Vec::new();
+    riff_chunk(&mut header_list, b"avih", &main_header);
+    for (header, format) in [(&video_header, &video_format), (&audio_header, &audio_format)] {
+        let mut stream = Vec::new();
+        riff_chunk(&mut stream, b"strh", header);
+        riff_chunk(&mut stream, b"strf", format);
+        riff_list(&mut header_list, b"strl", &stream);
+    }
+
+    let mut body = Vec::new();
+    riff_list(&mut body, b"hdrl", &header_list);
+    riff_list(&mut body, b"movi", &movie);
+    riff_chunk(&mut body, b"idx1", &index);
+    let mut file = Vec::new();
+    let mut riff = Vec::with_capacity(body.len() + 4);
+    riff.extend_from_slice(b"AVI ");
+    riff.extend_from_slice(&body);
+    riff_chunk(&mut file, b"RIFF", &riff);
+    Ok(file)
+}
+
 /// `cargo xtask media-fixtures --out <dir>`: writes `anim.gif`, `anim.png` and `anim.webp` into `<dir>`. Without `--out` it
 /// writes the committed fixtures folder.
 pub fn run(args: &[String]) -> ExitCode {
@@ -619,5 +747,62 @@ mod tests {
         assert_eq!(parts.len(), 24);
         assert_ne!(parts[0].image, parts[1].image);
         assert_ne!(parts[22].image, parts[23].image);
+    }
+
+    /// The chunks of one RIFF level: four-character code and data.
+    fn riff_chunks(mut bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut chunks = Vec::new();
+        while bytes.len() >= 8 {
+            let kind: [u8; 4] = bytes[..4].try_into().unwrap();
+            let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+            chunks.push((kind, bytes[8..8 + size].to_vec()));
+            bytes = &bytes[(8 + size + size % 2).min(bytes.len())..];
+        }
+        chunks
+    }
+
+    #[test]
+    fn media_tone_video_is_an_avi_of_jpeg_frames_and_a_pcm_tone() {
+        let bytes = tone_video(160, 90, 30, 15).unwrap();
+
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"AVI ");
+        let size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert_eq!(size + 8, bytes.len(), "the RIFF size covers the whole file");
+        let top = riff_chunks(&bytes[12..]);
+        let kinds: Vec<&[u8; 4]> = top.iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, [b"LIST", b"LIST", b"idx1"]);
+        assert_eq!(&top[0].1[..4], b"hdrl");
+        assert_eq!(&top[1].1[..4], b"movi");
+        // 30 frames and 30 sound chunks, interleaved, with a 16-bit mono PCM sample count of two seconds.
+        let movie = riff_chunks(&top[1].1[4..]);
+        let video: Vec<_> = movie.iter().filter(|(kind, _)| kind == b"00dc").collect();
+        let audio: Vec<_> = movie.iter().filter(|(kind, _)| kind == b"01wb").collect();
+        assert_eq!((video.len(), audio.len()), (30, 30));
+        assert!(
+            video.iter().all(|(_, data)| data.starts_with(&[0xFF, 0xD8])),
+            "JPEG frames"
+        );
+        let samples: Vec<i16> = audio
+            .iter()
+            .flat_map(|(_, data)| data.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)))
+            .collect();
+        assert_eq!(samples.len(), 96_000, "two seconds at 48 kHz");
+        let peak = samples.iter().map(|sample| i32::from(*sample).abs()).max().unwrap();
+        assert!((1500..=1700).contains(&peak), "a gain of 0.05, got {peak}");
+        let crossings = samples.windows(2).filter(|pair| pair[0] < 0 && pair[1] >= 0).count();
+        assert!(
+            (870..=890).contains(&crossings),
+            "440 Hz for two seconds, got {crossings}"
+        );
+        assert_eq!(top[2].1.len(), 60 * 16, "one index entry per chunk");
+        assert_eq!(bytes, tone_video(160, 90, 30, 15).unwrap(), "the same bytes every time");
+    }
+
+    #[test]
+    fn media_tone_video_refuses_an_empty_video() {
+        assert!(tone_video(0, 90, 30, 15).is_err());
+        assert!(tone_video(160, 90, 0, 15).is_err());
+        assert!(tone_video(160, 90, 30, 0).is_err());
     }
 }

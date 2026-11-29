@@ -39,8 +39,10 @@ const CONNECT_ATTEMPTS: u32 = 20;
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
 
 mod audio;
+mod heavy;
 
 use self::audio::{AudioController, REAPPLY};
+use self::heavy::{Heavy, Step};
 
 /// Exit code for "the desktop surface could not be attached", reported to the service like any other start failure.
 const EXIT_START_FAILURE: u8 = crate::supervisor::START_FAILED;
@@ -108,6 +110,8 @@ struct SyncState {
     reloaded: AtomicBool,
     /// Set by the clock thread when the file could not be played: the renderer exits with the start-failure code.
     start_failed: AtomicBool,
+    /// What a Heavy pause shares between the IPC thread and the surface thread (D-044).
+    heavy: Arc<Heavy>,
 }
 
 /// The newest rectangle the service asked for, waiting for the thread that owns the surface to apply it.
@@ -171,15 +175,20 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let sucrose_set = is_web && assignment.properties_kind.as_deref() == Some(SUCROSE_KIND);
     let start_levels = sucrose_set.then(|| sucrose_start_levels(assignment.properties.take().as_deref()));
     let proxy = event_loop.proxy();
+    // What a Heavy pause shares between the IPC thread and this one (D-044).
+    let heavy = Arc::new(Heavy::default());
     // An engine without a clock (a page) reports its own first frame, from the thread that owns the surface, through
     // its own handle on the connection.
     let playing_writer = connection.try_clone().ok().map(|writer| Arc::new(Mutex::new(writer)));
     let on_playing: Arc<dyn Fn() + Send + Sync> = {
         let writer = playing_writer.clone();
+        let heavy = Arc::clone(&heavy);
+        let proxy = proxy.clone();
         Arc::new(move || {
             if let Some(writer) = &writer {
                 tell_playing(&mut writer.lock().unwrap_or_else(PoisonError::into_inner));
             }
+            heavy.first_frame_shown(&proxy);
         })
     };
     let on_data_wanted: Arc<dyn Fn(Vec<DataGroup>) + Send + Sync> = {
@@ -244,6 +253,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         looping: AtomicBool::new(assignment.settings.looping),
         reloaded: AtomicBool::new(false),
         start_failed: AtomicBool::new(false),
+        heavy: Arc::clone(&heavy),
     });
     // The clock thread tells the service the wallpaper plays once the first frame is shown, and publishes the master's
     // clock. It is started before the connection moves into the reader thread, and joined before the engine is
@@ -257,9 +267,17 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             let clock_sync = Arc::clone(&sync);
             let stop = Arc::clone(&clock_stop);
             let clock_proxy = proxy.clone();
-            let spawned = thread::Builder::new()
-                .name("clock".to_owned())
-                .spawn(move || publish_clock(writer, clock_engine.as_ref(), &clock_sync, &stop, &clock_proxy));
+            let clock_heavy = Arc::clone(&heavy);
+            let spawned = thread::Builder::new().name("clock".to_owned()).spawn(move || {
+                publish_clock(
+                    writer,
+                    clock_engine.as_ref(),
+                    &clock_sync,
+                    &stop,
+                    &clock_proxy,
+                    &clock_heavy,
+                );
+            });
             match spawned {
                 Ok(handle) => Some(handle),
                 Err(error) => {
@@ -277,6 +295,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     if has_clock && clock_thread.is_none() {
         // Nobody else will announce it: without a clock thread the wallpaper is reported as playing right away.
         tell_playing(&mut connection);
+        heavy.first_frame_shown(&proxy);
     }
     // The reader thread only waits for the end of the session; the loop below must stay on this thread because the
     // surface was created here.
@@ -329,8 +348,11 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // only this thread may touch it, and the pump is the only thing that calls an engine bound to this thread. The
     // loop ends when the reader thread asks for it, or when Windows destroys the surface (the surface posts the quit
     // itself). A killed explorer.exe sends no such message; the service replaces the renderers on TaskbarCreated.
+    let loop_timers = event_loop.timers();
+    let mut heavy_step = Step::default();
     let loop_end = event_loop.run(|event| match event {
         LoopEvent::Wake => {
+            heavy_step.on_wake(&heavy, &engine, loop_timers);
             let rect = pending_rect.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(rect) = rect {
                 current_rect = [rect.left, rect.top, rect.right, rect.bottom];
@@ -345,7 +367,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             Flow::Continue
         }
         LoopEvent::Timer(id) => {
-            if let Some(pump) = pump.as_mut() {
+            if !heavy_step.on_timer(id, &heavy, &engine, &surface, loop_timers)
+                && let Some(pump) = pump.as_mut()
+            {
                 pump.on_timer(id);
             }
             Flow::Continue
@@ -675,7 +699,8 @@ fn wait_for_close(
                 tracing::info!("the service asked this renderer to close");
                 return;
             }
-            Ok(ToRenderer::Pause(paused)) => match engine.set_paused(paused, pause_level) {
+            // A Heavy pause is two steps: the Light pause now, the held picture and the engine's release after it (D-044).
+            Ok(ToRenderer::Pause(paused)) => match sync.heavy.set_paused(engine, paused, pause_level, proxy) {
                 Ok(()) => tracing::info!(paused, level = ?pause_level, "pause changed"),
                 Err(error) => tracing::warn!(%error, paused, "cannot change the pause state"),
             },
@@ -995,6 +1020,7 @@ fn publish_clock(
     sync: &SyncState,
     stop: &AtomicBool,
     proxy: &LoopProxy,
+    heavy: &Heavy,
 ) {
     let Some(clock) = engine.clock() else {
         return;
@@ -1031,6 +1057,7 @@ fn publish_clock(
         }
         if !announced {
             tell_playing(&mut connection);
+            heavy.first_frame_shown(proxy);
             announced = true;
         }
         if !sync.master.load(Ordering::SeqCst) {

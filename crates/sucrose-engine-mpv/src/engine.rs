@@ -40,6 +40,16 @@ pub struct MpvEngine {
     events: Mutex<Option<Receiver<PlayerEvent>>>,
     /// The set's values and the volume they make with the wallpaper volume (PROP-05, D-06).
     applier: PropertyApplier,
+    /// Where a Heavy pause stopped the file: `Some` while the decoder and the video output are released, with the position
+    /// to resume from (D-044).
+    released: Mutex<Option<Released>>,
+}
+
+/// What a Heavy pause remembers of the file it stopped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Released {
+    /// The playback position in seconds, when the first frame had been shown.
+    position: Option<f64>,
 }
 
 /// Loads the bundled libmpv (only the renderer does, D-17) and starts the player embedded in the window `wid`, with
@@ -83,6 +93,7 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
             player,
             events,
             applier,
+            released: Mutex::new(None),
         }),
         pump: None,
     })
@@ -131,9 +142,33 @@ impl Engine for MpvEngine {
         NAME
     }
 
-    fn set_paused(&self, paused: bool, _level: PauseLevel) -> Result<(), EngineError> {
-        // Heavy is handled like Light until Round D: mpv keeps its decoder and only stops advancing.
-        self.player.set_paused(paused).map_err(refused)
+    fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
+        let mut released = self.released.lock().unwrap_or_else(PoisonError::into_inner);
+        if paused {
+            // Light first, always: the picture stays and the clock stops. Heavy then lets go of the decoder and the
+            // video output; the surface holds the last picture meanwhile (D-044).
+            self.player.set_paused(true).map_err(refused)?;
+            if level == PauseLevel::Heavy && released.is_none() {
+                let position = self.player.release().map_err(refused)?;
+                tracing::info!(position = position.unwrap_or(0.0), "heavy pause");
+                *released = Some(Released { position });
+            }
+            return Ok(());
+        }
+        if let Some(Released { position }) = released.take() {
+            // The loop setting, the volume, the stretch and the audio role are player options: they are still set.
+            if let Err(error) = self.player.restore(position) {
+                // The file stays released; the next resume tries again.
+                *released = Some(Released { position });
+                return Err(refused(error));
+            }
+            tracing::info!(
+                position = position.unwrap_or(0.0),
+                loop_file = self.player.get_property_string("loop-file").as_deref().unwrap_or("?"),
+                "heavy resume"
+            );
+        }
+        self.player.set_paused(false).map_err(refused)
     }
 
     fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
@@ -156,6 +191,8 @@ impl Engine for MpvEngine {
     }
 
     fn load_source(&self, source: &Path, settings: &PlaybackSettings) -> Result<(), EngineError> {
+        // A new file replaces the stopped one: there is nothing left to resume.
+        *self.released.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.player.load_source(source, settings).map_err(refused)
     }
 
@@ -279,6 +316,13 @@ mod tests {
         };
         assert_eq!(reason, "libmpv was not found.");
         assert!(hint.contains("fetch-engines") || hint.contains("reinstall"), "{hint}");
+    }
+
+    #[test]
+    fn a_release_remembers_the_position_it_resumes_from() {
+        let released = Released { position: Some(3.5) };
+        assert_eq!(released, Released { position: Some(3.5) });
+        assert_ne!(released, Released { position: None });
     }
 
     #[test]

@@ -205,6 +205,9 @@ struct Shared {
     started_generation: AtomicU64,
     /// mpv's description of the error that ended the file before its first frame, when that happened.
     start_failure: Mutex<Option<String>>,
+    /// Set by [`Player::restore`]: the `start` option it gave the file only places the first frame, and the loop must not
+    /// jump back to it, so the event thread clears it at the first playback restart (mpv loops back to `start`).
+    clear_start: AtomicBool,
 }
 
 impl Shared {
@@ -290,6 +293,8 @@ pub struct Player {
     /// Whether the user's own mpv config was loaded: then the generated look and audio options never applied, and
     /// [`Player::load_source`] leaves those alone too.
     user_config_loaded: bool,
+    /// The source the player was last told to play (what `loadfile` got), for [`Player::restore`].
+    source: Mutex<Option<String>>,
 }
 
 impl Player {
@@ -355,6 +360,7 @@ impl Player {
             shared: Arc::new(Shared::default()),
             receiver: Mutex::new(None),
             user_config_loaded: false,
+            source: Mutex::new(None),
         };
 
         // The user's config first, then the generated look, then the embedding on top: see OpenOptions.
@@ -444,6 +450,52 @@ impl Player {
     /// Pauses (true) or resumes (false) playback.
     pub fn set_paused(&self, paused: bool) -> Result<(), PlayerError> {
         self.set_property("pause", if paused { "yes" } else { "no" })
+    }
+
+    /// The Heavy step of a pause: stops the file, so the decoder, the demuxer cache and the video output are released
+    /// (the window mpv made inside the surface goes with it), and returns the position playback was at. The player stays
+    /// alive with its options (loop, volume, stretch, audio) and its pause state; [`Player::restore`] plays on from the
+    /// returned position. The audio track is not dropped alone: a file with no selected stream ends.
+    pub fn release(&self) -> Result<Option<f64>, PlayerError> {
+        let position = self.time_pos();
+        self.command(&["stop"]).map_err(|message| PlayerError::Property {
+            name: "stop".to_owned(),
+            value: String::new(),
+            message,
+        })?;
+        Ok(position)
+    }
+
+    /// The Heavy resume: loads the source again from `position` (seconds, exact) with the options the player has now.
+    /// The load counts like a new source: `has_started` is false until its first frame, and a file that cannot be opened
+    /// again is a start failure the supervisor handles. The `pause` property is left as it is.
+    pub fn restore(&self, position: Option<f64>) -> Result<(), PlayerError> {
+        let source = self
+            .source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| PlayerError::Load {
+                path: String::new(),
+                message: "no source was loaded before the Heavy pause".to_owned(),
+            })?;
+        let options = restore_options(position);
+        if options.is_some() {
+            self.shared.clear_start.store(true, Ordering::SeqCst);
+        }
+        let generation = self.shared.load_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Err(error) = self.load_with(&source, options.as_deref()) {
+            self.shared.clear_start.store(false, Ordering::SeqCst);
+            self.shared.finish_loading(generation);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// The source the player was last told to play.
+    #[must_use]
+    pub fn source(&self) -> Option<String> {
+        self.source.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Sets whether the file restarts when it ends. The user's own mpv config wins when it is loaded (D-10).
@@ -650,19 +702,40 @@ impl Player {
     }
 
     fn load(&self, path: &str) -> Result<(), PlayerError> {
+        self.load_with(path, None)
+    }
+
+    /// `loadfile` with `replace`, and the per-file `options` ("name=value,name=value") when there are some. The source is
+    /// remembered for [`Player::restore`] once mpv took the command.
+    fn load_with(&self, path: &str, options: Option<&str>) -> Result<(), PlayerError> {
         let refused = |message: String| PlayerError::Load {
             path: path.to_owned(),
             message,
         };
-        let Ok(c_path) = CString::new(path) else {
-            return Err(refused("the path contains a NUL character".to_owned()));
+        let result = match options {
+            // The third argument is the playlist index (-1: the default), the options come fourth.
+            Some(options) => self.command(&["loadfile", path, "replace", "-1", options]),
+            None => self.command(&["loadfile", path, "replace"]),
         };
-        let mut args: [*const c_char; 4] = [c"loadfile".as_ptr(), c_path.as_ptr(), c"replace".as_ptr(), ptr::null()];
-        // SAFETY: the handle is valid; args is a NULL-terminated array of NUL-terminated strings that outlive the
-        // call, and mpv_command copies what it needs before returning.
-        let status = unsafe { self.mpv.api.mpv_command(self.handle.0, args.as_mut_ptr()) };
+        result.map_err(refused)?;
+        *self.source.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.to_owned());
+        Ok(())
+    }
+
+    /// Runs one mpv command; the error is mpv's description (or why the arguments cannot be passed).
+    fn command(&self, args: &[&str]) -> Result<(), String> {
+        let owned: Vec<CString> = args
+            .iter()
+            .map(|argument| CString::new(*argument))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "an argument contains a NUL character".to_owned())?;
+        let mut pointers: Vec<*const c_char> = owned.iter().map(|argument| argument.as_ptr()).collect();
+        pointers.push(ptr::null());
+        // SAFETY: the handle is valid; `pointers` is a NULL-terminated array of NUL-terminated strings that `owned`
+        // keeps alive past the call, and mpv_command copies what it needs before returning.
+        let status = unsafe { self.mpv.api.mpv_command(self.handle.0, pointers.as_mut_ptr()) };
         if status < 0 {
-            return Err(refused(self.error_text(status)));
+            return Err(self.error_text(status));
         }
         Ok(())
     }
@@ -719,6 +792,31 @@ fn property_string(mpv: &Mpv, handle: Handle, name: &str) -> Option<String> {
     Some(text)
 }
 
+/// Sets a property from the event thread; the error is mpv's description.
+fn set_property_text(mpv: &Mpv, handle: Handle, name: &str, value: &str) -> Result<(), String> {
+    let (Ok(c_name), Ok(c_value)) = (CString::new(name), CString::new(value)) else {
+        return Err("the name or value contains a NUL character".to_owned());
+    };
+    // SAFETY: the handle stays valid until the event thread is joined; both strings are NUL-terminated and outlive the
+    // call, and mpv_set_property_string is part of the thread-safe client API.
+    let status = unsafe {
+        mpv.api
+            .mpv_set_property_string(handle.0, c_name.as_ptr(), c_value.as_ptr())
+    };
+    if status < 0 {
+        return Err(error_text(mpv, status));
+    }
+    Ok(())
+}
+
+/// The per-file options of the `loadfile` that resumes after a Heavy pause: play on from `position` with exact seeking.
+/// `None` when there is no position (the first frame was never shown), so the file starts at its beginning.
+fn restore_options(position: Option<f64>) -> Option<String> {
+    position
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map(|seconds| format!("start={seconds:.3},hr-seek=yes"))
+}
+
 /// The text of an mpv error code.
 fn error_text(mpv: &Mpv, status: c_int) -> String {
     // SAFETY: mpv_error_string accepts any code and returns a static NUL-terminated string (client.h).
@@ -754,6 +852,13 @@ fn event_loop(mpv: &Mpv, handle: Handle, stop: &AtomicBool, shared: &Shared, eve
         };
         // Requests made so far, including any made since the previous event was read.
         switch.requested(shared.load_generation.load(Ordering::SeqCst));
+        // The first frame after a Heavy resume is placed; from now on the loop goes back to the start of the file.
+        if event.event_id == sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART
+            && shared.clear_start.swap(false, Ordering::SeqCst)
+            && let Err(message) = set_property_text(mpv, handle, "start", "none")
+        {
+            tracing::warn!(%message, "cannot clear the start position after a Heavy resume, a loop may restart late");
+        }
         match event.event_id {
             sys::mpv_event_id_MPV_EVENT_SHUTDOWN => {
                 tracing::debug!("libmpv shut down");
@@ -770,7 +875,10 @@ fn event_loop(mpv: &Mpv, handle: Handle, stop: &AtomicBool, shared: &Shared, eve
                     // Finished before the event is sent, so whoever receives Started also sees has_started.
                     shared.finish_loading(switch.requested);
                     anchor = take_anchor(mpv, handle, shared);
-                    tracing::info!("playback started on the new source");
+                    tracing::info!(
+                        position = number_property(mpv, handle, "time-pos").unwrap_or(0.0),
+                        "playback started on the new source"
+                    );
                     let _ = events.send(PlayerEvent::Started);
                 } else {
                     anchor = note_restart(mpv, handle, shared, events, anchor);
@@ -935,6 +1043,21 @@ mod tests {
         properties
             .iter()
             .find_map(|(property, value)| (*property == name).then(|| value.clone()))
+    }
+
+    #[test]
+    fn a_heavy_resume_starts_at_the_saved_position_and_touches_no_track_option() {
+        assert_eq!(
+            restore_options(Some(12.34567)).as_deref(),
+            Some("start=12.346,hr-seek=yes")
+        );
+        // A follower has no audio track and a master has one: the options never name a track, so both resume alike.
+        let options = restore_options(Some(1.0)).unwrap();
+        assert!(!options.contains("aid") && !options.contains("vid"), "{options}");
+        // No position (no frame yet), a position at the very start or a broken reading: the file starts at its beginning.
+        assert_eq!(restore_options(None), None);
+        assert_eq!(restore_options(Some(0.0)), None);
+        assert_eq!(restore_options(Some(f64::NAN)), None);
     }
 
     #[test]

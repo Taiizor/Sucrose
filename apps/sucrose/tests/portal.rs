@@ -3676,6 +3676,143 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     assert_eq!(settings["Backgroundog"]["MemoryPerformance"], "Close");
 }
 
+/// The AVI of the `tone-video` fixture (a counter and a quiet 440 Hz tone, 5 s): `SUCROSE_TEST_TONE_VIDEO` when set, else the
+/// one `cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force` wrote.
+fn tone_video_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SUCROSE_TEST_TONE_VIDEO").map(PathBuf::from) {
+        return Some(path).filter(|path| path.is_file());
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = root
+        .ancestors()
+        .nth(2)?
+        .join("target")
+        .join("tone-video")
+        .join("Library")
+        .join("tone-video")
+        .join("tone.avi");
+    file.is_file().then_some(file)
+}
+
+/// The number after `name=` on `line` (a tracing field), when there is one.
+fn field_number(line: &str, name: &str) -> Option<f64> {
+    line.split(&format!("{name}="))
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[test]
+fn a_field_number_is_read_from_a_log_line() {
+    let line = "INFO sucrose_engine_mpv::engine: heavy pause position=2.5 other=1";
+    assert_eq!(field_number(line, "position"), Some(2.5));
+    assert_eq!(field_number(line, "frame"), None);
+    assert_eq!(
+        field_number("heavy pause engine=\"Mpv\" frame=0.43", "frame"),
+        Some(0.43)
+    );
+}
+
+/// A Heavy pause keeps the picture and releases mpv (PERF-01, PLAY-05, D-044): with PausePerformanceType Heavy and a memory
+/// rule that pauses (MemoryUsage 1), the renderer pauses like Light, the surface holds the picture (a share of lit pixels
+/// above 0.01) and mpv stops its file; `PerformanceAction` Memory Resume plays on from the saved position (within 0.2 s)
+/// with the loop it had. It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on
+/// purpose.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 65 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
+    const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_mpv";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = tone_video_file() else {
+        skipped(
+            NAME,
+            "no tone video: run cargo xtask synth-library --out target/tone-video --media-fixtures first",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "heavy-pause-mpv",
+        &json!({
+            "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[
+                ("MemoryPerformance", json!("Pause")),
+                ("MemoryUsage", json!(1)),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    let mpv_ready = report
+        .engines
+        .iter()
+        .any(|engine| engine.engine == EngineType::MpvPlayerLive && matches!(engine.state, EngineState::Ready { .. }));
+    if !report.playable.contains(&WallpaperType::Video) || !mpv_ready {
+        skipped(NAME, "libmpv is not installed next to the executable");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Mpv\""), "mpv plays on slot {slot}: {log}");
+    }
+
+    // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
+    wait_for_renderer_log(&service, "heavy pause engine=\"Mpv\" frame=", 40);
+    let logs = renderer_logs(&service);
+    let held = logs
+        .lines()
+        .find(|line| line.contains("heavy pause") && line.contains("engine=\"Mpv\"") && line.contains("frame="))
+        .expect("the held-frame line");
+    eprintln!("{NAME}: {held}");
+    assert!(
+        field_number(held, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the held frame has a picture: {held}"
+    );
+    assert!(
+        !logs.contains("no frame captured"),
+        "mpv must keep a held frame, not stay at Light: {logs}"
+    );
+    let paused = logs
+        .lines()
+        .find(|line| line.contains("heavy pause position="))
+        .and_then(|line| field_number(line, "position"))
+        .expect("mpv logs the position it released at");
+    eprintln!("{NAME}: released at {paused}");
+
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    wait_for_renderer_log(&service, "heavy resume", 20);
+    wait_for_renderer_log(&service, "playback started on the new source", 20);
+    let logs = renderer_logs(&service);
+    let resume = logs
+        .lines()
+        .find(|line| line.contains("heavy resume"))
+        .expect("the resume line");
+    eprintln!("{NAME}: {resume}");
+    assert!(resume.contains("loop_file=\"inf\""), "the loop it had: {resume}");
+    let resumed = logs
+        .lines()
+        .rev()
+        .find(|line| line.contains("playback started on the new source"))
+        .and_then(|line| field_number(line, "position"))
+        .expect("the first frame after the resume logs its position");
+    eprintln!("{NAME}: resumed at {resumed}");
+    assert!(
+        (resumed - paused).abs() <= 0.2 || (resumed - paused).abs() >= 5.0 - 0.2,
+        "playback goes on within 0.2 s of {paused}, it came back at {resumed}"
+    );
+}
+
 /// The page of the system-data fixture keeps each group it receives in `window.__data`; this Bun script reads it through the
 /// developer port (CDP `Runtime.evaluate`) and prints, per key, the State and the length of every list. It is written
 /// into the scratch folder by the test, never kept in the repository.

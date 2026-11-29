@@ -37,6 +37,19 @@ impl DesktopSurface {
         Err(PlatformError::Unsupported("desktop surface"))
     }
 
+    /// Always fails on this OS.
+    pub fn hold_frame(&self) -> Result<f32, PlatformError> {
+        Err(PlatformError::Unsupported("desktop surface"))
+    }
+
+    /// Does nothing on this OS: no frame is ever held.
+    pub fn release_frame(&self) {}
+
+    /// Never true: no frame is held on this OS.
+    pub fn holds_frame(&self) -> bool {
+        false
+    }
+
     /// Never true: no surface exists on this OS.
     pub fn destroyed_externally(&self) -> bool {
         false

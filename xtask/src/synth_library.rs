@@ -12,8 +12,8 @@
 //! (a Thumbnail and a Preview they do not carry are written from the pool), and `--select <folder>` selects one of the
 //! themes the run wrote, so an engine run needs neither the maintainer's library nor his settings. `--media-fixtures`
 //! adds the animation themes `gif-anim`, `apng-anim` and `webp-anim` (480 x 270, 24 frames of 50 ms that draw their frame
-//! number as blocks, built by `media.rs`) and the Video theme `video-clip` (placeholder clip bytes), which `--select`
-//! can name too. `--engine
+//! number as blocks, built by `media.rs`) and the Video themes `video-clip` (placeholder clip bytes) and `tone-video` (a 5 s AVI with a counter and a quiet 440 Hz
+//! tone that really plays), which `--select` can name too. `--engine
 //! <Type>=<EngineType>` (repeatable, legacy names) sets the engine of a wallpaper type in those settings; an engine the
 //! type does not allow, or an unknown type, is refused before anything is written.
 
@@ -77,7 +77,7 @@ pub struct Plan {
     pub force: bool,
     /// Also copies the fixture Web themes into the library.
     pub web_fixtures: bool,
-    /// Also writes the media fixture themes (`gif-anim`, `apng-anim`, `webp-anim`, `video-clip`) into the library.
+    /// Also writes the media fixture themes (`gif-anim`, `apng-anim`, `webp-anim`, `video-clip`, `tone-video`) into the library.
     pub media_fixtures: bool,
     /// Folder name of a theme this run writes, selected in the prepared settings.
     pub select: Option<String>,
@@ -596,12 +596,17 @@ const WEBP_FIXTURE_SOURCE: &str = "animation.webp";
 /// a real clip over it.
 const VIDEO_FIXTURE_FOLDER: &str = "video-clip";
 const VIDEO_FIXTURE_SOURCE: &str = "clip.mp4";
+/// A Video theme whose clip really plays: a 5 s AVI of counter frames with a quiet 440 Hz tone, for sound and resume checks
+/// (04-65).
+const TONE_FIXTURE_FOLDER: &str = "tone-video";
+const TONE_FIXTURE_SOURCE: &str = "tone.avi";
 /// The themes `--media-fixtures` writes, by folder name.
-const MEDIA_FIXTURE_FOLDERS: [&str; 4] = [
+const MEDIA_FIXTURE_FOLDERS: [&str; 5] = [
     GIF_FIXTURE_FOLDER,
     APNG_FIXTURE_FOLDER,
     WEBP_FIXTURE_FOLDER,
     VIDEO_FIXTURE_FOLDER,
+    TONE_FIXTURE_FOLDER,
 ];
 
 /// The animation fixture: 480 x 270, 24 frames of 50 ms (a 1.2 s loop), the frames of `media::counter_frame`. Nothing
@@ -922,7 +927,7 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
         }
         let counter_size = (480, 270);
         let counter = counter_parts();
-        let themes: [(&str, WallpaperType, &str, &str, Vec<u8>); 4] = [
+        let themes: [(&str, WallpaperType, &str, &str, Vec<u8>); 5] = [
             (
                 GIF_FIXTURE_FOLDER,
                 WallpaperType::Gif,
@@ -950,6 +955,13 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
                 VIDEO_FIXTURE_SOURCE,
                 "A video theme whose clip is placeholder bytes, made by cargo xtask synth-library --media-fixtures; copy a real clip over it to play it.",
                 FAKE_VIDEO.to_vec(),
+            ),
+            (
+                TONE_FIXTURE_FOLDER,
+                WallpaperType::Video,
+                TONE_FIXTURE_SOURCE,
+                "A 5 second video with a counter on screen and a quiet 440 Hz tone, made by cargo xtask synth-library --media-fixtures.",
+                media::tone_video(480, 270, 75, 15)?,
             ),
         ];
         for (folder, kind, source, description, bytes) in themes {
@@ -1562,14 +1574,15 @@ mod tests {
             ("apng-anim", "animation.png"),
             ("webp-anim", "animation.webp"),
             ("video-clip", "clip.mp4"),
+            ("tone-video", "tone.avi"),
         ] {
             assert!(out.join("Library").join(folder).join(source).is_file(), "{folder}");
         }
         let scan = library::scan(&out.join("Library"), &app_version()).unwrap();
         assert_eq!(
             scan.themes.len(),
-            6,
-            "two synthetic themes, three animations and the clip"
+            7,
+            "two synthetic themes, three animations, the clip and the tone video"
         );
         let kinds: Vec<(String, WallpaperType)> = scan
             .themes

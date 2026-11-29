@@ -8,6 +8,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    ffi::c_void,
     mem::size_of,
     time::{Duration, Instant},
 };
@@ -17,7 +18,12 @@ use windows::{
         Foundation::{
             COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
         },
-        Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH},
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC,
+            CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GdiFlush, GetStockObject, HBITMAP,
+            HBRUSH, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, StretchBlt,
+        },
+        Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
@@ -26,13 +32,13 @@ use windows::{
                 EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EnumWindows, FindWindowExW, FindWindowW, GA_PARENT, GA_ROOT,
                 GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect,
                 GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-                IsWindowVisible, KillTimer, LWA_ALPHA, MA_NOACTIVATE, OBJID_CLIENT, OBJID_WINDOW, PostQuitMessage,
-                RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-                SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
-                SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-                WINDOW_LONG_PTR_INDEX, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DESTROY, WM_MOUSEACTIVATE,
-                WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                IsWindowVisible, KillTimer, LWA_ALPHA, MA_NOACTIVATE, OBJID_CLIENT, OBJID_WINDOW, PW_RENDERFULLCONTENT,
+                PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
+                WINDOW_LONG_PTR_INDEX, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DESTROY, WM_ERASEBKGND,
+                WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -317,6 +323,20 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, message: u32, wparam: WPARAM,
     if message == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
     }
+    // A held frame is the picture of the wallpaper while its engine has let go of its resources: it replaces the black
+    // background, wherever no child window covers it.
+    if message == WM_ERASEBKGND && paint_held(hwnd, HDC(wparam.0 as *mut c_void)) {
+        return LRESULT(1);
+    }
+    if message == WM_PAINT && is_held(hwnd) {
+        let mut paint = PAINTSTRUCT::default();
+        // SAFETY: `paint` is a valid out pointer; every BeginPaint is paired with an EndPaint below.
+        let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+        paint_held(hwnd, hdc);
+        // SAFETY: ends the paint begun above with the same structure.
+        let _ = unsafe { EndPaint(hwnd, &paint) };
+        return LRESULT(0);
+    }
     if message == WM_DESTROY {
         let handle = hwnd.0 as isize;
         if !DROPPING.with(|dropping| dropping.borrow().contains(&handle)) {
@@ -327,6 +347,181 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, message: u32, wparam: WPARAM,
     }
     // SAFETY: forwards the arguments the OS gave this window procedure, unchanged.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// A pixel counts as part of a picture when one of its colour channels is above this value (the surface is black
+/// otherwise).
+const LIT_CHANNEL: u8 = 8;
+/// The share of lit pixels from which a captured frame counts as a picture the desktop can keep showing (04-65).
+const HOLD_MIN_FRACTION: f32 = 0.01;
+
+/// A copy of the wallpaper's picture that the surface paints itself while the engine has let go of its resources.
+struct HeldFrame {
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+}
+
+impl Drop for HeldFrame {
+    fn drop(&mut self) {
+        // SAFETY: the bitmap was made by CreateDIBSection, is never selected into a device context beyond one
+        // call, and is deleted exactly once, here. A failure leaves nothing to act on.
+        let _ = unsafe { DeleteObject(self.bitmap.into()) };
+    }
+}
+
+thread_local! {
+    /// The frames the surfaces of this thread hold, by window handle: the window procedure has no user data.
+    static HELD: RefCell<Vec<(isize, HeldFrame)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The share of pixels of a 32-bit BGRA buffer that are not black (a colour channel above [`LIT_CHANNEL`]).
+fn lit_fraction(pixels: &[u8]) -> f32 {
+    let total = pixels.len() / 4;
+    if total == 0 {
+        return 0.0;
+    }
+    let lit = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[..3].iter().any(|channel| *channel > LIT_CHANNEL))
+        .count();
+    #[allow(clippy::cast_precision_loss)]
+    let fraction = lit as f32 / total as f32;
+    fraction
+}
+
+/// Paints the frame held for `hwnd`, if there is one, over its whole client area into `hdc`. `true` when it did.
+fn paint_held(hwnd: HWND, hdc: HDC) -> bool {
+    HELD.with(|held| {
+        // Never borrowed across a call that can send a message to this window, so this only fails inside a paint
+        // that is already painting the frame.
+        let Ok(held) = held.try_borrow() else {
+            return false;
+        };
+        let Some((_, frame)) = held.iter().find(|(handle, _)| *handle == hwnd.0 as isize) else {
+            return false;
+        };
+        let mut client = RECT::default();
+        // SAFETY: `client` is a valid out pointer.
+        if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+            return false;
+        }
+        // SAFETY: a memory device context for the screen, deleted below; the bitmap is selected for the blit only.
+        let memory = unsafe { CreateCompatibleDC(Some(hdc)) };
+        if memory.is_invalid() {
+            return false;
+        }
+        // SAFETY: both handles are valid; the previous bitmap of the memory context is put back before it is deleted.
+        let previous = unsafe { SelectObject(memory, frame.bitmap.into()) };
+        let (width, height) = (client.right - client.left, client.bottom - client.top);
+        let painted = if (width, height) == (frame.width, frame.height) {
+            // SAFETY: both contexts are valid for the whole call.
+            unsafe { BitBlt(hdc, 0, 0, width, height, Some(memory), 0, 0, SRCCOPY) }.is_ok()
+        } else {
+            // SAFETY: both contexts are valid for the whole call.
+            unsafe {
+                StretchBlt(
+                    hdc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(memory),
+                    0,
+                    0,
+                    frame.width,
+                    frame.height,
+                    SRCCOPY,
+                )
+            }
+            .as_bool()
+        };
+        // SAFETY: restores the context's own bitmap and deletes the context made above, once.
+        unsafe {
+            SelectObject(memory, previous);
+            let _ = DeleteDC(memory);
+        }
+        painted
+    })
+}
+
+/// Whether a frame is held for `hwnd`.
+fn is_held(hwnd: HWND) -> bool {
+    HELD.with(|held| {
+        held.try_borrow()
+            .is_ok_and(|held| held.iter().any(|(handle, _)| *handle == hwnd.0 as isize))
+    })
+}
+
+/// Drops the frame held for `hwnd`, if any.
+fn drop_held(hwnd: HWND) {
+    HELD.with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.retain(|(handle, _)| *handle != hwnd.0 as isize);
+        }
+    });
+}
+
+/// Copies what `hwnd` shows into a new bitmap with `PrintWindow` and returns it with the share of its pixels that are
+/// not black.
+fn capture_window(hwnd: HWND) -> Result<(HeldFrame, f32), String> {
+    let mut client = RECT::default();
+    // SAFETY: `client` is a valid out pointer.
+    unsafe { GetClientRect(hwnd, &mut client) }.map_err(|error| format!("GetClientRect: {error}"))?;
+    let (width, height) = (client.right - client.left, client.bottom - client.top);
+    if width <= 0 || height <= 0 {
+        return Err("the surface has no area".to_owned());
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // A negative height makes the rows run top-down, like the bytes of a frame buffer.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `info` describes a 32-bit top-down bitmap and `bits` is a valid out pointer; the section is not backed
+    // by a file mapping.
+    let bitmap = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }
+        .map_err(|error| format!("CreateDIBSection: {error}"))?;
+    // From here on the frame owns the bitmap, so an early return deletes it.
+    let frame = HeldFrame { bitmap, width, height };
+    if bits.is_null() {
+        return Err("CreateDIBSection gave no pixel memory".to_owned());
+    }
+    // SAFETY: a memory device context for the screen, deleted below.
+    let memory = unsafe { CreateCompatibleDC(None) };
+    if memory.is_invalid() {
+        return Err("CreateCompatibleDC failed".to_owned());
+    }
+    // SAFETY: both handles are valid; the previous bitmap of the context is put back before it is deleted.
+    let previous = unsafe { SelectObject(memory, frame.bitmap.into()) };
+    // SAFETY: the window belongs to this thread and the context is a valid memory context for the whole call.
+    let printed = unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) }.as_bool();
+    // SAFETY: restores the context's bitmap and deletes the context, once; GdiFlush makes the batched drawing land in
+    // the pixel memory before it is read.
+    unsafe {
+        let _ = GdiFlush();
+        SelectObject(memory, previous);
+        let _ = DeleteDC(memory);
+    }
+    if !printed {
+        return Err("PrintWindow failed".to_owned());
+    }
+    let length = usize::try_from(width).unwrap_or(0) * usize::try_from(height).unwrap_or(0) * 4;
+    // SAFETY: `bits` points to the `length` bytes of the pixel memory of the bitmap, which `frame` keeps alive until the
+    // end of this function; nothing draws into it any more.
+    let pixels = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), length) };
+    let fraction = lit_fraction(pixels);
+    Ok((frame, fraction))
 }
 
 /// Describes `hwnd` and, `depth` levels down, its children (topmost first).
@@ -689,6 +884,43 @@ impl DesktopSurface {
             }
         }
         Ok(placement)
+    }
+
+    /// Copies the picture the surface shows now (the wallpaper, with `PrintWindow`) and returns the share of its pixels
+    /// that are not black. When that share is at least 0.01 the surface keeps the copy and paints it itself, wherever
+    /// no window of an engine covers it, until [`DesktopSurface::release_frame`]; a lower share keeps nothing, so the
+    /// caller leaves the engine's own picture alone and the desktop never turns black (D-044).
+    ///
+    /// # Errors
+    /// When the window cannot be captured at all.
+    pub fn hold_frame(&self) -> Result<f32, PlatformError> {
+        // A copy held before would be painted into the new capture.
+        drop_held(self.hwnd);
+        let (frame, fraction) = capture_window(self.hwnd).map_err(|message| PlatformError::Failed {
+            context: "capture the desktop surface",
+            message,
+        })?;
+        if fraction >= HOLD_MIN_FRACTION {
+            HELD.with(|held| held.borrow_mut().push((self.hwnd.0 as isize, frame)));
+            // SAFETY: repaints a window of this thread; a failure only means the next paint shows the copy later.
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), None, true) };
+        }
+        Ok(fraction)
+    }
+
+    /// Lets go of the frame [`DesktopSurface::hold_frame`] kept and repaints the surface; nothing happens when none is
+    /// held.
+    pub fn release_frame(&self) {
+        if is_held(self.hwnd) {
+            drop_held(self.hwnd);
+            // SAFETY: repaints a window of this thread; a failure only means the next paint shows it later.
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), None, true) };
+        }
+    }
+
+    /// Whether the surface holds a frame now.
+    pub fn holds_frame(&self) -> bool {
+        is_held(self.hwnd)
     }
 
     /// Whether the surface was destroyed by someone else (Windows destroyed the window; a killed explorer.exe was
@@ -1258,6 +1490,7 @@ impl Drop for DesktopSurface {
         if let Some(hook) = self.watch.take() {
             remove_watch(hook);
         }
+        drop_held(self.hwnd);
         let handle = self.hwnd.0 as isize;
         // A surface the shell already destroyed has no window left to destroy, and its handle value may be reused.
         if !self.destroyed_externally() {
@@ -1278,6 +1511,38 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{OBJID_CARET, OBJID_CURSOR};
 
     use super::*;
+
+    #[test]
+    fn a_black_buffer_has_no_lit_pixels_and_a_picture_has_its_share() {
+        assert!(lit_fraction(&[]) == 0.0);
+        assert!(
+            lit_fraction(&[0, 0, 0, 255, 8, 8, 8, 255]) == 0.0,
+            "black and nearly black"
+        );
+        // One pixel in four has a channel above the threshold (the alpha byte alone does not count).
+        let mut pixels = vec![0_u8; 16];
+        pixels[0] = 9;
+        assert!((lit_fraction(&pixels) - 0.25).abs() < f32::EPSILON);
+        pixels[3] = 255;
+        assert!((lit_fraction(&pixels) - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_surface_that_shows_nothing_keeps_no_frame_and_release_is_harmless() {
+        // A hidden window of the surface class: it shows no picture, so no frame is kept and nothing is repainted.
+        let surface = DesktopSurface {
+            hwnd: create_window().unwrap(),
+            guard: Cell::new(None),
+            watch: Cell::new(None),
+        };
+        let outcome = surface.hold_frame();
+        assert!(
+            !surface.holds_frame(),
+            "a black or unreadable capture is not kept: {outcome:?}"
+        );
+        surface.release_frame();
+        assert!(!surface.holds_frame());
+    }
 
     fn spent(now: Instant) -> RestoreBudget {
         let mut budget = RestoreBudget::default();
