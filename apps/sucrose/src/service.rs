@@ -643,8 +643,8 @@ fn take_done(cell: &Mutex<Option<MovePlanDone>>) -> Option<MovePlanDone> {
     cell.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
-/// Closes every renderer that runs, so no file of the library is held open, and returns their slots. A renderer the
-/// fullscreen rule closed already is not touched: the rule brings it back, not the move.
+/// Closes every renderer that runs, so no file of the library is held open, and returns their slots. A renderer that is
+/// closed already is not touched: whoever closed it brings it back, not the move.
 fn close_for_move(fleet: &mut Fleet, ctx: &Ctx<'_>) -> Vec<u8> {
     let mut closed = Vec::new();
     for slot in ctx.supervisor.slots() {
@@ -1497,9 +1497,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             continue;
                         }
                         if fleet.rule_closed.note_exit(exited.slot) {
-                            // The service closed this renderer on purpose (fullscreen rule, restart transition or library
-                            // move), so its exit is neither a crash nor restarted by the supervisor; whoever closed it asks
-                            // for it back (D-06, D-26).
+                            // The service closed this renderer on purpose (fullscreen rule, restart transition or
+                            // library move), so its exit is neither a crash nor restarted by the supervisor; whoever
+                            // closed it asks for it back (D-06, D-26).
                             fleet.stopped.insert(exited.slot);
                             fleet.shell.forget(exited.slot);
                             tracing::info!(slot = exited.slot, "a renderer the service closed has ended");
@@ -3258,7 +3258,7 @@ struct SlotState<'a> {
     link_pid: Option<u32>,
     /// The processes the supervisor runs (pid to slot).
     running: &'a HashMap<u32, u8>,
-    /// The slot belongs to a connected monitor and the fullscreen rule has not closed its renderer.
+    /// The slot belongs to a connected monitor and the service has not closed its renderer.
     assigned: bool,
 }
 
@@ -3266,7 +3266,7 @@ struct SlotState<'a> {
 /// slot (see [`SlotState`]). A renderer registers its connection before its first report is queued and the
 /// connection goes when the renderer ended, so:
 /// - a report of a renderer that was replaced (another connection, or another process runs for the slot) is dropped;
-/// - a report for a slot whose monitor was removed, or whose renderer the fullscreen rule closed, is dropped, whether
+/// - a report for a slot whose monitor was removed, or whose renderer the service closed, is dropped, whether
 ///   or not the renderer is still connected: the single tray status must not say "no wallpaper" while the other
 ///   monitors play (WR-19);
 /// - a report of a renderer that is gone and has no replacement can still be its last word: `Failed` is the one
@@ -3640,7 +3640,7 @@ struct Fleet {
     shell: ShellRestart,
     /// The fullscreen rule; `None` when FullScreenPerformance is Resume (the legacy default) or nothing plays.
     fullscreen: Option<Rule>,
-    /// The renderers the fullscreen rule closed.
+    /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
     playing: HashSet<u8>,
@@ -3659,16 +3659,16 @@ struct Fleet {
     replan_pending: bool,
 }
 
-/// The renderers the fullscreen rule closed (FullScreenPerformance = Close) and has to bring back (D-06). A slot is
-/// only started again once the exit event of its old renderer has been seen, so the old and the new renderer can
-/// never be confused.
+/// The renderers the service closed on purpose: by the fullscreen rule (FullScreenPerformance = Close, D-06), a restart
+/// transition (D-26) or a library move. A slot is only started again once it is wanted back and the exit event of its
+/// old renderer has been seen, so the old and the new renderer can never be confused.
 #[derive(Debug, Default)]
 struct RuleClosed {
-    /// Slots whose renderer was closed by the rule.
+    /// Slots whose renderer the service closed.
     closed: HashSet<u8>,
     /// The closed slots whose renderer has ended.
     ended: HashSet<u8>,
-    /// The closed slots the rule wants back.
+    /// The closed slots that are wanted back.
     back: HashSet<u8>,
 }
 
@@ -3687,7 +3687,7 @@ impl RuleClosed {
         self.closed.contains(&slot)
     }
 
-    /// The renderer of `slot` ended; `true` when that is the exit the rule asked for.
+    /// The renderer of `slot` ended; `true` when that is an exit the service asked for.
     fn note_exit(&mut self, slot: u8) -> bool {
         if self.closed.contains(&slot) {
             self.ended.insert(slot);
@@ -3728,7 +3728,7 @@ impl RuleClosed {
 }
 
 impl Fleet {
-    /// Whether `slot` belongs to a connected monitor and the fullscreen rule has not closed its renderer: only then
+    /// Whether `slot` belongs to a connected monitor and the service has not closed its renderer: only then
     /// do the reports of its renderer count for the tray status (WR-19).
     fn slot_assigned(&self, slot: u8) -> bool {
         self.slots.monitor_of(slot).is_some() && !self.rule_closed.is_closed(slot)
@@ -4037,7 +4037,7 @@ impl Fleet {
 
     /// The Screen Layout changed to `screen` (DESK-04): every job covers the new area, and every surface moves onto its
     /// monitor's work area or display bounds (the Span surface onto the union of them) with `SetRect`, no renderer
-    /// restarts. `monitors` are the monitors the OS reports now. A slot whose renderer a fullscreen rule closed has no
+    /// restarts. `monitors` are the monitors the OS reports now. A slot whose renderer is closed has no
     /// connection to tell: its stored rectangle is updated, which its restart uses. While the library moves the
     /// snapshot is kept for the end of the move.
     fn change_screen(
@@ -4063,7 +4063,7 @@ impl Fleet {
         applied
     }
 
-    /// Starts the renderers the rule closed and wants back, once their old renderer has ended. Retried on every tick
+    /// Starts the closed renderers that are wanted back, once their old renderer has ended. Retried on every tick
     /// until it works.
     fn respawn_closed(&mut self, ctx: &Ctx<'_>) {
         // While the library moves nothing starts: it would open files of the old folder (WR-03). The move's end calls
@@ -4099,7 +4099,7 @@ impl Fleet {
         }
     }
 
-    /// A renderer said Hello: it is told what the fullscreen rule decided before it connected.
+    /// A renderer said Hello: it is told what was decided before it connected, a Close or the fullscreen rule's Pause.
     fn catch_up_renderer(&self, slot: u8, renderers: &SharedRenderers) {
         if self.rule_closed.awaiting_exit(slot) {
             send_to(renderers, slot, &ToRenderer::Close);
@@ -4382,7 +4382,7 @@ impl Fleet {
         let mut to_close = Vec::new();
         let mut to_start = Vec::new();
         for slot in self.slots.active_slots() {
-            // A renderer the fullscreen rule closed comes back with the rule, not with the shell.
+            // A closed renderer comes back through whoever closed it, not with the shell.
             if self.rule_closed.is_closed(slot) {
                 continue;
             }
