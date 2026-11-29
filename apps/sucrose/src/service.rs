@@ -1497,11 +1497,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             continue;
                         }
                         if fleet.rule_closed.note_exit(exited.slot) {
-                            // The fullscreen rule closed this renderer: it is neither a crash nor restarted by the
-                            // supervisor, the rule starts it again when the fullscreen app is gone (D-06).
+                            // The service closed this renderer on purpose (fullscreen rule, restart transition or library
+                            // move), so its exit is neither a crash nor restarted by the supervisor; whoever closed it asks
+                            // for it back (D-06, D-26).
                             fleet.stopped.insert(exited.slot);
                             fleet.shell.forget(exited.slot);
-                            tracing::info!(slot = exited.slot, "the renderer closed for the fullscreen app ended");
+                            tracing::info!(slot = exited.slot, "a renderer the service closed has ended");
                             // A switch by restart (D-26) wants its renderers back as soon as the old ones are gone.
                             fleet.respawn_closed(&Ctx {
                                 supervisor: &supervisor,
