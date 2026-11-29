@@ -312,6 +312,13 @@ pub fn engine_calls(page: GeneratedPage, state: &PageState) -> Vec<PageCall> {
     calls
 }
 
+/// Whether a changed volume runs the compatible calls again instead of the volume call of a generated page: a theme's own
+/// page reads `VolumeLevel` from them (PLAY-02), the same push a changed loop or shuffle value triggers.
+#[must_use]
+pub fn volume_reruns_compatible(generated: Option<GeneratedPage>) -> bool {
+    generated.is_none()
+}
+
 /// The shuffle call of a generated page: only the YouTube page has one (the legacy `setShuffle`); `None` for the others.
 #[must_use]
 pub fn shuffle_call(page: GeneratedPage, on: bool) -> Option<PageCall> {
@@ -499,4 +506,33 @@ pub fn load_templates(theme_dir: &Path) -> Vec<(CompatibleKey, String)> {
 pub fn push_calls(templates: &[(CompatibleKey, String)], state: &PageState) -> Vec<PageCall> {
     let templates: Vec<(CompatibleKey, &str)> = templates.iter().map(|(key, text)| (*key, text.as_str())).collect();
     js::push_calls(&templates, &state.compatible(), &state.data())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_change_reruns_the_compatible_calls_of_a_theme_page_and_not_of_a_generated_one() {
+        assert!(volume_reruns_compatible(None));
+        assert!(!volume_reruns_compatible(Some(GeneratedPage::Gif)));
+        assert!(!volume_reruns_compatible(Some(GeneratedPage::Video)));
+    }
+
+    #[test]
+    fn the_volume_level_call_carries_the_volume_the_engine_holds_and_follows_it() {
+        let state = PageState::new(false, 100, true, false, Stretch::default(), "Dark".to_owned());
+        let templates = [(CompatibleKey::VolumeLevel, "Level({0});".to_owned())];
+        assert_eq!(push_calls(&templates, &state)[0].script, "Level(100);");
+
+        state.set_volume(0);
+        assert_eq!(
+            push_calls(&templates, &state)[0].script,
+            "Level(0);",
+            "0 while silenced"
+        );
+
+        state.set_volume(35);
+        assert_eq!(push_calls(&templates, &state)[0].script, "Level(35);");
+    }
 }

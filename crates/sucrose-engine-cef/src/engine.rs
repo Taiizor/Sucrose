@@ -442,7 +442,7 @@ impl Engine for CefEngine {
     }
 
     /// A generated page plays at the engine volume only while this renderer plays the sound (D-02, D-06); a theme's own
-    /// page keeps its Round A behaviour (its volume is Round D).
+    /// page reads the volume as `VolumeLevel` and is silenced by the page mute (PLAY-02, D-045).
     fn set_audio(&self, on: bool) -> Result<(), EngineError> {
         self.state.page.set_audio(on);
         self.queue(Command::Audio(on));
@@ -606,8 +606,14 @@ impl CefPump {
                         self.run(&call);
                     }
                 }
+                // A generated page is told the volume; a theme's own page gets the compatible calls again, so its
+                // `VolumeLevel` follows the volume the user hears (PLAY-02).
                 Command::Volume(_) | Command::Audio(_) => {
-                    if self.generated.is_some() && self.pause.volume_now() {
+                    if page::volume_reruns_compatible(self.generated) {
+                        if matches!(command, Command::Volume(_)) {
+                            data_pushed = true;
+                        }
+                    } else if self.pause.volume_now() {
                         self.run(&page::volume_call(&self.state.page));
                     }
                 }
@@ -935,6 +941,23 @@ mod tests {
         assert_eq!(queue.try_iter().collect::<Vec<_>>(), [Command::Volume(10)]);
         assert_eq!(wakes.load(Ordering::SeqCst), 1, "a dropped command wakes nothing");
         assert_eq!(engine.volume(), 20, "the state still holds the newest value");
+    }
+
+    #[test]
+    fn a_volume_command_gives_a_theme_page_its_volume_level_again() {
+        let (engine, queue, _wakes) = handle(4);
+        let templates = [(CompatibleKey::VolumeLevel, "Level({0});".to_owned())];
+
+        engine.set_volume(50).expect("volume");
+
+        assert_eq!(queue.try_iter().collect::<Vec<_>>(), [Command::Volume(50)]);
+        assert!(
+            page::volume_reruns_compatible(None),
+            "the pump runs the compatible calls for a theme page"
+        );
+        assert_eq!(page::push_calls(&templates, &engine.state.page)[0].script, "Level(50);");
+        engine.set_volume(0).expect("silenced");
+        assert_eq!(page::push_calls(&templates, &engine.state.page)[0].script, "Level(0);");
     }
 
     #[test]
