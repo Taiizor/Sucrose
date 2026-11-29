@@ -205,7 +205,6 @@ fn the_battery_group_of_this_machine_has_the_legacy_keys_and_value_types() {
     assert!(value["State"].is_boolean() && value["SavingMode"].is_boolean());
     let life = value["LifePercent"].as_f64().expect("a number");
     assert!((0.0..=1.0).contains(&life), "LifePercent is a fraction: {life}");
-    eprintln!("battery group of this machine: {value}");
 }
 
 #[cfg(windows)]

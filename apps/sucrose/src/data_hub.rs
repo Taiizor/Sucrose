@@ -521,6 +521,12 @@ impl SystemState {
             ),
             DataGroup::Processor => self.processor(),
             DataGroup::Graphic => self.graphic(),
+            // Nothing is held between readings: the sources are read when a page asks and not at all otherwise (D-24).
+            DataGroup::Battery => self.plain(
+                group,
+                sucrose_sysinfo::read_power_sources().map(|sources| sucrose_sysinfo::battery_snapshot(&sources)),
+                Some(sucrose_sysinfo::battery_unavailable()),
+            ),
             DataGroup::Audio => self.audio(),
             DataGroup::Bios => {
                 let mut held = std::mem::replace(&mut self.bios, Held::Empty);
@@ -1159,7 +1165,8 @@ mod tests {
     fn the_system_sampler_gives_the_date_and_nothing_for_groups_without_a_provider() {
         let sample = system_sampler();
 
-        assert!(sample(DataGroup::Battery).is_none(), "the battery has no provider yet");
+        assert!(sample(DataGroup::Network).is_none(), "the network has no provider yet");
+        assert!(sample(DataGroup::Storage).is_none(), "the storage has no provider yet");
         #[cfg(windows)]
         {
             let text = sample(DataGroup::Date).expect("the date reads");
@@ -1355,6 +1362,29 @@ mod tests {
             "the failure is kept for the retry delay"
         );
         assert!(state.logged.contains(&DataGroup::Bios), "the failure was logged once");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_sampler_reads_the_battery_group_with_the_22_legacy_keys_in_order() {
+        let (sample, _release) = system_sampling();
+
+        let text = sample(DataGroup::Battery).expect("the battery group reads");
+        let battery: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+
+        let keys: Vec<&str> = battery
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys.len(), 22);
+        assert_eq!(keys[0], "Name");
+        assert_eq!(keys[1], "State");
+        assert_eq!(keys[21], "EstimatedChargeRemaining");
+        assert!(battery["State"].is_boolean() && battery["LifePercent"].is_number());
+        assert!(!text.contains('\n'), "compact, as the legacy payload");
+        assert_eq!(every_ticks(DataGroup::Battery), 20, "every two seconds");
     }
 
     #[cfg(windows)]

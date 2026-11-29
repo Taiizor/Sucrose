@@ -4,10 +4,26 @@
 
 use serde_json::{Value, json};
 
-use crate::SysInfoError;
+use crate::{SysInfoError, float};
 
 /// The battery flag bit that says the PC has no system battery.
 const NO_SYSTEM_BATTERY: u8 = 128;
+/// The power schemes Windows ships, as the legacy `Skylark.Wing` constants name them.
+const PLAN_BALANCED: u128 = 0x381b4222_f694_41f0_9685_ff5bb260df2e;
+const PLAN_POWER_SAVER: u128 = 0xa1841308_3541_4fab_bc81_f71556f20b4a;
+const PLAN_HIGH_PERFORMANCE: u128 = 0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c;
+const PLAN_ULTIMATE_PERFORMANCE: u128 = 0xe9a42b02_d5df_448d_aa00_03f14749eb61;
+
+/// The names of the battery flag bits and values, in ascending order (the legacy `BatteryChargeStatus`).
+const FLAG_NAMES: [(u8, &str); 6] = [
+    (1, "High"),
+    (2, "Low"),
+    (4, "Critical"),
+    (8, "Charging"),
+    (NO_SYSTEM_BATTERY, "NoSystemBattery"),
+    (UNKNOWN, "Unknown"),
+];
+
 /// The battery flag, the charge and the line status the API gives when it does not know.
 const UNKNOWN: u8 = 255;
 /// `ACLineStatus` when the charger is plugged in.
@@ -142,8 +158,25 @@ impl PowerPlan {
     /// The plan of a power scheme GUID (given as its 128-bit value, in the order of its text form).
     #[must_use]
     pub fn from_guid(guid: u128) -> Self {
-        let _ = guid;
-        Self::Custom
+        match guid {
+            PLAN_BALANCED => Self::Balanced,
+            PLAN_POWER_SAVER => Self::PowerSaver,
+            PLAN_HIGH_PERFORMANCE => Self::HighPerformance,
+            PLAN_ULTIMATE_PERFORMANCE => Self::UltimatePerformance,
+            _ => Self::Custom,
+        }
+    }
+
+    /// The name the legacy payload writes (the `PowerPlanType` enum name).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::Balanced => "Balanced",
+            Self::PowerSaver => "PowerSaver",
+            Self::HighPerformance => "HighPerformance",
+            Self::UltimatePerformance => "UltimatePerformance",
+        }
     }
 }
 
@@ -160,25 +193,192 @@ pub struct PowerSources {
     pub energy_saver: Option<u32>,
 }
 
+/// The name of a flag value of the Skylark `BatteryFlag` enum, which has no `Flags` attribute: a combination prints as its
+/// number.
+fn battery_flag_text(flag: u8) -> String {
+    FLAG_NAMES
+        .iter()
+        .find(|(value, _)| *value == flag)
+        .map_or_else(|| flag.to_string(), |(_, name)| (*name).to_owned())
+}
+
+/// The text of a flag value of the .NET `BatteryChargeStatus` enum, which does have `Flags`: the names of the set bits
+/// joined by a comma, or the number when a bit has no name (or none is set).
+fn charge_status_text(flag: u8) -> String {
+    if let Some((_, name)) = FLAG_NAMES.iter().find(|(value, _)| *value == flag) {
+        return (*name).to_owned();
+    }
+    let mut left = flag;
+    let mut names = Vec::new();
+    for (value, name) in FLAG_NAMES.iter().rev() {
+        if left & value == *value {
+            names.push(*name);
+            left &= !value;
+        }
+    }
+    if flag == 0 || left != 0 {
+        return flag.to_string();
+    }
+    names.reverse();
+    names.join(", ")
+}
+
+/// The text of a line status (the .NET `PowerLineStatus` and the Skylark `ACLineStatus`).
+fn line_text(status: u8) -> String {
+    match status {
+        0 => "Offline".to_owned(),
+        AC_ONLINE => "Online".to_owned(),
+        UNKNOWN => "Unknown".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// The text of the energy saver registry value as the legacy code maps it: 1 is On, 2 is Off, anything else Disabled.
+fn energy_saver_text(value: Option<u32>) -> &'static str {
+    match value {
+        Some(1) => "On",
+        Some(2) => "Off",
+        _ => "Disabled",
+    }
+}
+
 /// The Battery group of the legacy default, which a page sees while the power state cannot be read.
 #[must_use]
 pub fn battery_unavailable() -> Value {
-    json!({})
+    battery_snapshot(&PowerSources::default())
 }
 
-/// The legacy Battery object of `sources`: the 22 keys in the order of `Data.cs`.
+/// The legacy Battery object of `sources`: the 22 keys in the order of `Data.cs`. The `Win32_Battery` fields keep their
+/// legacy default (`State` false) without an instance; the fields of a power status that could not be read keep the
+/// default of the legacy struct.
 #[must_use]
 pub fn battery_snapshot(sources: &PowerSources) -> Value {
-    let _ = sources;
-    json!({})
+    let state = sources.row.is_some();
+    let row = sources.row.clone().unwrap_or_default();
+    let status = sources.status;
+    let text = |read: fn(&PowerStatus) -> String, unread: &str| status.as_ref().map_or_else(|| unread.to_owned(), read);
+    let number = |read: fn(&PowerStatus) -> i64| status.as_ref().map_or(0, read);
+    let saver_on = status.is_some_and(|status| status.saver_on);
+    let life_percent = status.map_or(0.0, |status| (f32::from(status.percent) / 100.0).min(1.0));
+    json!({
+        "Name": row.name,
+        "State": state,
+        "Status": row.status,
+        "Chemistry": row.chemistry,
+        "SavingMode": saver_on,
+        "BatteryFlag": text(|status| battery_flag_text(status.flag), ""),
+        "Description": row.description,
+        "LifePercent": float(life_percent),
+        "SaverStatus": text(|status| (if status.saver_on { "On" } else { "Off" }).to_owned(), ""),
+        "FullLifetime": number(|status| i64::from(status.full_life_time_s)),
+        "ACPowerStatus": text(|status| line_text(status.ac_line), ""),
+        "DesignVoltage": row.design_voltage,
+        "LifeRemaining": number(|status| i64::from(status.life_time_s)),
+        "ChargeStatus": text(|status| charge_status_text(status.flag), "Unknown"),
+        "BatteryLifeTime": number(|status| i64::from(status.life_time_s)),
+        "PowerPlanType": sources.plan.name(),
+        "EstimatedRunTime": row.estimated_run_time,
+        "EnergySaverType": energy_saver_text(sources.energy_saver),
+        "PowerLineStatus": text(|status| line_text(status.ac_line), "Unknown"),
+        "BatteryLifePercent": number(|status| i64::from(status.percent)),
+        "BatteryFullLifeTime": number(|status| i64::from(status.full_life_time_s)),
+        "EstimatedChargeRemaining": row.estimated_charge_remaining
+    })
 }
 
-/// Reads the sources of the Battery group now.
+/// Reads the sources of the Battery group now: `Win32_Battery` through WMI, `GetSystemPowerStatus`, the active power
+/// scheme and the `EnergySaverState` registry value. A source that cannot be read stays at its legacy default.
 ///
 /// # Errors
 /// [`SysInfoError::Unsupported`] on an OS without a provider.
 pub fn read_power_sources() -> Result<PowerSources, SysInfoError> {
+    read_sources()
+}
+
+#[cfg(windows)]
+fn read_sources() -> Result<PowerSources, SysInfoError> {
+    use crate::wmi_info::query;
+
+    let row = query::first_instance(
+        "Win32_Battery",
+        "Chemistry, Name, Status, DesignVoltage, EstimatedRunTime, Description, EstimatedChargeRemaining",
+    )
+    .ok()
+    .map(|row| BatteryRow {
+        name: query::text(&row, "Name"),
+        status: query::text(&row, "Status"),
+        chemistry: whole(query::number(&row, "Chemistry")),
+        design_voltage: whole(query::number(&row, "DesignVoltage")),
+        estimated_run_time: whole(query::number(&row, "EstimatedRunTime")),
+        description: query::text(&row, "Description"),
+        estimated_charge_remaining: whole(query::number(&row, "EstimatedChargeRemaining")),
+    });
+    Ok(PowerSources {
+        row,
+        status: read_status().ok(),
+        plan: active_plan(),
+        energy_saver: energy_saver_state(),
+    })
+}
+
+#[cfg(not(windows))]
+fn read_sources() -> Result<PowerSources, SysInfoError> {
     Err(SysInfoError::Unsupported("the battery data"))
+}
+
+#[cfg(windows)]
+fn whole(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// The kind of the active power scheme; a scheme that cannot be asked for is Custom, the legacy default.
+#[cfg(windows)]
+fn active_plan() -> PowerPlan {
+    use windows::{
+        Win32::{
+            Foundation::{HLOCAL, LocalFree},
+            System::Power::PowerGetActiveScheme,
+        },
+        core::GUID,
+    };
+
+    let mut scheme: *mut GUID = std::ptr::null_mut();
+    // SAFETY: `scheme` is a valid out pointer; a null root key means the current user's power key.
+    let error = unsafe { PowerGetActiveScheme(None, &mut scheme) };
+    if error.0 != 0 || scheme.is_null() {
+        return PowerPlan::Custom;
+    }
+    // SAFETY: the call succeeded, so `scheme` points to a GUID the API allocated.
+    let guid = unsafe { *scheme }.to_u128();
+    // SAFETY: that allocation is owned by the caller and is freed exactly once, here, with LocalFree as documented.
+    unsafe { LocalFree(Some(HLOCAL(scheme.cast()))) };
+    PowerPlan::from_guid(guid)
+}
+
+/// The `EnergySaverState` value of the power key, read-only from a fixed path.
+#[cfg(windows)]
+fn energy_saver_state() -> Option<u32> {
+    use windows::{
+        Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+        core::w,
+    };
+
+    let mut data = 0_u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `data` and `size` are valid for the call, `size` holds the byte size of `data`, and the key and value
+    // names are static NUL-terminated wide strings.
+    let error = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Control\\Power"),
+            w!("EnergySaverState"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(std::ptr::from_mut(&mut data).cast()),
+            Some(&mut size),
+        )
+    };
+    (error.0 == 0).then_some(data)
 }
 
 #[cfg(test)]

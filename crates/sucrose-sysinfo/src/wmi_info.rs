@@ -83,7 +83,7 @@ pub fn motherboard_unavailable() -> Value {
 }
 
 #[cfg(windows)]
-mod query {
+pub(crate) mod query {
     use std::collections::HashMap;
 
     use wmi::{Variant, WMIConnection};
@@ -91,7 +91,7 @@ mod query {
     use crate::SysInfoError;
 
     /// One instance of a WMI class: property name to value.
-    pub(super) type Instance = HashMap<String, Variant>;
+    pub(crate) type Instance = HashMap<String, Variant>;
 
     fn failed(call: &'static str, error: &wmi::WMIError) -> SysInfoError {
         SysInfoError::Os {
@@ -102,7 +102,7 @@ mod query {
 
     /// The first instance of `class` with the listed properties. The connection lives only for this call: WMI
     /// connections belong to the thread that made them, and the data is read once, so nothing is kept open.
-    pub(super) fn first_instance(class: &'static str, properties: &str) -> Result<Instance, SysInfoError> {
+    pub(crate) fn first_instance(class: &'static str, properties: &str) -> Result<Instance, SysInfoError> {
         let connection = WMIConnection::new().map_err(|error| failed("WMI connect", &error))?;
         let mut rows: Vec<Instance> = connection
             .raw_query(format!("SELECT {properties} FROM {class}"))
@@ -117,7 +117,7 @@ mod query {
     }
 
     /// A text property, empty when WMI gives none.
-    pub(super) fn text(instance: &Instance, key: &str) -> String {
+    pub(crate) fn text(instance: &Instance, key: &str) -> String {
         match instance.get(key) {
             Some(Variant::String(text)) => text.clone(),
             _ => String::new(),
@@ -125,7 +125,7 @@ mod query {
     }
 
     /// A whole-number property, 0 when WMI gives none.
-    pub(super) fn number(instance: &Instance, key: &str) -> u64 {
+    pub(crate) fn number(instance: &Instance, key: &str) -> u64 {
         match instance.get(key) {
             Some(Variant::UI1(value)) => u64::from(*value),
             Some(Variant::UI2(value)) => u64::from(*value),
