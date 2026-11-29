@@ -9743,6 +9743,32 @@ mod tests {
     }
 
     #[test]
+    fn the_runtime_state_names_the_active_condition_and_forgets_it_after_the_recovery() {
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        let host = SettingsHost::unsaved(sucrose_config::model::Settings::default());
+        let mut fleet = fleet_of(&[("D1", true)], &[]);
+
+        assert_eq!(current_runtime(&host, &fleet, &supervisor, false).rule_condition, None);
+
+        fleet.governor = Some(triggered(PerformanceType::Pause, &["D1"]));
+        let runtime = current_runtime(&host, &fleet, &supervisor, false);
+
+        assert_eq!(runtime.rule, RuleState::Paused);
+        assert_eq!(runtime.rule_condition, Some(RuleCondition::FullScreen));
+
+        let all = vec!["D1".to_owned()];
+        if let Some(governor) = fleet.governor.as_mut() {
+            for _ in 0..10 {
+                governor.evaluate(&Signals::default(), &all, true);
+            }
+        }
+        let runtime = current_runtime(&host, &fleet, &supervisor, false);
+
+        assert_eq!(runtime.rule, RuleState::None);
+        assert_eq!(runtime.rule_condition, None);
+    }
+
+    #[test]
     fn the_rule_state_is_none_without_a_governor_or_while_it_is_quiet() {
         let mut fleet = fleet_of(&[("D1", true)], &[]);
         assert_eq!(fleet.rule_state(), RuleState::None);
@@ -9806,6 +9832,7 @@ mod tests {
             selected: Some(selected.to_owned()),
             running: true,
             rule,
+            rule_condition: None,
             library_moving: false,
             tray_visible: false,
             running_engines: Vec::new(),

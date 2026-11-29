@@ -702,6 +702,7 @@ mod tests {
             selected: selected.map(str::to_owned),
             running,
             rule,
+            rule_condition: None,
             library_moving: false,
             tray_visible: true,
             running_engines: Vec::new(),

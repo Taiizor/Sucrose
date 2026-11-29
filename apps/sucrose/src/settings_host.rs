@@ -15,8 +15,8 @@ use sucrose_config::{
 use sucrose_core::settings::{EngineType, PerformanceType, RuleCondition};
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
-    MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PortalEvent, PortalSettings, SettingChange,
-    SwitchView,
+    MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PerformanceView, PortalEvent, PortalSettings,
+    SettingChange, SwitchView,
 };
 
 use crate::portal_link::clip;
@@ -360,6 +360,20 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
         SettingChange::DeveloperPort(value) => settings.engine.developer_port = *value,
         SettingChange::PerformanceCounter(value) => settings.backgroundog.performance_counter = *value,
+        SettingChange::PausePerformanceType(_)
+        | SettingChange::FullScreenScope(_)
+        | SettingChange::ProcessorUsage(_)
+        | SettingChange::GraphicUsage(_)
+        | SettingChange::MemoryUsage(_)
+        | SettingChange::BatteryUsage(_)
+        | SettingChange::PingValue(_)
+        | SettingChange::PingType(_)
+        | SettingChange::UploadValue(_)
+        | SettingChange::UploadType(_)
+        | SettingChange::DownloadValue(_)
+        | SettingChange::DownloadType(_)
+        | SettingChange::GraphicAdapter(_)
+        | SettingChange::NetworkAdapter(_) => {}
         SettingChange::PerformanceAction { condition, action } => {
             *action_of(&mut settings.backgroundog, *condition) = *action;
         }
@@ -438,6 +452,7 @@ fn view_of(settings: &Settings) -> PortalSettings {
         display_screen_type: settings.engine.display_screen_type,
         screen_type: settings.engine.screen,
         stretch: settings.engine.stretch,
+        performance: PerformanceView::default(),
     }
 }
 
@@ -449,7 +464,8 @@ mod tests {
         DisplayScreenType, EngineType, FullScreenAction, InputModuleType, InputType, RuleCondition, ScreenArea,
         Stretch, ThemeMode,
     };
-    use sucrose_ipc::portal::MAX_PATH_TEXT;
+    use sucrose_core::settings::{FullScreenScope, PauseKind};
+    use sucrose_ipc::portal::{MAX_ADAPTER_TEXT, MAX_PATH_TEXT, PING_HOSTS, STORAGE_UNITS};
 
     use super::*;
 
@@ -640,6 +656,177 @@ mod tests {
             json["Backgroundog"]["SleepPerformance"], "Close",
             "an untouched rule keeps its value"
         );
+    }
+
+    #[test]
+    fn validate_clamps_the_performance_numbers_to_the_legacy_ranges() {
+        for (change, expected) in [
+            (SettingChange::ProcessorUsage(250), SettingChange::ProcessorUsage(100)),
+            (SettingChange::GraphicUsage(101), SettingChange::GraphicUsage(100)),
+            (SettingChange::MemoryUsage(250), SettingChange::MemoryUsage(100)),
+            (SettingChange::BatteryUsage(255), SettingChange::BatteryUsage(100)),
+            (SettingChange::MemoryUsage(0), SettingChange::MemoryUsage(0)),
+            (SettingChange::PingValue(5000), SettingChange::PingValue(1000)),
+            (SettingChange::PingValue(1000), SettingChange::PingValue(1000)),
+            (
+                SettingChange::UploadValue(200_000_000),
+                SettingChange::UploadValue(99_999_999),
+            ),
+            (
+                SettingChange::DownloadValue(u32::MAX),
+                SettingChange::DownloadValue(99_999_999),
+            ),
+            (SettingChange::DownloadValue(10), SettingChange::DownloadValue(10)),
+        ] {
+            assert_eq!(validate(change.clone()), Ok(expected), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn validate_accepts_every_unit_and_ping_host_and_a_clean_adapter_text() {
+        for unit in STORAGE_UNITS {
+            assert!(validate(SettingChange::UploadType(unit.to_owned())).is_ok(), "{unit}");
+            assert!(validate(SettingChange::DownloadType(unit.to_owned())).is_ok(), "{unit}");
+        }
+        for host in PING_HOSTS {
+            assert!(validate(SettingChange::PingType(host.to_owned())).is_ok(), "{host}");
+        }
+        for adapter in [
+            String::new(),
+            "Intel(R) Ethernet Connection I219-V".to_owned(),
+            "é".repeat(MAX_ADAPTER_TEXT),
+        ] {
+            assert!(validate(SettingChange::NetworkAdapter(adapter.clone())).is_ok());
+            assert!(validate(SettingChange::GraphicAdapter(adapter)).is_ok());
+        }
+    }
+
+    #[test]
+    fn validate_refuses_an_unknown_unit_an_unknown_ping_host_and_an_adapter_text_that_is_not_plain() {
+        for change in [
+            SettingChange::UploadType("Furlong".to_owned()),
+            SettingChange::UploadType(String::new()),
+            SettingChange::UploadType("megabyte".to_owned()),
+            SettingChange::DownloadType("Furlong".to_owned()),
+            SettingChange::PingType("Example".to_owned()),
+            SettingChange::PingType(String::new()),
+            SettingChange::NetworkAdapter("a\nb".to_owned()),
+            SettingChange::NetworkAdapter("a\u{1b}[31m".to_owned()),
+            SettingChange::GraphicAdapter("tab\there".to_owned()),
+            SettingChange::GraphicAdapter("x".repeat(MAX_ADAPTER_TEXT + 1)),
+        ] {
+            assert!(validate(change.clone()).is_err(), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_performance_value_changes_nothing_in_the_file_or_the_view() {
+        let scratch = Scratch::new("performance-refused");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        host.apply(SettingChange::UploadType("Megabyte".to_owned()))
+            .expect("a known unit");
+        let before = host.view();
+
+        for change in [
+            SettingChange::UploadType("Furlong".to_owned()),
+            SettingChange::PingType("Example".to_owned()),
+            SettingChange::NetworkAdapter("a\nb".to_owned()),
+        ] {
+            assert!(host.apply(change).is_err());
+        }
+
+        assert_eq!(host.view(), before);
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Backgroundog"]["UploadType"], "Megabyte");
+        assert_eq!(json["Backgroundog"]["PingType"], "Bing");
+        assert_eq!(json["Backgroundog"]["NetworkAdapter"], "");
+    }
+
+    #[test]
+    fn the_performance_keys_are_stored_clamped_under_their_legacy_names_and_shown() {
+        let scratch = Scratch::new("performance-keys-all");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+
+        for change in [
+            SettingChange::PausePerformanceType(PauseKind::Heavy),
+            SettingChange::FullScreenScope(FullScreenScope::AffectedMonitor),
+            SettingChange::ProcessorUsage(65),
+            SettingChange::GraphicUsage(66),
+            SettingChange::MemoryUsage(250),
+            SettingChange::BatteryUsage(30),
+            SettingChange::PingValue(5000),
+            SettingChange::PingType("Cloudflare".to_owned()),
+            SettingChange::UploadValue(200_000_000),
+            SettingChange::UploadType("Gigabyte".to_owned()),
+            SettingChange::DownloadValue(7),
+            SettingChange::DownloadType("Kilobyte".to_owned()),
+            SettingChange::GraphicAdapter("GPU 0".to_owned()),
+            SettingChange::NetworkAdapter("Wi-Fi".to_owned()),
+        ] {
+            assert!(host.apply(change.clone()).is_ok(), "{change:?}");
+        }
+
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        let section = &json["Backgroundog"];
+        assert_eq!(section["PausePerformanceType"], "Heavy");
+        assert_eq!(section["FullScreenScope"], "AffectedMonitor");
+        assert_eq!(section["ProcessorUsage"], 65);
+        assert_eq!(section["GraphicUsage"], 66);
+        assert_eq!(section["MemoryUsage"], 100);
+        assert_eq!(section["BatteryUsage"], 30);
+        assert_eq!(section["PingValue"], 1000);
+        assert_eq!(section["PingType"], "Cloudflare");
+        assert_eq!(section["UploadValue"], 99_999_999);
+        assert_eq!(section["UploadType"], "Gigabyte");
+        assert_eq!(section["DownloadValue"], 7);
+        assert_eq!(section["DownloadType"], "Kilobyte");
+        assert_eq!(section["GraphicAdapter"], "GPU 0");
+        assert_eq!(section["NetworkAdapter"], "Wi-Fi");
+        let view = host.view().performance;
+        assert_eq!(view.pause, PauseKind::Heavy);
+        assert_eq!(view.scope, FullScreenScope::AffectedMonitor);
+        assert_eq!(
+            (
+                view.processor_usage,
+                view.graphic_usage,
+                view.memory_usage,
+                view.battery_usage
+            ),
+            (65, 66, 100, 30)
+        );
+        assert_eq!((view.ping_value, view.ping_type.as_str()), (1000, "Cloudflare"));
+        assert_eq!((view.upload_value, view.upload_type.as_str()), (99_999_999, "Gigabyte"));
+        assert_eq!((view.download_value, view.download_type.as_str()), (7, "Kilobyte"));
+        assert_eq!(
+            (view.graphic_adapter.as_str(), view.network_adapter.as_str()),
+            ("GPU 0", "Wi-Fi")
+        );
+    }
+
+    #[test]
+    fn the_view_lists_every_condition_action_in_the_legacy_order_with_the_counter() {
+        let mut settings = Settings::default();
+        settings.backgroundog.performance_counter = false;
+        settings.backgroundog.memory_performance = FullScreenAction::Pause;
+        settings.backgroundog.fullscreen = FullScreenAction::Close;
+
+        let view = SettingsHost::unsaved(settings).view().performance;
+
+        assert!(!view.counter);
+        assert_eq!(
+            view.actions.iter().map(|(condition, _)| *condition).collect::<Vec<_>>(),
+            RuleCondition::ORDER
+        );
+        assert!(view.actions.contains(&(RuleCondition::Memory, FullScreenAction::Pause)));
+        assert!(
+            view.actions
+                .contains(&(RuleCondition::FullScreen, FullScreenAction::Close))
+        );
+        assert!(view.actions.contains(&(RuleCondition::Lock, FullScreenAction::Close)));
+        assert!(view.actions.contains(&(RuleCondition::Focus, FullScreenAction::Resume)));
+        assert_eq!(view.ping_type, "Bing");
     }
 
     #[test]

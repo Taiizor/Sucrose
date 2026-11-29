@@ -333,6 +333,7 @@ pub fn runtime_state(
             .map(clip),
         running,
         rule,
+        rule_condition: None,
         library_moving,
         tray_visible,
         running_engines,

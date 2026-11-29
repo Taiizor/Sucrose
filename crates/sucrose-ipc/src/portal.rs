@@ -11,14 +11,14 @@
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
     settings::{
-        Backdrop, DisplayScreenType, EngineType, FullScreenAction, InputModuleType, InputType, RuleCondition,
-        ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
+        Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
+        PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
     },
     theme::WallpaperType,
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 11;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 12;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -642,6 +642,131 @@ pub enum SettingChange {
         /// What the rule does while it holds.
         action: FullScreenAction,
     },
+    /// How a pause is carried out (`Backgroundog.PausePerformanceType`, PLAY-05): the service saves it and sends it to
+    /// every renderer, which uses it from its next pause. Appended after [`SettingChange::PerformanceAction`].
+    PausePerformanceType(PauseKind),
+    /// Which monitors a fullscreen application affects (`Backgroundog.FullScreenScope`); read by the rules at once.
+    FullScreenScope(FullScreenScope),
+    /// The processor load that triggers the processor rule, 0..=100 percent (`Backgroundog.ProcessorUsage`).
+    ProcessorUsage(u8),
+    /// The graphics load that triggers the graphics rule, 0..=100 percent (`Backgroundog.GraphicUsage`).
+    GraphicUsage(u8),
+    /// The memory load that triggers the memory rule, 0..=100 percent (`Backgroundog.MemoryUsage`).
+    MemoryUsage(u8),
+    /// The battery charge at or below which the battery rule triggers, 0..=100 percent (`Backgroundog.BatteryUsage`).
+    BatteryUsage(u8),
+    /// The ping that triggers the network rule, 0..=1000 milliseconds (`Backgroundog.PingValue`).
+    PingValue(u16),
+    /// The host the ping goes to, one of the [`PING_HOSTS`] (`Backgroundog.PingType`).
+    PingType(String),
+    /// The upload speed that triggers the network rule, 0..=99999999 in the unit of [`SettingChange::UploadType`].
+    UploadValue(u32),
+    /// The unit of the upload speed, one of the [`STORAGE_UNITS`] (`Backgroundog.UploadType`).
+    UploadType(String),
+    /// The download speed that triggers the network rule, 0..=99999999 in the unit of [`SettingChange::DownloadType`].
+    DownloadValue(u32),
+    /// The unit of the download speed, one of the [`STORAGE_UNITS`] (`Backgroundog.DownloadType`).
+    DownloadType(String),
+    /// The graphics adapter that is measured, empty for the default (`Backgroundog.GraphicAdapter`).
+    GraphicAdapter(String),
+    /// The network adapter that is measured, empty for the default (`Backgroundog.NetworkAdapter`).
+    NetworkAdapter(String),
+}
+
+/// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
+pub const PING_HOSTS: [&str; 8] = [
+    "Bing",
+    "Baidu",
+    "Yahoo",
+    "Google",
+    "Yandex",
+    "Microsoft",
+    "Cloudflare",
+    "DuckDuckGo",
+];
+
+/// The units of the upload and download thresholds, as the legacy `StorageType` names, smallest first.
+pub const STORAGE_UNITS: [&str; 10] = [
+    "Bit",
+    "Byte",
+    "Kilobyte",
+    "Megabyte",
+    "Gigabyte",
+    "Terabyte",
+    "Petabyte",
+    "Exabyte",
+    "Zetabyte",
+    "Yottabyte",
+];
+
+/// The longest adapter text, in characters, the service accepts.
+pub const MAX_ADAPTER_TEXT: usize = 256;
+
+/// The performance keys the Portal shows (PERF-01, D-26): the service is their only writer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct PerformanceView {
+    /// Whether the performance rules run at all.
+    pub counter: bool,
+    /// How a pause is carried out.
+    pub pause: PauseKind,
+    /// Which monitors a fullscreen application affects.
+    pub scope: FullScreenScope,
+    /// What every condition does, in [`RuleCondition::ORDER`].
+    pub actions: Vec<(RuleCondition, FullScreenAction)>,
+    /// The processor load threshold in percent.
+    pub processor_usage: u8,
+    /// The graphics load threshold in percent.
+    pub graphic_usage: u8,
+    /// The memory load threshold in percent.
+    pub memory_usage: u8,
+    /// The battery charge threshold in percent.
+    pub battery_usage: u8,
+    /// The ping threshold in milliseconds.
+    pub ping_value: u16,
+    /// The host the ping goes to.
+    pub ping_type: String,
+    /// The upload threshold in the unit of `upload_type`.
+    pub upload_value: u32,
+    /// The unit of the upload threshold.
+    pub upload_type: String,
+    /// The download threshold in the unit of `download_type`.
+    pub download_value: u32,
+    /// The unit of the download threshold.
+    pub download_type: String,
+    /// The graphics adapter that is measured, empty for the default.
+    pub graphic_adapter: String,
+    /// The network adapter that is measured, empty for the default.
+    pub network_adapter: String,
+}
+
+impl PerformanceView {
+    /// Applies `change` when it is a performance key; every other change leaves the view as it is.
+    pub fn apply(&mut self, change: &SettingChange) {
+        match change {
+            SettingChange::PerformanceCounter(value) => self.counter = *value,
+            SettingChange::PerformanceAction { condition, action } => {
+                match self.actions.iter_mut().find(|(known, _)| known == condition) {
+                    Some((_, current)) => *current = *action,
+                    None => self.actions.push((*condition, *action)),
+                }
+            }
+            SettingChange::PausePerformanceType(value) => self.pause = *value,
+            SettingChange::FullScreenScope(value) => self.scope = *value,
+            SettingChange::ProcessorUsage(value) => self.processor_usage = *value,
+            SettingChange::GraphicUsage(value) => self.graphic_usage = *value,
+            SettingChange::MemoryUsage(value) => self.memory_usage = *value,
+            SettingChange::BatteryUsage(value) => self.battery_usage = *value,
+            SettingChange::PingValue(value) => self.ping_value = *value,
+            SettingChange::PingType(value) => self.ping_type.clone_from(value),
+            SettingChange::UploadValue(value) => self.upload_value = *value,
+            SettingChange::UploadType(value) => self.upload_type.clone_from(value),
+            SettingChange::DownloadValue(value) => self.download_value = *value,
+            SettingChange::DownloadType(value) => self.download_type.clone_from(value),
+            SettingChange::GraphicAdapter(value) => self.graphic_adapter.clone_from(value),
+            SettingChange::NetworkAdapter(value) => self.network_adapter.clone_from(value),
+            _ => {}
+        }
+    }
 }
 
 /// The settings the Portal shows: a view of the service's settings, never the file (D-11).
@@ -725,6 +850,8 @@ pub struct PortalSettings {
     pub screen_type: ScreenArea,
     /// How the wallpaper is fitted to its surface.
     pub stretch: Stretch,
+    /// The performance rules and their thresholds (PERF-01).
+    pub performance: PerformanceView,
 }
 
 impl PortalSettings {
@@ -770,8 +897,7 @@ impl PortalSettings {
             SettingChange::DisplayScreenType(value) => self.display_screen_type = *value,
             SettingChange::ScreenType(value) => self.screen_type = *value,
             SettingChange::StretchType(value) => self.stretch = *value,
-            // The performance view arrives with the other performance keys.
-            SettingChange::PerformanceCounter(_) | SettingChange::PerformanceAction { .. } => {}
+            performance => self.performance.apply(performance),
         }
     }
 }
@@ -785,6 +911,9 @@ pub struct RuntimeState {
     pub running: bool,
     /// What a performance rule does to the wallpaper now.
     pub rule: RuleState,
+    /// The condition that holds the wallpaper while `rule` is not `None`: every surface names the same first match
+    /// (D-25, D-27).
+    pub rule_condition: Option<RuleCondition>,
     /// Whether the library is being moved.
     pub library_moving: bool,
     /// Whether the tray icon exists.
@@ -1013,6 +1142,7 @@ mod tests {
             display_screen_type: DisplayScreenType::PerDisplay,
             screen_type: ScreenArea::default(),
             stretch: Stretch::default(),
+            performance: PerformanceView::default(),
         }
     }
 
@@ -1042,6 +1172,7 @@ mod tests {
             selected: None,
             running: false,
             rule: RuleState::None,
+            rule_condition: None,
             library_moving: false,
             tray_visible: false,
             running_engines: Vec::new(),
@@ -1050,8 +1181,127 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_is_at_version_eleven_since_the_settings_view_names_the_area_and_the_stretch() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 11);
+    fn the_portal_protocol_is_at_version_twelve_since_the_view_carries_the_performance_rules() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 12);
+    }
+
+    fn performance_changes() -> Vec<SettingChange> {
+        vec![
+            SettingChange::PerformanceCounter(true),
+            SettingChange::PerformanceAction {
+                condition: RuleCondition::Memory,
+                action: FullScreenAction::Close,
+            },
+            SettingChange::PausePerformanceType(PauseKind::Heavy),
+            SettingChange::FullScreenScope(FullScreenScope::AffectedMonitor),
+            SettingChange::ProcessorUsage(55),
+            SettingChange::GraphicUsage(56),
+            SettingChange::MemoryUsage(57),
+            SettingChange::BatteryUsage(58),
+            SettingChange::PingValue(321),
+            SettingChange::PingType("Google".to_owned()),
+            SettingChange::UploadValue(12),
+            SettingChange::UploadType("Megabyte".to_owned()),
+            SettingChange::DownloadValue(34),
+            SettingChange::DownloadType("Gigabyte".to_owned()),
+            SettingChange::GraphicAdapter("Adapter A".to_owned()),
+            SettingChange::NetworkAdapter("Ethernet".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn every_performance_change_round_trips_and_changes_only_the_performance_view() {
+        let mut shown = view();
+        for change in performance_changes() {
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let before = shown.clone();
+
+            shown.apply(&change);
+
+            assert_ne!(shown.performance, before.performance, "{change:?} changed nothing");
+            let outside = PortalSettings {
+                performance: before.performance.clone(),
+                ..shown.clone()
+            };
+            assert_eq!(
+                outside, before,
+                "{change:?} touched a field outside the performance view"
+            );
+        }
+        let performance = shown.performance;
+        assert!(performance.counter);
+        assert_eq!(
+            performance.actions,
+            vec![(RuleCondition::Memory, FullScreenAction::Close)]
+        );
+        assert_eq!(performance.pause, PauseKind::Heavy);
+        assert_eq!(
+            [
+                performance.processor_usage,
+                performance.graphic_usage,
+                performance.memory_usage,
+                performance.battery_usage
+            ],
+            [55, 56, 57, 58]
+        );
+        assert_eq!(performance.ping_value, 321);
+        assert_eq!(performance.ping_type, "Google");
+        assert_eq!(
+            (performance.upload_value, performance.upload_type.as_str()),
+            (12, "Megabyte")
+        );
+        assert_eq!(
+            (performance.download_value, performance.download_type.as_str()),
+            (34, "Gigabyte")
+        );
+        assert_eq!(performance.graphic_adapter, "Adapter A");
+        assert_eq!(performance.network_adapter, "Ethernet");
+    }
+
+    #[test]
+    fn a_changed_action_replaces_the_one_in_the_view_and_a_missing_one_is_added() {
+        let mut performance = PerformanceView {
+            actions: vec![(RuleCondition::Lock, FullScreenAction::Close)],
+            ..PerformanceView::default()
+        };
+
+        performance.apply(&SettingChange::PerformanceAction {
+            condition: RuleCondition::Lock,
+            action: FullScreenAction::Resume,
+        });
+        performance.apply(&SettingChange::PerformanceAction {
+            condition: RuleCondition::Focus,
+            action: FullScreenAction::Pause,
+        });
+
+        assert_eq!(
+            performance.actions,
+            vec![
+                (RuleCondition::Lock, FullScreenAction::Resume),
+                (RuleCondition::Focus, FullScreenAction::Pause)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_runtime_state_names_the_condition_that_holds_the_wallpaper() {
+        let state = RuntimeState {
+            rule: RuleState::Paused,
+            rule_condition: Some(RuleCondition::Memory),
+            ..runtime()
+        };
+
+        let bytes = postcard::to_stdvec(&state).expect("encode");
+
+        assert_eq!(postcard::from_bytes::<RuntimeState>(&bytes).expect("decode"), state);
+    }
+
+    #[test]
+    fn the_ping_hosts_and_storage_units_are_the_legacy_lists() {
+        assert_eq!(PING_HOSTS.len(), 8);
+        assert_eq!(STORAGE_UNITS[0], "Bit");
+        assert_eq!(STORAGE_UNITS[9], "Yottabyte");
     }
 
     #[test]
@@ -1348,6 +1598,20 @@ mod tests {
                 condition: RuleCondition::Lock,
                 action: FullScreenAction::default(),
             },
+            SettingChange::PausePerformanceType(PauseKind::default()),
+            SettingChange::FullScreenScope(FullScreenScope::default()),
+            SettingChange::ProcessorUsage(0),
+            SettingChange::GraphicUsage(0),
+            SettingChange::MemoryUsage(0),
+            SettingChange::BatteryUsage(0),
+            SettingChange::PingValue(0),
+            SettingChange::PingType(String::new()),
+            SettingChange::UploadValue(0),
+            SettingChange::UploadType(String::new()),
+            SettingChange::DownloadValue(0),
+            SettingChange::DownloadType(String::new()),
+            SettingChange::GraphicAdapter(String::new()),
+            SettingChange::NetworkAdapter(String::new()),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");

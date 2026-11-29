@@ -421,6 +421,7 @@ mod tests {
             display_screen_type: sucrose_core::settings::DisplayScreenType::PerDisplay,
             screen_type: sucrose_core::settings::ScreenArea::default(),
             stretch: sucrose_core::settings::Stretch::default(),
+            performance: sucrose_ipc::portal::PerformanceView::default(),
         }
     }
 

@@ -1433,6 +1433,7 @@ mod tests {
             selected: None,
             running: false,
             rule: RuleState::None,
+            rule_condition: None,
             library_moving: false,
             tray_visible: false,
             running_engines: Vec::new(),
