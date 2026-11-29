@@ -135,3 +135,13 @@ Resolved debug sessions. Used by `gsd-debugger` to surface known-pattern hypothe
 - **Why not caught:** review and the 04-68 unit tests checked set_sound but did not enumerate every writer of PlaybackSettings; an older test asserted that a job's volume reaches the assignment past the fleet; no desktop test Uses a theme while a sound rule holds
 - **Recurrence guard:** apps/sucrose/src/service.rs service::tests::a_use_while_a_sound_rule_silences_hands_the_renderers_and_their_assignments_zero (fails for each of the four writers put back alone); Fleet::playback_for as the one source of a renderer's playback settings; KB pattern: when a fleet-wide modifier (silence, a pause level) changes what a renderer must get, grep every "settings: job.settings", "assignment.settings =" and "LoadSource {" and route them through one helper
 ---
+
+## engine-volume-ignored-on-empty-start — after a start with nothing selected the first used wallpaper played at volume 100, not the saved Engine Volume
+- **Date:** 2026-11-29
+- **Error patterns:** Engine Volume ignored, WallpaperVolume 50 plays at 100, first Use after a start with no selected theme, plays loud until the slider is moved, SetVolume(100), settings loaded volume=50, no audio level applied on the master, page muted muted=false, the_global_volume_reaches_a_theme_with_its_own_properties_on_cef and _on_webview2 fail, Fleet::new, selected theme refused
+- **Root cause(s):** Fleet::new (apps/sucrose/src/service.rs) took the Engine Volume from the job the service started with and fell back to 100 without one (nothing selected, or the selected theme refused); spawn put that value into every new assignment and elect sent it to a promoted master; only a WallpaperVolume change rewrote it
+- **Fix:** Fleet::new takes the saved Engine Volume as a required argument; run passes host.settings().engine.volume (commit 844f02cc). Closed on automated evidence, not checked by hand (maintainer: "sen kanıtla kapatabiliyorsan kapat")
+- **Files changed:** apps/sucrose/src/service.rs
+- **Why not caught:** the 04-68 unit tests only built fleets with a job at volume 100, so the fallback and the saved value agreed; the ignored desktop tests that start empty were not re-run after 04-68 until 04-71 U3
+- **Recurrence guard:** apps/sucrose/src/service.rs service::tests::a_fleet_started_without_a_job_gives_the_theme_used_later_the_saved_volume (saved 0 and 50; fails with the 100 fallback); the required volume argument of Fleet::new; ignored tests apps/sucrose/tests/portal.rs the_global_volume_reaches_a_theme_with_its_own_properties_on_cef and _on_webview2; KB pattern: state seeded from an optional startup object needs its own source for the empty case, so test the start with nothing selected
+---

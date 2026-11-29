@@ -1,17 +1,17 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "ses hatasını testten önce düzelt (fix the Engine Volume bug found by 04-71 U3 before the maintainer run)"
 created: 2026-11-29T18:22:43.791Z
-updated: 2026-11-29T18:37:00Z
+updated: 2026-11-29T20:35:00Z
 ---
 
 ## Current Focus
 <!-- OVERWRITE on each update - always reflects NOW -->
 
-hypothesis: confirmed: Fleet::new derived the Engine Volume from the starting job and fell back to 100 with no job
-test: unit test red with the old fallback, green with the fix; both ignored global-volume tests pass; cargo xtask ci exit 0
-expecting: the maintainer's 04-71 run hears the saved Engine Volume on the first Use after a start with nothing selected
-next_action: maintainer confirms in the 04-71 run, then archive to resolved/ and append the knowledge base entry
+hypothesis: confirmed and fixed (844f02cc): Fleet::new derived the Engine Volume from the starting job and fell back to 100 with no job
+test: regression unit test red with the old fallback and green with the fix; the ignored real-engine global-volume tests on CEF and WebView2; cargo xtask ci
+expecting: nothing open
+next_action: none; resolved on its automated evidence (the scenario was not checked by hand)
 bug_class: Bohrbug (deterministic: 3 of 3 CEF runs in 04-71 U3, 1 of 1 on HEAD here)
 reasoning_checkpoint:
   hypothesis: "Fleet::new derives the Engine Volume from the starting job and falls back to 100 without one; spawn and elect then overwrite the used job's volume with that 100"
@@ -82,7 +82,22 @@ started: introduced by 04-68 (commit 3f52c2fc, "the Engine Volume and the two so
 - timestamp: 2026-11-29T18:27:57Z
   checked: throwaway probe test (removed again, not committed): recording_fleet, set_sound(Some(50), Some(Silence::Desktop)), then a Use that loads in place (put_everywhere + load_source, the D-26 mpv path)
   found: heard()=0, but the renderer was sent LoadSource { settings.volume: 50 } after SetVolume(0) and the assignment holds 50; nothing sends SetVolume(0) again until the rules' answer changes
-  implication: a SEPARATE bug, not fixed here (outside the asked scope): while a sound rule silences, a Use (load_source, load_slot, adopt_job; also the Restart path's new assignment until a master election) hands renderers the saved volume instead of heard(), so the wallpaper is audible although VolumeDesktop or VolumeSilent says silent. Realistic in 04-71: with VolumeDesktop on, a Use from the Portal (the Portal has focus) plays the video aloud. FEATURES row "Sound only when the desktop is focused" is not true in that case.
+  implication: (fixed later in debug session sound-rule-silence-lost-on-use, commit e5753ca1) a SEPARATE bug, not fixed here (outside the asked scope): while a sound rule silences, a Use (load_source, load_slot, adopt_job; also the Restart path's new assignment until a master election) hands renderers the saved volume instead of heard(), so the wallpaper is audible although VolumeDesktop or VolumeSilent says silent. Realistic in 04-71: with VolumeDesktop on, a Use from the Portal (the Portal has focus) plays the video aloud. FEATURES row "Sound only when the desktop is focused" is not true in that case.
+
+- timestamp: 2026-11-29T18:49:14Z
+  checked: the two ignored global-volume tests again, after the second fix (e5753ca1, which also routes spawn's assignment through Fleet::playback_for)
+  found: both ok (CEF 12.4 s, WebView2 5.3 s), each with engine started lines on both slots
+  implication: the fix holds with the later change on top
+
+- timestamp: 2026-11-29T20:33:29Z
+  checked: the regression test alone on HEAD 195b5be1
+  found: ok
+  implication: the recurrence guard exists and passes
+
+- timestamp: 2026-11-29T20:33:00Z
+  checked: the maintainer's decision, relayed by the coordinator; the 04-71 run did not include this scenario (start with nothing selected, saved volume below 100)
+  found: the maintainer replied verbatim "sen kanıtla kapatabiliyorsan kapat" ("if you can close it with the evidence, close it")
+  implication: closed on automated evidence: the unit test (red with the old fallback, green with the fix), the CEF ignored test that failed before 844f02cc (1 of 1 here on fa9c96c3, 3 of 3 in 04-71 U3) and passes after, the WebView2 ignored test that the 04-71 report lists as failing before (not re-run here before the fix) and that passes after, and cargo xtask ci exit 0. The scenario was not checked by hand or by ear
 
 ## Resolution
 <!-- OVERWRITE as understanding evolves -->
@@ -98,5 +113,21 @@ verification:
   ignored_tests:        { cef: pass, webview2: pass, before_fix_cef: fail }
   oracle_type:          specified (PLAY-02: the saved Engine Volume applies to every wallpaper)
   guardrail_verdict:    accepted
+human_verification: not checked by hand; closed on automated evidence at the maintainer's word, verbatim "sen kanıtla kapatabiliyorsan kapat" (2026-11-29)
 files_changed: [apps/sucrose/src/service.rs]
 docs: no FEATURES or ARCHITECTURE sentence changes; the Global volume row ("renderers that start or restart begin with the volume the sound rules allow") is true again
+
+## Prevention
+
+whys:
+  - branch: code
+    why_1: "after a start with no job the first used wallpaper played at 100: Fleet.volume was 100"
+    why_2: "Fleet::new took the volume from the starting job and had no other source, so with no job it invented the legacy default"
+    why_3: "04-68 added Fleet.volume next to the job's own copy and seeded it from the one value Fleet::new already had, the job; the settings host, which holds the saved value, was not passed in"
+    actionable: "Fleet::new takes the saved Engine Volume as a required argument: a caller cannot build a fleet without saying where the volume comes from"
+  - branch: test
+    why_1: "the 04-68 unit tests built every fleet with a job (fleet_with_a_job), whose default volume is 100, so the fallback and the saved value always agreed"
+    why_2: "the ignored global-volume tests start with nothing selected and do catch it, but they run only on purpose (plan 67 ran them before 04-68 changed Fleet::new)"
+    actionable: "a unit test with no job and a saved volume of 0 and 50; the ignored tests are named in the 04-71 plan's U3"
+why_not_caught: "the 04-68 unit tests only built fleets with a job at volume 100; the ignored desktop tests that start empty were not re-run after 04-68 (they first ran again in 04-71 U3); review did not ask where Fleet.volume comes from without a job"
+recurrence_guard: "apps/sucrose/src/service.rs service::tests::a_fleet_started_without_a_job_gives_the_theme_used_later_the_saved_volume (fails with the 100 fallback); the required volume argument of Fleet::new (the compiler stops a caller that does not pass one); ignored tests the_global_volume_reaches_a_theme_with_its_own_properties_on_cef and _on_webview2; KB pattern: state seeded from an optional startup object needs its own source for the empty case, test the start with nothing selected"
