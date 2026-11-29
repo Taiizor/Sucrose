@@ -295,6 +295,9 @@ pub struct Player {
     user_config_loaded: bool,
     /// The source the player was last told to play (what `loadfile` got), for [`Player::restore`].
     source: Mutex<Option<String>>,
+    /// Set by [`Player::release`] until the next `loadfile`: the file was stopped on purpose (a Heavy pause), it did not
+    /// play to its end, so only [`Player::restore`] loads it again.
+    released: AtomicBool,
 }
 
 impl Player {
@@ -361,6 +364,7 @@ impl Player {
             receiver: Mutex::new(None),
             user_config_loaded: false,
             source: Mutex::new(None),
+            released: AtomicBool::new(false),
         };
 
         // The user's config first, then the generated look, then the embedding on top: see OpenOptions.
@@ -458,15 +462,21 @@ impl Player {
     /// returned position. The audio track is not dropped alone: a file with no selected stream ends.
     pub fn release(&self) -> Result<Option<f64>, PlayerError> {
         let position = self.time_pos();
-        self.command(&["stop"]).map_err(|message| PlayerError::Property {
-            name: "stop".to_owned(),
-            value: String::new(),
-            message,
-        })?;
+        // Before the command, so that a loop change never takes the stopped file for one that played to its end.
+        self.released.store(true, Ordering::SeqCst);
+        if let Err(message) = self.command(&["stop"]) {
+            self.released.store(false, Ordering::SeqCst);
+            return Err(PlayerError::Property {
+                name: "stop".to_owned(),
+                value: String::new(),
+                message,
+            });
+        }
         Ok(position)
     }
 
-    /// The Heavy resume: loads the source again from `position` (seconds, exact) with the options the player has now.
+    /// The Heavy resume: loads the source again from `position` (seconds, exact) with the options the player has now
+    /// (also the replay of a file that played to its end, from its start, see [`Player::set_looping`]).
     /// The load counts like a new source: `has_started` is false until its first frame, and a file that cannot be opened
     /// again is a start failure the supervisor handles. The `pause` property is left as it is.
     pub fn restore(&self, position: Option<f64>) -> Result<(), PlayerError> {
@@ -499,11 +509,26 @@ impl Player {
     }
 
     /// Sets whether the file restarts when it ends. The user's own mpv config wins when it is loaded (D-10).
+    ///
+    /// With `keep-open=no` a file that played to its end with the loop off is unloaded (the surface shows black), so a loop
+    /// turned on afterwards has nothing to repeat: the source is then loaded again from its start, as the legacy SetLoop
+    /// did (it reloaded the source when `Remaining <= 0`). The reload counts like a new source ([`Player::restore`]). A
+    /// file a Heavy pause released is left to [`Player::restore`].
     pub fn set_looping(&self, looping: bool) -> Result<(), PlayerError> {
         if self.user_config_loaded {
             return Ok(());
         }
-        self.set_property("loop-file", if looping { "inf" } else { "no" })
+        self.set_property("loop-file", if looping { "inf" } else { "no" })?;
+        if looping && self.has_ended() {
+            tracing::info!("the file had played to its end, it starts again for the loop");
+            self.restore(None)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the file played to its end and was unloaded: the player is idle and no Heavy pause released the file.
+    fn has_ended(&self) -> bool {
+        !self.released.load(Ordering::SeqCst) && self.get_property_string("idle-active").as_deref() == Some("yes")
     }
 
     /// Sets how the video is fitted to the surface. The user's own mpv config wins when it is loaded (D-10).
@@ -718,6 +743,7 @@ impl Player {
             None => self.command(&["loadfile", path, "replace"]),
         };
         result.map_err(refused)?;
+        self.released.store(false, Ordering::SeqCst);
         *self.source.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.to_owned());
         Ok(())
     }

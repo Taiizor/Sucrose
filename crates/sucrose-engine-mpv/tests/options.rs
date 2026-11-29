@@ -8,7 +8,7 @@
 use std::{
     ffi::CString,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc::Receiver},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -164,6 +164,125 @@ fn loop_file_inf_restarts_the_stream_at_its_end() {
         wait_until(Duration::from_secs(5), || player.loop_gen() >= 1),
         "the loop wrap was not counted: loop_gen is {}",
         player.loop_gen()
+    );
+}
+
+/// Whether the player has no file loaded: with `keep-open=no` a file that played to its end is unloaded (or a Heavy pause
+/// stopped it) and the surface shows black.
+fn idle(player: &Player) -> bool {
+    player.get_property_string("idle-active").as_deref() == Some("yes")
+}
+
+/// Waits up to `limit` for a [`PlayerEvent::Started`] on `events`.
+fn started_within(events: &Receiver<PlayerEvent>, limit: Duration) -> bool {
+    wait_until(limit, || {
+        while let Ok(event) = events.try_recv() {
+            if event == PlayerEvent::Started {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines"]
+fn loop_turned_on_after_the_end_plays_the_stream_again() {
+    // 04-71 V5: Loop Mode off, the video ends (unloaded, black), Loop Mode on again must play it and keep looping, as the
+    // legacy SetLoop did by loading the source again when nothing was left to play.
+    let off = PlaybackSettings {
+        looping: false,
+        ..PlaybackSettings::default()
+    };
+    let player = start(off, 1);
+    let events = player.take_events().expect("the events are taken once");
+    assert!(
+        wait_until(Duration::from_secs(20), || player.has_started()),
+        "the test stream never started"
+    );
+    assert!(
+        wait_until(Duration::from_secs(20), || idle(&player)),
+        "the stream did not end with the loop off"
+    );
+    assert_eq!(time_pos(&player), None, "an ended stream still has a position");
+    while events.try_recv().is_ok() {}
+
+    player.set_looping(true).expect("turn the loop on");
+
+    assert!(
+        started_within(&events, Duration::from_secs(10)),
+        "the ended stream did not start again when the loop was turned on"
+    );
+    assert!(player.has_started());
+    // The 1 s stream now wraps instead of ending again.
+    assert!(
+        wait_until(Duration::from_secs(20), || player.loop_gen() >= 1),
+        "the stream played again but did not loop: loop_gen is {}",
+        player.loop_gen()
+    );
+    assert!(!idle(&player), "the stream ended again although the loop is on");
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines"]
+fn loop_turned_on_while_the_stream_plays_does_not_restart_it() {
+    let off = PlaybackSettings {
+        looping: false,
+        ..PlaybackSettings::default()
+    };
+    let player = start(off, 120);
+    let events = player.take_events().expect("the events are taken once");
+    assert!(
+        wait_until(Duration::from_secs(20), || time_pos(&player)
+            .is_some_and(|pos| pos > 1.0)),
+        "the stream never got past 1 s"
+    );
+    while events.try_recv().is_ok() {}
+    let before = time_pos(&player).expect("time-pos while playing");
+
+    player.set_looping(true).expect("turn the loop on");
+
+    assert!(
+        !started_within(&events, Duration::from_secs(1)),
+        "turning the loop on reloaded a stream that was still playing"
+    );
+    let after = time_pos(&player).expect("time-pos while playing");
+    assert!(
+        after > before,
+        "the position went from {before} to {after}: the stream restarted"
+    );
+    assert_eq!(player.get_property_string("loop-file").as_deref(), Some("inf"));
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines"]
+fn loop_turned_on_after_a_heavy_release_leaves_the_file_to_the_resume() {
+    // A Heavy pause stops the file on purpose (D-044): only the resume may load it again, never a loop change.
+    let player = start(PlaybackSettings::default(), 120);
+    let events = player.take_events().expect("the events are taken once");
+    assert!(
+        wait_until(Duration::from_secs(20), || player.has_started()),
+        "the test stream never started"
+    );
+    player.set_paused(true).expect("pause");
+    let position = player.release().expect("release the file");
+    assert!(
+        wait_until(Duration::from_secs(10), || idle(&player)),
+        "the released file is still loaded"
+    );
+    while events.try_recv().is_ok() {}
+
+    player.set_looping(true).expect("turn the loop on");
+
+    assert!(
+        !started_within(&events, Duration::from_secs(1)),
+        "a loop change loaded the file during a Heavy pause"
+    );
+    assert!(idle(&player), "a loop change loaded the file during a Heavy pause");
+    player.restore(position).expect("the Heavy resume");
+    assert!(
+        started_within(&events, Duration::from_secs(10)),
+        "the Heavy resume did not start the file again"
     );
 }
 
