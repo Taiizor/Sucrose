@@ -14,6 +14,7 @@ pub mod moves;
 pub mod origin;
 pub mod page;
 pub mod pages;
+pub mod pause;
 pub mod profile;
 pub mod serve;
 pub mod youtube;

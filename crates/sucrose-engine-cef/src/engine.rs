@@ -28,6 +28,7 @@ use sucrose_engine_web::{
     origin,
     page::{self, Complaints, PageKind, PageState},
     pages::{self, GeneratedPage},
+    pause::{PauseState, Step},
     profile::{self, ProfileKind, ProfileLease},
 };
 use sucrose_ipc::protocol::{Assignment, PlaybackSettings, WebOptions};
@@ -36,7 +37,7 @@ use sucrose_platform::{
     input::{InputEvent, focus_click_messages, key_message, mouse_message},
 };
 
-use crate::browser::{CefError, CefHost, CefStart};
+use crate::browser::{CefError, CefHost, CefStart, Freeze};
 
 /// The timer id of the CEF message pump (D-036): the only timer a CEF renderer sets, armed with the delay
 /// [`CefHost::do_work`] returns after each pump call.
@@ -149,6 +150,8 @@ pub struct CefPump {
     /// The `PropertyListener` format of the working copy, the theme's own file or the built-in set, read when the first
     /// change arrives.
     listener: Option<String>,
+    /// Whether the page is paused or held, and what waited for the resume (PERF-01, PLAY-05).
+    pause: PauseState,
 }
 
 /// Why CEF did not start, as the engine failure the renderer reports.
@@ -339,6 +342,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             origin: (assignment.rect[0], assignment.rect[1]),
             page_kind,
             listener: None,
+            pause: PauseState::default(),
         })),
     })
 }
@@ -513,10 +517,12 @@ impl Engine for CefEngine {
 }
 
 impl CefPump {
-    /// Applies what the IPC threads queued. A pause or resume runs inside the page (PLAY-05, D-22): Light and Heavy are
-    /// alike until Round D adds the process suspension, and no process is suspended here. The volume, loop, shuffle and
-    /// stretch values were kept by the handle and the pages get them with the compatible calls. A changed loop or shuffle
-    /// value runs those calls again at once (PLAY-01), the same push a data snapshot triggers.
+    /// Applies what the IPC threads queued. A pause or resume runs inside the page (PLAY-05, D-22); Heavy then hides the
+    /// browser window and freezes the page lifecycle once the surface holds the picture (D-044), and no process is
+    /// suspended and no debugger attached. While the page is paused no data or compatible call and no volume call reaches
+    /// it; the newest values go out on the resume. The volume, loop, shuffle and stretch values were kept by the handle and
+    /// the pages get them with the compatible calls. A changed loop or shuffle value runs those calls again at once
+    /// (PLAY-01), the same push a data snapshot triggers.
     fn drain(&mut self) {
         // Several data markers in one wake run once: the state holds the newest snapshot of each group.
         let mut data_pushed = false;
@@ -548,7 +554,16 @@ impl CefPump {
             match command {
                 Command::Data | Command::MouseMove | Command::Input(_) | Command::Property => {}
                 Command::OpenDevTools => self.host.open_devtools(),
-                Command::Pause { paused, .. } => self.run(&js::pause_call(paused)),
+                Command::Pause { paused, level } => {
+                    self.apply_pause(paused, level == PauseLevel::Heavy);
+                    if !paused {
+                        let (data, volume) = self.pause.take_waiting();
+                        data_pushed |= data;
+                        if volume && self.generated.is_some() {
+                            self.run(&page::volume_call(&self.state.page));
+                        }
+                    }
+                }
                 // A generated page is told the new value; a theme's own page gets the compatible calls again.
                 Command::Loop(on) => match self.generated {
                     Some(page) => self.run(&js::PageCall {
@@ -582,14 +597,39 @@ impl CefPump {
                     }
                 }
                 Command::Volume(_) | Command::Audio(_) => {
-                    if self.generated.is_some() {
+                    if self.generated.is_some() && self.pause.volume_now() {
                         self.run(&page::volume_call(&self.state.page));
                     }
                 }
             }
         }
-        if data_pushed {
+        // A paused page gets nothing: the newest snapshot waits for the resume.
+        if data_pushed && self.pause.data_now() {
             self.push_data();
+        }
+    }
+
+    /// Carries out the steps of a pause or a resume in their order and logs the Heavy ones.
+    fn apply_pause(&mut self, paused: bool, heavy: bool) {
+        for step in self.pause.apply(paused, heavy) {
+            match step {
+                Step::PagePause => self.run(&js::pause_call(true)),
+                Step::PageResume => self.run(&js::pause_call(false)),
+                Step::Hold => {
+                    let done = self.host.freeze();
+                    tracing::info!(
+                        engine = "Cef",
+                        frozen = done.frozen(),
+                        throttled = done == Freeze::Throttled,
+                        "heavy pause"
+                    );
+                }
+                Step::Release => {
+                    if let Some(done) = self.host.thaw() {
+                        tracing::info!(engine = "Cef", frozen = done.frozen(), "heavy resume");
+                    }
+                }
+            }
         }
     }
 
@@ -1000,6 +1040,35 @@ mod tests {
             engine.state.page.data(),
             [(DataGroup::Date, serde_json::json!({"Day": 2}))]
         );
+    }
+
+    #[test]
+    fn a_heavy_pause_follows_the_light_one_and_the_resume_comes_last_in_the_queue() {
+        let (engine, queue, wakes) = handle(8);
+
+        engine.set_paused(true, PauseLevel::Light).expect("light");
+        engine.set_paused(true, PauseLevel::Heavy).expect("heavy");
+        engine.set_paused(false, PauseLevel::Heavy).expect("resume");
+
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [
+                Command::Pause {
+                    paused: true,
+                    level: PauseLevel::Light
+                },
+                Command::Pause {
+                    paused: true,
+                    level: PauseLevel::Heavy
+                },
+                Command::Pause {
+                    paused: false,
+                    level: PauseLevel::Heavy
+                },
+            ]
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 3);
+        assert!(!engine.paused());
     }
 
     #[test]

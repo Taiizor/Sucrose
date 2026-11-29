@@ -3988,3 +3988,135 @@ fn system_data_reaches_a_web_theme_on_webview2() {
         9350,
     );
 }
+
+/// What a Heavy pause does to a Web wallpaper on `engine_name` (PERF-01, PLAY-05, D-044): with PausePerformanceType Heavy and a
+/// memory rule that pauses (MemoryUsage 1) the renderer pauses the page, the surface holds the picture (a share of lit pixels
+/// above 0.01) and the engine lets go (CEF hides the window and freezes the page lifecycle, WebView2 sets the view invisible
+/// and suspends it); `PerformanceAction` Memory Resume thaws or shows it and plays on. It plays the `tone` fixture on the
+/// desktop from a scratch data folder, so it runs on purpose and skips where the engine is missing.
+#[allow(clippy::print_stderr)]
+fn a_heavy_pause_suspends_a_web_theme(
+    test: &str,
+    scratch: &str,
+    engine_setting: &str,
+    engine_name: &str,
+    held_by: &str,
+) {
+    if !service_runs(test) {
+        return;
+    }
+    let service = TestService::start_logging(
+        scratch,
+        &json!({
+            "Engine": { "Web": engine_setting },
+            "Backgroundog": rules_resume_except(&[
+                ("MemoryPerformance", json!("Pause")),
+                ("MemoryUsage", json!(1)),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+        "info",
+    );
+    copy_web_fixture(&service, "tone");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        eprintln!("{test}: slot {slot}: {}", starts(log)[0]);
+    }
+    if started
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return;
+    }
+
+    // The rule acts after 5 polls; the Light step comes first, the held picture and the engine's release after it.
+    let frame_marker = format!("heavy pause engine=\"{engine_name}\" frame=");
+    let release_marker = format!("heavy pause engine=\"{engine_name}\" {held_by}=");
+    wait_for_renderer_log(&service, &frame_marker, 40);
+    wait_for_renderer_log(&service, &release_marker, 20);
+    let logs = renderer_logs(&service);
+    let held = logs
+        .lines()
+        .find(|line| line.contains(&frame_marker))
+        .expect("the held-frame line");
+    eprintln!("{test}: {held}");
+    assert!(
+        field_number(held, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the held frame has a picture: {held}"
+    );
+    assert!(
+        !logs.contains("no frame captured"),
+        "{engine_name} must keep a held frame, not stay at Light: {logs}"
+    );
+    let released = logs
+        .lines()
+        .find(|line| line.contains(&release_marker))
+        .expect("the engine's own line");
+    eprintln!("{test}: {released}");
+    assert!(
+        released.contains(&format!("{held_by}=true")),
+        "the engine let go of the page: {released}"
+    );
+    if engine_name == "WebView2" {
+        wait_for_renderer_log(&service, "webview suspended ok=", 20);
+        let suspended = renderer_logs(&service)
+            .lines()
+            .find(|line| line.contains("webview suspended ok="))
+            .map(str::to_owned)
+            .expect("WebView2 answers TrySuspend");
+        eprintln!("{test}: {suspended}");
+        assert!(
+            suspended.contains("ok=true"),
+            "WebView2 suspended the page: {suspended}"
+        );
+    }
+
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    let resume_marker = format!("heavy resume engine=\"{engine_name}\"");
+    wait_for_renderer_log(&service, &resume_marker, 20);
+    let logs = renderer_logs(&service);
+    eprintln!(
+        "{test}: {}",
+        logs.lines()
+            .find(|line| line.contains(&resume_marker))
+            .expect("the resume line")
+    );
+}
+
+/// A Heavy pause freezes a Web theme on CEF and keeps its picture (PERF-01, PLAY-05).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 66 runs it"]
+fn a_heavy_pause_suspends_a_web_theme_on_cef() {
+    a_heavy_pause_suspends_a_web_theme(
+        "a_heavy_pause_suspends_a_web_theme_on_cef",
+        "heavy-pause-cef",
+        "CefSharpLive",
+        "Cef",
+        "frozen",
+    );
+}
+
+/// A Heavy pause suspends a Web theme on WebView2 and keeps its picture (PERF-01, PLAY-05).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 66 runs it"]
+fn a_heavy_pause_suspends_a_web_theme_on_webview2() {
+    a_heavy_pause_suspends_a_web_theme(
+        "a_heavy_pause_suspends_a_web_theme_on_webview2",
+        "heavy-pause-webview2",
+        "WebViewLive",
+        "WebView2",
+        "suspended",
+    );
+}

@@ -263,14 +263,14 @@ mod imp {
             COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS, COREWEBVIEW2_COLOR, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
             COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-            ICoreWebView2_4, ICoreWebView2_14, ICoreWebView2Controller, ICoreWebView2Controller2,
+            ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_14, ICoreWebView2Controller, ICoreWebView2Controller2,
             ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment5,
             ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationCompletedEventArgs,
             ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings2, ICoreWebView2Settings3,
             ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
         },
-        NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler, WebResourceRequestedEventHandler,
-        take_pwstr,
+        NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
+        WebResourceRequestedEventHandler, take_pwstr,
     };
     use windows::{
         Win32::{
@@ -1137,6 +1137,57 @@ mod imp {
             unsafe { webview.OpenDevToolsWindow() }.map_err(|error| HostError::Setup(error.to_string()))
         }
 
+        /// The Heavy step of a pause (D-044): sets the view invisible (a visible page cannot be suspended) and asks
+        /// WebView2 to suspend it with `TrySuspend`; the answer is logged as `webview suspended ok=`. The surface holds
+        /// the picture meanwhile. `false` when the call could not be started.
+        pub fn suspend(&self) -> bool {
+            let (Some(controller), Some(webview)) = (&self.controller, &self.webview) else {
+                return false;
+            };
+            // SAFETY: the controller belongs to this thread; the call only passes a plain value.
+            if let Err(error) = unsafe { controller.SetIsVisible(false) } {
+                tracing::warn!(%error, "the WebView2 view cannot be set invisible");
+                return false;
+            }
+            let Ok(third) = webview.cast::<ICoreWebView2_3>() else {
+                tracing::warn!("this WebView2 Runtime cannot suspend a page; it is hidden only");
+                return false;
+            };
+            let handler = TrySuspendCompletedHandler::create(Box::new(|code, suspended| {
+                match code {
+                    Ok(()) => tracing::info!(ok = suspended, "webview suspended"),
+                    Err(error) => tracing::warn!(%error, ok = false, "webview suspended"),
+                }
+                Ok(())
+            }));
+            // SAFETY: the handler is a COM object the call keeps its own reference to; the webview belongs to this thread.
+            match unsafe { third.TrySuspend(&handler) } {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "the WebView2 page cannot be suspended");
+                    false
+                }
+            }
+        }
+
+        /// Undoes [`Host::suspend`]: the view is visible again, which resumes a suspended page, and `Resume` is called
+        /// anyway for a runtime that needs it (a page that is not suspended answers it with an error that is ignored).
+        pub fn resume(&self) {
+            let (Some(controller), Some(webview)) = (&self.controller, &self.webview) else {
+                return;
+            };
+            // SAFETY: the controller belongs to this thread; the call only passes a plain value.
+            if let Err(error) = unsafe { controller.SetIsVisible(true) } {
+                tracing::warn!(%error, "the WebView2 view cannot be shown again");
+            }
+            if let Ok(third) = webview.cast::<ICoreWebView2_3>() {
+                // SAFETY: the webview belongs to this thread.
+                if let Err(error) = unsafe { third.Resume() } {
+                    tracing::debug!(%error, "the WebView2 page was not suspended");
+                }
+            }
+        }
+
         /// Runs a script in the main frame, as the page calls do (the in-page pause). The page gets no host object and no
         /// message channel; the script's result is not read.
         pub fn execute_script(&self, script: &str) {
@@ -1303,6 +1354,14 @@ mod stub {
         pub fn open_devtools(&self) -> Result<(), HostError> {
             Err(HostError::Unsupported)
         }
+
+        /// Nothing to suspend.
+        pub fn suspend(&self) -> bool {
+            false
+        }
+
+        /// Nothing to resume.
+        pub fn resume(&self) {}
 
         /// Nothing to run a script in.
         pub fn execute_script(&self, _script: &str) {}

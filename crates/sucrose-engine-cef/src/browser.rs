@@ -94,6 +94,29 @@ impl std::fmt::Debug for CefStart {
     }
 }
 
+/// What the Heavy step of a CEF page got done (D-044): the page's lifecycle was frozen over the in-process DevTools protocol,
+/// or, when that method was refused, the page's CPU was throttled, or only its window was hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freeze {
+    /// `Page.setWebLifecycleState` frozen was accepted: timers, scripts and media of the page stop.
+    Lifecycle,
+    /// The lifecycle method was refused; `Emulation.setCPUThrottlingRate` was accepted.
+    Throttled,
+    /// Both methods were refused; the page is hidden and nothing more.
+    HiddenOnly,
+}
+
+impl Freeze {
+    /// Whether the page lifecycle is frozen.
+    #[must_use]
+    pub fn frozen(self) -> bool {
+        self == Self::Lifecycle
+    }
+}
+
+/// The CPU throttling rate a page gets when its lifecycle cannot be frozen: 20 times slower.
+pub const THROTTLE_RATE: i32 = 20;
+
 /// The size of the browser window for a surface rectangle (left, top, right, bottom): at least 1x1.
 #[must_use]
 pub fn browser_size(rect: [i32; 4]) -> (i32, i32) {
@@ -293,7 +316,7 @@ mod imp {
         System::LibraryLoader::LoadLibraryW,
         UI::WindowsAndMessaging::{
             DestroyWindow, FindWindowExW, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, PostMessageW,
-            SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_THICKFRAME, WS_VISIBLE,
         },
     };
@@ -305,9 +328,9 @@ mod imp {
     };
 
     use super::{
-        CefError, CefStart, CloseStep, FocusRequest, IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, KeyAction,
-        LoadedCallback, PageCallsCallback, ProfileLease, Pump, USER_DATA_DIR_SWITCH, browser_size, close_step,
-        do_close_answer, key_action, next_pump_delay_ms, set_focus_answer, settings_values,
+        CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID,
+        KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, THROTTLE_RATE, USER_DATA_DIR_SWITCH,
+        browser_size, close_step, do_close_answer, key_action, next_pump_delay_ms, set_focus_answer, settings_values,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -701,6 +724,28 @@ mod imp {
         ) != 0
     }
 
+    /// What a DevTools method parameter holds: the Heavy step needs a word or a number, nothing else.
+    enum Param<'a> {
+        Text(&'a str),
+        Number(i32),
+    }
+
+    /// Calls the DevTools protocol method `method` with the one parameter `key` through the browser host in this process
+    /// (no port, no channel, no page text: fixed names and fixed values only, T-04-144). `true` when CEF took the call;
+    /// the answer itself is not read.
+    fn call_dev_tools(browser: &Browser, method: &str, key: &str, value: &Param<'_>) -> bool {
+        let Some(host) = browser.host() else { return false };
+        let Some(mut params) = dictionary_value_create() else {
+            return false;
+        };
+        let key = CefString::from(key);
+        let set = match value {
+            Param::Text(text) => params.set_string(Some(&key), Some(&CefString::from(*text))),
+            Param::Number(number) => params.set_int(Some(&key), *number),
+        };
+        set == 1 && host.execute_dev_tools_method(0, Some(&CefString::from(method)), Some(&mut params)) != 0
+    }
+
     /// Shows DevTools for `browser` in a window of its own, on top of nothing (never as a child of the wallpaper), at
     /// the page point `inspect_at` when given. Only ever called for a user action (D-13).
     fn show_devtools(browser: &Browser, inspect_at: Option<&Point>) {
@@ -868,6 +913,8 @@ mod imp {
         profile: Option<Arc<ProfileLease>>,
         /// The Chromium widget window that gets the forwarded input messages (0 until found).
         target: Cell<isize>,
+        /// What the Heavy step did, until [`CefHost::thaw`] undoes it.
+        frozen: Cell<Option<Freeze>>,
         /// Whether the missing widget was already reported.
         target_missing_logged: Cell<bool>,
     }
@@ -1048,6 +1095,7 @@ mod imp {
                 thread: thread::current().id(),
                 profile: start.profile.clone(),
                 target: Cell::new(0),
+                frozen: Cell::new(None),
                 target_missing_logged: Cell::new(false),
             })
         }
@@ -1163,6 +1211,70 @@ mod imp {
                     0,
                 );
             }
+        }
+
+        /// The Heavy step of a pause (D-044): hides the browser window and freezes the page lifecycle over the in-process
+        /// DevTools protocol (`Page.setWebLifecycleState`); when CEF refuses that, the page's CPU is throttled instead
+        /// (`Emulation.setCPUThrottlingRate`). The surface holds the picture meanwhile. A page that is frozen already
+        /// stays as it is.
+        pub fn freeze(&self) -> Freeze {
+            if let Some(done) = self.frozen.get() {
+                return done;
+            }
+            if let Some(host) = self.browser.host() {
+                // SAFETY: the window is this thread's browser window; ShowWindow validates the handle. The return value is
+                // the previous visibility, which is not needed.
+                let _ = unsafe { ShowWindow(HWND(host.window_handle().0.cast()), SW_HIDE) };
+            }
+            let done = if call_dev_tools(
+                &self.browser,
+                "Page.setWebLifecycleState",
+                "state",
+                &Param::Text("frozen"),
+            ) {
+                Freeze::Lifecycle
+            } else if call_dev_tools(
+                &self.browser,
+                "Emulation.setCPUThrottlingRate",
+                "rate",
+                &Param::Number(THROTTLE_RATE),
+            ) {
+                Freeze::Throttled
+            } else {
+                Freeze::HiddenOnly
+            };
+            self.frozen.set(Some(done));
+            done
+        }
+
+        /// Undoes [`CefHost::freeze`]: the lifecycle is active again (or the throttle off), then the window is shown
+        /// without activating it. Nothing happens for a page that is not frozen.
+        pub fn thaw(&self) -> Option<Freeze> {
+            let done = self.frozen.take()?;
+            match done {
+                Freeze::Lifecycle => {
+                    call_dev_tools(
+                        &self.browser,
+                        "Page.setWebLifecycleState",
+                        "state",
+                        &Param::Text("active"),
+                    );
+                }
+                Freeze::Throttled => {
+                    call_dev_tools(
+                        &self.browser,
+                        "Emulation.setCPUThrottlingRate",
+                        "rate",
+                        &Param::Number(1),
+                    );
+                }
+                Freeze::HiddenOnly => {}
+            }
+            if let Some(host) = self.browser.host() {
+                // SAFETY: as in `freeze`.
+                let _ = unsafe { ShowWindow(HWND(host.window_handle().0.cast()), SW_SHOWNOACTIVATE) };
+            }
+            Some(done)
         }
 
         /// Shows another address in the same browser (the Portal's Use between two Web themes).
@@ -1380,7 +1492,7 @@ mod imp {
 /// Targets without a CEF build (Windows x86, other systems): starting reports [`CefError::Unsupported`].
 #[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
-    use super::{CefError, CefStart, MAX_PUMP_DELAY_MS};
+    use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS};
 
     /// Placeholder: no CEF on this target.
     #[derive(Debug)]
@@ -1415,6 +1527,16 @@ mod imp {
 
         /// Does nothing.
         pub fn execute_script(&self, _script: &str) {}
+
+        /// Does nothing: there is no browser to freeze.
+        pub fn freeze(&self) -> Freeze {
+            Freeze::HiddenOnly
+        }
+
+        /// Does nothing.
+        pub fn thaw(&self) -> Option<Freeze> {
+            None
+        }
 
         /// Does nothing.
         pub fn navigate(&self, _url: &str) {}
