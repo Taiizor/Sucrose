@@ -134,15 +134,15 @@ pub fn processor_unavailable() -> Value {
 }
 
 #[cfg(windows)]
-mod pdh {
+pub(crate) mod pdh {
     //! A small safe layer over the PDH query API: one query, counters added by their English path (so the names do not
     //! depend on the display language, as the .NET `PerformanceCounter` names do not), closed on drop.
 
     use windows::{
         Win32::System::Performance::{
-            PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER,
-            PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
-            PdhOpenQueryW,
+            PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
+            PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
+            PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
         },
         core::{HSTRING, PCWSTR},
     };
@@ -160,7 +160,7 @@ mod pdh {
     }
 
     /// An open PDH query; the counters added to it die with it.
-    pub(super) struct Query(PDH_HQUERY);
+    pub(crate) struct Query(PDH_HQUERY);
 
     // SAFETY: a PDH query handle is not tied to the thread that opened it; it only must not be used by two threads at
     // once, and `Query` is not `Sync` and every use takes `&self` or `&mut` of its single owner.
@@ -168,14 +168,14 @@ mod pdh {
 
     /// A counter of a [`Query`]; valid while that query is open.
     #[derive(Clone, Copy)]
-    pub(super) struct Counter(PDH_HCOUNTER);
+    pub(crate) struct Counter(PDH_HCOUNTER);
 
     // SAFETY: a counter handle is an opaque id of the query it was added to; it is only used through that query, which
     // is itself used by one thread at a time (see `Query`).
     unsafe impl Send for Counter {}
 
     impl Query {
-        pub(super) fn open() -> Result<Self, SysInfoError> {
+        pub(crate) fn open() -> Result<Self, SysInfoError> {
             let mut handle = PDH_HQUERY::default();
             // SAFETY: a null data source means the live counters; `handle` is a valid out pointer for the call.
             let status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut handle) };
@@ -186,7 +186,7 @@ mod pdh {
             }
         }
 
-        pub(super) fn add(&self, path: &str) -> Result<Counter, SysInfoError> {
+        pub(crate) fn add(&self, path: &str) -> Result<Counter, SysInfoError> {
             let mut counter = PDH_HCOUNTER::default();
             let path = HSTRING::from(path);
             // SAFETY: `self.0` is an open query, `path` is a NUL-terminated wide string that outlives the call and
@@ -200,7 +200,7 @@ mod pdh {
         }
 
         /// Takes a sample of every counter of the query. Rate counters need two samples before they give a value.
-        pub(super) fn collect(&self) -> Result<(), SysInfoError> {
+        pub(crate) fn collect(&self) -> Result<(), SysInfoError> {
             // SAFETY: `self.0` is an open query.
             let status = unsafe { PdhCollectQueryData(self.0) };
             if status == SUCCESS {
@@ -211,7 +211,7 @@ mod pdh {
         }
 
         /// The value of `counter` between the last two samples, `None` when PDH has no valid value for it.
-        pub(super) fn value(&self, counter: Counter) -> Option<f64> {
+        pub(crate) fn value(&self, counter: Counter) -> Option<f64> {
             let mut value = PDH_FMT_COUNTERVALUE::default();
             // SAFETY: `counter` belongs to this open query and `value` is a valid out pointer.
             let status = unsafe { PdhGetFormattedCounterValue(counter.0, PDH_FMT_DOUBLE, None, &mut value) };
@@ -220,6 +220,56 @@ mod pdh {
             }
             // SAFETY: the call succeeded with PDH_FMT_DOUBLE, so the double member is the one that was written.
             Some(unsafe { value.Anonymous.doubleValue })
+        }
+
+        /// Every instance of a wildcard `counter` with its value between the last two samples, the instances PDH has a
+        /// valid value for. PDH expands the wildcard again on each collection, so an instance that appeared since the last
+        /// one is in the list. `None` when PDH gives no list.
+        pub(crate) fn array(&self, counter: Counter) -> Option<Vec<(String, f64)>> {
+            // The size can grow between the sizing call and the reading call (a new instance), so the pair is retried.
+            for _ in 0..3 {
+                let mut size = 0_u32;
+                let mut count = 0_u32;
+                // SAFETY: `counter` belongs to this open query; a null buffer with a zero size asks for the needed size.
+                let status =
+                    unsafe { PdhGetFormattedCounterArrayW(counter.0, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
+                if status == SUCCESS {
+                    return Some(Vec::new());
+                }
+                if status != PDH_MORE_DATA {
+                    return None;
+                }
+                // The items hold doubles, so the buffer is made of 8-byte words to be aligned for them.
+                let mut buffer = vec![0_u64; (size as usize).div_ceil(8)];
+                let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+                // SAFETY: `buffer` is at least `size` bytes, 8-byte aligned, and lives past the call; `size` and
+                // `count` are valid out pointers.
+                let status = unsafe {
+                    PdhGetFormattedCounterArrayW(counter.0, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items))
+                };
+                if status == PDH_MORE_DATA {
+                    continue;
+                }
+                if status != SUCCESS {
+                    return None;
+                }
+                // SAFETY: the call succeeded, so the buffer starts with `count` initialized items.
+                let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
+                return Some(
+                    items
+                        .iter()
+                        .filter(|item| matches!(item.FmtValue.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA))
+                        .filter_map(|item| {
+                            // SAFETY: the name is a NUL-terminated wide string inside `buffer`, which is alive here.
+                            let name = unsafe { item.szName.to_string() }.ok()?;
+                            // SAFETY: the call succeeded with PDH_FMT_DOUBLE, so the double member was written.
+                            let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+                            Some((name, value))
+                        })
+                        .collect(),
+                );
+            }
+            None
         }
     }
 
@@ -292,6 +342,13 @@ impl ProcessorSampler {
         self.info_error.take()
     }
 
+    /// The load of the whole processor at the last sample in percent, 0 before the first one that PDH gave a value for.
+    /// The Processor rule reads this instead of the whole group.
+    #[must_use]
+    pub fn now(&self) -> f32 {
+        self.tracker.now()
+    }
+
     /// Takes a sample and returns the group. Called again within a quarter of a second, or when PDH gives no value, it
     /// keeps the figures it has.
     pub fn sample(&mut self) -> Value {
@@ -337,6 +394,12 @@ impl ProcessorSampler {
     /// The reason the static fields could not be read; never set here.
     pub fn info_error(&mut self) -> Option<SysInfoError> {
         None
+    }
+
+    /// The load of the whole processor; always 0 here.
+    #[must_use]
+    pub fn now(&self) -> f32 {
+        0.0
     }
 
     /// The group with the latest figures.

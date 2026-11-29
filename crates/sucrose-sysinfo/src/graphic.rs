@@ -1,0 +1,403 @@
+//! The Graphic group: the legacy `GetGraphicInfo` object, and the load of one graphics adapter that the Graphic rule
+//! reads. The load is the PDH counter `GPU Engine\Utilization Percentage`, summed over the 3D engines of the adapter
+//! (the instances whose name ends in `engtype_3D` and contains the adapter's LUID), clamped to a percentage, with the
+//! running minimum and maximum the legacy code keeps. The instance list is read again on every sample, so a process
+//! that starts using the GPU is counted.
+
+use serde_json::{Value, json};
+
+use crate::{SysInfoError, float};
+
+/// The PCI vendor id of AMD.
+const VENDOR_AMD: u32 = 0x1002;
+/// The PCI vendor id of Intel.
+const VENDOR_INTEL: u32 = 0x8086;
+/// The PCI vendor id of NVIDIA.
+const VENDOR_NVIDIA: u32 = 0x10DE;
+/// The PCI vendor id of Microsoft, which the software renderer (WARP, Basic Render Driver) reports.
+pub const VENDOR_MICROSOFT: u32 = 0x1414;
+
+/// The suffix of a GPU Engine instance that belongs to a 3D engine.
+const ENGINE_3D: &str = "engtype_3d";
+
+/// A graphics adapter as the load and the payload need it: what the OS calls it, the LUID in the form PDH uses in its
+/// instance names and the PCI vendor id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicTarget {
+    /// The adapter's description, as stored in `GraphicAdapter`.
+    pub name: String,
+    /// The LUID in the PDH form (`0x00000000_0x0000A1B2`).
+    pub luid: String,
+    /// The PCI vendor id.
+    pub vendor_id: u32,
+}
+
+/// The `Manufacturer` text of a vendor id: AMD, Intel, NVIDIA, Microsoft, else Unknown.
+#[must_use]
+pub fn vendor_name(vendor_id: u32) -> &'static str {
+    match vendor_id {
+        VENDOR_AMD => "AMD",
+        VENDOR_INTEL => "Intel",
+        VENDOR_NVIDIA => "NVIDIA",
+        VENDOR_MICROSOFT => "Microsoft",
+        _ => "Unknown",
+    }
+}
+
+/// The adapter that is measured: the stored one when the machine has an adapter of that name, else the first adapter
+/// that is not Microsoft's software renderer (the legacy auto-fill, which saves the choice). The flag is true when the
+/// stored name was empty or unknown, so the choice has to be saved. `None` when there is no adapter to measure.
+#[must_use]
+pub fn resolve_adapter(stored: &str, adapters: &[GraphicTarget]) -> Option<(GraphicTarget, bool)> {
+    let _ = (stored, adapters);
+    None
+}
+
+/// Whether `instance` is a 3D engine instance of the adapter with `luid` (both compared ignoring ASCII case).
+fn is_3d_of(instance: &str, luid: &str) -> bool {
+    let instance = instance.to_ascii_lowercase();
+    instance.ends_with(ENGINE_3D) && instance.contains(&luid.to_ascii_lowercase())
+}
+
+/// The load of the adapter with `luid`: the sum of the values of its 3D engine instances, clamped to 0..=100.
+/// Instances of other adapters and of other engine types do not count; no matching instance is a load of 0.
+pub(crate) fn summed_load<S: AsRef<str>>(instances: impl IntoIterator<Item = (S, f64)>, luid: &str) -> f32 {
+    let _ = (instances, luid);
+    0.0
+}
+
+/// Keeps the figures between samples and writes the legacy object.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Tracker {
+    name: String,
+    manufacturer: &'static str,
+    state: bool,
+    now: f32,
+    max: f32,
+    min: f32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Tracker {
+    /// The legacy initial figures: nothing sampled, the minimum at 100, the name and manufacturer of the adapter when it
+    /// is known.
+    pub(crate) fn new(target: Option<&GraphicTarget>) -> Self {
+        Self {
+            name: target.map(|target| target.name.clone()).unwrap_or_default(),
+            manufacturer: target.map_or("", |target| vendor_name(target.vendor_id)),
+            state: false,
+            now: 0.0,
+            max: 0.0,
+            min: 100.0,
+        }
+    }
+
+    /// Takes one sample: `State` becomes true, `Max` and `Min` follow the running extremes of `Now`.
+    pub(crate) fn record(&mut self, now: f32) {
+        self.state = true;
+        self.now = now.clamp(0.0, 100.0);
+        self.max = self.now.max(self.max).clamp(0.0, 100.0);
+        self.min = self.now.min(self.min).clamp(0.0, 100.0);
+    }
+
+    /// The legacy object: the keys in the order of `Data.cs`.
+    pub(crate) fn payload(&self) -> Value {
+        json!({
+            "Max": float(self.max),
+            "Min": float(self.min),
+            "Now": float(self.now),
+            "Name": self.name,
+            "State": self.state,
+            "Manufacturer": self.manufacturer
+        })
+    }
+}
+
+/// The Graphic group of the legacy default, which a page sees while the counters cannot be read: `State` false, empty
+/// text, nothing sampled, the minimum at 100.
+#[must_use]
+pub fn graphic_unavailable() -> Value {
+    Tracker::new(None).payload()
+}
+
+/// Reads the load of one graphics adapter. It opens a PDH query and keeps the running figures, so it exists only while an
+/// armed rule or a page needs the load (D-24) and closes its query when dropped.
+#[cfg(windows)]
+pub struct GraphicSampler {
+    target: GraphicTarget,
+    query: crate::processor::pdh::Query,
+    counter: crate::processor::pdh::Counter,
+    tracker: Tracker,
+    /// When the query last collected; rate counters give nothing useful for two collections a few milliseconds apart.
+    collected: std::time::Instant,
+    last: f32,
+    /// How many 3D engine instances of the adapter the last reading counted.
+    instances: usize,
+}
+
+#[cfg(windows)]
+impl GraphicSampler {
+    /// The shortest time between two real readings.
+    const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+    /// Opens the wildcard counter of every GPU engine and takes the first collection, which only primes the rate counters.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when PDH cannot open the query or does not know the GPU Engine counter (a machine without
+    /// WDDM 2 drivers).
+    pub fn new(luid: &str, name: &str, vendor_id: u32) -> Result<Self, SysInfoError> {
+        let query = crate::processor::pdh::Query::open()?;
+        let counter = query.add(r"\GPU Engine(*)\Utilization Percentage")?;
+        query.collect()?;
+        let target = GraphicTarget {
+            name: name.to_owned(),
+            luid: luid.to_owned(),
+            vendor_id,
+        };
+        Ok(Self {
+            tracker: Tracker::new(Some(&target)),
+            target,
+            query,
+            counter,
+            collected: std::time::Instant::now(),
+            last: 0.0,
+            instances: 0,
+        })
+    }
+
+    /// The adapter this sampler measures.
+    #[must_use]
+    pub fn target(&self) -> &GraphicTarget {
+        &self.target
+    }
+
+    /// How many 3D engine instances of the adapter the last reading counted.
+    #[must_use]
+    pub fn instances(&self) -> usize {
+        self.instances
+    }
+
+    /// The load of the adapter in percent, 0..=100. Called again within a quarter of a second it returns the last one.
+    /// The instances of the counter are read again by every collection, so a process that began using the GPU since the
+    /// last reading is counted.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when PDH cannot collect or gives no instance list.
+    pub fn load(&mut self) -> Result<f32, SysInfoError> {
+        if self.collected.elapsed() < Self::MIN_INTERVAL {
+            return Ok(self.last);
+        }
+        self.query.collect()?;
+        self.collected = std::time::Instant::now();
+        let Some(values) = self.query.array(self.counter) else {
+            return Err(SysInfoError::Os {
+                call: "PdhGetFormattedCounterArray",
+                message: "no instance list".to_owned(),
+            });
+        };
+        self.instances = values
+            .iter()
+            .filter(|(name, _)| is_3d_of(name, &self.target.luid))
+            .count();
+        self.last = summed_load(values, &self.target.luid);
+        Ok(self.last)
+    }
+
+    /// Takes a reading and returns the group. A reading that fails keeps the figures it has.
+    pub fn sample(&mut self) -> Value {
+        if let Ok(load) = self.load() {
+            self.tracker.record(load);
+        }
+        self.tracker.payload()
+    }
+}
+
+/// Reads the load of one graphics adapter (not available on this OS).
+#[cfg(not(windows))]
+pub struct GraphicSampler {
+    target: GraphicTarget,
+}
+
+#[cfg(not(windows))]
+impl GraphicSampler {
+    /// Opens the counters.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Unsupported`]: there is no provider on this OS.
+    pub fn new(luid: &str, name: &str, vendor_id: u32) -> Result<Self, SysInfoError> {
+        let _ = (luid, name, vendor_id);
+        Err(SysInfoError::Unsupported("the GPU engine counters"))
+    }
+
+    /// The adapter this sampler measures.
+    #[must_use]
+    pub fn target(&self) -> &GraphicTarget {
+        &self.target
+    }
+
+    /// How many 3D engine instances were counted; never any here.
+    #[must_use]
+    pub fn instances(&self) -> usize {
+        0
+    }
+
+    /// The load of the adapter.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Unsupported`]: there is no provider on this OS.
+    pub fn load(&mut self) -> Result<f32, SysInfoError> {
+        Err(SysInfoError::Unsupported("the GPU engine counters"))
+    }
+
+    /// The group with the latest figures.
+    pub fn sample(&mut self) -> Value {
+        graphic_unavailable()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LUID: &str = "0x00000000_0x0000A1B2";
+
+    fn target(name: &str, vendor_id: u32) -> GraphicTarget {
+        GraphicTarget {
+            name: name.to_owned(),
+            luid: LUID.to_owned(),
+            vendor_id,
+        }
+    }
+
+    fn instance(luid: &str, engine: &str) -> String {
+        format!("pid_4_luid_{luid}_phys_0_eng_0_engtype_{engine}")
+    }
+
+    #[test]
+    fn graphic_load_sums_the_3d_instances_of_the_adapter() {
+        let values = [
+            (instance(LUID, "3D"), 10.0),
+            (instance(LUID, "3D"), 25.5),
+            (instance(LUID, "VideoDecode"), 40.0),
+            (instance("0x00000000_0x0000FFFF", "3D"), 30.0),
+        ];
+
+        assert_eq!(summed_load(values, LUID), 35.5);
+    }
+
+    #[test]
+    fn graphic_load_compares_the_luid_and_the_engine_type_ignoring_case() {
+        let values = [(instance(&LUID.to_ascii_lowercase(), "3d"), 12.0)];
+
+        assert_eq!(summed_load(values, LUID), 12.0);
+    }
+
+    #[test]
+    fn graphic_load_is_clamped_and_skips_figures_that_are_not_numbers() {
+        let values = [
+            (instance(LUID, "3D"), 80.0),
+            (instance(LUID, "3D"), 70.0),
+            (instance(LUID, "3D"), f64::NAN),
+        ];
+        assert_eq!(summed_load(values, LUID), 100.0);
+        assert_eq!(summed_load([(instance(LUID, "3D"), -5.0)], LUID), 0.0);
+    }
+
+    #[test]
+    fn graphic_load_of_an_adapter_without_3d_instances_is_zero() {
+        assert_eq!(summed_load(Vec::<(String, f64)>::new(), LUID), 0.0);
+        assert_eq!(summed_load([(instance(LUID, "Copy"), 50.0)], LUID), 0.0);
+    }
+
+    #[test]
+    fn graphic_the_stored_adapter_is_kept_when_the_machine_has_it() {
+        let adapters = [
+            target("Basic Render", VENDOR_MICROSOFT),
+            target("Real GPU", VENDOR_NVIDIA),
+        ];
+
+        let (chosen, replaced) = resolve_adapter("Basic Render", &adapters).expect("an adapter");
+
+        assert_eq!(chosen.name, "Basic Render");
+        assert!(!replaced);
+    }
+
+    #[test]
+    fn graphic_an_empty_or_unknown_stored_adapter_is_replaced_by_the_first_hardware_adapter() {
+        let adapters = [
+            target("Basic Render", VENDOR_MICROSOFT),
+            target("Real GPU", VENDOR_NVIDIA),
+        ];
+
+        for stored in ["", "Gone GPU"] {
+            let (chosen, replaced) = resolve_adapter(stored, &adapters).expect("an adapter");
+            assert_eq!(chosen.name, "Real GPU", "stored {stored:?}");
+            assert!(replaced, "stored {stored:?}");
+        }
+        assert!(resolve_adapter("", &[]).is_none());
+        assert!(resolve_adapter("", &[target("Basic Render", VENDOR_MICROSOFT)]).is_none());
+    }
+
+    #[test]
+    fn graphic_vendor_ids_name_the_manufacturer() {
+        assert_eq!(vendor_name(0x1002), "AMD");
+        assert_eq!(vendor_name(0x8086), "Intel");
+        assert_eq!(vendor_name(0x10DE), "NVIDIA");
+        assert_eq!(vendor_name(0x1414), "Microsoft");
+        assert_eq!(vendor_name(0x1234), "Unknown");
+    }
+
+    #[test]
+    fn graphic_the_payload_keeps_the_legacy_order_and_the_running_extremes() {
+        let mut tracker = Tracker::new(Some(&target("Real GPU", VENDOR_NVIDIA)));
+        let keys = |value: &Value| {
+            value
+                .as_object()
+                .expect("an object")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let first = tracker.payload();
+        assert_eq!(keys(&first), ["Max", "Min", "Now", "Name", "State", "Manufacturer"]);
+        assert_eq!(first["State"], false);
+        assert_eq!(first["Min"].as_f64(), Some(100.0));
+        assert_eq!(first["Name"], "Real GPU");
+
+        tracker.record(40.0);
+        tracker.record(10.0);
+        tracker.record(25.0);
+        let value = tracker.payload();
+        assert_eq!(value["State"], true);
+        assert_eq!(value["Now"].as_f64(), Some(25.0));
+        assert_eq!(value["Max"].as_f64(), Some(40.0));
+        assert_eq!(value["Min"].as_f64(), Some(10.0));
+        assert_eq!(value["Manufacturer"], "NVIDIA");
+    }
+
+    #[test]
+    fn graphic_unavailable_is_the_legacy_default() {
+        let value = graphic_unavailable();
+
+        assert_eq!(value["State"], false);
+        assert_eq!(value["Name"], "");
+        assert_eq!(value["Manufacturer"], "");
+        assert_eq!(value["Max"].as_f64(), Some(0.0));
+        assert_eq!(value["Min"].as_f64(), Some(100.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn graphic_a_sampler_reads_a_percentage_for_an_adapter_of_this_machine() {
+        // An adapter that does not exist reads 0 and never fails: the counter only lists real instances.
+        let Ok(mut sampler) = GraphicSampler::new("0x00000000_0x00000000", "Test", 0x10DE) else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let load = sampler.load().expect("a reading");
+        assert!((0.0..=100.0).contains(&load), "{load}");
+        assert_eq!(sampler.sample()["State"], true);
+    }
+}

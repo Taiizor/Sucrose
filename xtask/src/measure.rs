@@ -3419,6 +3419,7 @@ mod tests {
             name: "NVIDIA GeForce RTX 3050 Laptop GPU".to_owned(),
             luid: "0x00000000_0x0000A1B2".to_owned(),
             dedicated_video_memory_mb: 4096,
+            vendor_id: 0x10DE,
         }];
         assert_eq!(
             adapter_ref("0x00000000_0x0000A1B2", &list),
@@ -3523,6 +3524,7 @@ mod tests {
             name: "Intel(R) UHD Graphics".to_owned(),
             luid: "0x0_0xB".to_owned(),
             dedicated_video_memory_mb: 128,
+            vendor_id: 0x8086,
         }];
         let dwm_pids: BTreeSet<u32> = [10].into_iter().collect();
         let report = dwm_report(&table, &dwm_pids, &adapters).expect("dwm present");

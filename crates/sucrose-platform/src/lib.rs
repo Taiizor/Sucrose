@@ -259,6 +259,9 @@ pub struct GpuAdapter {
     pub luid: String,
     /// Dedicated video memory in MiB.
     pub dedicated_video_memory_mb: u64,
+    /// The PCI vendor id the driver reports (`0x10DE` NVIDIA, `0x1002` AMD, `0x8086` Intel, `0x1414` Microsoft's
+    /// software renderer).
+    pub vendor_id: u32,
 }
 
 /// What [`Platform::set_gpu_preference`] did.

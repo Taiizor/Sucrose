@@ -247,6 +247,7 @@ pub(crate) fn gpu_adapters() -> Vec<GpuAdapter> {
                 &desc.Description,
                 desc.AdapterLuid,
                 desc.DedicatedVideoMemory,
+                desc.VendorId,
             )),
             Err(error) => tracing::debug!(error = %error, index, "GetDesc1 failed, adapter skipped"),
         }
@@ -301,6 +302,7 @@ pub(crate) fn default_gpu_adapter() -> Option<GpuAdapter> {
             &desc.Description,
             desc.AdapterLuid,
             desc.DedicatedVideoMemory,
+            desc.VendorId,
         )),
         Err(error) => {
             tracing::debug!(error = %error, "IDXGIAdapter::GetDesc failed");
@@ -310,7 +312,7 @@ pub(crate) fn default_gpu_adapter() -> Option<GpuAdapter> {
 }
 
 /// The adapter fields Sucrose reports, from a DXGI description.
-fn adapter_info(description: &[u16], luid: LUID, dedicated_video_memory: usize) -> GpuAdapter {
+fn adapter_info(description: &[u16], luid: LUID, dedicated_video_memory: usize, vendor_id: u32) -> GpuAdapter {
     let length = description
         .iter()
         .position(|unit| *unit == 0)
@@ -319,6 +321,7 @@ fn adapter_info(description: &[u16], luid: LUID, dedicated_video_memory: usize) 
         name: String::from_utf16_lossy(&description[..length]),
         luid: luid_text(luid.HighPart, luid.LowPart),
         dedicated_video_memory_mb: u64::try_from(dedicated_video_memory).unwrap_or(u64::MAX) / (1024 * 1024),
+        vendor_id,
     }
 }
 
@@ -379,11 +382,12 @@ mod tests {
             HighPart: 0,
         };
 
-        let adapter = adapter_info(&description, luid, 4 * 1024 * 1024 * 1024);
+        let adapter = adapter_info(&description, luid, 4 * 1024 * 1024 * 1024, 0x10DE);
 
         assert_eq!(adapter.name, "Test GPU");
         assert_eq!(adapter.luid, "0x00000000_0x0000A1B2");
         assert_eq!(adapter.dedicated_video_memory_mb, 4096);
+        assert_eq!(adapter.vendor_id, 0x10DE);
     }
 
     #[test]

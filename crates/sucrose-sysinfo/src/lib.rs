@@ -10,6 +10,7 @@
 
 mod audio;
 mod date;
+mod graphic;
 mod media;
 mod memory;
 mod process_watch;
@@ -21,6 +22,7 @@ use serde_json::Value;
 
 pub use audio::{AudioCapture, audio_unavailable, audio_unavailable_with};
 pub use date::date_snapshot;
+pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_adapter, vendor_name};
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
 pub use process_watch::ProcessWatch;
