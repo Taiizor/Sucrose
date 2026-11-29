@@ -69,6 +69,7 @@ use crate::{
         spawn_pending,
     },
     settings_host::{SettingsHost, arguments_answer, describe},
+    signals::{SignalWorker, Wants},
     startup::{SystemStartup, set_startup, startup_info},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
@@ -978,6 +979,7 @@ impl GovernorInputs {
                 );
             }
         }
+        fleet.sync_signal_worker(quitting);
         let wish = input_wish(fleet.governor.as_ref(), available, quitting);
         if wish.session != self.now.session {
             // A refused registration is logged by the platform; it is not retried on every event.
@@ -3876,6 +3878,9 @@ struct Fleet {
     /// What the OS events (session, power) and the last tick said, kept between evaluations: an event evaluation and a
     /// tick both start from it, so a locked session stays locked on the next tick.
     event_signals: Signals,
+    /// The worker of the slow signals (the process list for the Remote and Virtual rules): it exists only while one of
+    /// those rules is armed (D-008, D-36).
+    signal_worker: Option<SignalWorker>,
     /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
@@ -3997,6 +4002,7 @@ impl Fleet {
             shell: ShellRestart::default(),
             governor: None,
             event_signals: Signals::default(),
+            signal_worker: None,
             rule_closed: RuleClosed::default(),
             playing: HashSet::new(),
             library_move: None,
@@ -4199,6 +4205,10 @@ impl Fleet {
     /// are paused, resumed, closed or started again (D-24 reads nothing for a condition that is not armed).
     fn governor_tick(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
         let all = self.monitor_ids();
+        if self.governor.is_none() {
+            return;
+        }
+        self.sync_signal_worker(false);
         let Some(governor) = self.governor.as_ref() else {
             return;
         };
@@ -4234,7 +4244,40 @@ impl Fleet {
             }
             self.event_signals.screen_saver = signals.screen_saver;
         }
+        // The worker's latest answers: read without waiting, kept for the evaluations on events too.
+        if let Some(worker) = self.signal_worker.as_ref() {
+            let slow = worker.latest();
+            signals.remote_tool = slow.remote_tool;
+            signals.virtual_app = slow.virtual_app;
+            self.event_signals.remote_tool = slow.remote_tool;
+            self.event_signals.virtual_app = slow.virtual_app;
+        }
         self.governor_evaluate(&signals, true, platform, ctx);
+    }
+
+    /// Puts the worker of the slow signals in step with the armed rules: it runs while the Remote or the Virtual rule is
+    /// armed (D-008, D-36), looks only at the list of each armed rule, and is gone with the governor or while the
+    /// service quits. A worker that runs for other rules is replaced.
+    fn sync_signal_worker(&mut self, quitting: bool) {
+        let wants = self
+            .governor
+            .as_ref()
+            .filter(|_| !quitting)
+            .map(|governor| Wants {
+                remote_tool: governor.reads(RuleCondition::Remote),
+                virtual_app: governor.reads(RuleCondition::Virtual),
+            })
+            .unwrap_or_default();
+        if self.signal_worker.as_ref().map(SignalWorker::wants) == wants.any().then_some(wants) {
+            return;
+        }
+        // The old worker is joined before a new one starts, so two never read the list at once.
+        self.signal_worker = None;
+        self.event_signals.remote_tool = false;
+        self.event_signals.virtual_app = false;
+        if wants.any() {
+            self.signal_worker = Some(SignalWorker::start(wants));
+        }
     }
 
     /// One evaluation on an OS event (session or power) with what is known now: only the conditions the OS announces act
@@ -10052,6 +10095,55 @@ mod tests {
             battery_saver_performance: PerformanceType::Resume,
             ..Backgroundog::default()
         }
+    }
+
+    #[test]
+    fn the_signal_worker_exists_only_while_remote_or_virtual_is_armed_and_looks_only_at_the_armed_lists() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none(), "no governor, no worker");
+
+        // A rule that needs no process list starts none.
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none());
+
+        let remote = Backgroundog {
+            remote_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&remote)));
+        fleet.sync_signal_worker(false);
+        assert_eq!(
+            fleet.signal_worker.as_ref().map(SignalWorker::wants),
+            Some(Wants {
+                remote_tool: true,
+                virtual_app: false
+            })
+        );
+
+        let both = Backgroundog {
+            virtual_performance: PerformanceType::Close,
+            ..remote
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&both)));
+        fleet.sync_signal_worker(false);
+        assert_eq!(
+            fleet.signal_worker.as_ref().map(SignalWorker::wants),
+            Some(Wants {
+                remote_tool: true,
+                virtual_app: true
+            })
+        );
+
+        fleet.sync_signal_worker(true);
+        assert!(fleet.signal_worker.is_none(), "quitting ends the worker");
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_some());
+        fleet.governor = None;
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none(), "no governor, no worker");
+        assert!(!fleet.event_signals.remote_tool && !fleet.event_signals.virtual_app);
     }
 
     /// A one-monitor recording fleet with a governor for `settings`, and what is needed to feed it events.
