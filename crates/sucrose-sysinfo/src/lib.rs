@@ -13,6 +13,7 @@ mod date;
 mod graphic;
 mod media;
 mod memory;
+mod network;
 mod power;
 mod process_watch;
 mod processor;
@@ -26,6 +27,10 @@ pub use date::date_snapshot;
 pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_adapter, vendor_name};
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
+pub use network::{
+    HOSTS, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger, fallback, host_address,
+    resolve_network_adapter, split_multi_sz, status_name,
+};
 pub use power::{
     BatteryRow, PowerPlan, PowerSources, PowerStatus, battery_snapshot, battery_unavailable, power_status,
     read_power_sources,
