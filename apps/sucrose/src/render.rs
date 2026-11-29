@@ -581,7 +581,8 @@ fn judge_hello_reply(reply: Result<ToRenderer, IpcError>) -> anyhow::Result<Hell
             | ToRenderer::SetStretch(_)
             | ToRenderer::Blob { .. }
             | ToRenderer::TimeBase { .. }
-            | ToRenderer::ApplyProperty { .. },
+            | ToRenderer::ApplyProperty { .. }
+            | ToRenderer::SetPauseLevel(_),
         ) => {
             tracing::warn!("ignoring a control message that arrived before the assignment");
             Ok(HelloReply::Skip)
@@ -675,6 +676,11 @@ fn wait_for_close(
                 Ok(()) => tracing::info!(paused, level = ?pause_level, "pause changed"),
                 Err(error) => tracing::warn!(%error, paused, "cannot change the pause state"),
             },
+            Ok(ToRenderer::SetPauseLevel(kind)) => {
+                // A pause that already holds is not redone: the next one is carried out at the new level.
+                pause_level = PauseLevel::from(kind);
+                tracing::info!(level = ?pause_level, "pause level changed");
+            }
             Ok(ToRenderer::SetVolume(volume)) => {
                 sync.volume.store(volume, Ordering::SeqCst);
                 if let Err(error) = engine.set_volume(volume) {

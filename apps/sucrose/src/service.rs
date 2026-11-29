@@ -9537,6 +9537,46 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_pause_kind_is_a_live_message_and_nothing_else_of_the_performance_keys_is() {
+        for kind in PauseKind::ALL {
+            assert_eq!(
+                live_message(&SettingChange::PausePerformanceType(*kind)),
+                Some(ToRenderer::SetPauseLevel(*kind))
+            );
+        }
+        for change in [
+            SettingChange::PerformanceCounter(true),
+            SettingChange::MemoryUsage(10),
+            SettingChange::FullScreenScope(FullScreenScope::AffectedMonitor),
+        ] {
+            assert_eq!(live_message(&change), None, "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_pause_kind_change_reaches_every_renderer_the_assignments_and_the_job_so_new_assignments_carry_it() {
+        let (mut fleet, renderers, logs) = recording_fleet(&both_monitors());
+        assert_eq!(fleet.job().expect("a job").settings.pause, PauseKind::Light);
+
+        let told = fleet.apply_live(&ToRenderer::SetPauseLevel(PauseKind::Heavy), &renderers);
+
+        assert_eq!(told, fleet.slots.active_slots());
+        for slot in fleet.slots.active_slots() {
+            assert_eq!(
+                sent_to(&renderers, &logs, slot),
+                vec![ToRenderer::SetPauseLevel(PauseKind::Heavy)],
+                "slot {slot}"
+            );
+            assert_eq!(
+                lock_assignments(&fleet.assignments)[&slot].settings.pause,
+                PauseKind::Heavy,
+                "a renderer that restarts later pauses at the new level, slot {slot}"
+            );
+        }
+        assert_eq!(fleet.job().expect("a job").settings.pause, PauseKind::Heavy);
+    }
+
+    #[test]
     fn a_live_setting_with_no_connected_renderer_still_updates_the_assignments() {
         let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
         let (mut fleet, renderers, _logs) = recording_fleet(&monitors);

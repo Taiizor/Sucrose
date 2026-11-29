@@ -136,6 +136,10 @@ pub enum ToRenderer {
         /// The control as its legacy JSON object text.
         control: String,
     },
+    /// How a pause is carried out from now on: the Portal's Pause Rule (`PausePerformanceType`, PLAY-05), applied to the
+    /// running renderers without a restart. A pause that already holds is not redone; the next one uses it. Appended
+    /// after [`ToRenderer::ApplyProperty`].
+    SetPauseLevel(PauseKind),
 }
 
 /// What a renderer does when several monitors show the same wallpaper (D-02).
@@ -640,6 +644,18 @@ mod tests {
         // Appended after SetStretch (14).
         assert_eq!(bytes[0], 15);
         assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+    }
+
+    #[test]
+    fn set_pause_level_keeps_its_wire_index_and_survives_the_wire() {
+        for kind in PauseKind::ALL {
+            let message = ToRenderer::SetPauseLevel(*kind);
+            let bytes = postcard::to_stdvec(&message).expect("encode");
+
+            // Appended after ApplyProperty (15).
+            assert_eq!(bytes[0], 16, "{message:?}");
+            assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+        }
     }
 
     #[test]
