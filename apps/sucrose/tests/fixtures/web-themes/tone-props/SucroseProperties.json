@@ -1,0 +1,9 @@
+{
+  "PropertyListener": "SucrosePropertyListener('{0}', {1});",
+  "PropertyList": {
+    "intro": {
+      "type": "label",
+      "value": "A harmless label, so the theme has properties of its own"
+    }
+  }
+}

@@ -1201,6 +1201,14 @@ mod imp {
             show_devtools(&self.browser, None);
         }
 
+        /// Mutes or unmutes the audio of this browser (`CefBrowserHost::SetAudioMuted`): a mute that belongs to the page
+        /// and ends with it, never to a session of the executable (D-045).
+        pub fn set_audio_muted(&self, muted: bool) {
+            if let Some(host) = self.browser.host() {
+                host.set_audio_muted(i32::from(muted));
+            }
+        }
+
         /// Runs a script in the main frame, as the page calls do (the in-page pause). The page gets no host object and no
         /// message channel: the script string is all it receives.
         pub fn execute_script(&self, script: &str) {
@@ -1516,6 +1524,9 @@ mod imp {
 
         /// Does nothing.
         pub fn open_devtools(&self) {}
+
+        /// Does nothing: there is no browser.
+        pub fn set_audio_muted(&self, _muted: bool) {}
 
         /// Does nothing: there is no browser.
         pub fn send_mouse_wheel(&self, _x: i32, _y: i32, _delta: i32) {}

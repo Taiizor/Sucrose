@@ -21,7 +21,7 @@ use sucrose_engine::{
     Engine, EngineClock, EngineError, EngineId, PauseLevel, Started,
     sync::{Follower, SyncAction, drift_s},
 };
-use sucrose_engine_web::pages::{SucroseLevels, sucrose_levels};
+use sucrose_engine_web::pages::{GeneratedPage, SucroseLevels, sucrose_levels};
 use sucrose_ipc::{
     Connection, IpcError,
     blob::{Outcome, Reassembler},
@@ -236,14 +236,17 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     drop(playing_writer);
     let mut pump = pump;
-    // Only the web engines have audio sessions of their own to set; every other engine plays through its own player.
+    // Only the web engines have audio sessions and a page mute of their own to set; every other engine plays through its
+    // own player. A generated page (Gif, Video, YouTube) applies the volume in the page, so its sessions are left alone.
     let audio = is_web.then(|| {
         Arc::new(AudioController::new(
             Arc::from(sucrose_platform::current()),
+            Arc::clone(&engine),
             std::process::id(),
             REAPPLY,
             assignment.settings.volume,
             start_levels,
+            GeneratedPage::for_kind(assignment.kind).is_some(),
         ))
     });
     let sync = Arc::new(SyncState {
@@ -711,11 +714,11 @@ fn wait_for_close(
             }
             Ok(ToRenderer::SetVolume(volume)) => {
                 sync.volume.store(volume, Ordering::SeqCst);
-                if let Err(error) = engine.set_volume(volume) {
-                    tracing::warn!(%error, volume, "cannot change the volume");
-                }
+                // A web engine's volume is the audio controller's: it tells the engine what the user hears (D-045).
                 if let Some(audio) = audio {
                     audio.set_global(volume);
+                } else if let Err(error) = engine.set_volume(volume) {
+                    tracing::warn!(%error, volume, "cannot change the volume");
                 }
             }
             Ok(ToRenderer::SetRect([left, top, right, bottom])) => {
@@ -750,7 +753,7 @@ fn wait_for_close(
             Ok(ToRenderer::Data(data)) => engine.push_data(art.merge(data)),
             Ok(ToRenderer::Blob { id, seq, total, bytes }) => art.blob(id, seq, total, &bytes),
             Ok(ToRenderer::SetRole(role)) => {
-                apply_role(role, engine, sync);
+                apply_role(role, engine, sync, audio.is_some());
                 // A follower of a group plays no sound, whatever page it shows (Phase 2 D-02).
                 if let Some(audio) = audio {
                     audio.set_follower(role == Role::Follower);
@@ -860,7 +863,7 @@ fn switch_source(
 
 /// Takes on the role the service chose: the master plays the audio at the configured volume and publishes its clock,
 /// a follower plays none (D-02).
-fn apply_role(role: Role, engine: &dyn Engine, sync: &SyncState) {
+fn apply_role(role: Role, engine: &dyn Engine, sync: &SyncState, controlled: bool) {
     let master = role == Role::Master;
     sync.master.store(master, Ordering::SeqCst);
     if let Err(error) = engine.set_audio(master) {
@@ -873,8 +876,9 @@ fn apply_role(role: Role, engine: &dyn Engine, sync: &SyncState) {
         {
             tracing::warn!(%error, "cannot restore the normal speed for the master");
         }
+        // A web engine's volume stays with the audio controller, which the role change reaches next.
         let volume = sync.volume.load(Ordering::SeqCst);
-        if let Err(error) = engine.set_volume(volume) {
+        if !controlled && let Err(error) = engine.set_volume(volume) {
             tracing::warn!(%error, volume, "cannot set the master's volume");
         }
         // Followers should not wait a whole period for the first reading of a new master.

@@ -94,6 +94,14 @@ pub trait Engine: Send + Sync {
     fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError>;
     /// Sets the playback volume, 0..=100.
     fn set_volume(&self, volume: u8) -> Result<(), EngineError>;
+    /// Mutes or unmutes the page with the engine's own per-page mute (PLAY-02, D-045): a web engine mutes the page it
+    /// shows, so nothing stays muted after a renderer is killed. The value is kept for a page that is not there yet. Every
+    /// other engine mutes through its own volume and answers [`EngineError::Unsupported`].
+    fn set_page_mute(&self, _muted: bool) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
+            what: "Muting a page".to_owned(),
+        })
+    }
     /// Sets whether the wallpaper loops (PLAY-01).
     fn set_loop(&self, looping: bool) -> Result<(), EngineError>;
     /// Sets the value of the `ShuffleMode` call of a web page (PLAY-01). Only a web engine has such a call; every other

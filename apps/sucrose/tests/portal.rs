@@ -2925,12 +2925,12 @@ fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engi
     let copy = service.dir.join("Properties").join("toneSucrose");
     wait_for_copy(&copy, "\"value\": 50", 5);
     // One renderer of a group plays the sound and the others are muted (Phase 2 D-02): the master's sessions get 0.50,
-    // every follower's get 0.00, whatever the page.
+    // every follower's page is muted with the engine's own per-page mute and its sessions are left alone (D-045).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let slots = monitor_slots();
     loop {
         let by_slot = renderer_logs_by_slot(&service);
-        let levels: Vec<(bool, Option<String>)> = by_slot
+        let levels: Vec<(bool, Option<String>, bool)> = by_slot
             .values()
             .map(|log| {
                 let master = log
@@ -2943,13 +2943,17 @@ fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engi
                     .rev()
                     .find(|(sessions, _)| *sessions >= 1)
                     .map(|(_, level)| level);
-                (master, last)
+                (master, last, log.contains("page muted muted=true"))
             })
             .collect();
         let settled = levels.len() >= slots
-            && levels
-                .iter()
-                .all(|(master, last)| last.as_deref() == Some(if *master { "0.50" } else { "0.00" }));
+            && levels.iter().all(|(master, last, muted)| {
+                if *master {
+                    last.as_deref() == Some("0.50")
+                } else {
+                    *muted && last.is_none()
+                }
+            });
         let has_master_at_half = by_slot.values().any(|log| {
             audio_levels_applied(log)
                 .iter()
@@ -2960,7 +2964,7 @@ fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engi
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "every renderer sets its sessions (master 0.50, follower 0.00), at least one at 0.50: {levels:?} {by_slot:?}"
+            "the master sets its sessions to 0.50, every follower mutes its page and sets none: {levels:?} {by_slot:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -2985,12 +2989,15 @@ fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engi
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         let by_slot = renderer_logs_by_slot(&service);
-        if by_slot.len() >= slots && by_slot.values().all(|log| log.contains("audio level restored")) {
+        let restored = by_slot
+            .values()
+            .all(|log| !log.contains("audio level applied") || log.contains("audio level restored"));
+        if by_slot.len() >= slots && restored && by_slot.values().any(|log| log.contains("audio level restored")) {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "every renderer gives its sessions their full volume back when its wallpaper is removed: {by_slot:?}"
+            "every renderer that set its sessions gives them their full volume back when its wallpaper is removed: {by_slot:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -3015,6 +3022,158 @@ fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessio
     the_sucrose_volume_reaches_the_audio_sessions(
         "the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_webview2",
         "sucrose-volume-webview2",
+        "WebViewLive",
+        "WebView2",
+    );
+}
+
+/// The global wallpaper volume reaches a Web theme that has properties of its own (PLAY-02, D-045): the `tone-props` fixture
+/// plays a quiet WebAudio tone and has a SucroseProperties.json, so no Sucrose set applies. With a WallpaperVolume of 50 the
+/// master's sessions get `audio level applied` at 0.50 and the page is never muted by a session; a follower mutes its page
+/// (`page muted muted=true`) and sets none. A second run with a WallpaperVolume of 0 mutes every page and sets no session
+/// level at all. It plays a real, quiet sound on the desktop, so it runs on purpose.
+fn the_global_volume_reaches_a_theme_with_properties(
+    test: &str,
+    scratch: &str,
+    engine_setting: &str,
+    engine_name: &str,
+) {
+    if !service_runs(test) {
+        return;
+    }
+    let slots = monitor_slots();
+    let engine_ready = |portal: &PortalClient| -> bool {
+        let report = wait_for_engines(portal);
+        if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report))
+        {
+            skipped(test, "the engine is not installed here");
+            return false;
+        }
+        true
+    };
+    // A volume of 50: the master's sessions are at 0.50, a follower's page is muted.
+    {
+        let service = TestService::start(
+            scratch,
+            &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 50 } }),
+        );
+        copy_web_fixture(&service, "tone-props");
+        let (mut portal, _) = PortalClient::hello(&service, None);
+        if !engine_ready(&portal) {
+            return;
+        }
+        assert_eq!(use_theme(&mut portal, "tone-props"), UseOutcome::Applied);
+        let first = wait_for_engine_starts_on_every_slot(&service, 1);
+        for line in first.values().filter_map(|log| starts(log).first().copied()) {
+            eprintln!("{test}: {line}");
+        }
+        if first
+            .values()
+            .filter_map(|log| starts(log).first().copied())
+            .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+        {
+            skipped(test, "another engine played the wallpaper here");
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let by_slot = renderer_logs_by_slot(&service);
+            let master_at_half = by_slot.values().any(|log| {
+                audio_levels_applied(log)
+                    .iter()
+                    .any(|(sessions, level)| *sessions >= 1 && level == "0.50")
+            });
+            let followers_muted = by_slot.len() >= slots
+                && by_slot
+                    .values()
+                    .all(|log| log.contains("audio level applied") || log.contains("page muted muted=true"));
+            if master_at_half && followers_muted {
+                assert!(
+                    by_slot.values().all(|log| !log.contains("level=0.00")),
+                    "a session is never set to silence: {by_slot:?}"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the master sets its sessions to 0.50 and every follower mutes its page: {by_slot:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        // Ended the way the user ends it, so the sessions get their full volume back before the engine goes away.
+        portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let by_slot = renderer_logs_by_slot(&service);
+            if by_slot
+                .values()
+                .all(|log| !log.contains("audio level applied") || log.contains("audio level restored"))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a renderer that set its sessions gives them their full volume back: {by_slot:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    // A volume of 0: every page is muted and no session level is set.
+    let zero = format!("{scratch}-zero");
+    let service = TestService::start(
+        &zero,
+        &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 0 } }),
+    );
+    copy_web_fixture(&service, "tone-props");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !engine_ready(&portal) {
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-props"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for line in started.values().filter_map(|log| starts(log).first().copied()) {
+        eprintln!("{test}: {line}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        if by_slot.len() >= slots && by_slot.values().all(|log| log.contains("page muted muted=true")) {
+            // Give a late session level a moment to show up before saying there is none.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let by_slot = renderer_logs_by_slot(&service);
+            assert!(
+                by_slot.values().all(|log| !log.contains("audio level applied")),
+                "a global volume of 0 sets no session level: {by_slot:?}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a global volume of 0 mutes every page: {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// The global volume reaches a Web theme with properties of its own on CEF (PLAY-02, D-045).
+#[test]
+#[ignore = "plays a Web wallpaper with a quiet tone from a scratch data folder; plan 67 runs it"]
+fn the_global_volume_reaches_a_theme_with_its_own_properties_on_cef() {
+    the_global_volume_reaches_a_theme_with_properties(
+        "the_global_volume_reaches_a_theme_with_its_own_properties_on_cef",
+        "sucrose-global-volume-cef",
+        "CefSharpLive",
+        "Cef",
+    );
+}
+
+/// The global volume reaches a Web theme with properties of its own on WebView2 (PLAY-02, D-045).
+#[test]
+#[ignore = "plays a Web wallpaper with a quiet tone from a scratch data folder; plan 67 runs it"]
+fn the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2() {
+    the_global_volume_reaches_a_theme_with_properties(
+        "the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2",
+        "sucrose-global-volume-webview2",
         "WebViewLive",
         "WebView2",
     );

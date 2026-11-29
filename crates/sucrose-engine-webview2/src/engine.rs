@@ -53,6 +53,8 @@ enum Command {
     Volume(u8),
     /// Whether this renderer plays the sound changed (D-02): a generated page is told the level it plays at.
     Audio(bool),
+    /// The page is muted or unmuted with WebView2's own per-page mute (PLAY-02, D-045).
+    PageMute(bool),
     Loop(bool),
     /// The value of the `ShuffleMode` call changed (PLAY-01).
     Shuffle(bool),
@@ -483,6 +485,13 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    /// The webview's own mute (`IsMuted`), so no mute outlives the renderer; it runs on the surface thread in the order of
+    /// the other commands, after the webview exists (D-045).
+    fn set_page_mute(&self, muted: bool) -> Result<(), EngineError> {
+        self.queue(Command::PageMute(muted));
+        Ok(())
+    }
+
     /// A running WebView2 renderer cannot show another page in place: the service starts a new renderer for it.
     fn load_source(&self, _source: &Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
         Err(EngineError::Unsupported {
@@ -592,6 +601,7 @@ impl WebView2Pump {
             match command {
                 Command::Data | Command::MouseMove | Command::Input(_) => {}
                 Command::Property => self.apply_properties(),
+                Command::PageMute(muted) => self.host.set_muted(muted),
                 Command::OpenDevTools => {
                     if let Err(error) = self.host.open_devtools() {
                         tracing::warn!(%error, "cannot open the WebView2 developer tools");
@@ -954,6 +964,21 @@ mod tests {
 
         assert_eq!(queue.try_iter().collect::<Vec<_>>(), [Command::Input(key)]);
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_page_mute_is_queued_for_the_surface_thread_in_order_with_the_other_commands() {
+        let (engine, queue, wakes) = handle(4);
+
+        engine.set_page_mute(true).expect("mute");
+        engine.set_volume(0).expect("volume");
+        engine.set_page_mute(false).expect("unmute");
+
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [Command::PageMute(true), Command::Volume(0), Command::PageMute(false)]
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 3);
     }
 
     #[test]

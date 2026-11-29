@@ -263,8 +263,8 @@ mod imp {
             COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS, COREWEBVIEW2_COLOR, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
             COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-            ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_14, ICoreWebView2Controller, ICoreWebView2Controller2,
-            ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment5,
+            ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_14, ICoreWebView2Controller,
+            ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment5,
             ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationCompletedEventArgs,
             ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings2, ICoreWebView2Settings3,
             ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
@@ -1137,6 +1137,23 @@ mod imp {
             unsafe { webview.OpenDevToolsWindow() }.map_err(|error| HostError::Setup(error.to_string()))
         }
 
+        /// Mutes or unmutes the page with WebView2's own mute (`ICoreWebView2_8::SetIsMuted`): a mute that belongs to the
+        /// webview and ends with it, never to a session of the shared runtime executable (D-045). A runtime without the
+        /// interface leaves the page as it is, which is logged.
+        pub fn set_muted(&self, muted: bool) {
+            let Some(webview) = &self.webview else {
+                return;
+            };
+            let Ok(eighth) = webview.cast::<ICoreWebView2_8>() else {
+                tracing::warn!("this WebView2 Runtime cannot mute a page");
+                return;
+            };
+            // SAFETY: the webview belongs to this thread; the call only passes a plain value.
+            if let Err(error) = unsafe { eighth.SetIsMuted(muted) } {
+                tracing::warn!(%error, muted, "the WebView2 page cannot be muted");
+            }
+        }
+
         /// The Heavy step of a pause (D-044): sets the view invisible (a visible page cannot be suspended) and asks
         /// WebView2 to suspend it with `TrySuspend`; the answer is logged as `webview suspended ok=`. The surface holds
         /// the picture meanwhile. `false` when the call could not be started.
@@ -1354,6 +1371,9 @@ mod stub {
         pub fn open_devtools(&self) -> Result<(), HostError> {
             Err(HostError::Unsupported)
         }
+
+        /// Nothing to mute.
+        pub fn set_muted(&self, _muted: bool) {}
 
         /// Nothing to suspend.
         pub fn suspend(&self) -> bool {
