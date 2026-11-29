@@ -6,8 +6,8 @@ use std::{thread, time::Duration};
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    ProcessorSampler, bios_snapshot, bios_unavailable, memory_snapshot, memory_unavailable, motherboard_snapshot,
-    motherboard_unavailable, processor_unavailable,
+    GraphicSampler, ProcessorSampler, bios_snapshot, bios_unavailable, graphic_unavailable, memory_snapshot,
+    memory_unavailable, motherboard_snapshot, motherboard_unavailable, processor_unavailable,
 };
 
 /// The keys of the legacy `Data.cs` objects, in the order it writes them.
@@ -37,6 +37,7 @@ const PROCESSOR_KEYS: [&str; 13] = [
     "CoresNow",
     "ProcessorCount",
 ];
+const GRAPHIC_KEYS: [&str; 6] = ["Max", "Min", "Now", "Name", "State", "Manufacturer"];
 const BIOS_KEYS: [&str; 9] = [
     "Name",
     "State",
@@ -92,6 +93,19 @@ fn the_unavailable_processor_group_is_the_legacy_default() {
     assert_eq!(value["Max"].as_f64(), Some(0.0));
     assert_eq!(value["Min"].as_f64(), Some(100.0), "the legacy minimum starts at 100");
     assert_eq!(value["CoresMin"].as_f64(), Some(100.0));
+}
+
+#[test]
+fn the_unavailable_graphic_group_is_the_legacy_default() {
+    let value = graphic_unavailable();
+
+    assert_eq!(keys(&value), GRAPHIC_KEYS);
+    assert_eq!(value["State"], false);
+    assert_eq!(value["Name"], "");
+    assert_eq!(value["Manufacturer"], "");
+    assert_eq!(value["Max"].as_f64(), Some(0.0));
+    assert_eq!(value["Now"].as_f64(), Some(0.0));
+    assert_eq!(value["Min"].as_f64(), Some(100.0), "the legacy minimum starts at 100");
 }
 
 #[test]
@@ -224,6 +238,37 @@ fn the_second_processor_sample_has_the_legacy_keys_and_consistent_figures() {
 
 #[cfg(windows)]
 #[test]
+fn the_graphic_group_has_the_legacy_keys_and_value_types() {
+    // A LUID no adapter has: the counter lists nothing for it, so the load is 0 and the group still has its shape.
+    let mut sampler = GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x10DE).expect("the GPU counters open");
+    thread::sleep(Duration::from_millis(300));
+
+    let value = sampler.sample();
+
+    assert_eq!(keys(&value), GRAPHIC_KEYS);
+    let now = load(&value, "Now");
+    let max = load(&value, "Max");
+    let min = load(&value, "Min");
+    assert!(min <= now && now <= max, "Min {min} <= Now {now} <= Max {max}");
+    assert_eq!(value["Name"], "Test GPU");
+    assert_eq!(value["Manufacturer"], "NVIDIA");
+    assert_eq!(value["State"], true);
+    assert!(value["Name"].is_string() && value["Manufacturer"].is_string() && value["State"].is_boolean());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_graphic_sampler_can_be_created_twice_in_one_process() {
+    for _ in 0..2 {
+        let mut sampler =
+            GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x1002).expect("the GPU counters open");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(keys(&sampler.sample()), GRAPHIC_KEYS);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_processor_sampler_can_be_created_twice_in_one_process() {
     for _ in 0..2 {
         let mut sampler = ProcessorSampler::new().expect("the processor counters open");
@@ -243,6 +288,15 @@ fn other_systems_report_bios_and_motherboard_as_unsupported() {
     ));
     assert!(matches!(
         motherboard_snapshot(),
+        Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
+    ));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn other_systems_report_the_graphic_counters_as_unsupported() {
+    assert!(matches!(
+        GraphicSampler::new("0x0_0x0", "Test GPU", 0x10DE),
         Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
     ));
 }
