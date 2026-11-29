@@ -22,6 +22,14 @@ pub struct RuleSet {
     actions: [PerformanceType; 15],
     scope: ActionScope,
     memory_usage: u8,
+    processor_usage: u8,
+    graphic_usage: u8,
+    battery_usage: u8,
+    ping_value: u16,
+    upload_value: u32,
+    upload_bytes: f64,
+    download_value: u32,
+    download_bytes: f64,
 }
 
 impl RuleSet {
@@ -52,6 +60,14 @@ impl RuleSet {
             actions,
             scope: action_scope(settings.full_screen_scope),
             memory_usage: settings.memory_usage,
+            processor_usage: settings.processor_usage,
+            graphic_usage: settings.graphic_usage,
+            battery_usage: settings.battery_usage,
+            ping_value: settings.ping_value,
+            upload_value: settings.upload_value,
+            upload_bytes: storage_bytes(settings.upload_value, &settings.upload_type),
+            download_value: settings.download_value,
+            download_bytes: storage_bytes(settings.download_value, &settings.download_type),
         }
     }
 
@@ -73,14 +89,92 @@ impl RuleSet {
     }
 }
 
+/// The size in bytes of `value` in the legacy `StorageType` unit `unit` (Bit, Byte, Kilobyte up to Yottabyte, base 1024
+/// as the C# Palila mode does); a name this build does not know counts as bytes.
+pub fn storage_bytes(_value: u32, _unit: &str) -> f64 {
+    0.0
+}
+
+/// What the power state says, when the PC has a battery or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerSample {
+    /// Whether the PC has a battery at all.
+    pub has_battery: bool,
+    /// Whether it is plugged in.
+    pub on_ac: bool,
+    /// The charge in percent, `None` when the OS does not say.
+    pub percent: Option<u8>,
+    /// Whether battery saver is on.
+    pub saver_on: bool,
+}
+
+/// What the network measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetworkSample {
+    /// The ping in milliseconds, `None` when the host did not answer.
+    pub ping_ms: Option<u64>,
+    /// The upload speed in bytes per second.
+    pub upload_bps: f64,
+    /// The download speed in bytes per second.
+    pub download_bps: f64,
+}
+
 /// What the service read this evaluation. Only the signals of armed conditions are read (D-24); the default is
-/// nothing happening.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// nothing happening: unlocked, the desktop focused, awake, the console connected, logged on, no readings.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signals {
+    /// The session is locked.
+    pub locked: bool,
+    /// The desktop (not another window) has the focus.
+    pub desktop_focused: bool,
+    /// The PC is going to sleep.
+    pub asleep: bool,
     /// The memory load in percent, `None` when it could not be read.
     pub memory_load: Option<f32>,
+    /// A remote desktop session is connected.
+    pub remote_session: bool,
+    /// A remote-control tool runs.
+    pub remote_tool: bool,
+    /// The power state, `None` when it could not be read.
+    pub power: Option<PowerSample>,
+    /// The console session is connected (false while another user is switched in).
+    pub console_connected: bool,
+    /// The graphics load in percent, `None` when it could not be read.
+    pub gpu_load: Option<f32>,
+    /// The network measurement, `None` when it could not be read.
+    pub network: Option<NetworkSample>,
+    /// The user is logged on (false while logging out).
+    pub logged_on: bool,
+    /// A virtual machine or emulator application runs.
+    pub virtual_app: bool,
+    /// The processor load in percent, `None` when it could not be read.
+    pub cpu_load: Option<f32>,
     /// The ids of the monitors a fullscreen window covers now.
     pub fullscreen: Vec<String>,
+    /// The screen saver runs.
+    pub screen_saver: bool,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self {
+            locked: false,
+            desktop_focused: true,
+            asleep: false,
+            memory_load: None,
+            remote_session: false,
+            remote_tool: false,
+            power: None,
+            console_connected: true,
+            gpu_load: None,
+            network: None,
+            logged_on: true,
+            virtual_app: false,
+            cpu_load: None,
+            fullscreen: Vec::new(),
+            screen_saver: false,
+        }
+    }
 }
 
 /// The rule that acts now.
@@ -112,6 +206,10 @@ impl Governor {
             active: None,
         }
     }
+
+    /// Replaces the rules after a settings change: what is active stays until its recovery, which a rule now set to
+    /// Resume or a counter now off lets happen after the usual 3 samples.
+    pub fn set_rules(&mut self, _rules: RuleSet) {}
 
     /// Whether the signal of `condition` has to be read.
     pub fn reads(&self, condition: RuleCondition) -> bool {
@@ -453,5 +551,583 @@ mod tests {
             governor.evaluate(&Signals::default(), &all, true),
             acts(&[("A", RuleAction::Respawn)])
         );
+    }
+
+    /// The rules of `condition` alone with `action`, the counter on, with fixed thresholds.
+    fn only(condition: RuleCondition, action: PerformanceType) -> RuleSet {
+        let mut rules = RuleSet::from_settings(&quiet());
+        rules.actions[condition as usize] = action;
+        rules.memory_usage = 50;
+        rules.processor_usage = 70;
+        rules.graphic_usage = 70;
+        rules.battery_usage = 50;
+        rules.ping_value = 100;
+        rules.upload_value = 800;
+        rules.upload_bytes = 800.0 * 1024.0;
+        rules.download_value = 10;
+        rules.download_bytes = 10.0 * 1024.0 * 1024.0;
+        rules
+    }
+
+    fn power(on_ac: bool, percent: u8, saver_on: bool) -> Option<PowerSample> {
+        Some(PowerSample {
+            has_battery: true,
+            on_ac,
+            percent: Some(percent),
+            saver_on,
+        })
+    }
+
+    fn network(ping_ms: Option<u64>, upload_bps: f64, download_bps: f64) -> Option<NetworkSample> {
+        Some(NetworkSample {
+            ping_ms,
+            upload_bps,
+            download_bps,
+        })
+    }
+
+    /// For every condition: the signals that make it hold and the signals that clear it.
+    fn table() -> Vec<(RuleCondition, Signals, Signals)> {
+        let on = Signals::default;
+        vec![
+            (
+                RuleCondition::Lock,
+                Signals { locked: true, ..on() },
+                on(),
+            ),
+            (
+                RuleCondition::Focus,
+                Signals {
+                    desktop_focused: false,
+                    ..on()
+                },
+                on(),
+            ),
+            (RuleCondition::Sleep, Signals { asleep: true, ..on() }, on()),
+            (
+                RuleCondition::Memory,
+                Signals {
+                    memory_load: Some(60.0),
+                    ..on()
+                },
+                Signals {
+                    memory_load: Some(10.0),
+                    ..on()
+                },
+            ),
+            (
+                RuleCondition::Remote,
+                Signals {
+                    remote_session: true,
+                    ..on()
+                },
+                on(),
+            ),
+            (
+                RuleCondition::Battery,
+                Signals {
+                    power: power(false, 40, false),
+                    ..on()
+                },
+                Signals {
+                    power: power(true, 40, false),
+                    ..on()
+                },
+            ),
+            (
+                RuleCondition::Console,
+                Signals {
+                    console_connected: false,
+                    ..on()
+                },
+                on(),
+            ),
+            (
+                RuleCondition::Graphic,
+                Signals {
+                    gpu_load: Some(80.0),
+                    ..on()
+                },
+                Signals {
+                    gpu_load: Some(10.0),
+                    ..on()
+                },
+            ),
+            (
+                RuleCondition::Network,
+                Signals {
+                    network: network(Some(150), 0.0, 0.0),
+                    ..on()
+                },
+                Signals {
+                    network: network(Some(20), 0.0, 0.0),
+                    ..on()
+                },
+            ),
+            (
+                RuleCondition::Session,
+                Signals {
+                    logged_on: false,
+                    ..on()
+                },
+                on(),
+            ),
+            (
+                RuleCondition::Virtual,
+                Signals {
+                    virtual_app: true,
+                    ..on()
+                },
+                on(),
+            ),
+            (
+                RuleCondition::Processor,
+                Signals {
+                    cpu_load: Some(80.0),
+                    ..on()
+                },
+                Signals {
+                    cpu_load: Some(10.0),
+                    ..on()
+                },
+            ),
+            (RuleCondition::FullScreen, covering(&["A", "B"]), on()),
+            (
+                RuleCondition::ScreenSaver,
+                Signals {
+                    screen_saver: true,
+                    ..on()
+                },
+                on(),
+            ),
+            (
+                RuleCondition::BatterySaver,
+                Signals {
+                    power: power(false, 90, true),
+                    ..on()
+                },
+                Signals {
+                    power: power(false, 90, false),
+                    ..on()
+                },
+            ),
+        ]
+    }
+
+    /// Evaluates `signals` until the governor acts, as the service does: events on their own, polls on the tick.
+    fn run_until_it_acts(governor: &mut Governor, signals: &Signals, all: &[String]) -> Vec<(String, RuleAction)> {
+        for _ in 0..TRIGGER_SAMPLES {
+            let acted = governor.evaluate(signals, all, true);
+            if !acted.is_empty() {
+                return acted;
+            }
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn the_table_names_every_condition_once_in_the_legacy_order() {
+        let table = table();
+
+        assert_eq!(table.len(), RuleCondition::ORDER.len());
+        let names: Vec<RuleCondition> = table.iter().map(|(condition, ..)| *condition).collect();
+        assert_eq!(names, RuleCondition::ORDER);
+    }
+
+    #[test]
+    fn every_condition_with_close_and_with_pause_triggers_acts_recovers_and_undoes() {
+        let all = ids(&["A", "B"]);
+        for (condition, holding, clear) in table() {
+            for (action, doing, undoing) in [
+                (PerformanceType::Pause, RuleAction::Pause, RuleAction::Resume),
+                (PerformanceType::Close, RuleAction::Close, RuleAction::Respawn),
+            ] {
+                let mut governor = Governor::new(only(condition, action));
+                let (trigger, recover) = if condition.is_immediate() {
+                    (1, 1)
+                } else {
+                    (TRIGGER_SAMPLES, RECOVER_SAMPLES)
+                };
+                let label = format!("{condition:?} {action:?}");
+
+                for _ in 0..trigger - 1 {
+                    assert!(governor.evaluate(&holding, &all, true).is_empty(), "{label}");
+                }
+                let acted = governor.evaluate(&holding, &all, true);
+                assert_eq!(
+                    acted,
+                    acts(&[("A", doing), ("B", doing)]),
+                    "{label} acts on every monitor after {trigger} samples"
+                );
+                assert_eq!(governor.state(), Some((condition, action)), "{label}");
+                for _ in 0..recover - 1 {
+                    assert!(governor.evaluate(&clear, &all, true).is_empty(), "{label}");
+                }
+                assert_eq!(
+                    governor.evaluate(&clear, &all, true),
+                    acts(&[("A", undoing), ("B", undoing)]),
+                    "{label} undoes it after {recover} samples"
+                );
+                assert_eq!(governor.state(), None, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_happening_triggers_nothing() {
+        let all = ids(&["A"]);
+        let mut every = only(RuleCondition::Lock, PerformanceType::Close);
+        for condition in RuleCondition::ORDER {
+            every.actions[condition as usize] = PerformanceType::Close;
+        }
+        let mut governor = Governor::new(every);
+
+        for _ in 0..20 {
+            assert!(governor.evaluate(&Signals::default(), &all, true).is_empty());
+        }
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn two_conditions_completing_together_the_earlier_in_the_legacy_order_wins() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Memory, PerformanceType::Pause);
+        rules.actions[RuleCondition::Processor as usize] = PerformanceType::Close;
+        rules.actions[RuleCondition::Battery as usize] = PerformanceType::Close;
+        let signals = Signals {
+            memory_load: Some(90.0),
+            cpu_load: Some(90.0),
+            power: power(false, 10, false),
+            ..Signals::default()
+        };
+        for _ in 0..10 {
+            let mut governor = Governor::new(rules.clone());
+
+            run_until_it_acts(&mut governor, &signals, &all);
+
+            assert_eq!(
+                governor.state(),
+                Some((RuleCondition::Memory, PerformanceType::Pause)),
+                "Memory comes before Battery and Processor"
+            );
+        }
+    }
+
+    #[test]
+    fn a_condition_still_counting_does_not_hold_back_a_later_one_that_completed() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Memory, PerformanceType::Pause);
+        rules.actions[RuleCondition::Processor as usize] = PerformanceType::Close;
+        let mut governor = Governor::new(rules);
+        // Processor counts first; Memory starts two samples later and is still counting when Processor completes.
+        let cpu = Signals {
+            cpu_load: Some(90.0),
+            ..Signals::default()
+        };
+        let both = Signals {
+            cpu_load: Some(90.0),
+            memory_load: Some(90.0),
+            ..Signals::default()
+        };
+        governor.evaluate(&cpu, &all, true);
+        governor.evaluate(&cpu, &all, true);
+        for _ in 0..2 {
+            assert!(governor.evaluate(&both, &all, true).is_empty());
+        }
+
+        let acted = governor.evaluate(&both, &all, true);
+
+        assert_eq!(acted, acts(&[("A", RuleAction::Close)]));
+        assert_eq!(
+            governor.state(),
+            Some((RuleCondition::Processor, PerformanceType::Close)),
+            "Memory is still one sample short"
+        );
+    }
+
+    #[test]
+    fn an_event_acts_at_once_while_a_polled_condition_is_still_counting() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Focus, PerformanceType::Pause);
+        rules.actions[RuleCondition::Sleep as usize] = PerformanceType::Close;
+        let mut governor = Governor::new(rules);
+        let unfocused = Signals {
+            desktop_focused: false,
+            ..Signals::default()
+        };
+        governor.evaluate(&unfocused, &all, true);
+        governor.evaluate(&unfocused, &all, true);
+
+        let acted = governor.evaluate(
+            &Signals {
+                asleep: true,
+                ..unfocused
+            },
+            &all,
+            false,
+        );
+
+        assert_eq!(acted, acts(&[("A", RuleAction::Close)]));
+        assert_eq!(governor.state(), Some((RuleCondition::Sleep, PerformanceType::Close)));
+    }
+
+    #[test]
+    fn while_a_condition_is_active_another_one_changes_nothing() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Memory, PerformanceType::Pause);
+        rules.actions[RuleCondition::Lock as usize] = PerformanceType::Close;
+        let mut governor = Governor::new(rules);
+        run_until_it_acts(&mut governor, &memory(90.0), &all);
+        assert_eq!(governor.state(), Some((RuleCondition::Memory, PerformanceType::Pause)));
+
+        let locked = Signals {
+            locked: true,
+            memory_load: Some(90.0),
+            ..Signals::default()
+        };
+        assert!(governor.evaluate(&locked, &all, false).is_empty());
+        assert!(governor.evaluate(&locked, &all, true).is_empty());
+
+        assert_eq!(governor.state(), Some((RuleCondition::Memory, PerformanceType::Pause)));
+        // After the recovery the lock, still there, acts.
+        let still_locked = Signals {
+            locked: true,
+            memory_load: Some(10.0),
+            ..Signals::default()
+        };
+        for _ in 0..RECOVER_SAMPLES - 1 {
+            governor.evaluate(&still_locked, &all, true);
+        }
+        assert_eq!(
+            governor.evaluate(&still_locked, &all, true),
+            acts(&[("A", RuleAction::Resume)])
+        );
+        assert_eq!(
+            governor.evaluate(&still_locked, &all, true),
+            acts(&[("A", RuleAction::Close)])
+        );
+    }
+
+    #[test]
+    fn an_active_condition_whose_action_became_resume_recovers_after_its_recovery_samples() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
+        run_until_it_acts(&mut governor, &memory(90.0), &all);
+
+        governor.set_rules(only(RuleCondition::Memory, PerformanceType::Resume));
+
+        for _ in 0..RECOVER_SAMPLES - 1 {
+            assert!(governor.evaluate(&memory(90.0), &all, true).is_empty());
+            assert!(governor.state().is_some());
+        }
+        assert_eq!(
+            governor.evaluate(&memory(90.0), &all, true),
+            acts(&[("A", RuleAction::Resume)])
+        );
+        assert_eq!(governor.state(), None);
+        for _ in 0..10 {
+            assert!(governor.evaluate(&memory(90.0), &all, true).is_empty(), "a Resume rule never acts");
+        }
+    }
+
+    #[test]
+    fn immediate_conditions_act_without_a_poll_and_polled_ones_wait_for_it() {
+        let all = ids(&["A"]);
+        let mut locks = Governor::new(only(RuleCondition::Lock, PerformanceType::Close));
+        let locked = Signals {
+            locked: true,
+            ..Signals::default()
+        };
+        assert_eq!(locks.evaluate(&locked, &all, false), acts(&[("A", RuleAction::Close)]));
+        assert_eq!(
+            locks.evaluate(&Signals::default(), &all, false),
+            acts(&[("A", RuleAction::Respawn)])
+        );
+
+        let mut memory_rule = Governor::new(only(RuleCondition::Memory, PerformanceType::Pause));
+        for _ in 0..20 {
+            assert!(memory_rule.evaluate(&memory(90.0), &all, false).is_empty());
+        }
+        assert_eq!(memory_rule.state(), None, "an event evaluation does not count polls");
+    }
+
+    #[test]
+    fn processor_and_graphics_loads_trigger_at_their_threshold_and_recover_below_it() {
+        let all = ids(&["A"]);
+        for condition in [RuleCondition::Processor, RuleCondition::Graphic] {
+            let load = |value: f32| match condition {
+                RuleCondition::Processor => Signals {
+                    cpu_load: Some(value),
+                    ..Signals::default()
+                },
+                _ => Signals {
+                    gpu_load: Some(value),
+                    ..Signals::default()
+                },
+            };
+            let mut governor = Governor::new(only(condition, PerformanceType::Pause));
+            for _ in 0..TRIGGER_SAMPLES {
+                governor.evaluate(&load(69.9), &all, true);
+            }
+            assert_eq!(governor.state(), None, "{condition:?} below 70");
+            for _ in 0..TRIGGER_SAMPLES {
+                governor.evaluate(&load(70.0), &all, true);
+            }
+            assert!(governor.state().is_some(), "{condition:?} exactly at 70 triggers");
+            for _ in 0..RECOVER_SAMPLES {
+                governor.evaluate(&load(70.0), &all, true);
+            }
+            assert!(governor.state().is_some(), "{condition:?} at 70 does not recover");
+            for _ in 0..RECOVER_SAMPLES {
+                governor.evaluate(&load(69.0), &all, true);
+            }
+            assert_eq!(governor.state(), None, "{condition:?} below 70 recovers");
+
+            let mut zero = only(condition, PerformanceType::Pause);
+            zero.processor_usage = 0;
+            zero.graphic_usage = 0;
+            let mut governor = Governor::new(zero);
+            for _ in 0..20 {
+                governor.evaluate(&load(100.0), &all, true);
+            }
+            assert_eq!(governor.state(), None, "{condition:?} with a threshold of 0 never triggers");
+        }
+    }
+
+    #[test]
+    fn remote_holds_for_a_session_or_a_tool_and_battery_needs_a_battery_off_the_charger_below_the_limit() {
+        let all = ids(&["A"]);
+        let mut remote = Governor::new(only(RuleCondition::Remote, PerformanceType::Pause));
+        let tool = Signals {
+            remote_tool: true,
+            ..Signals::default()
+        };
+        assert!(!run_until_it_acts(&mut remote, &tool, &all).is_empty(), "a remote-control tool counts");
+
+        for (sample, triggers) in [
+            (power(false, 50, false), true),
+            (power(false, 51, false), false),
+            (power(true, 10, false), false),
+            (
+                Some(PowerSample {
+                    has_battery: false,
+                    on_ac: true,
+                    percent: None,
+                    saver_on: false,
+                }),
+                false,
+            ),
+        ] {
+            let mut battery = Governor::new(only(RuleCondition::Battery, PerformanceType::Pause));
+            let signals = Signals {
+                power: sample,
+                ..Signals::default()
+            };
+            assert_eq!(
+                !run_until_it_acts(&mut battery, &signals, &all).is_empty(),
+                triggers,
+                "{sample:?}"
+            );
+        }
+        let mut saver = Governor::new(only(RuleCondition::BatterySaver, PerformanceType::Pause));
+        let no_battery = Signals {
+            power: Some(PowerSample {
+                has_battery: false,
+                on_ac: true,
+                percent: None,
+                saver_on: true,
+            }),
+            ..Signals::default()
+        };
+        assert!(run_until_it_acts(&mut saver, &no_battery, &all).is_empty(), "battery saver needs a battery");
+    }
+
+    #[test]
+    fn a_network_sub_check_counts_only_when_its_threshold_is_above_zero() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Network, PerformanceType::Pause);
+        rules.ping_value = 0;
+        let slow_ping = Signals {
+            network: network(Some(5000), 0.0, 0.0),
+            ..Signals::default()
+        };
+        let mut governor = Governor::new(rules.clone());
+        assert!(
+            run_until_it_acts(&mut governor, &slow_ping, &all).is_empty(),
+            "PingValue 0 with a slow ping does not trigger"
+        );
+
+        let fast_upload = Signals {
+            network: network(Some(5000), 900.0 * 1024.0, 0.0),
+            ..Signals::default()
+        };
+        assert!(
+            !run_until_it_acts(&mut governor, &fast_upload, &all).is_empty(),
+            "the upload check works although the ping check is off"
+        );
+
+        rules.upload_value = 0;
+        rules.download_value = 0;
+        let mut governor = Governor::new(rules);
+        let everything = Signals {
+            network: network(Some(5000), 1e12, 1e12),
+            ..Signals::default()
+        };
+        assert!(run_until_it_acts(&mut governor, &everything, &all).is_empty(), "every threshold 0 never triggers");
+    }
+
+    #[test]
+    fn the_network_triggering_sub_check_is_remembered_and_only_it_recovers() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Network, PerformanceType::Pause));
+        // Ping is slow and upload is fast: ping comes first and is the one remembered.
+        let both = Signals {
+            network: network(Some(300), 900.0 * 1024.0, 0.0),
+            ..Signals::default()
+        };
+        run_until_it_acts(&mut governor, &both, &all);
+        assert!(governor.state().is_some());
+
+        // The ping is fine again, the upload is still fast: the remembered ping check recovers.
+        let ping_fine = Signals {
+            network: network(Some(20), 900.0 * 1024.0, 0.0),
+            ..Signals::default()
+        };
+        for _ in 0..RECOVER_SAMPLES - 1 {
+            assert!(governor.evaluate(&ping_fine, &all, true).is_empty());
+        }
+        assert_eq!(governor.evaluate(&ping_fine, &all, true), acts(&[("A", RuleAction::Resume)]));
+
+        // An upload trigger is not recovered by a fine ping.
+        let upload_only = Signals {
+            network: network(Some(20), 900.0 * 1024.0, 0.0),
+            ..Signals::default()
+        };
+        run_until_it_acts(&mut governor, &upload_only, &all);
+        assert!(governor.state().is_some());
+        for _ in 0..10 {
+            governor.evaluate(&upload_only, &all, true);
+        }
+        assert!(governor.state().is_some(), "the upload is still above its limit");
+        let upload_fine = Signals {
+            network: network(Some(5000), 1.0, 0.0),
+            ..Signals::default()
+        };
+        for _ in 0..RECOVER_SAMPLES {
+            governor.evaluate(&upload_fine, &all, true);
+        }
+        assert_eq!(governor.state(), None, "only the remembered upload check decides");
+    }
+
+    #[test]
+    fn storage_sizes_follow_the_legacy_units_in_base_1024() {
+        assert_eq!(storage_bytes(800, "Kilobyte"), 819_200.0);
+        assert_eq!(storage_bytes(10, "Megabyte"), 10_485_760.0);
+        assert_eq!(storage_bytes(8, "Bit"), 1.0);
+        assert_eq!(storage_bytes(3, "Byte"), 3.0);
+        assert_eq!(storage_bytes(1, "Gigabyte"), 1_073_741_824.0);
+        assert!(storage_bytes(99_999_999, "Yottabyte").is_finite());
+        assert!(storage_bytes(99_999_999, "Yottabyte") > storage_bytes(99_999_999, "Zetabyte"));
+        assert_eq!(storage_bytes(5, "Parsec"), 5.0, "an unknown unit counts as bytes");
     }
 }
