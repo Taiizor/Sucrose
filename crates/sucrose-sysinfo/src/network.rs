@@ -650,6 +650,39 @@ impl ThroughputSampler {
     }
 }
 
+/// What one reading of the Network group is made of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkReading {
+    /// The name of the selected adapter (the stored name while the machine does not list it).
+    pub adapter: String,
+    /// The machine lists the adapter, so its throughput is read.
+    pub found: bool,
+    /// The bytes per second sent.
+    pub upload: f32,
+    /// The bytes per second received.
+    pub download: f32,
+    /// Some listed host resolves.
+    pub online: bool,
+    /// The address of the host that is pinged, empty before the first ping.
+    pub host: String,
+    /// The last echo, `None` when none was sent.
+    pub ping: Option<PingSend>,
+}
+
+/// The Network group of the legacy default, which a page sees before anything was read: nothing found, no ping, empty
+/// objects and texts.
+#[must_use]
+pub fn network_unavailable() -> Value {
+    json!({})
+}
+
+/// The Network group for `reading`: the keys of the legacy `GetNetworkInfo` in its order.
+#[must_use]
+pub fn network_snapshot(reading: &NetworkReading) -> Value {
+    let _ = reading;
+    json!({})
+}
+
 #[cfg(test)]
 mod tests {
     use std::{

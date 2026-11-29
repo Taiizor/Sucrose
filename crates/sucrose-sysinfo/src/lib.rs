@@ -17,6 +17,7 @@ mod network;
 mod power;
 mod process_watch;
 mod processor;
+pub mod storage_units;
 pub mod visualizer;
 mod wmi_info;
 
@@ -28,8 +29,9 @@ pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_ad
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
 pub use network::{
-    HOSTS, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger, ThroughputSampler, adapters,
-    fallback, host_address, resolve_network_adapter, split_multi_sz, status_name,
+    HOSTS, NetworkReading, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger, ThroughputSampler,
+    adapters, fallback, host_address, network_snapshot, network_unavailable, resolve_network_adapter, split_multi_sz,
+    status_name,
 };
 pub use power::{
     BatteryRow, PowerPlan, PowerSources, PowerStatus, battery_snapshot, battery_unavailable, power_status,

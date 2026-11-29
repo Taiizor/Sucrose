@@ -6,9 +6,10 @@ use std::{thread, time::Duration};
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, PowerSources, ProcessorSampler, battery_snapshot, battery_unavailable, bios_snapshot,
-    bios_unavailable, graphic_unavailable, memory_snapshot, memory_unavailable, motherboard_snapshot,
-    motherboard_unavailable, processor_unavailable, read_power_sources,
+    GraphicSampler, NetworkReading, PingSend, PowerSources, ProcessorSampler, battery_snapshot, battery_unavailable,
+    bios_snapshot, bios_unavailable, graphic_unavailable, memory_snapshot, memory_unavailable, motherboard_snapshot,
+    motherboard_unavailable, network_snapshot, network_unavailable, processor_unavailable, read_power_sources,
+    storage_units,
 };
 
 /// The keys of the legacy `Data.cs` objects, in the order it writes them.
@@ -397,4 +398,144 @@ fn other_systems_report_memory_and_processor_as_unsupported() {
         ProcessorSampler::new(),
         Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
     ));
+}
+
+const NETWORK_KEYS: [&str; 16] = [
+    "Host",
+    "Name",
+    "Ping",
+    "State",
+    "Total",
+    "Online",
+    "Upload",
+    "Download",
+    "PingData",
+    "TotalData",
+    "UploadData",
+    "PingAddress",
+    "DownloadData",
+    "FormatTotalData",
+    "FormatUploadData",
+    "FormatDownloadData",
+];
+
+fn echo() -> PingSend {
+    PingSend {
+        status: 0,
+        address: "13.107.21.200".to_owned(),
+        round_trip: 23,
+        fragment: true,
+        buffer: 32,
+        ttl: 117,
+    }
+}
+
+fn reading() -> NetworkReading {
+    NetworkReading {
+        adapter: "Wi-Fi".to_owned(),
+        found: true,
+        upload: 1536.0,
+        download: 0.0,
+        online: true,
+        host: "www.bing.com".to_owned(),
+        ping: Some(echo()),
+    }
+}
+
+#[test]
+fn the_network_default_has_the_legacy_keys_and_values() {
+    let value = network_unavailable();
+    assert_eq!(keys(&value), NETWORK_KEYS);
+    assert_eq!(value["Host"], "");
+    assert_eq!(value["Name"], "");
+    assert_eq!(value["Ping"], 0);
+    assert_eq!(value["State"], false);
+    assert_eq!(value["Online"], false);
+    for key in ["Total", "Upload", "Download"] {
+        assert_eq!(value[key], 0.0, "{key}");
+    }
+    for key in ["PingData", "TotalData", "UploadData", "DownloadData"] {
+        assert_eq!(value[key], serde_json::json!({}), "{key} is an empty object");
+    }
+    for key in [
+        "PingAddress",
+        "FormatTotalData",
+        "FormatUploadData",
+        "FormatDownloadData",
+    ] {
+        assert_eq!(value[key], "", "{key}");
+    }
+}
+
+#[test]
+fn a_network_reading_fills_every_key_the_way_the_legacy_task_does() {
+    let value = network_snapshot(&reading());
+    assert_eq!(keys(&value), NETWORK_KEYS);
+    assert_eq!(value["Host"], "www.bing.com");
+    assert_eq!(value["Name"], "Wi-Fi");
+    assert_eq!(value["Ping"], 23);
+    assert_eq!(value["State"], true);
+    assert_eq!(value["Online"], true);
+    assert_eq!(value["Upload"], 1536.0);
+    assert_eq!(value["Download"], 0.0);
+    assert_eq!(value["Total"], 1536.0, "Total is Upload plus Download");
+    assert_eq!(value["PingAddress"], "13.107.21.200 (www.bing.com)");
+    assert_eq!(value["PingData"], echo().json());
+    assert_eq!(value["UploadData"], storage_units::auto(1536.0).json());
+    assert_eq!(value["TotalData"], storage_units::auto(1536.0).json());
+    assert_eq!(value["DownloadData"], storage_units::auto(0.0).json());
+    assert_eq!(value["FormatUploadData"], "1.50 Kilobyte");
+    assert_eq!(value["FormatTotalData"], "1.50 Kilobyte");
+    assert_eq!(value["FormatDownloadData"], "0.00 Byte");
+}
+
+#[test]
+fn an_adapter_the_machine_does_not_list_gives_state_false_and_its_stored_name() {
+    let value = network_snapshot(&NetworkReading {
+        adapter: "Unplugged".to_owned(),
+        found: false,
+        upload: 99.0,
+        download: 99.0,
+        ..reading()
+    });
+    assert_eq!(value["State"], false);
+    assert_eq!(value["Name"], "Unplugged");
+    assert_eq!(value["Upload"], 0.0, "nothing is read from a missing adapter");
+    assert_eq!(value["Download"], 0.0);
+    assert_eq!(value["Total"], 0.0);
+    for key in ["TotalData", "UploadData", "DownloadData"] {
+        assert_eq!(value[key], serde_json::json!({}), "{key}");
+    }
+    assert_eq!(value["FormatUploadData"], "");
+    assert_eq!(value["Ping"], 23, "the ping does not depend on the adapter");
+}
+
+#[test]
+fn before_the_first_ping_and_offline_the_ping_keys_stay_at_their_defaults() {
+    let before = network_snapshot(&NetworkReading {
+        ping: None,
+        online: false,
+        host: String::new(),
+        ..reading()
+    });
+    assert_eq!(before["Ping"], 0);
+    assert_eq!(before["Online"], false);
+    assert_eq!(before["PingData"], serde_json::json!({}));
+    assert_eq!(before["PingAddress"], "");
+    assert_eq!(before["Host"], "");
+    // A ping that got no answer keeps its object but reports a round trip of 0, as the legacy does.
+    let lost = network_snapshot(&NetworkReading {
+        ping: Some(PingSend {
+            status: 11010,
+            address: "13.107.21.200".to_owned(),
+            round_trip: 0,
+            fragment: true,
+            buffer: 0,
+            ttl: 0,
+        }),
+        ..reading()
+    });
+    assert_eq!(lost["Ping"], 0);
+    assert_eq!(lost["PingData"]["ResultText"], "TimedOut");
+    assert_eq!(lost["PingData"]["Result"], 11010);
 }
