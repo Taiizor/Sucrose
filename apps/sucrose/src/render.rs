@@ -378,7 +378,10 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             Flow::Continue
         }
         // The service watches the monitors and the shell; a renderer learns about both through its own surface.
-        LoopEvent::DisplayChanged | LoopEvent::ShellRestarted => Flow::Continue,
+        // The service owns the session and power rules; a renderer never registers for them.
+        LoopEvent::DisplayChanged | LoopEvent::ShellRestarted | LoopEvent::Session(_) | LoopEvent::Power(_) => {
+            Flow::Continue
+        }
     });
     let surface_lost = surface.destroyed_externally();
     // The sessions get their full volume back while the engine's processes still own them.

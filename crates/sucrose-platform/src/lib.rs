@@ -43,7 +43,7 @@ pub use audio::{clamp_level, descendants};
 pub use autostart::{AutostartState, autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
-pub use imp::{DesktopSurface, EventLoop, LoopProxy, LoopTimers, RendererJob, Tray};
+pub use imp::{DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 
@@ -98,6 +98,52 @@ pub enum LoopEvent {
     Timer(u32),
     /// A raw mouse or keyboard event arrived on the loop's window (see [`EventLoop::register_raw_input`]).
     Input(input::InputEvent),
+    /// The OS reported a change of this user's session (lock, user switch, log off, remote connection), see
+    /// [`LoopSignals::watch_session`].
+    Session(SessionEvent),
+    /// The OS reported that the PC goes to sleep or woke up, see [`LoopSignals::watch_power`].
+    Power(PowerEvent),
+}
+
+/// A change of the user's session, as the OS announces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The console is connected to this session again (another user switched away and back).
+    ConsoleConnected,
+    /// The console is connected to another session (a user switch).
+    ConsoleDisconnected,
+    /// A remote desktop client connected to this session.
+    RemoteConnected,
+    /// A remote desktop client disconnected from this session.
+    RemoteDisconnected,
+    /// The user logged on.
+    LoggedOn,
+    /// The user is logging off.
+    LoggedOff,
+    /// The session was locked.
+    Locked,
+    /// The session was unlocked.
+    Unlocked,
+}
+
+/// A change of the power state of the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerEvent {
+    /// The PC is about to sleep or hibernate.
+    Suspend,
+    /// The PC woke up.
+    Resume,
+}
+
+/// What the session is now, read once when the performance rules start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionSnapshot {
+    /// The lock screen is in front.
+    pub locked: bool,
+    /// The console is connected to this session (false while another user is switched in).
+    pub console_connected: bool,
+    /// This is a remote desktop session.
+    pub remote: bool,
 }
 
 /// The window the user is working in, as the OS reports it. Only what the fullscreen rule needs; the title is never
@@ -159,6 +205,10 @@ pub struct Capabilities {
     /// The volume and mute of the audio sessions of one process tree can be set ([`Platform::set_process_tree_volume`]):
     /// the per-wallpaper volume of web pages. Where this is `false` the call is unsupported and the caller says so once.
     pub audio_session_volume: bool,
+    /// Session, power and screen saver state can be read and announced ([`Platform::session_snapshot`],
+    /// [`Platform::screen_saver_running`], [`LoopSignals`]): the lock, sleep, user switch, log out and screen saver
+    /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
+    pub performance_signals: bool,
 }
 
 /// A processor architecture Sucrose is built for, as the prerequisites of the engines name it.
@@ -411,6 +461,17 @@ pub trait Platform: Send + Sync {
 
     /// The window the user is working in, or `None` where the OS cannot tell or there is none.
     fn foreground_window(&self) -> Option<ForegroundWindow> {
+        None
+    }
+
+    /// The state of this user's session now, or `None` where the OS cannot tell ([`Capabilities::performance_signals`]
+    /// is false).
+    fn session_snapshot(&self) -> Option<SessionSnapshot> {
+        None
+    }
+
+    /// Whether the screen saver runs now, or `None` where the OS cannot tell.
+    fn screen_saver_running(&self) -> Option<bool> {
         None
     }
 

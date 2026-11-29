@@ -68,6 +68,11 @@ impl EventLoop {
         LoopTimers
     }
 
+    /// A handle for the session and power notifications, which never arrive on this OS.
+    pub fn signals(&self) -> LoopSignals {
+        LoopSignals
+    }
+
     /// Always fails on this OS: nothing delivers raw input.
     pub fn register_raw_input(&self, _mouse: bool, _keyboard: bool) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported("raw input"))
@@ -89,6 +94,22 @@ impl LoopTimers {
 
     /// Does nothing on this OS.
     pub fn kill(&self, _id: u32) {}
+}
+
+/// Starts and stops the session and power notifications of an [`EventLoop`]. Not available on this OS.
+#[derive(Debug, Clone, Copy)]
+pub struct LoopSignals;
+
+impl LoopSignals {
+    /// Registers nothing: `false`, the notifications are not on.
+    pub fn watch_session(&self, _on: bool) -> bool {
+        false
+    }
+
+    /// Registers nothing: `false`, the notifications are not on.
+    pub fn watch_power(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 /// Wakes or stops an [`EventLoop`] from any thread.

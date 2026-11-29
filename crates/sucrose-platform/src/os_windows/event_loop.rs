@@ -24,17 +24,19 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-            KillTimer, MSG, MSGFLT_ALLOW, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-            PostQuitMessage, QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW, SPI_SETWORKAREA, SetTimer,
-            TranslateMessage, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_INPUT, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
-            WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+            KillTimer, MSG, MSGFLT_ALLOW, MsgWaitForMultipleObjects, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+            PBT_APMSUSPEND, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW,
+            RegisterWindowMessageW, SPI_SETWORKAREA, SetTimer, TranslateMessage, WM_APP, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_INPUT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+            WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
+            WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
         },
     },
     core::{HRESULT, PCWSTR, w},
 };
 
-use super::{os_error, raw_input};
-use crate::{Flow, LoopEnd, LoopEvent, PlatformError};
+use super::{os_error, raw_input, session};
+use crate::{Flow, LoopEnd, LoopEvent, PlatformError, PowerEvent, SessionEvent};
 
 /// Posted by [`LoopProxy::wake`].
 const WM_WAKE: u32 = WM_APP;
@@ -69,6 +71,31 @@ thread_local! {
     static PENDING: RefCell<VecDeque<LoopEvent>> = const { RefCell::new(VecDeque::new()) };
 }
 
+/// The session event a `WM_WTSSESSION_CHANGE` code (its `wParam`) stands for; the codes this crate does not use give `None`.
+fn session_event(code: u32) -> Option<SessionEvent> {
+    match code {
+        WTS_CONSOLE_CONNECT => Some(SessionEvent::ConsoleConnected),
+        WTS_CONSOLE_DISCONNECT => Some(SessionEvent::ConsoleDisconnected),
+        WTS_REMOTE_CONNECT => Some(SessionEvent::RemoteConnected),
+        WTS_REMOTE_DISCONNECT => Some(SessionEvent::RemoteDisconnected),
+        WTS_SESSION_LOGON => Some(SessionEvent::LoggedOn),
+        WTS_SESSION_LOGOFF => Some(SessionEvent::LoggedOff),
+        WTS_SESSION_LOCK => Some(SessionEvent::Locked),
+        WTS_SESSION_UNLOCK => Some(SessionEvent::Unlocked),
+        _ => None,
+    }
+}
+
+/// The power event a `WM_POWERBROADCAST` code (its `wParam`) stands for. A resume is announced twice on most PCs
+/// (automatic and by the user); both mean the PC is awake, and the receiver treats a repeat as no change.
+fn power_event(code: u32) -> Option<PowerEvent> {
+    match code {
+        PBT_APMSUSPEND => Some(PowerEvent::Suspend),
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Some(PowerEvent::Resume),
+        _ => None,
+    }
+}
+
 /// Makes `GetMessageW` return so `run` hands the queued events to the handler, unless a drain is already on its way.
 fn request_drain(hwnd: HWND) {
     if DRAIN_POSTED.get() {
@@ -101,6 +128,15 @@ unsafe extern "system" fn loop_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
         // default procedure to clean the record up.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
+    if message == WM_POWERBROADCAST {
+        // Answering TRUE is how a window accepts the notification. Only a suspend or resume is of interest; the queue
+        // is drained after the (sent) message so the handler runs before the PC sleeps.
+        if let Some(event) = power_event(wparam.0 as u32) {
+            PENDING.with(|pending| pending.borrow_mut().push_back(LoopEvent::Power(event)));
+            request_drain(hwnd);
+        }
+        return LRESULT(1);
+    }
     let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
     // The second field says whether the message was sent (not posted) and so needs a drain post to be noticed.
     let event = match message {
@@ -110,6 +146,7 @@ unsafe extern "system" fn loop_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
         // Only a change of the work area matters here; every other setting goes to the default procedure.
         WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => Some((LoopEvent::DisplayChanged, true)),
         WM_TIMER => Some((LoopEvent::Timer(wparam.0 as u32), false)),
+        WM_WTSSESSION_CHANGE => session_event(wparam.0 as u32).map(|event| (LoopEvent::Session(event), true)),
         _ if taskbar_created != 0 && message == taskbar_created => Some((LoopEvent::ShellRestarted, true)),
         _ => None,
     };
@@ -267,6 +304,12 @@ impl EventLoop {
         LoopTimers { hwnd: self.hwnd }
     }
 
+    /// A handle for the session and power notifications of this loop ([`LoopSignals::watch_session`],
+    /// [`LoopSignals::watch_power`]) that the handler can use while [`EventLoop::run`] owns the loop.
+    pub fn signals(&self) -> LoopSignals {
+        LoopSignals { hwnd: self.hwnd }
+    }
+
     /// Registers this loop's window for raw input, also while another window is in front (`RIDEV_INPUTSINK`): the
     /// mouse when `mouse` is set, the keyboard when `keyboard` is set. What arrives is handed to the handler as
     /// [`LoopEvent::Input`]. Nothing is registered, and no cost paid, when neither is set.
@@ -317,6 +360,7 @@ impl EventLoop {
 
 impl Drop for EventLoop {
     fn drop(&mut self) {
+        session::release(self.hwnd);
         // SAFETY: the window was created by this thread (the loop is not Send) and is destroyed exactly once, here.
         // A failure leaves nothing to act on at shutdown.
         let _ = unsafe { DestroyWindow(self.hwnd) };
@@ -346,6 +390,27 @@ impl LoopTimers {
         if let Err(error) = unsafe { KillTimer(Some(self.hwnd), id as usize) } {
             tracing::trace!(id, %error, "no such loop timer to stop");
         }
+    }
+}
+
+/// Starts and stops the session and power notifications of an [`EventLoop`]. Nothing is registered until it is asked
+/// for (D-008): a rule that is not armed costs no notification. Like [`LoopTimers`] it belongs to the loop's thread.
+#[derive(Debug, Clone, Copy)]
+pub struct LoopSignals {
+    hwnd: HWND,
+}
+
+impl LoopSignals {
+    /// Starts or stops the [`LoopEvent::Session`] events (lock, user switch, log off, remote connect) of this
+    /// session. `true` when the state asked for holds, `false` when the OS refused the registration.
+    pub fn watch_session(&self, on: bool) -> bool {
+        session::watch_session(self.hwnd, on)
+    }
+
+    /// Starts or stops the [`LoopEvent::Power`] events (suspend and resume), which also arrive on Modern Standby
+    /// machines. `true` when the state asked for holds, `false` when the OS refused the registration.
+    pub fn watch_power(&self, on: bool) -> bool {
+        session::watch_power(self.hwnd, on)
     }
 }
 
@@ -536,6 +601,117 @@ mod tests {
             },
         );
         assert_arrived_at_once(LoopEvent::ShellRestarted, started, &seen);
+    }
+
+    /// Posts the session change codes to the loop window and returns the session events the handler saw, in order.
+    /// This is also how Log Out is proven without ending the session: the same message Windows sends for it.
+    fn session_events_after_posting(codes: &'static [u32]) -> Vec<SessionEvent> {
+        let seen = Cell::new(0_usize);
+        let (_, events) = run_after_send(
+            |event| {
+                if matches!(event, LoopEvent::Session(_)) {
+                    seen.set(seen.get() + 1);
+                }
+                seen.get() == codes.len()
+            },
+            move |hwnd| {
+                for code in codes {
+                    // SAFETY: a plain handle and integers; PostMessageW validates the handle.
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(hwnd as *mut c_void)),
+                            WM_WTSSESSION_CHANGE,
+                            WPARAM(*code as usize),
+                            LPARAM(1),
+                        )
+                    };
+                }
+            },
+        );
+        events
+            .into_iter()
+            .filter_map(|(_, event)| match event {
+                LoopEvent::Session(event) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_posted_session_change_arrives_as_the_session_event_in_order() {
+        let events = session_events_after_posting(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            events,
+            vec![
+                SessionEvent::ConsoleConnected,
+                SessionEvent::ConsoleDisconnected,
+                SessionEvent::RemoteConnected,
+                SessionEvent::RemoteDisconnected,
+                SessionEvent::LoggedOn,
+                SessionEvent::LoggedOff,
+                SessionEvent::Locked,
+                SessionEvent::Unlocked,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_change_code_the_rules_do_not_use_is_ignored() {
+        assert_eq!(session_event(9), None, "remote control");
+        assert_eq!(session_event(0), None);
+        assert_eq!(session_event(10), None, "session create");
+    }
+
+    #[test]
+    fn a_posted_power_broadcast_arrives_as_suspend_or_resume() {
+        let seen = Cell::new(0_usize);
+        let (_, events) = run_after_send(
+            |event| {
+                if matches!(event, LoopEvent::Power(_)) {
+                    seen.set(seen.get() + 1);
+                }
+                seen.get() == 3
+            },
+            |hwnd| {
+                for code in [
+                    PBT_APMSUSPEND,
+                    PBT_APMRESUMEAUTOMATIC,
+                    PBT_APMRESUMESUSPEND,
+                    10, /* status change */
+                ] {
+                    // SAFETY: a plain handle and integers; PostMessageW validates the handle.
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(hwnd as *mut c_void)),
+                            WM_POWERBROADCAST,
+                            WPARAM(code as usize),
+                            LPARAM(0),
+                        )
+                    };
+                }
+            },
+        );
+        let power: Vec<PowerEvent> = events
+            .into_iter()
+            .filter_map(|(_, event)| match event {
+                LoopEvent::Power(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(power, vec![PowerEvent::Suspend, PowerEvent::Resume, PowerEvent::Resume]);
+    }
+
+    #[test]
+    fn the_session_and_power_registrations_can_be_switched_on_and_off_again() {
+        let event_loop = EventLoop::new().expect("the loop window can be created");
+        let signals = event_loop.signals();
+        assert!(signals.watch_session(true));
+        assert!(signals.watch_session(true), "a second request changes nothing");
+        assert!(signals.watch_session(false));
+        assert!(signals.watch_power(true));
+        assert!(signals.watch_power(true), "a second request changes nothing");
+        assert!(signals.watch_power(false));
+        assert!(signals.watch_power(false), "stopping what is stopped is fine");
     }
 
     #[test]

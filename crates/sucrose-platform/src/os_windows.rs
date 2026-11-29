@@ -12,6 +12,7 @@ mod memory;
 mod prereq;
 mod raw_input;
 mod refresh;
+mod session;
 mod surface;
 mod tray;
 mod trust;
@@ -51,12 +52,12 @@ use windows::{
 
 use crate::{
     Arch, Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
-    PlatformError, SignerInfo, TrustError, VcRedist,
+    PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
 };
 
 pub(crate) use autostart::{autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub(crate) use display::init_dpi_awareness;
-pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
+pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
 pub use job::RendererJob;
 pub(crate) use memory::memory_detail;
@@ -81,6 +82,7 @@ impl Platform for Current {
             window_backdrop: backdrop_supported(windows_build()),
             recycle_bin: true,
             audio_session_volume: true,
+            performance_signals: true,
             ..Capabilities::default()
         }
     }
@@ -95,6 +97,14 @@ impl Platform for Current {
 
     fn foreground_window(&self) -> Option<ForegroundWindow> {
         foreground::foreground_window()
+    }
+
+    fn session_snapshot(&self) -> Option<SessionSnapshot> {
+        Some(session::snapshot())
+    }
+
+    fn screen_saver_running(&self) -> Option<bool> {
+        session::screen_saver_running()
     }
 
     fn set_gpu_preference(&self, exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {

@@ -40,8 +40,8 @@ use sucrose_ipc::{
     service_endpoint,
 };
 use sucrose_platform::{
-    EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopTimers, MonitorInfo, PlatformError,
-    RectPx, Tray, TrayAction, TrayLabels,
+    EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers, MonitorInfo,
+    PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayLabels,
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
@@ -55,7 +55,7 @@ use crate::{
     data_hub::{DataModule, Delivery, Thumbnails, system_sampling_with_thumbnails},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
-    governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals},
+    governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
     install::{InstallStage, InstallWorker, Prerequisite, SystemSteps},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
     lifecycle::{Closing, OPEN_LABEL, exit_label, should_exit, start_actions},
@@ -913,6 +913,93 @@ enum GovernorTimer {
     Keep,
 }
 
+/// What the governor needs from the loop now: its 1 s timer and the session and power notifications.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct InputWish {
+    timer: bool,
+    session: bool,
+    power: bool,
+}
+
+/// What the loop has to run for `governor` (D-008, D-24). Nothing exists without a governor or while the service quits;
+/// the notifications are only registered for armed rules (and where the OS has them, `signals_available`); the timer
+/// runs while a sampled condition is armed or any rule holds the wallpaper, so a rule that holds still recovers (also
+/// after it was set to Resume), and a set of event-only rules has no timer at all.
+fn input_wish(governor: Option<&Governor>, signals_available: bool, quitting: bool) -> InputWish {
+    let Some(governor) = governor.filter(|_| !quitting) else {
+        return InputWish::default();
+    };
+    let needs = governor.needs();
+    // Without OS support the screen saver cannot be read, so it alone is no reason for a timer.
+    let sampled = needs.timer()
+        && (signals_available
+            || needs
+                .polled
+                .iter()
+                .any(|condition| *condition != RuleCondition::ScreenSaver));
+    InputWish {
+        timer: sampled || governor.state().is_some(),
+        session: needs.session && signals_available,
+        power: needs.power && signals_available,
+    }
+}
+
+/// The governor's loop inputs as they are now, so a change is only made when the wish differs.
+#[derive(Debug, Default)]
+struct GovernorInputs {
+    now: InputWish,
+    /// The log line that says the OS cannot announce the rules has been written.
+    warned: bool,
+}
+
+impl GovernorInputs {
+    /// Brings the timer and the notifications in step with the armed rules; the one place that sets or kills the governor
+    /// timer. The state of the session is read once when its notifications go on.
+    fn sync(
+        &mut self,
+        fleet: &mut Fleet,
+        quitting: bool,
+        platform: &dyn sucrose_platform::Platform,
+        timers: &LoopTimers,
+        signals: &LoopSignals,
+    ) {
+        let available = platform.capabilities().performance_signals;
+        if !available
+            && !self.warned
+            && !quitting
+            && let Some(governor) = fleet.governor.as_ref()
+        {
+            let needs = governor.needs();
+            if needs.session || needs.power || needs.polled.contains(&RuleCondition::ScreenSaver) {
+                self.warned = true;
+                tracing::warn!(
+                    os = platform.name(),
+                    "this OS cannot announce lock, sleep, user switch, log out or the screen saver: those rules cannot act"
+                );
+            }
+        }
+        let wish = input_wish(fleet.governor.as_ref(), available, quitting);
+        if wish.session != self.now.session {
+            // A refused registration is logged by the platform; it is not retried on every event.
+            signals.watch_session(wish.session);
+            if wish.session {
+                fleet.read_session(platform);
+            }
+        }
+        if wish.power != self.now.power {
+            signals.watch_power(wish.power);
+        }
+        if wish.timer != self.now.timer {
+            if wish.timer {
+                timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS);
+            } else {
+                timers.kill(GOVERNOR_TIMER);
+            }
+        }
+        self.now = wish;
+    }
+}
+
 /// The rule that holds the wallpaper: its condition and what it does.
 type ActiveRule = Option<(RuleCondition, PerformanceType)>;
 
@@ -1427,10 +1514,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Arc::new(move |slot, id, bytes| deliver_blob(&renderers, slot, id, bytes))
         },
     });
-    if start_governor(&mut fleet, &plan.rules, plan.pause) {
-        timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS);
-    }
-    let loop_end = event_loop.run(|event| match event {
+    start_governor(&mut fleet, &plan.rules, plan.pause);
+    // The governor's timer and the session and power notifications are owned by one place: they exist exactly while the
+    // armed rules need them (D-008).
+    let mut inputs = GovernorInputs::default();
+    let loop_signals = event_loop.signals();
+    inputs.sync(&mut fleet, false, platform.as_ref(), &timers, &loop_signals);
+    let loop_end = event_loop.run(|event| {
+        let flow = (|| match event {
         LoopEvent::Wake => {
             // Set by what can leave the service with nothing to do: the Portal going, a renderer ending, the tray
             // switch (D-13).
@@ -1743,7 +1834,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                     | SettingChange::PerformanceAction { .. }
                                             ) {
                                                 let backgroundog = &host.settings().backgroundog;
-                                                match fleet.performance_changed(
+                                                // What the governor needs (its timer, the notifications) follows after this event.
+                                                let _ = fleet.performance_changed(
                                                     RuleSet::from_settings(backgroundog),
                                                     backgroundog.pause,
                                                     platform.as_ref(),
@@ -1751,11 +1843,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                         supervisor: &supervisor,
                                                         renderers: &renderers,
                                                     },
-                                                ) {
-                                                    GovernorTimer::Start => timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS),
-                                                    GovernorTimer::Stop => timers.kill(GOVERNOR_TIMER),
-                                                    GovernorTimer::Keep => {}
-                                                }
+                                                );
                                                 sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
                                             }
                                             // The Screen Layout moves every surface onto its new area, no restart (DESK-04).
@@ -1806,9 +1894,6 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             renderers: &renderers,
                                         },
                                     );
-                                    if done.arm_governor {
-                                        timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS);
-                                    }
                                     if let Some(next) = done.status {
                                         status = next;
                                         if status.is_failure() {
@@ -2402,10 +2487,6 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         renderers: &renderers,
                     },
                 );
-                // The governor goes with its last rule: its timer goes too (D-008).
-                if fleet.governor.is_none() {
-                    timers.kill(GOVERNOR_TIMER);
-                }
                 // The tray turns grey while a rule holds the wallpaper and comes back with it (D-27).
                 sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
             }
@@ -2471,6 +2552,38 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         }
         // Only a renderer registers for raw input; the service never does.
         LoopEvent::Input(_) => Flow::Continue,
+        // Lock, user switch, log off and remote connections act at once through the governor (PERF-02).
+        LoopEvent::Session(event) => {
+            if !quitting {
+                fleet.session_event(
+                    event,
+                    platform.as_ref(),
+                    &Ctx {
+                        supervisor: &supervisor,
+                        renderers: &renderers,
+                    },
+                );
+                sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
+            }
+            announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
+            Flow::Continue
+        }
+        // Sleep: the renderers are only queued the action, nothing waits for them before the suspend (T-04-130).
+        LoopEvent::Power(event) => {
+            if !quitting {
+                fleet.power_event(
+                    event,
+                    platform.as_ref(),
+                    &Ctx {
+                        supervisor: &supervisor,
+                        renderers: &renderers,
+                    },
+                );
+                sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
+            }
+            announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
+            Flow::Continue
+        }
         // explorer.exe started again: the surfaces have to be replaced, so each monitor gets a new renderer.
         LoopEvent::ShellRestarted => {
             if !quitting && fleet.has_jobs() && fleet.library_move.is_none() {
@@ -2488,6 +2601,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             Flow::Continue
         }
+        })();
+        inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
+        flow
     });
     drop(tray);
     // What the editor changed last is saved before the service ends.
@@ -3757,6 +3873,9 @@ struct Fleet {
     shell: ShellRestart,
     /// The performance governor; `None` when PerformanceCounter is off, every rule is Resume or nothing plays.
     governor: Option<Governor>,
+    /// What the OS events (session, power) and the last tick said, kept between evaluations: an event evaluation and a
+    /// tick both start from it, so a locked session stays locked on the next tick.
+    event_signals: Signals,
     /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
@@ -3877,6 +3996,7 @@ impl Fleet {
             stopped: HashSet::new(),
             shell: ShellRestart::default(),
             governor: None,
+            event_signals: Signals::default(),
             rule_closed: RuleClosed::default(),
             playing: HashSet::new(),
             library_move: None,
@@ -4070,6 +4190,7 @@ impl Fleet {
             tracing::info!("PausePerformanceType Heavy is handled like Light in M1");
         }
         tracing::info!("performance governor on");
+        tracing::info!(conditions = ?rules.armed_conditions(), "performance rules armed");
         self.governor = Some(Governor::new(rules));
         true
     }
@@ -4078,27 +4199,107 @@ impl Fleet {
     /// are paused, resumed, closed or started again (D-24 reads nothing for a condition that is not armed).
     fn governor_tick(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
         let all = self.monitor_ids();
-        let Some(governor) = self.governor.as_mut() else {
+        let Some(governor) = self.governor.as_ref() else {
             return;
         };
-        let mut signals = Signals::default();
+        let mut signals = self.event_signals.clone();
         if governor.reads(RuleCondition::Memory) {
             signals.memory_load = memory_load();
         }
-        if governor.reads(RuleCondition::FullScreen) {
-            let mut own_pids: Vec<u32> = ctx.supervisor.pids().into_keys().collect();
-            own_pids.push(std::process::id());
+        let reads_fullscreen = governor.reads(RuleCondition::FullScreen);
+        let reads_focus = governor.reads(RuleCondition::Focus);
+        if reads_fullscreen || reads_focus {
             let foreground = platform.foreground_window();
-            // The whole monitor rectangles, not the work areas the surfaces may cover: a maximized window must not
-            // count. In Span one surface lies over every monitor: a fullscreen window on any of them covers it.
-            signals.fullscreen = covered_surfaces(
-                covered_monitors(foreground.as_ref(), &platform.monitors(), &own_pids),
-                &all,
-                SPAN_TARGET,
-            );
+            if reads_focus {
+                // The desktop has the focus when it is in front or nothing is (PERF-04).
+                signals.desktop_focused =
+                    desktop_has_focus(foreground.as_ref().map(|window| window.class_name.as_str()));
+            }
+            if reads_fullscreen {
+                let mut own_pids: Vec<u32> = ctx.supervisor.pids().into_keys().collect();
+                own_pids.push(std::process::id());
+                // The whole monitor rectangles, not the work areas the surfaces may cover: a maximized window must not
+                // count. In Span one surface lies over every monitor: a fullscreen window on any of them covers it.
+                signals.fullscreen = covered_surfaces(
+                    covered_monitors(foreground.as_ref(), &platform.monitors(), &own_pids),
+                    &all,
+                    SPAN_TARGET,
+                );
+            }
         }
+        if governor.reads(RuleCondition::ScreenSaver) {
+            // An unanswered query keeps the last answer: neither a trigger nor a recovery.
+            if let Some(running) = platform.screen_saver_running() {
+                signals.screen_saver = running;
+            }
+            self.event_signals.screen_saver = signals.screen_saver;
+        }
+        self.governor_evaluate(&signals, true, platform, ctx);
+    }
+
+    /// One evaluation on an OS event (session or power) with what is known now: only the conditions the OS announces act
+    /// on it, at once, and the polled ones are left to the tick.
+    fn governor_event(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
+        let signals = self.event_signals.clone();
+        self.governor_evaluate(&signals, false, platform, ctx);
+    }
+
+    /// Records a change of the user's session. With a governor and no library move running it is evaluated at once.
+    fn session_event(&mut self, event: SessionEvent, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
+        let signals = &mut self.event_signals;
+        match event {
+            SessionEvent::Locked => signals.locked = true,
+            SessionEvent::Unlocked => signals.locked = false,
+            SessionEvent::ConsoleConnected => signals.console_connected = true,
+            SessionEvent::ConsoleDisconnected => signals.console_connected = false,
+            SessionEvent::RemoteConnected => signals.remote_session = true,
+            SessionEvent::RemoteDisconnected => signals.remote_session = false,
+            SessionEvent::LoggedOn => signals.logged_on = true,
+            SessionEvent::LoggedOff => signals.logged_on = false,
+        }
+        tracing::debug!(?event, "session change");
+        if self.library_move.is_none() {
+            self.governor_event(platform, ctx);
+        }
+    }
+
+    /// Records that the PC is going to sleep or woke up. The renderers are told without waiting for them, so the suspend
+    /// is not delayed (T-04-130).
+    fn power_event(&mut self, event: PowerEvent, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
+        self.event_signals.asleep = event == PowerEvent::Suspend;
+        tracing::debug!(?event, "power change");
+        if self.library_move.is_none() {
+            self.governor_event(platform, ctx);
+        }
+    }
+
+    /// Reads the state of the session once, when its notifications are switched on (the lock screen in front, the
+    /// console session, a remote session): what the events that come later change from.
+    fn read_session(&mut self, platform: &dyn sucrose_platform::Platform) {
+        let signals = &mut self.event_signals;
+        signals.logged_on = true;
+        signals.asleep = false;
+        if let Some(snapshot) = platform.session_snapshot() {
+            signals.locked = snapshot.locked;
+            signals.console_connected = snapshot.console_connected;
+            signals.remote_session = snapshot.remote;
+        }
+    }
+
+    /// Hands `signals` to the governor and performs what comes out; the rest of what a tick or an event does.
+    fn governor_evaluate(
+        &mut self,
+        signals: &Signals,
+        poll: bool,
+        platform: &dyn sucrose_platform::Platform,
+        ctx: &Ctx<'_>,
+    ) {
+        let all = self.monitor_ids();
+        let Some(governor) = self.governor.as_mut() else {
+            return;
+        };
         let before = governor.state();
-        let actions = governor.evaluate(&signals, &all, true);
+        let actions = governor.evaluate(signals, &all, poll);
         match (before, governor.state()) {
             (None, Some((condition, action))) => {
                 tracing::info!(?condition, ?action, monitors = ?actions.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), "rule active");
@@ -4194,6 +4395,7 @@ impl Fleet {
         }
         if let Some(governor) = self.governor.as_mut() {
             if rules.armed() || governor.state().is_some() {
+                tracing::info!(conditions = ?rules.armed_conditions(), "performance rules armed");
                 governor.reconfigure(rules);
                 return GovernorTimer::Keep;
             }
@@ -4756,8 +4958,6 @@ struct UseDone {
     outcome: UseOutcome,
     /// The new tray status, when it changed.
     status: Option<Status>,
-    /// Whether the governor timer has to start: the governor was off because no theme played, and is on now.
-    arm_governor: bool,
 }
 
 impl UseDone {
@@ -4765,7 +4965,6 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Refused(reason),
             status: None,
-            arm_governor: false,
         }
     }
 
@@ -4773,7 +4972,6 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Applied,
             status,
-            arm_governor: false,
         }
     }
 
@@ -4781,7 +4979,6 @@ impl UseDone {
         Self {
             outcome: UseOutcome::Failed { reason },
             status: None,
-            arm_governor: false,
         }
     }
 }
@@ -4947,14 +5144,15 @@ fn handle_use(
             fleet.apply_snapshot(covered, ctx)
         }
     };
-    let arm_governor = fleet.governor.is_none() && {
+    // Its timer and notifications follow after the event (see `GovernorInputs`).
+    if fleet.governor.is_none() {
         let settings = host.settings();
         start_governor(
             fleet,
             &RuleSet::from_settings(&settings.backgroundog),
             settings.backgroundog.pause,
-        )
-    };
+        );
+    }
     tracing::info!(?kind, started = applied.started, failed = applied.failed, "theme used");
     if applied.started == 0 {
         let reason = "no renderer could be started for the theme".to_owned();
@@ -4964,11 +5162,9 @@ fn handle_use(
                 reason,
                 hint: CHECK_THE_LOG.to_owned(),
             }),
-            arm_governor,
         };
     }
     UseDone {
-        arm_governor,
         ..UseDone::applied(Some(Status::Starting { title, fallback }))
     }
 }
@@ -9833,6 +10029,377 @@ mod tests {
 
             assert_eq!(fleet.rule_state(), expected, "{action:?}");
         }
+    }
+
+    /// Every rule Resume with the counter on: a test arms only the rules it names.
+    fn all_resume() -> Backgroundog {
+        Backgroundog {
+            performance_counter: true,
+            lock_performance: PerformanceType::Resume,
+            focus_performance: PerformanceType::Resume,
+            sleep_performance: PerformanceType::Resume,
+            memory_performance: PerformanceType::Resume,
+            remote_performance: PerformanceType::Resume,
+            battery_performance: PerformanceType::Resume,
+            console_performance: PerformanceType::Resume,
+            graphic_performance: PerformanceType::Resume,
+            network_performance: PerformanceType::Resume,
+            session_performance: PerformanceType::Resume,
+            virtual_performance: PerformanceType::Resume,
+            processor_performance: PerformanceType::Resume,
+            fullscreen: PerformanceType::Resume,
+            screen_saver_performance: PerformanceType::Resume,
+            battery_saver_performance: PerformanceType::Resume,
+            ..Backgroundog::default()
+        }
+    }
+
+    /// A one-monitor recording fleet with a governor for `settings`, and what is needed to feed it events.
+    fn session_fleet(settings: Backgroundog) -> (Fleet, SharedRenderers, SentLogs, Arc<Supervisor>) {
+        let (mut fleet, renderers, logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&settings)));
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        // A spawn would fail instead of starting a process: what counts is that a slot is wanted back.
+        supervisor.begin_shutdown();
+        (fleet, renderers, logs, supervisor)
+    }
+
+    #[test]
+    fn a_locked_session_pauses_the_renderers_and_the_unlock_resumes_them() {
+        let (mut fleet, renderers, logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+
+        fleet.session_event(SessionEvent::Locked, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule_state(), RuleState::Paused);
+        assert_eq!(fleet.rule(), Some((RuleCondition::Lock, PerformanceType::Pause)));
+
+        fleet.session_event(SessionEvent::Unlocked, platform.as_ref(), &ctx);
+        assert_eq!(
+            sent_to(&renderers, &logs, slot),
+            [ToRenderer::Pause(true), ToRenderer::Pause(false)]
+        );
+        assert_eq!(fleet.rule_state(), RuleState::None);
+    }
+
+    #[test]
+    fn a_lock_user_switch_and_log_off_with_close_close_the_wallpaper_and_the_way_back_wants_it_again() {
+        for (event, back, condition) in [
+            (SessionEvent::Locked, SessionEvent::Unlocked, RuleCondition::Lock),
+            (
+                SessionEvent::ConsoleDisconnected,
+                SessionEvent::ConsoleConnected,
+                RuleCondition::Console,
+            ),
+            (SessionEvent::LoggedOff, SessionEvent::LoggedOn, RuleCondition::Session),
+        ] {
+            let mut settings = all_resume();
+            match condition {
+                RuleCondition::Lock => settings.lock_performance = PerformanceType::Close,
+                RuleCondition::Console => settings.console_performance = PerformanceType::Close,
+                _ => settings.session_performance = PerformanceType::Close,
+            }
+            let (mut fleet, renderers, _logs, supervisor) = session_fleet(settings);
+            let platform = sucrose_platform::current();
+            let ctx = Ctx {
+                supervisor: &supervisor,
+                renderers: &renderers,
+            };
+
+            fleet.session_event(event, platform.as_ref(), &ctx);
+            assert_eq!(fleet.rule_state(), RuleState::Closed, "{event:?}");
+            assert!(
+                fleet.governor.as_ref().is_some_and(|governor| governor.closes("D1")),
+                "{event:?}: the monitor stays closed while the rule holds"
+            );
+
+            fleet.session_event(back, platform.as_ref(), &ctx);
+            assert_eq!(fleet.rule_state(), RuleState::None, "{back:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_off_that_arrives_while_another_rule_holds_the_wallpaper_waits_for_that_rule() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            session_performance: PerformanceType::Close,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        fleet.session_event(SessionEvent::Locked, platform.as_ref(), &ctx);
+        fleet.session_event(SessionEvent::LoggedOff, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule(), Some((RuleCondition::Lock, PerformanceType::Pause)));
+
+        // The lock lets go; the log off is still true and takes over on the next evaluation.
+        fleet.session_event(SessionEvent::Unlocked, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule_state(), RuleState::None);
+        fleet.session_event(SessionEvent::LoggedOff, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule(), Some((RuleCondition::Session, PerformanceType::Close)));
+    }
+
+    #[test]
+    fn a_tick_keeps_a_locked_session_locked() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        fleet.session_event(SessionEvent::Locked, platform.as_ref(), &ctx);
+
+        for _ in 0..10 {
+            fleet.governor_tick(platform.as_ref(), &ctx);
+        }
+
+        assert_eq!(
+            fleet.rule_state(),
+            RuleState::Paused,
+            "the tick starts from what the events said"
+        );
+    }
+
+    #[test]
+    fn sleep_with_close_closes_at_the_suspend_and_the_resume_brings_the_wallpaper_back() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            sleep_performance: PerformanceType::Close,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        fleet.power_event(PowerEvent::Suspend, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule_state(), RuleState::Closed);
+        assert_eq!(fleet.rule(), Some((RuleCondition::Sleep, PerformanceType::Close)));
+
+        fleet.power_event(PowerEvent::Resume, platform.as_ref(), &ctx);
+        assert_eq!(fleet.rule_state(), RuleState::None);
+    }
+
+    #[test]
+    fn sleep_with_pause_queues_the_pause_without_waiting_and_the_resume_undoes_it() {
+        let (mut fleet, renderers, logs, supervisor) = session_fleet(Backgroundog {
+            sleep_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+
+        let started = Instant::now();
+        fleet.power_event(PowerEvent::Suspend, platform.as_ref(), &ctx);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the suspend is not held back"
+        );
+        assert_eq!(fleet.rule_state(), RuleState::Paused);
+
+        fleet.power_event(PowerEvent::Resume, platform.as_ref(), &ctx);
+        assert_eq!(
+            sent_to(&renderers, &logs, slot),
+            [ToRenderer::Pause(true), ToRenderer::Pause(false)]
+        );
+    }
+
+    #[test]
+    fn a_repeated_resume_changes_nothing() {
+        let (mut fleet, renderers, logs, supervisor) = session_fleet(Backgroundog {
+            sleep_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        fleet.power_event(PowerEvent::Suspend, platform.as_ref(), &ctx);
+
+        fleet.power_event(PowerEvent::Resume, platform.as_ref(), &ctx);
+        fleet.power_event(PowerEvent::Resume, platform.as_ref(), &ctx);
+
+        assert_eq!(
+            sent_to(&renderers, &logs, slot),
+            [ToRenderer::Pause(true), ToRenderer::Pause(false)]
+        );
+    }
+
+    /// A platform that reports a session which is locked when the rules start.
+    struct LockedSession;
+
+    impl sucrose_platform::Platform for LockedSession {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities {
+                performance_signals: true,
+                ..sucrose_platform::Capabilities::default()
+            }
+        }
+
+        fn session_snapshot(&self) -> Option<sucrose_platform::SessionSnapshot> {
+            Some(sucrose_platform::SessionSnapshot {
+                locked: true,
+                console_connected: false,
+                remote: true,
+            })
+        }
+    }
+
+    #[test]
+    fn the_session_state_at_start_is_read_once_and_a_session_that_starts_locked_acts() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        fleet.read_session(&LockedSession);
+
+        assert!(fleet.event_signals.locked);
+        assert!(!fleet.event_signals.console_connected);
+        assert!(fleet.event_signals.remote_session);
+        assert!(fleet.event_signals.logged_on);
+        assert!(!fleet.event_signals.asleep);
+        // The first event evaluation acts on what was read.
+        fleet.governor_event(&LockedSession, &ctx);
+        assert_eq!(fleet.rule(), Some((RuleCondition::Lock, PerformanceType::Pause)));
+    }
+
+    #[test]
+    fn the_loop_inputs_follow_the_armed_rules_and_event_only_rules_have_no_timer() {
+        let maintainers = Governor::new(RuleSet::from_settings(&Backgroundog {
+            lock_performance: PerformanceType::Close,
+            sleep_performance: PerformanceType::Close,
+            console_performance: PerformanceType::Close,
+            session_performance: PerformanceType::Close,
+            screen_saver_performance: PerformanceType::Pause,
+            ..all_resume()
+        }));
+        assert_eq!(
+            input_wish(Some(&maintainers), true, false),
+            InputWish {
+                timer: true,
+                session: true,
+                power: true
+            },
+            "the screen saver is the only sampled rule"
+        );
+        assert_eq!(
+            input_wish(Some(&maintainers), false, false),
+            InputWish::default(),
+            "no OS support: nothing is registered and the unreadable screen saver needs no timer"
+        );
+        assert_eq!(
+            input_wish(Some(&maintainers), true, true),
+            InputWish::default(),
+            "quitting"
+        );
+        assert_eq!(input_wish(None, true, false), InputWish::default(), "no governor");
+
+        let events_only = Governor::new(RuleSet::from_settings(&Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            sleep_performance: PerformanceType::Pause,
+            ..all_resume()
+        }));
+        assert_eq!(
+            input_wish(Some(&events_only), true, false),
+            InputWish {
+                timer: false,
+                session: true,
+                power: true
+            }
+        );
+
+        let power_only = Governor::new(RuleSet::from_settings(&Backgroundog {
+            sleep_performance: PerformanceType::Pause,
+            ..all_resume()
+        }));
+        assert_eq!(
+            input_wish(Some(&power_only), true, false),
+            InputWish {
+                timer: false,
+                session: false,
+                power: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_rule_that_holds_keeps_the_timer_so_it_recovers_even_after_it_was_set_to_resume() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        fleet.session_event(SessionEvent::Locked, platform.as_ref(), &ctx);
+        assert!(
+            input_wish(fleet.governor.as_ref(), true, false).timer,
+            "the active rule needs the tick"
+        );
+
+        // The user sets the rule to Resume while it holds: the governor stays until it recovers.
+        let timer = fleet.performance_changed(
+            RuleSet::from_settings(&all_resume()),
+            PauseKind::Light,
+            platform.as_ref(),
+            &ctx,
+        );
+        assert_eq!(timer, GovernorTimer::Keep);
+        assert!(input_wish(fleet.governor.as_ref(), true, false).timer);
+
+        fleet.session_event(SessionEvent::Unlocked, platform.as_ref(), &ctx);
+        fleet.governor_tick(platform.as_ref(), &ctx);
+        assert!(fleet.governor.is_none(), "the idle governor removes itself in the tick");
+        assert_eq!(input_wish(fleet.governor.as_ref(), true, false), InputWish::default());
+    }
+
+    #[test]
+    fn a_session_event_during_a_library_move_is_remembered_and_not_acted_on() {
+        let (mut fleet, renderers, _logs, supervisor) = session_fleet(Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            ..all_resume()
+        });
+        let platform = sucrose_platform::current();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        fleet.library_move = Some(a_move());
+
+        fleet.session_event(SessionEvent::Locked, platform.as_ref(), &ctx);
+
+        assert!(fleet.event_signals.locked, "remembered for the next evaluation");
+        assert_eq!(fleet.rule_state(), RuleState::None);
     }
 
     #[test]

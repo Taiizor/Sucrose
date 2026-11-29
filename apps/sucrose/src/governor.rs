@@ -81,6 +81,35 @@ impl RuleSet {
         self.counter && self.action(condition) != PerformanceType::Resume
     }
 
+    /// What the armed conditions need the service to read or register (D-008, D-24): nothing is registered or sampled
+    /// for a condition that is not armed.
+    pub fn needs(&self) -> Needs {
+        let armed = |condition| self.is_armed(condition);
+        Needs {
+            session: [
+                RuleCondition::Lock,
+                RuleCondition::Console,
+                RuleCondition::Session,
+                RuleCondition::Remote,
+            ]
+            .into_iter()
+            .any(armed),
+            power: armed(RuleCondition::Sleep),
+            polled: RuleCondition::ORDER
+                .into_iter()
+                .filter(|condition| armed(*condition) && is_polled(*condition))
+                .collect(),
+        }
+    }
+
+    /// The armed conditions in the legacy order, for the log.
+    pub fn armed_conditions(&self) -> Vec<RuleCondition> {
+        RuleCondition::ORDER
+            .into_iter()
+            .filter(|condition| self.is_armed(*condition))
+            .collect()
+    }
+
     /// Whether the performance counters run at all (`PerformanceCounter`); off, no rule is evaluated.
     pub fn counter(&self) -> bool {
         self.counter
@@ -92,6 +121,40 @@ impl RuleSet {
             .into_iter()
             .any(|condition| self.is_armed(condition))
     }
+}
+
+/// What a [`RuleSet`] needs from the OS: the notifications to register and the signals to sample on the 1 s tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Needs {
+    /// Session notifications (lock, user switch, log out, remote connect) are needed.
+    pub session: bool,
+    /// Suspend and resume notifications are needed.
+    pub power: bool,
+    /// The armed conditions whose signal can only be sampled, in the legacy order.
+    pub polled: Vec<RuleCondition>,
+}
+
+impl Needs {
+    /// Whether the 1 s timer has to run for the sampled conditions alone.
+    pub fn timer(&self) -> bool {
+        !self.polled.is_empty()
+    }
+}
+
+/// Whether the signal of `condition` is sampled on the tick. The OS announces lock, sleep, user switch and log out as
+/// events; the screen saver is announced by no event, so it is read on the tick although it acts at once.
+fn is_polled(condition: RuleCondition) -> bool {
+    !matches!(
+        condition,
+        RuleCondition::Lock | RuleCondition::Sleep | RuleCondition::Console | RuleCondition::Session
+    )
+}
+
+/// Whether the desktop has the focus, given the class of the foreground window: the desktop is in front when the class is
+/// Progman, WorkerW or SHELLDLL_DefView, or when there is no foreground window at all (PERF-04). Any other class, the
+/// taskbar's Shell_TrayWnd included, is another window.
+pub fn desktop_has_focus(foreground_class: Option<&str>) -> bool {
+    foreground_class.is_none_or(sucrose_platform::input::is_desktop_class)
 }
 
 /// The size in bytes of `value` in the legacy `StorageType` unit `unit` (Bit, Byte, Kilobyte up to Yottabyte, base 1024
@@ -267,6 +330,11 @@ impl Governor {
     /// reason to exist (D-008).
     pub fn armed(&self) -> bool {
         self.rules.armed()
+    }
+
+    /// What the armed rules need from the OS now.
+    pub fn needs(&self) -> Needs {
+        self.rules.needs()
     }
 
     /// Whether the signal of `condition` has to be read.
@@ -1155,6 +1223,214 @@ mod tests {
             assert!(memory_rule.evaluate(&memory(90.0), &all, false).is_empty());
         }
         assert_eq!(memory_rule.state(), None, "an event evaluation does not count polls");
+    }
+
+    #[test]
+    fn the_needs_of_the_maintainers_rules_are_session_and_power_events_and_a_timer_only_for_the_screen_saver() {
+        let rules = RuleSet::from_settings(&Backgroundog {
+            performance_counter: true,
+            lock_performance: PerformanceType::Close,
+            sleep_performance: PerformanceType::Close,
+            console_performance: PerformanceType::Close,
+            session_performance: PerformanceType::Close,
+            screen_saver_performance: PerformanceType::Pause,
+            focus_performance: PerformanceType::Resume,
+            memory_performance: PerformanceType::Resume,
+            remote_performance: PerformanceType::Resume,
+            battery_performance: PerformanceType::Resume,
+            graphic_performance: PerformanceType::Resume,
+            network_performance: PerformanceType::Resume,
+            virtual_performance: PerformanceType::Resume,
+            processor_performance: PerformanceType::Resume,
+            fullscreen: PerformanceType::Resume,
+            battery_saver_performance: PerformanceType::Resume,
+            ..Backgroundog::default()
+        });
+
+        assert_eq!(
+            rules.needs(),
+            Needs {
+                session: true,
+                power: true,
+                polled: vec![RuleCondition::ScreenSaver],
+            }
+        );
+        assert!(rules.needs().timer());
+    }
+
+    #[test]
+    fn event_only_rules_need_no_timer_and_a_power_rule_needs_no_session_notification() {
+        let events = Governor::new(RuleSet::from_settings(&Backgroundog {
+            lock_performance: PerformanceType::Pause,
+            sleep_performance: PerformanceType::Resume,
+            ..quiet()
+        }));
+        let needs = events.rules.needs();
+        assert!(needs.session && !needs.power && !needs.timer(), "{needs:?}");
+
+        let sleep = only(RuleCondition::Sleep, PerformanceType::Close).needs();
+        assert!(!sleep.session && sleep.power && !sleep.timer(), "{sleep:?}");
+
+        assert_eq!(
+            only(RuleCondition::Lock, PerformanceType::Resume).needs(),
+            Needs {
+                session: false,
+                power: false,
+                polled: Vec::new(),
+            },
+            "a Resume rule needs nothing"
+        );
+    }
+
+    #[test]
+    fn a_remote_rule_needs_the_session_events_and_the_tick_and_every_polled_condition_needs_the_tick() {
+        let remote = only(RuleCondition::Remote, PerformanceType::Pause).needs();
+        assert!(remote.session && !remote.power);
+        assert_eq!(remote.polled, vec![RuleCondition::Remote]);
+
+        for condition in RuleCondition::ORDER {
+            let needs = only(condition, PerformanceType::Pause).needs();
+            let by_event = matches!(
+                condition,
+                RuleCondition::Lock | RuleCondition::Sleep | RuleCondition::Console | RuleCondition::Session
+            );
+            assert_eq!(needs.timer(), !by_event, "{condition:?}");
+        }
+    }
+
+    #[test]
+    fn a_counter_that_is_off_needs_nothing() {
+        let mut settings = Backgroundog {
+            lock_performance: PerformanceType::Close,
+            ..quiet()
+        };
+        settings.performance_counter = false;
+
+        assert_eq!(
+            RuleSet::from_settings(&settings).needs(),
+            Needs {
+                session: false,
+                power: false,
+                polled: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_desktop_has_the_focus_for_the_desktop_classes_and_when_no_window_is_in_front() {
+        assert!(desktop_has_focus(None));
+        assert!(desktop_has_focus(Some("Progman")));
+        assert!(desktop_has_focus(Some("WorkerW")));
+        assert!(desktop_has_focus(Some("SHELLDLL_DefView")));
+        assert!(
+            !desktop_has_focus(Some("Shell_TrayWnd")),
+            "the taskbar is another window"
+        );
+        assert!(!desktop_has_focus(Some("Chrome_WidgetWin_1")));
+    }
+
+    #[test]
+    fn a_focus_rule_pauses_on_the_fifth_poll_away_from_the_desktop_and_resumes_on_the_third_back() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Focus, PerformanceType::Pause));
+        let away = Signals {
+            desktop_focused: false,
+            ..Signals::default()
+        };
+
+        for poll in 1..=4 {
+            assert!(governor.evaluate(&away, &all, true).is_empty(), "poll {poll}");
+        }
+        assert_eq!(governor.evaluate(&away, &all, true), acts(&[("A", RuleAction::Pause)]));
+        assert_eq!(governor.state(), Some((RuleCondition::Focus, PerformanceType::Pause)));
+
+        let back = Signals::default();
+        assert!(governor.evaluate(&back, &all, true).is_empty());
+        assert!(governor.evaluate(&back, &all, true).is_empty());
+        assert_eq!(governor.evaluate(&back, &all, true), acts(&[("A", RuleAction::Resume)]));
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn a_focus_rule_is_not_moved_by_an_event_evaluation() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::Focus, PerformanceType::Pause));
+        let away = Signals {
+            desktop_focused: false,
+            ..Signals::default()
+        };
+
+        for _ in 0..20 {
+            assert!(governor.evaluate(&away, &all, false).is_empty());
+        }
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn the_screen_saver_acts_on_the_first_poll_that_reports_it_and_recovers_on_the_first_that_does_not() {
+        let all = ids(&["A"]);
+        let mut governor = Governor::new(only(RuleCondition::ScreenSaver, PerformanceType::Pause));
+        let running = Signals {
+            screen_saver: true,
+            ..Signals::default()
+        };
+
+        assert_eq!(
+            governor.evaluate(&running, &all, true),
+            acts(&[("A", RuleAction::Pause)])
+        );
+        assert_eq!(
+            governor.evaluate(&Signals::default(), &all, true),
+            acts(&[("A", RuleAction::Resume)])
+        );
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn the_lock_sleep_user_switch_and_log_out_events_act_at_once_in_the_legacy_order() {
+        let all = ids(&["A"]);
+        for (condition, signals) in [
+            (
+                RuleCondition::Lock,
+                Signals {
+                    locked: true,
+                    ..Signals::default()
+                },
+            ),
+            (
+                RuleCondition::Sleep,
+                Signals {
+                    asleep: true,
+                    ..Signals::default()
+                },
+            ),
+            (
+                RuleCondition::Console,
+                Signals {
+                    console_connected: false,
+                    ..Signals::default()
+                },
+            ),
+            (
+                RuleCondition::Session,
+                Signals {
+                    logged_on: false,
+                    ..Signals::default()
+                },
+            ),
+        ] {
+            let mut governor = Governor::new(only(condition, PerformanceType::Close));
+            assert_eq!(
+                governor.evaluate(&signals, &all, false),
+                acts(&[("A", RuleAction::Close)]),
+                "{condition:?}"
+            );
+            assert_eq!(
+                governor.evaluate(&Signals::default(), &all, false),
+                acts(&[("A", RuleAction::Respawn)]),
+                "{condition:?}"
+            );
+        }
     }
 
     #[test]
