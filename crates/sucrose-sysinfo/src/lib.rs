@@ -35,8 +35,8 @@ pub use network::{
     status_name,
 };
 pub use power::{
-    BatteryRow, PowerPlan, PowerSources, PowerStatus, battery_snapshot, battery_unavailable, power_status,
-    read_power_sources,
+    BatteryRow, PowerPlan, PowerSources, PowerStatus, battery_snapshot, battery_unavailable, energy_saver_state,
+    power_status, read_power_sources,
 };
 pub use process_watch::ProcessWatch;
 pub use processor::{ProcessorSampler, processor_unavailable};

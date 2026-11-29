@@ -1544,6 +1544,30 @@ mod tests {
     }
 
     #[test]
+    fn battery_saver_acts_with_a_battery_on_the_charger_and_off_it() {
+        let all = ids(&["A"]);
+        // As the legacy rule: a battery and the saver on, whatever the charger (the Windows 11 Energy Saver can be on
+        // while plugged in).
+        for (sample, triggers) in [
+            (power(true, 100, true), true),
+            (power(false, 60, true), true),
+            (power(true, 100, false), false),
+            (power(false, 60, false), false),
+        ] {
+            let mut saver = Governor::new(only(RuleCondition::BatterySaver, PerformanceType::Pause));
+            let signals = Signals {
+                power: sample,
+                ..Signals::default()
+            };
+            assert_eq!(
+                !run_until_it_acts(&mut saver, &signals, &all).is_empty(),
+                triggers,
+                "{sample:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_network_sub_check_at_exactly_its_threshold_triggers_and_one_below_does_not() {
         let all = ids(&["A"]);
         // Ping 100 ms, upload 800 KB/s and download 10 MB/s are the thresholds of `only`.

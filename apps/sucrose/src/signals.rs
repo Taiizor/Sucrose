@@ -1,8 +1,9 @@
 //! The worker of the slow signals of the performance rules (D-008, D-23, D-36): the signals that cost a scan or a counter
 //! read of the OS and are not announced by an event. Today that is the process list, for the Remote rule (a remote-control
 //! tool runs) and the Virtual rule (a virtual machine or emulator runs), and the processor and graphics loads, for the
-//! Processor and Graphic rules (PERF-06), and the power state (`GetSystemPowerStatus`), for the Battery and Battery saver
-//! rules (PERF-08), and the ping and the throughput of one network adapter, for the Network rule (PERF-07).
+//! Processor and Graphic rules (PERF-06), and the power state (`GetSystemPowerStatus` and the `EnergySaverState`
+//! registry value), for the Battery and Battery saver rules (PERF-08), and the ping and the throughput of one network
+//! adapter, for the Network rule (PERF-07).
 //!
 //! A [`SignalWorker`] exists only while one of its rules is armed. It samples on its own thread and cadence and
 //! publishes the latest answer through atomics, which the governor tick copies without ever waiting for the worker; the
@@ -22,7 +23,8 @@ use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use sucrose_core::process_lists::{REMOTE_TOOLS, VIRTUAL_APPS, matched};
 pub use sucrose_sysinfo::GraphicTarget;
 use sucrose_sysinfo::{
-    GraphicSampler, Pinger, PowerStatus, ProcessWatch, ProcessorSampler, ThroughputSampler, power_status,
+    GraphicSampler, Pinger, PowerStatus, ProcessWatch, ProcessorSampler, ThroughputSampler, energy_saver_state,
+    power_status,
 };
 
 use crate::{
@@ -189,14 +191,15 @@ fn store_power(slot: &AtomicU32, sample: Option<PowerSample>) {
     slot.store(sample.map_or(NO_POWER, pack_power), Ordering::Relaxed);
 }
 
-/// What the rules take from a `GetSystemPowerStatus` reading: a battery exists, the charger is plugged in, the charge
-/// when the OS knows it, and whether battery saver is on.
-pub fn power_sample(status: &PowerStatus) -> PowerSample {
+/// What the rules take from a `GetSystemPowerStatus` reading and the `EnergySaverState` registry value
+/// `energy_saver`: a battery exists, the charger is plugged in, the charge when the OS knows it, and whether battery
+/// saver or the Windows 11 Energy Saver is on (the Energy Saver does not set the flag of the status).
+pub fn power_sample(status: &PowerStatus, energy_saver: Option<u32>) -> PowerSample {
     PowerSample {
         has_battery: status.present(),
         on_ac: status.on_ac(),
         percent: status.charge_percent(),
-        saver_on: status.saver_on,
+        saver_on: status.saving_energy(energy_saver),
     }
 }
 
@@ -274,7 +277,7 @@ impl SignalWorker {
             Box::new(move || match power_status() {
                 Ok(status) => {
                     failed = false;
-                    Some(power_sample(&status))
+                    Some(power_sample(&status, energy_saver_state()))
                 }
                 Err(error) => {
                     // An unreadable state triggers nothing; the failure is logged once until a read works again.
@@ -990,15 +993,31 @@ mod tests {
     fn the_rules_take_the_battery_the_charger_the_charge_and_the_saver_from_the_status() {
         let status = |ac_line, flag, percent, saver| PowerStatus::from_raw(ac_line, flag, percent, saver, 600, 3600);
 
-        assert_eq!(power_sample(&status(0, 2, 18, 1)), battery(false, Some(18), true));
-        assert_eq!(power_sample(&status(1, 9, 80, 0)), battery(true, Some(80), false));
         assert_eq!(
-            power_sample(&status(0, 1, 255, 0)),
+            power_sample(&status(0, 2, 18, 1), Some(2)),
+            battery(false, Some(18), true)
+        );
+        assert_eq!(
+            power_sample(&status(1, 9, 80, 0), Some(2)),
+            battery(true, Some(80), false)
+        );
+        assert_eq!(power_sample(&status(1, 9, 80, 0), None), battery(true, Some(80), false));
+        // The Windows 11 Energy Saver (build 26300): the flag stays 0 and only EnergySaverState says on.
+        assert_eq!(
+            power_sample(&status(1, 9, 100, 0), Some(1)),
+            battery(true, Some(100), true)
+        );
+        assert_eq!(
+            power_sample(&status(0, 1, 60, 0), Some(1)),
+            battery(false, Some(60), true)
+        );
+        assert_eq!(
+            power_sample(&status(0, 1, 255, 0), None),
             battery(false, None, false),
             "an unknown charge stays unknown"
         );
         assert!(
-            !power_sample(&status(1, 128, 255, 0)).has_battery,
+            !power_sample(&status(1, 128, 255, 0), None).has_battery,
             "a desktop PC has no battery"
         );
     }

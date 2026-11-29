@@ -1,6 +1,7 @@
-//! The power state: what `GetSystemPowerStatus` says about the battery, the charger and battery saver. The performance rules
-//! (PERF-08) read it through [`power_status`] while a battery rule is armed, and the Battery group of the web data API
-//! (WAPI-03) is built from it.
+//! The power state: what `GetSystemPowerStatus` says about the battery, the charger and battery saver, and the
+//! `EnergySaverState` registry value, which follows the Windows 11 Energy Saver. The performance rules (PERF-08) read
+//! them through [`power_status`] and [`energy_saver_state`] while a battery rule is armed, and the Battery group of the
+//! web data API (WAPI-03) is built from them.
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,8 @@ const FLAG_NAMES: [(u8, &str); 6] = [
 const UNKNOWN: u8 = 255;
 /// `ACLineStatus` when the charger is plugged in.
 const AC_ONLINE: u8 = 1;
+/// The `EnergySaverState` value while the energy saver is on (2 is off).
+const ENERGY_SAVER_ON: u32 = 1;
 
 /// What `GetSystemPowerStatus` reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +41,8 @@ pub struct PowerStatus {
     pub flag: u8,
     /// `BatteryLifePercent`: 0 to 100, or 255 when unknown.
     pub percent: u8,
-    /// `SystemStatusFlag` was 1: battery saver is on.
+    /// `SystemStatusFlag` was 1: battery saver is on. The Windows 11 Energy Saver leaves the flag at 0 (seen on build
+    /// 26300), so the Battery saver rule asks [`PowerStatus::saving_energy`].
     pub saver_on: bool,
     /// The seconds of battery left, -1 when unknown.
     pub life_time_s: i32,
@@ -83,6 +87,14 @@ impl PowerStatus {
     #[must_use]
     pub fn charge_percent(&self) -> Option<u8> {
         (self.percent <= 100).then_some(self.percent)
+    }
+
+    /// Whether Windows saves energy now, as the Battery saver rule sees it: this status says battery saver is on, or
+    /// `energy_saver` (the `EnergySaverState` registry value of [`energy_saver_state`]) is 1. The Windows 11 Energy
+    /// Saver sets only the registry value, and the legacy rule read nothing else.
+    #[must_use]
+    pub fn saving_energy(&self, energy_saver: Option<u32>) -> bool {
+        self.saver_on || energy_saver == Some(ENERGY_SAVER_ON)
     }
 }
 
@@ -236,7 +248,7 @@ fn line_text(status: u8) -> String {
 /// The text of the energy saver registry value as the legacy code maps it: 1 is On, 2 is Off, anything else Disabled.
 fn energy_saver_text(value: Option<u32>) -> &'static str {
     match value {
-        Some(1) => "On",
+        Some(ENERGY_SAVER_ON) => "On",
         Some(2) => "Off",
         _ => "Disabled",
     }
@@ -355,9 +367,16 @@ fn active_plan() -> PowerPlan {
     PowerPlan::from_guid(guid)
 }
 
+/// Reads the `EnergySaverState` registry value now: 1 while the energy saver is on, 2 while it is off, `None` when the
+/// value is missing or the OS has none.
+#[must_use]
+pub fn energy_saver_state() -> Option<u32> {
+    read_energy_saver()
+}
+
 /// The `EnergySaverState` value of the power key, read-only from a fixed path.
 #[cfg(windows)]
-fn energy_saver_state() -> Option<u32> {
+fn read_energy_saver() -> Option<u32> {
     use windows::{
         Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
         core::w,
@@ -379,6 +398,11 @@ fn energy_saver_state() -> Option<u32> {
         )
     };
     (error.0 == 0).then_some(data)
+}
+
+#[cfg(not(windows))]
+fn read_energy_saver() -> Option<u32> {
+    None
 }
 
 #[cfg(test)]
@@ -419,6 +443,37 @@ mod tests {
         assert!(status(0, 1, 50, 1).saver_on);
         assert!(!status(0, 1, 50, 0).saver_on);
         assert!(!status(0, 1, 50, 2).saver_on);
+    }
+
+    #[test]
+    fn the_energy_saver_value_one_or_the_battery_saver_flag_means_saving_energy() {
+        // Windows 11 build 26300 with the Energy Saver on: the flag stays 0 and only the registry value says 1.
+        assert!(
+            status(1, 9, 100, 0).saving_energy(Some(1)),
+            "the Energy Saver on the charger"
+        );
+        assert!(
+            status(0, 1, 60, 0).saving_energy(Some(1)),
+            "the Energy Saver on the battery"
+        );
+        assert!(
+            status(0, 1, 60, 1).saving_energy(Some(2)),
+            "battery saver by the flag alone"
+        );
+        assert!(
+            status(0, 1, 60, 1).saving_energy(None),
+            "the flag without a registry value"
+        );
+        for value in [None, Some(0), Some(2), Some(3)] {
+            assert!(
+                !status(0, 1, 60, 0).saving_energy(value),
+                "{value:?} with the flag off is not saving"
+            );
+        }
+        assert!(
+            !status(0, 1, 60, 2).saving_energy(Some(2)),
+            "flag 2 is not battery saver"
+        );
     }
 
     #[test]
