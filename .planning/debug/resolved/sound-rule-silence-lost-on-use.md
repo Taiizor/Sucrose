@@ -1,17 +1,17 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "ikinci hatayı da düzelt (fix the second sound bug found in debug session engine-volume-ignored-on-empty-start before the 04-71 maintainer run)"
 created: 2026-11-29T18:44:51.256Z
-updated: 2026-11-29T18:53:00Z
+updated: 2026-11-29T20:25:00Z
 ---
 
 ## Current Focus
 <!-- OVERWRITE on each update - always reflects NOW -->
 
-hypothesis: confirmed: adopt_job, load_slot and load_source handed renderers and assignments job.settings (the saved volume) instead of heard()
-test: regression unit test red on HEAD 6c0e50ee, green with the fix; each writer reverted alone fails it; six ignored sound and volume tests pass; cargo xtask ci exit 0
-expecting: in the 04-71 run, with "Play sound only when focused on the desktop" on, a Use from the Portal starts or loads the wallpaper silent, and the sound comes when the desktop gets the focus
-next_action: maintainer confirms in the 04-71 run, then archive to resolved/ and append the knowledge base entry
+hypothesis: confirmed and fixed (e5753ca1): adopt_job, load_slot and load_source handed renderers and assignments job.settings (the saved volume) instead of heard()
+test: regression unit test, four hand mutants, six ignored sound and volume tests, cargo xtask ci; the maintainer's 04-71 step V2b
+expecting: nothing open
+next_action: none; resolved
 bug_class: Bohrbug (deterministic: the probe shows it on every run, no timing involved)
 reasoning_checkpoint:
   hypothesis: "Fleet::adopt_job, Fleet::load_slot and Fleet::load_source copy job.settings (the saved Engine Volume) into assignments and LoadSource messages instead of heard(), so while a sound rule silences a Use hands renderers the saved volume and no later message corrects it"
@@ -89,6 +89,11 @@ started: 04-68 (commit 3f52c2fc), the sound rules
   found: the desktop row says every wallpaper is silent (exactly 0) unless the desktop has the focus, and the Global volume row says renderers that start or restart begin with the volume the sound rules allow; both were false after a Use while a rule silenced and are true with the fix. The silent-apps row makes no claim the bug broke beyond the same "silences every wallpaper". ARCHITECTURE says nothing about the fleet's volume
   implication: no doc sentence needs to change
 
+- timestamp: 2026-11-29T20:20:00Z
+  checked: the maintainer's 04-71 run, step V2b (relayed by the coordinator): "Play sound only when focused on the desktop" on, Use of "Sucrose fixture: tone" from the Portal
+  found: the wallpaper started silent and the sound came on a desktop click; the maintainer replied "v2 ok"
+  implication: confirmed fixed end to end on the maintainer's desktop. The theme is a Web fixture, so the run covered the Use of a web theme under the desktop rule; the mpv in-place path (load_source / load_slot) is proven by the regression test and the hand mutants only
+
 ## Resolution
 <!-- OVERWRITE as understanding evolves -->
 
@@ -104,6 +109,24 @@ verification:
   boundary_neighbors:   "silenced (0) and after the rule lets go (50); in place, Per display load_slot and Restart"
   guardrail_verdict:    accepted
 files_changed: [apps/sucrose/src/service.rs]
+human_verification: confirmed by the maintainer in the 04-71 run (V2b, "v2 ok", 2026-11-29)
 docs: no FEATURES or ARCHITECTURE sentence changes (see the last Evidence entry)
 blind_spot: no ignored test turns VolumeDesktop on and Uses an mpv theme in place; the maintainer's 04-71 listen is the end-to-end check
 note: not fixed, not in scope: the accept thread's Hello catch-up sends a LoadSource whenever the assignment's settings differ from the Assign just sent; a volume change in that window (microseconds) reloads the source in place instead of sending only SetVolume. Pre-existing since 04-68, no symptom seen
+
+## Prevention
+
+whys:
+  - branch: code
+    why_1: "a Use while a rule silenced handed renderers the saved volume: adopt_job, load_slot and load_source copied job.settings whole"
+    why_2: "PlaybackSettings carries the volume with loop, stretch, decoding and pause, so copying a job's settings copies its unsilenced volume too"
+    why_3: "04-68 put the silence into the Fleet and changed the writers it added or touched (set_sound, spawn, elect) but not the older Use writers from 03-09, which were correct before a volume could differ from the job's"
+    why_4: "the volume a renderer gets had two sources of the same type and field (the job's saved value, the fleet's heard()) and no single function a writer had to go through"
+    actionable: "one helper, Fleet::playback_for, is what every assignment and LoadSource takes"
+  - branch: test
+    why_1: "04-68's unit test changed the volume and the silence through set_sound only, never a Use while silenced"
+    why_2: "an older test (load_source_keeps_the_playback_settings_of_the_new_job_in_the_assignments) asserted that a job's volume reaches the assignment past the fleet, so the bypass looked like intended behavior"
+    why_3: "no ignored desktop test Uses a theme while a sound rule holds; the silent-rule test Uses before the rule silences, which goes through spawn (already right)"
+    actionable: "the regression test covers in-place, Per display load_slot, the rule letting go and Restart; the old test now checks the other settings"
+why_not_caught: "review and the 04-68 unit tests checked set_sound but did not enumerate every writer of PlaybackSettings; one existing test encoded the bypass; no desktop test Uses a theme while a rule silences"
+recurrence_guard: "apps/sucrose/src/service.rs service::tests::a_use_while_a_sound_rule_silences_hands_the_renderers_and_their_assignments_zero (passes; fails for each of four mutants: adopt_job, load_slot, load_source put back to job.settings, playback_for at self.volume); Fleet::playback_for as the one writer of a renderer's playback settings; KB pattern: when a fleet-wide modifier (silence, a pause level) changes what a renderer must get, grep every 'settings: job.settings', 'assignment.settings =' and 'LoadSource {' and route them through one helper"
