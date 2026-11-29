@@ -3032,6 +3032,7 @@ fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessio
 /// master's sessions get `audio level applied` at 0.50 and the page is never muted by a session; a follower mutes its page
 /// (`page muted muted=true`) and sets none. A second run with a WallpaperVolume of 0 mutes every page and sets no session
 /// level at all. It plays a real, quiet sound on the desktop, so it runs on purpose.
+#[allow(clippy::print_stderr)]
 fn the_global_volume_reaches_a_theme_with_properties(
     test: &str,
     scratch: &str,
