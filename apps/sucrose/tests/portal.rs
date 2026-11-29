@@ -3675,3 +3675,179 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     assert_eq!(settings["Backgroundog"]["PerformanceCounter"], false);
     assert_eq!(settings["Backgroundog"]["MemoryPerformance"], "Close");
 }
+
+/// The page of the system-data fixture keeps each group it receives in `window.__data`; this Bun script reads it through the
+/// developer port (CDP `Runtime.evaluate`) and prints, per key, the State and the length of every list. It is written
+/// into the scratch folder by the test, never kept in the repository.
+const SYSTEM_DATA_PROBE: &str = r#"const port = Number(Bun.argv[2]);
+const targets: any[] = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
+const page = targets.find((t) => t.type === "page" && String(t.url).startsWith("https://sucrose.wallpaper.engine/"));
+if (!page) {
+  console.log("{}");
+  process.exit(0);
+}
+const expression = "JSON.stringify(Object.fromEntries(Object.entries(window.__data || {}).map(([key, group]) => [key, Object.fromEntries(Object.entries(group || {}).filter(([name, value]) => name === 'State' || Array.isArray(value)).map(([name, value]) => [name, Array.isArray(value) ? value.length : value]))])))";
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+socket.onmessage = (event) => {
+  const message = JSON.parse(String(event.data));
+  if (message.id === 1) {
+    console.log(message.result?.result?.value ?? "{}");
+    process.exit(0);
+  }
+};
+setTimeout(() => {
+  console.log("{}");
+  process.exit(0);
+}, 8000);
+"#;
+
+/// What the page behind the developer port `port` holds in `window.__data`, as the probe prints it; `None` when Bun cannot
+/// run or the page has nothing yet.
+fn read_system_data(service: &TestService, port: u16) -> Option<Value> {
+    let script = service.dir.join("read-system-data.ts");
+    std::fs::write(&script, SYSTEM_DATA_PROBE).expect("the probe script can be written");
+    let output = std::process::Command::new("bun")
+        .arg(&script)
+        .arg(port.to_string())
+        .current_dir(&service.dir)
+        .output()
+        .ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// The page of the `system-data` fixture receives the Graphic, Network, Storage and Battery groups on `engine_name` (WAPI-03):
+/// the renderer asks for the four groups and the page holds each group in `window.__data`, which is read through the
+/// developer port of every renderer (`port` plus its slot). Storage and Graphic have State true, Network has State true and the
+/// Battery State is what this machine's own power reading gives. It plays a real wallpaper on the desktop and needs Bun on
+/// the PATH, so it runs on purpose and skips where the engine or Bun is missing.
+#[allow(clippy::print_stderr)]
+fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
+    if !service_runs(test) {
+        return;
+    }
+    if std::process::Command::new("bun").arg("--version").output().is_err() {
+        skipped(test, "Bun is not on the PATH");
+        return;
+    }
+    let service = TestService::start_logging(
+        scratch,
+        &json!({
+            "Engine": { "Web": engine_setting, "DeveloperPort": port },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+        "info,sucrose_engine_cef=debug,sucrose_engine_webview2=debug",
+    );
+    copy_web_fixture(&service, "system-data");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "system-data"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        eprintln!("{test}: slot {slot}: {}", starts(log)[0]);
+    }
+    if started
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return;
+    }
+
+    let slots = monitor_slots();
+    let keys = ["SystemGraphic", "SystemNetwork", "SystemStorage", "SystemBattery"];
+    let complete = |data: &Value| {
+        keys.iter().all(|key| !data[*key].is_null())
+            && data["SystemStorage"]["LogicalDrivers"].as_u64().unwrap_or(0) > 0
+            && data["SystemStorage"]["PhysicalDrivers"].as_u64().unwrap_or(0) > 0
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut seen: BTreeMap<u16, Value> = BTreeMap::new();
+    loop {
+        for offset in 0..slots {
+            let port = port + u16::try_from(offset).expect("a few slots");
+            if seen.get(&port).is_some_and(complete) {
+                continue;
+            }
+            if let Some(data) = read_system_data(&service, port) {
+                seen.insert(port, data);
+            }
+        }
+        if seen.len() == slots && seen.values().all(complete) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{slots} page(s) had to hold all four groups, seen {seen:?}: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
+    // The data pushes are not logged one by one; the page asked for the four groups once.
+    let logs = renderer_logs(&service);
+    assert!(
+        logs.lines().any(|line| line.contains("data wanted")
+            && ["Battery", "Graphic", "Network", "Storage"]
+                .iter()
+                .all(|group| line.contains(group))),
+        "the renderer asked the service for the four groups: {logs}"
+    );
+    let battery = sucrose_sysinfo::read_power_sources()
+        .map(|sources| sucrose_sysinfo::battery_snapshot(&sources)["State"].clone())
+        .expect("the power sources read");
+    for (port, data) in &seen {
+        eprintln!("{test}: developer port {port}: {data}");
+        assert_eq!(
+            data["SystemGraphic"]["State"], true,
+            "Graphic State on port {port}: {data}"
+        );
+        assert_eq!(
+            data["SystemNetwork"]["State"], true,
+            "Network State on port {port}: {data}"
+        );
+        assert_eq!(
+            data["SystemStorage"]["State"], true,
+            "Storage State on port {port}: {data}"
+        );
+        assert!(
+            data["SystemStorage"]["Drivers"].as_u64().unwrap_or(0) > 0,
+            "the page holds the drives on port {port}: {data}"
+        );
+        assert_eq!(
+            data["SystemBattery"]["State"], battery,
+            "Battery State follows this machine's battery on port {port}: {data}"
+        );
+    }
+}
+
+/// All four Round D data groups reach a page on CEF (WAPI-03).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 64 runs it"]
+fn system_data_reaches_a_web_theme_on_cef() {
+    system_data_reaches_a_web_theme(
+        "system_data_reaches_a_web_theme_on_cef",
+        "system-data-cef",
+        "CefSharpLive",
+        "Cef",
+        9340,
+    );
+}
+
+/// All four Round D data groups reach a page on WebView2 (WAPI-03).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 64 runs it"]
+fn system_data_reaches_a_web_theme_on_webview2() {
+    system_data_reaches_a_web_theme(
+        "system_data_reaches_a_web_theme_on_webview2",
+        "system-data-webview2",
+        "WebViewLive",
+        "WebView2",
+        9350,
+    );
+}

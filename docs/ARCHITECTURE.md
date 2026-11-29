@@ -50,7 +50,7 @@ crates/
   sucrose-engine/       # Engine identities, availability report, per-type engine choice (choose_engine), shared clock follower, the Engine/EngineClock/SurfacePump traits
   sucrose-engine-web/   # Pure web core: virtual origin resolver (SEC-02), Range math, MIME table, profile rule, Chromium switches model (D-17), the legacy-exact JavaScript API strings (`js`: property and compatible calls, filedropdown lists, in-page pause); no OS code; sucrose-ipc carries its Switch type
   sucrose-engine-*/     # mpv, vlc, webview2, cef, wkwebview, webkitgtk, builtin (gif + OS video)
-  sucrose-sysinfo/      # CPU/RAM/GPU/network/battery/audio spectrum/media session providers (unsafe allowed, per-OS cfg inside, D-039); exists: the Date group
+  sucrose-sysinfo/      # CPU/RAM/GPU/network/battery/audio spectrum/media session providers (unsafe allowed, per-OS cfg inside, D-039); exists: the Date, Bios, Motherboard, Processor, Memory, Audio and media session, Graphic, Network, Storage and Battery groups, the power status and the process watch
   sucrose-store/        # store protocol, cache, downloads
   sucrose-update/       # update check, download, signature + hash verification (D-019)
 apps/
