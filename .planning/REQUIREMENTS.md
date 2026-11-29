@@ -70,18 +70,18 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **PERF-01**: User can set Close, Pause or Resume per condition; a condition triggers after 5 consecutive 1 s polls and recovers after 3 (some immediately), with Light and Heavy pause
 - [ ] **PERF-02**: Session lock, sleep, user switch and log out trigger the configured action (default Close) (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **PERF-03**: The screen saver triggers the configured action (default Pause) (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **PERF-04**: The desktop losing focus (Focus) triggers the configured action (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **PERF-04**: The desktop losing focus (Focus) triggers the configured action (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [x] **PERF-05**: A fullscreen app triggers the configured action (Win ✅ · mac ✅ · Linux ⚠️ Wayland)
-- [ ] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-07**: Network ping, upload and download thresholds trigger the configured action, without the legacy bug that checks ping first even at threshold 0 (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-07**: Network ping, upload and download thresholds trigger the configured action, without the legacy bug that checks ping first even at threshold 0 (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **PERF-08**: Battery level and battery saver trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-09**: Remote desktop and virtual machine/emulator sessions trigger the configured action, detected through OS session APIs where possible instead of process-name lists (Win ✅ · mac ? · Linux ?)
+- [x] **PERF-09**: Remote desktop and virtual machine/emulator sessions trigger the configured action, detected through OS session APIs where possible instead of process-name lists (Win ✅ · mac ? · Linux ?)
 
 ### Web wallpaper API (`engines.md` §6–7)
 
 - [x] **WAPI-01**: Web wallpapers receive `PropertyListener` property calls, including `filedropdown` file lists, formatted by the strings in `SucroseProperties.json` (Win ✅ · mac ✅ · Linux ✅)
 - [x] **WAPI-02**: `SucroseCompatible.json` templates (16 keys) work, keeping legacy `True`/`False` booleans and indented JSON (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-03**: Web wallpapers receive date, CPU, memory, GPU, network, storage and battery data with the legacy payload keys (`formats.md` §5, `engines.md` §6b) (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-03**: Web wallpapers receive date, CPU, memory, GPU, network, storage and battery data with the legacy payload keys (`formats.md` §5, `engines.md` §6b) (Win ✅ · mac ✅ · Linux ✅)
 - [x] **WAPI-04**: Web wallpapers receive BIOS and motherboard data (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [x] **WAPI-05**: Web wallpapers receive the audio spectrum: 128 logarithmic bands, left/right/mono (`services.md` §1.2) (Win ✅ · mac ⚠️ permission · Linux ✅)
 - [x] **WAPI-06**: Web wallpapers receive now-playing data (media session with thumbnail) (Win ✅ · mac ❌/⚠️ · Linux ✅ MPRIS)
@@ -267,15 +267,15 @@ Which phases cover which requirements. Filled during roadmap creation.
 | PERF-01 | Phase 4 | Pending |
 | PERF-02 | Phase 4 | Pending |
 | PERF-03 | Phase 4 | Pending |
-| PERF-04 | Phase 4 | Pending |
+| PERF-04 | Phase 4 | Complete |
 | PERF-05 | Phase 2 | Complete |
-| PERF-06 | Phase 4 | Pending |
-| PERF-07 | Phase 4 | Pending |
+| PERF-06 | Phase 4 | Complete |
+| PERF-07 | Phase 4 | Complete |
 | PERF-08 | Phase 4 | Pending |
-| PERF-09 | Phase 4 | Pending |
+| PERF-09 | Phase 4 | Complete |
 | WAPI-01 | Phase 4 | Complete |
 | WAPI-02 | Phase 4 | Complete |
-| WAPI-03 | Phase 4 | Pending |
+| WAPI-03 | Phase 4 | Complete |
 | WAPI-04 | Phase 4 | Complete |
 | WAPI-05 | Phase 4 | Complete |
 | WAPI-06 | Phase 4 | Complete |

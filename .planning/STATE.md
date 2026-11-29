@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
-status: executing
-stopped_at: Completed 04-70-PLAN.md
-last_updated: "2026-11-29T17:43:39.556Z"
+status: verifying
+stopped_at: Completed 04-71-PLAN.md
+last_updated: "2026-11-29T20:19:59.111Z"
 last_activity: 2026-11-29
 last_activity_desc: Phase 04 execution started
-state_head: 4ac5e1401fb3806b05b1ec431d26ad552027bc2b
+state_head: d8ed3553fb1095b4e2c8ea85d7bd8493919b55c6
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 150
-  completed_plans: 149
+  completed_plans: 150
   percent: 38
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 71 of 71
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-29 — Phase 04 execution started
 Next step: Execute Round D with /gsd-execute-phase 04 (04-57..04-71, waves 56..70); the final maintainer checkpoint 04-71 can mark PERF-01..04, PERF-06..09 and WAPI-03, and PLAY-01..05 complete in Round E. Then plan Round E; phase verification and code review run only after Round E. Round C is executed (DESK-03, DESK-04, PROP-01..04 Complete; DESK-02, DESK-05, PROP-05 complete in Round E). Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
@@ -204,6 +204,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P68 | 19 min | 3 tasks | 15 files |
 | Phase 04 P69 | 20 min | 3 tasks | 15 files |
 | Phase 04 P70 | 13 min | 3 tasks | 8 files |
+| Phase 04 P71 | about 76 min (maintainer run 21:57-22:47 and measurement 22:48-23:14 local, Task 1 earlier) | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -450,6 +451,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-70: the rule condition travels inside DisabledReason::Paused and Closed, so the Use tooltip, the banner and the tray name the same condition
 - [Phase 04]: 04-70: no rule banner when the service reports a rule without a condition; the Portal never guesses a name
 - [Phase 04]: 04-70: the Engine Volume slider sends once on release; a drag only repaints the icon and the readout
+- [Phase 04]: 04-71: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-01 (H1 black gap on mpv, H3 black CEF page after Heavy resume), PERF-02 (S7, S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 battery saver never fires) stay open and go to /gsd-debug and /gsd-verify-work
 
 ### Pending Todos
 
@@ -511,6 +513,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T17:43:36.114Z
-Stopped at: Completed 04-70-PLAN.md
+Last session: 2026-11-29T20:19:51.800Z
+Stopped at: Completed 04-71-PLAN.md
 Resume file: None
