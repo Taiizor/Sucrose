@@ -81,6 +81,11 @@ impl RuleSet {
         self.counter && self.action(condition) != PerformanceType::Resume
     }
 
+    /// Whether the performance counters run at all (`PerformanceCounter`); off, no rule is evaluated.
+    pub fn counter(&self) -> bool {
+        self.counter
+    }
+
     /// Whether any condition is evaluated; with none, no governor and no timer exist (D-008).
     pub fn armed(&self) -> bool {
         RuleCondition::ORDER
@@ -250,7 +255,18 @@ impl Governor {
     /// Lets go of what the active condition does at once, without the recovery debounce, and forgets every count: the
     /// PerformanceCounter switch went off. Returns what to do to the renderers, empty when nothing acted.
     pub fn release(&mut self, all: &[String]) -> Vec<(String, RuleAction)> {
-        Vec::new()
+        self.debounces = RuleCondition::ORDER.into_iter().map(debounce_of).collect();
+        self.network_check = None;
+        match self.active.take() {
+            Some(active) => plan_action(active.action, active.scope, false, &active.acted, all),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether any condition of the current rules is evaluated; when none is and nothing acts, the governor has no
+    /// reason to exist (D-008).
+    pub fn armed(&self) -> bool {
+        self.rules.armed()
     }
 
     /// Whether the signal of `condition` has to be read.

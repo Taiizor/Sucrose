@@ -902,6 +902,17 @@ const TRAY_ICON: &[u8] = include_bytes!("../assets/TrayIcon.ico");
 /// image, D-27).
 const TRAY_ICON_GRAY: &[u8] = include_bytes!("../assets/TrayIconGray.ico");
 
+/// What the governor timer does after a performance setting changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GovernorTimer {
+    /// A governor was built: the timer has to run.
+    Start,
+    /// The governor is gone: the timer goes.
+    Stop,
+    /// The timer stays as it is.
+    Keep,
+}
+
 /// The rule that holds the wallpaper: its condition and what it does.
 type ActiveRule = Option<(RuleCondition, PerformanceType)>;
 
@@ -927,6 +938,24 @@ fn tray_tooltip(status: &Status, rule: ActiveRule) -> String {
 /// The icon the tray shows: grey while a rule holds the wallpaper.
 fn tray_icon(rule: ActiveRule) -> &'static [u8] {
     if rule.is_some() { TRAY_ICON_GRAY } else { TRAY_ICON }
+}
+
+/// Shows the rule on the tray when it differs from `shown`, the one the tray shows now: grey with the rule's tooltip while
+/// a rule holds the wallpaper, as before when it lets go (D-27).
+fn sync_tray_rule(tray: Option<&Tray>, status: &Status, rule: ActiveRule, shown: &mut ActiveRule) {
+    if rule == *shown {
+        return;
+    }
+    *shown = rule;
+    if let Some(tray) = tray {
+        show_tray(tray, status, rule);
+    }
+    match rule {
+        Some((condition, action)) => {
+            tracing::info!(tooltip = %rule_tooltip(action, condition), "tray shows the rule");
+        }
+        None => tracing::info!("tray restored"),
+    }
 }
 
 /// Puts the look of the tray in step with the status and the rule, the one place every tooltip update goes through.
@@ -1706,6 +1735,29 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 let told = fleet.apply_live(&message, &renderers);
                                                 tracing::info!(renderers = told.len(), "a live setting was sent to the renderers");
                                             }
+                                            // The performance rules follow the change at once: the governor is reconfigured,
+                                            // started or released (PERF-01, D-24).
+                                            if matches!(
+                                                stored,
+                                                SettingChange::PerformanceCounter(_)
+                                                    | SettingChange::PerformanceAction { .. }
+                                            ) {
+                                                let backgroundog = &host.settings().backgroundog;
+                                                match fleet.performance_changed(
+                                                    RuleSet::from_settings(backgroundog),
+                                                    backgroundog.pause,
+                                                    platform.as_ref(),
+                                                    &Ctx {
+                                                        supervisor: &supervisor,
+                                                        renderers: &renderers,
+                                                    },
+                                                ) {
+                                                    GovernorTimer::Start => timers.set(GOVERNOR_TIMER, GOVERNOR_POLL_MS),
+                                                    GovernorTimer::Stop => timers.kill(GOVERNOR_TIMER),
+                                                    GovernorTimer::Keep => {}
+                                                }
+                                                sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
+                                            }
                                             // The Screen Layout moves every surface onto its new area, no restart (DESK-04).
                                             if let SettingChange::ScreenType(screen) = &stored {
                                                 fleet.change_screen(
@@ -2350,20 +2402,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         renderers: &renderers,
                     },
                 );
-                // The tray turns grey while a rule holds the wallpaper and comes back with it (D-27).
-                let rule = fleet.rule();
-                if rule != tray_rule {
-                    tray_rule = rule;
-                    if let Some(tray) = &tray {
-                        show_tray(tray, &status, rule);
-                    }
-                    match rule {
-                        Some((condition, action)) => {
-                            tracing::info!(tooltip = %rule_tooltip(action, condition), "tray shows the rule");
-                        }
-                        None => tracing::info!("tray restored"),
-                    }
+                // The governor goes with its last rule: its timer goes too (D-008).
+                if fleet.governor.is_none() {
+                    timers.kill(GOVERNOR_TIMER);
                 }
+                // The tray turns grey while a rule holds the wallpaper and comes back with it (D-27).
+                sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
             }
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             Flow::Continue
@@ -4033,10 +4077,10 @@ impl Fleet {
     /// One 1 s evaluation: the signals of the armed conditions are read, and after enough equal samples the renderers
     /// are paused, resumed, closed or started again (D-24 reads nothing for a condition that is not armed).
     fn governor_tick(&mut self, platform: &dyn sucrose_platform::Platform, ctx: &Ctx<'_>) {
+        let all = self.monitor_ids();
         let Some(governor) = self.governor.as_mut() else {
             return;
         };
-        let all: Vec<String> = self.monitors.iter().map(|monitor| monitor.id.clone()).collect();
         let mut signals = Signals::default();
         if governor.reads(RuleCondition::Memory) {
             signals.memory_load = memory_load();
@@ -4062,6 +4106,30 @@ impl Fleet {
             (Some((condition, _)), None) => tracing::info!(?condition, "rule recovered"),
             _ => {}
         }
+        self.perform_rule_actions(actions, ctx);
+        // A rule that was set to Resume has recovered and nothing else is armed: the governor and its timer go (D-008).
+        if self
+            .governor
+            .as_ref()
+            .is_some_and(|governor| !governor.armed() && governor.state().is_none())
+        {
+            self.governor = None;
+            module_off("performance");
+        }
+        // A display mode change saved while the rule held the wallpaper is applied once the rule lets go (D-02).
+        if self.replan_pending && self.rule_state() == RuleState::None {
+            self.replan(platform, false, ctx);
+        }
+    }
+
+    /// The ids of the monitors that have a renderer slot.
+    fn monitor_ids(&self) -> Vec<String> {
+        self.monitors.iter().map(|monitor| monitor.id.clone()).collect()
+    }
+
+    /// Applies what the governor decided to the renderers: pause or resume (and move the time base on by the time a
+    /// renderer stood still, D-043), close, or start again.
+    fn perform_rule_actions(&mut self, actions: Vec<(String, RuleAction)>, ctx: &Ctx<'_>) {
         let mut resumed: Vec<(u8, Duration)> = Vec::new();
         for (monitor, action) in actions {
             let Some(slot) = self.slots.slot_of(&monitor) else {
@@ -4095,9 +4163,48 @@ impl Fleet {
             self.shift_time_base(&theme, &resumed, ctx.renderers);
         }
         self.respawn_closed(ctx);
-        // A display mode change saved while the rule held the wallpaper is applied once the rule lets go (D-02).
-        if self.replan_pending && self.rule_state() == RuleState::None {
-            self.replan(platform, false, ctx);
+    }
+
+    /// Puts the governor in step with a performance setting that was just saved (PERF-01, D-24): the counter off
+    /// releases at once whatever a rule did and removes the governor; an armed rule set is handed to the running
+    /// governor, or starts one; with every action Resume a rule that still holds recovers after its debounce and then
+    /// the governor goes. Says what the timer has to do.
+    fn performance_changed(
+        &mut self,
+        rules: RuleSet,
+        pause: PauseKind,
+        platform: &dyn sucrose_platform::Platform,
+        ctx: &Ctx<'_>,
+    ) -> GovernorTimer {
+        if !rules.counter() {
+            let Some(mut governor) = self.governor.take() else {
+                return GovernorTimer::Stop;
+            };
+            let before = governor.state();
+            let actions = governor.release(&self.monitor_ids());
+            if let Some((condition, _)) = before {
+                tracing::info!(?condition, "rule released, the performance counter is off");
+            }
+            self.perform_rule_actions(actions, ctx);
+            module_off("performance");
+            if self.replan_pending && self.rule_state() == RuleState::None {
+                self.replan(platform, false, ctx);
+            }
+            return GovernorTimer::Stop;
+        }
+        if let Some(governor) = self.governor.as_mut() {
+            if rules.armed() || governor.state().is_some() {
+                governor.reconfigure(rules);
+                return GovernorTimer::Keep;
+            }
+            self.governor = None;
+            module_off("performance");
+            return GovernorTimer::Stop;
+        }
+        if self.enable_governor(rules, pause) {
+            GovernorTimer::Start
+        } else {
+            GovernorTimer::Keep
         }
     }
 
@@ -8311,6 +8418,105 @@ mod tests {
 
         assert!(fleet.enable_governor(fullscreen_rules(PerformanceType::Close), PauseKind::Heavy));
         assert!(fleet.governor.is_some());
+    }
+
+    /// Runs `Fleet::performance_changed` on a one-monitor recording fleet.
+    fn changed(fleet: &mut Fleet, renderers: &SharedRenderers, rules: RuleSet) -> GovernorTimer {
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        // A spawn would fail instead of starting a process: what counts is that a slot is wanted back.
+        supervisor.begin_shutdown();
+        let platform = sucrose_platform::current();
+        fleet.performance_changed(
+            rules,
+            PauseKind::Light,
+            platform.as_ref(),
+            &Ctx {
+                supervisor: &supervisor,
+                renderers,
+            },
+        )
+    }
+
+    #[test]
+    fn the_counter_going_off_resumes_a_paused_wallpaper_at_once_and_removes_the_governor() {
+        let (mut fleet, renderers, logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.governor = Some(triggered(PerformanceType::Pause, &["D1"]));
+        let off = RuleSet::from_settings(&Backgroundog {
+            performance_counter: false,
+            fullscreen: PerformanceType::Pause,
+            ..Backgroundog::default()
+        });
+
+        let timer = changed(&mut fleet, &renderers, off);
+
+        assert_eq!(timer, GovernorTimer::Stop);
+        assert!(fleet.governor.is_none(), "no governor is left behind");
+        assert_eq!(fleet.rule_state(), RuleState::None);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        assert_eq!(sent_to(&renderers, &logs, slot), [ToRenderer::Pause(false)]);
+    }
+
+    #[test]
+    fn the_counter_going_off_brings_a_closed_wallpaper_back() {
+        let (mut fleet, renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        fleet.governor = Some(triggered(PerformanceType::Close, &["D1"]));
+        fleet.rule_closed.close(slot, true);
+        let off = RuleSet::from_settings(&Backgroundog {
+            performance_counter: false,
+            fullscreen: PerformanceType::Close,
+            ..Backgroundog::default()
+        });
+
+        let timer = changed(&mut fleet, &renderers, off);
+
+        assert_eq!(timer, GovernorTimer::Stop);
+        assert!(fleet.governor.is_none());
+        assert_eq!(fleet.rule_closed.ready(), [slot], "the closed renderer is wanted back");
+    }
+
+    #[test]
+    fn a_rule_set_to_resume_while_it_holds_recovers_through_its_debounce_and_keeps_the_timer() {
+        let (mut fleet, renderers, logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.governor = Some(triggered(PerformanceType::Pause, &["D1"]));
+
+        let timer = changed(&mut fleet, &renderers, fullscreen_rules(PerformanceType::Resume));
+
+        assert_eq!(timer, GovernorTimer::Keep);
+        assert_eq!(
+            fleet.rule_state(),
+            RuleState::Paused,
+            "it recovers after its samples, not at once"
+        );
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        assert!(sent_to(&renderers, &logs, slot).is_empty());
+    }
+
+    #[test]
+    fn an_idle_governor_with_every_rule_resume_is_removed_and_a_new_action_builds_one() {
+        let (mut fleet, renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+
+        let timer = changed(&mut fleet, &renderers, fullscreen_rules(PerformanceType::Resume));
+
+        assert_eq!(timer, GovernorTimer::Stop);
+        assert!(fleet.governor.is_none());
+
+        let timer = changed(&mut fleet, &renderers, fullscreen_rules(PerformanceType::Close));
+
+        assert_eq!(timer, GovernorTimer::Start);
+        assert!(fleet.governor.is_some());
+    }
+
+    #[test]
+    fn a_new_action_reaches_the_running_governor_without_a_new_timer() {
+        let (mut fleet, renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+
+        let timer = changed(&mut fleet, &renderers, fullscreen_rules(PerformanceType::Close));
+
+        assert_eq!(timer, GovernorTimer::Keep);
+        assert!(fleet.governor.as_ref().is_some_and(Governor::armed));
     }
 
     #[test]

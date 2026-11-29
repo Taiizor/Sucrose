@@ -9,10 +9,10 @@ use std::{ffi::OsStr, path::Path};
 
 use sucrose_config::{
     migrate::migrate,
-    model::Settings,
+    model::{Backgroundog, Settings},
     store::{LoadOutcome, Store},
 };
-use sucrose_core::settings::EngineType;
+use sucrose_core::settings::{EngineType, PerformanceType, RuleCondition};
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
     MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PortalEvent, PortalSettings, SettingChange,
@@ -359,7 +359,31 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
         SettingChange::DeveloperPort(value) => settings.engine.developer_port = *value,
-        SettingChange::PerformanceCounter(_) | SettingChange::PerformanceAction { .. } => {}
+        SettingChange::PerformanceCounter(value) => settings.backgroundog.performance_counter = *value,
+        SettingChange::PerformanceAction { condition, action } => {
+            *action_of(&mut settings.backgroundog, *condition) = *action;
+        }
+    }
+}
+
+/// The `*Performance` key of `condition`.
+fn action_of(section: &mut Backgroundog, condition: RuleCondition) -> &mut PerformanceType {
+    match condition {
+        RuleCondition::Lock => &mut section.lock_performance,
+        RuleCondition::Focus => &mut section.focus_performance,
+        RuleCondition::Sleep => &mut section.sleep_performance,
+        RuleCondition::Memory => &mut section.memory_performance,
+        RuleCondition::Remote => &mut section.remote_performance,
+        RuleCondition::Battery => &mut section.battery_performance,
+        RuleCondition::Console => &mut section.console_performance,
+        RuleCondition::Graphic => &mut section.graphic_performance,
+        RuleCondition::Network => &mut section.network_performance,
+        RuleCondition::Session => &mut section.session_performance,
+        RuleCondition::Virtual => &mut section.virtual_performance,
+        RuleCondition::Processor => &mut section.processor_performance,
+        RuleCondition::FullScreen => &mut section.fullscreen,
+        RuleCondition::ScreenSaver => &mut section.screen_saver_performance,
+        RuleCondition::BatterySaver => &mut section.battery_saver_performance,
     }
 }
 
