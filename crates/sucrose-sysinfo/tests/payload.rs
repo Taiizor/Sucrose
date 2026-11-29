@@ -6,9 +6,10 @@ use std::{thread, time::Duration};
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, NetworkReading, PingSend, PowerSources, ProcessorSampler, battery_snapshot, battery_unavailable,
-    bios_snapshot, bios_unavailable, graphic_unavailable, memory_snapshot, memory_unavailable, motherboard_snapshot,
-    motherboard_unavailable, network_snapshot, network_unavailable, processor_unavailable, read_power_sources,
+    DiskThroughput, DriveRow, GraphicSampler, NetworkReading, PingSend, PowerSources, ProcessorSampler,
+    StorageReadings, battery_snapshot, battery_unavailable, bios_snapshot, bios_unavailable, graphic_unavailable,
+    memory_snapshot, memory_unavailable, motherboard_snapshot, motherboard_unavailable, network_snapshot,
+    network_unavailable, processor_unavailable, read_power_sources, storage_snapshot, storage_unavailable,
     storage_units,
 };
 
@@ -538,4 +539,156 @@ fn before_the_first_ping_and_offline_the_ping_keys_stay_at_their_defaults() {
     assert_eq!(lost["Ping"], 0);
     assert_eq!(lost["PingData"]["ResultText"], "TimedOut");
     assert_eq!(lost["PingData"]["Result"], 11010);
+}
+
+const STORAGE_KEYS: [&str; 4] = ["State", "Drivers", "LogicalDrivers", "PhysicalDrivers"];
+const DRIVE_KEYS: [&str; 21] = [
+    "Size",
+    "Name",
+    "Caption",
+    "DriveType",
+    "MediaType",
+    "SizeData",
+    "Compressed",
+    "FreeSpace",
+    "UsedSpace",
+    "FileSystem",
+    "VolumeName",
+    "Description",
+    "FreeSpaceData",
+    "UsedSpaceData",
+    "FormatSizeData",
+    "SupportsDiskQuotas",
+    "VolumeSerialNumber",
+    "FormatFreeSpaceData",
+    "FormatUsedSpaceData",
+    "MaximumComponentLength",
+    "SupportsFileBasedCompression",
+];
+const DISK_KEYS: [&str; 7] = [
+    "Name",
+    "Read",
+    "Write",
+    "ReadData",
+    "WriteData",
+    "FormatReadData",
+    "FormatWriteData",
+];
+
+fn drive() -> DriveRow {
+    DriveRow {
+        size: 512_110_190_592,
+        name: "C:".to_owned(),
+        caption: "C:".to_owned(),
+        drive_type: 3,
+        media_type: 12,
+        compressed: false,
+        free_space: 256_055_095_296,
+        file_system: "NTFS".to_owned(),
+        volume_name: "System".to_owned(),
+        description: "Local Fixed Disk".to_owned(),
+        supports_disk_quotas: true,
+        volume_serial_number: "A1B2C3D4".to_owned(),
+        maximum_component_length: 255,
+        supports_file_based_compression: true,
+    }
+}
+
+#[test]
+fn the_storage_default_has_state_false_and_three_empty_lists() {
+    let value = storage_unavailable();
+    assert_eq!(keys(&value), STORAGE_KEYS);
+    assert_eq!(value["State"], false);
+    for key in ["Drivers", "LogicalDrivers", "PhysicalDrivers"] {
+        assert_eq!(value[key], serde_json::json!([]), "{key}");
+    }
+    assert_eq!(
+        value,
+        storage_snapshot(&StorageReadings::default()),
+        "no reading is the legacy default"
+    );
+}
+
+#[test]
+fn a_drive_has_the_21_legacy_keys_in_the_declaration_order_of_the_sensor() {
+    let value = storage_snapshot(&StorageReadings {
+        drives: vec![drive()],
+        ..StorageReadings::default()
+    });
+    assert_eq!(keys(&value), STORAGE_KEYS);
+    assert_eq!(value["State"], true);
+    let row = &value["Drivers"][0];
+    assert_eq!(keys(row), DRIVE_KEYS);
+    assert_eq!(row["Size"], 512_110_190_592_i64);
+    assert_eq!(row["Name"], "C:");
+    assert_eq!(row["DriveType"], 3);
+    assert_eq!(row["MediaType"], 12);
+    assert_eq!(row["Compressed"], false);
+    assert_eq!(row["FileSystem"], "NTFS");
+    assert_eq!(row["VolumeName"], "System");
+    assert_eq!(row["SupportsDiskQuotas"], true);
+    assert_eq!(row["VolumeSerialNumber"], "A1B2C3D4");
+    assert_eq!(row["MaximumComponentLength"], 255);
+    assert_eq!(row["SupportsFileBasedCompression"], true);
+}
+
+#[test]
+fn used_space_is_size_minus_free_space_and_the_sizes_come_with_their_unit_objects() {
+    let value = storage_snapshot(&StorageReadings {
+        drives: vec![drive()],
+        ..StorageReadings::default()
+    });
+    let row = &value["Drivers"][0];
+    assert_eq!(row["FreeSpace"], 256_055_095_296_i64);
+    assert_eq!(row["UsedSpace"], 256_055_095_296_i64, "512110190592 minus 256055095296");
+    assert_eq!(row["SizeData"], storage_units::auto(512_110_190_592.0).json());
+    assert_eq!(row["FreeSpaceData"], storage_units::auto(256_055_095_296.0).json());
+    assert_eq!(row["UsedSpaceData"], storage_units::auto(256_055_095_296.0).json());
+    assert_eq!(row["FormatSizeData"], "476.93 Gigabyte");
+    assert_eq!(row["FormatFreeSpaceData"], "238.46 Gigabyte");
+    assert_eq!(row["FormatUsedSpaceData"], "238.46 Gigabyte");
+}
+
+#[test]
+fn a_disk_instance_has_the_seven_legacy_keys_with_the_rates_in_their_units() {
+    let value = storage_snapshot(&StorageReadings {
+        drives: Vec::new(),
+        logical: vec![
+            DiskThroughput {
+                name: "C:".to_owned(),
+                read: 1536.0,
+                write: 0.0,
+            },
+            DiskThroughput {
+                name: "_Total".to_owned(),
+                read: 1536.0,
+                write: 0.0,
+            },
+        ],
+        physical: vec![DiskThroughput {
+            name: "0 C:".to_owned(),
+            read: 0.0,
+            write: 2048.0,
+        }],
+    });
+    assert_eq!(
+        value["State"], false,
+        "State follows the drives, as the legacy WMI task sets it"
+    );
+    let logical = value["LogicalDrivers"].as_array().expect("a list");
+    assert_eq!(logical.len(), 2);
+    assert_eq!(keys(&logical[0]), DISK_KEYS);
+    assert_eq!(logical[0]["Name"], "C:");
+    assert_eq!(logical[0]["Read"], 1536.0);
+    assert_eq!(logical[0]["Write"], 0.0);
+    assert_eq!(logical[0]["ReadData"], storage_units::auto(1536.0).json());
+    assert_eq!(logical[0]["WriteData"], storage_units::auto(0.0).json());
+    assert_eq!(logical[0]["FormatReadData"], "1.50 Kilobyte");
+    assert_eq!(logical[0]["FormatWriteData"], "0.00 Byte");
+    assert_eq!(logical[1]["Name"], "_Total");
+    let physical = &value["PhysicalDrivers"][0];
+    assert_eq!(keys(physical), DISK_KEYS);
+    assert_eq!(physical["Name"], "0 C:");
+    assert_eq!(physical["Write"], 2048.0);
+    assert_eq!(physical["FormatWriteData"], "2.00 Kilobyte");
 }

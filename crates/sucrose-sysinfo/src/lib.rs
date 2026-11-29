@@ -17,6 +17,7 @@ mod network;
 mod power;
 mod process_watch;
 mod processor;
+mod storage;
 pub mod storage_units;
 pub mod visualizer;
 mod wmi_info;
@@ -39,6 +40,7 @@ pub use power::{
 };
 pub use process_watch::ProcessWatch;
 pub use processor::{ProcessorSampler, processor_unavailable};
+pub use storage::{DiskThroughput, DriveRow, StorageReadings, StorageSampler, storage_snapshot, storage_unavailable};
 pub use wmi_info::{bios_snapshot, bios_unavailable, motherboard_snapshot, motherboard_unavailable};
 
 /// A single-precision figure as a JSON number. The legacy payload holds C# `float` values, which Newtonsoft writes as the
