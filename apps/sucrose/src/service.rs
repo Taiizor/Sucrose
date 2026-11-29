@@ -4080,11 +4080,11 @@ impl Fleet {
             self.stopped.remove(&slot);
             match ctx.supervisor.spawn(slot) {
                 Ok(()) => {
-                    tracing::info!(slot, "the fullscreen app is gone, starting the renderer again");
+                    tracing::info!(slot, "starting a renderer the service had closed");
                     self.rule_closed.forget(slot);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, slot, "cannot start the renderer after the fullscreen app, will retry")
+                    tracing::warn!(%error, slot, "cannot start a renderer the service had closed, will retry")
                 }
             }
         }
