@@ -493,6 +493,15 @@ impl Governor {
             .find(|check| self.network_holds(*check, sample) == Some(true))
     }
 
+    /// The sub-check that holds the network condition (`Ping`, `Upload` or `Download`), `None` while it does not act.
+    pub fn network_kind(&self) -> Option<&'static str> {
+        self.network_check.map(|check| match check {
+            NetworkCheck::Ping => "Ping",
+            NetworkCheck::Upload => "Upload",
+            NetworkCheck::Download => "Download",
+        })
+    }
+
     /// The condition that acts now and its action.
     pub fn state(&self) -> Option<(RuleCondition, PerformanceType)> {
         self.active.as_ref().map(|active| (active.condition, active.action))
@@ -1532,6 +1541,42 @@ mod tests {
             run_until_it_acts(&mut saver, &no_battery, &all).is_empty(),
             "battery saver needs a battery"
         );
+    }
+
+    #[test]
+    fn a_network_sub_check_at_exactly_its_threshold_triggers_and_one_below_does_not() {
+        let all = ids(&["A"]);
+        // Ping 100 ms, upload 800 KB/s and download 10 MB/s are the thresholds of `only`.
+        for (at, below) in [
+            (network(Some(100), 0.0, 0.0), network(Some(99), 0.0, 0.0)),
+            (
+                network(None, 800.0 * 1024.0, 0.0),
+                network(None, 800.0 * 1024.0 - 1.0, 0.0),
+            ),
+            (
+                network(None, 0.0, 10.0 * 1024.0 * 1024.0),
+                network(None, 0.0, 10.0 * 1024.0 * 1024.0 - 1.0),
+            ),
+        ] {
+            let mut governor = Governor::new(only(RuleCondition::Network, PerformanceType::Pause));
+            let signals = Signals {
+                network: at,
+                ..Signals::default()
+            };
+            assert!(
+                !run_until_it_acts(&mut governor, &signals, &all).is_empty(),
+                "{at:?} triggers"
+            );
+            let mut governor = Governor::new(only(RuleCondition::Network, PerformanceType::Pause));
+            let signals = Signals {
+                network: below,
+                ..Signals::default()
+            };
+            assert!(
+                run_until_it_acts(&mut governor, &signals, &all).is_empty(),
+                "{below:?} does not"
+            );
+        }
     }
 
     #[test]

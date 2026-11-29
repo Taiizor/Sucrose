@@ -69,7 +69,7 @@ use crate::{
         spawn_pending,
     },
     settings_host::{SettingsHost, arguments_answer, describe},
-    signals::{GraphicTarget, SignalWorker, Wants, graphic_targets},
+    signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     startup::{SystemStartup, set_startup, startup_info},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
@@ -1300,6 +1300,86 @@ fn sync_graphic_adapter(
     fleet.graphic_target = Some(target);
 }
 
+/// The adapter names of the machine's network interface counters; a machine whose counters cannot be listed has none.
+fn network_adapters() -> Vec<String> {
+    sucrose_sysinfo::adapters().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the network adapters cannot be listed, the Network rule sees no traffic");
+        Vec::new()
+    })
+}
+
+/// What [`sync_network_adapter`] last resolved: the stored adapter, the stored ping host and whether the ping is on.
+type NetworkKey = (String, String, bool);
+
+/// Keeps the network adapter and the ping in step with the stored settings (PERF-07, WAPI-03): the data hub is told the
+/// stored adapter and host, and while the Network rule is armed the adapter it measures is resolved: the stored one when
+/// the machine lists it, else the first, which is saved (the legacy auto-fill) and announced to the Portal. The host is
+/// pinged only while the ping threshold is above 0. `resolved_for` is what the last resolution was made for, so the adapter
+/// list is read only when a setting or the rule changes, never on every event. `adapters` lists the machine's interfaces.
+fn sync_network_adapter(
+    resolved_for: &mut Option<NetworkKey>,
+    fleet: &mut Fleet,
+    host: &mut SettingsHost,
+    data: &DataSettings,
+    portals: &mut PortalRegistry,
+    quitting: bool,
+    adapters: &dyn Fn() -> Vec<String>,
+) {
+    let (stored, ping_type, pinging) = {
+        let backgroundog = &host.settings().backgroundog;
+        (
+            backgroundog.network_adapter.clone(),
+            backgroundog.ping_type.clone(),
+            backgroundog.ping_value > 0,
+        )
+    };
+    data.set_network(&stored, &ping_type);
+    let armed = !quitting
+        && fleet
+            .governor
+            .as_ref()
+            .is_some_and(|governor| governor.reads(RuleCondition::Network));
+    if !armed {
+        *resolved_for = None;
+        fleet.network_target = None;
+        return;
+    }
+    let key = (stored.clone(), ping_type.clone(), pinging);
+    if resolved_for.as_ref() == Some(&key) {
+        return;
+    }
+    *resolved_for = Some(key);
+    let mut adapter = stored.clone();
+    match sucrose_sysinfo::resolve_network_adapter(&stored, &adapters()) {
+        Some((chosen, replaced)) => {
+            if replaced {
+                tracing::info!(adapter = %chosen, previous = %stored, "network adapter chosen");
+                match host.apply(SettingChange::NetworkAdapter(chosen.clone())) {
+                    Ok(saved) => {
+                        if let SettingChange::NetworkAdapter(name) = &saved {
+                            data.set_network(name, &ping_type);
+                            *resolved_for = Some((name.clone(), ping_type.clone(), pinging));
+                        }
+                        portals.send(PortalEvent::Changed(saved));
+                    }
+                    Err(reason) => {
+                        tracing::warn!(%reason, adapter = %chosen, "the chosen network adapter could not be saved");
+                    }
+                }
+            }
+            adapter = chosen;
+        }
+        None => {
+            tracing::warn!("no network adapter to measure: the Network rule sees no traffic");
+            adapter.clear();
+        }
+    }
+    fleet.network_target = Some(NetworkTarget {
+        adapter,
+        ping_host: pinging.then_some(ping_type),
+    });
+}
+
 /// The loop timer of Close Applications (1 and 2 belong to the topology debounce, 3 to the performance governor, 4 to the
 /// memory report): the Portal gets this long to close before it is ended.
 const CLOSE_TIMER: u32 = 5;
@@ -1561,6 +1641,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let (data_sample, data_release, data_take) = system_sampling_with_thumbnails(data_settings.clone());
     // The stored graphics adapter the Graphic rule last resolved its adapter for (see `sync_graphic_adapter`).
     let mut graphic_resolved: Option<String> = None;
+    // What the Network rule last resolved its adapter and ping for (see `sync_network_adapter`).
+    let mut network_resolved: Option<NetworkKey> = None;
     let mut data = DataModule::new(data_sample, {
         let renderers = Arc::clone(&renderers);
         Arc::new(move |slot, batch| deliver_data(&renderers, slot, batch))
@@ -1586,6 +1668,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         &data_settings,
         &mut portals,
         false,
+    );
+    sync_network_adapter(
+        &mut network_resolved,
+        &mut fleet,
+        &mut host,
+        &data_settings,
+        &mut portals,
+        false,
+        &network_adapters,
     );
     inputs.sync(&mut fleet, false, platform.as_ref(), &timers, &loop_signals);
     let loop_end = event_loop.run(|event| {
@@ -2678,6 +2769,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             &data_settings,
             &mut portals,
             quitting,
+        );
+        sync_network_adapter(
+            &mut network_resolved,
+            &mut fleet,
+            &mut host,
+            &data_settings,
+            &mut portals,
+            quitting,
+            &network_adapters,
         );
         inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
         flow
@@ -3959,6 +4059,9 @@ struct Fleet {
     /// The graphics adapter the Graphic rule measures while that rule is armed, resolved from the stored `GraphicAdapter`
     /// by [`sync_graphic_adapter`].
     graphic_target: Option<GraphicTarget>,
+    /// The network adapter and ping host the Network rule measures while that rule is armed, resolved from the stored
+    /// `NetworkAdapter`, `PingType` and `PingValue` by [`sync_network_adapter`].
+    network_target: Option<NetworkTarget>,
     /// The renderers the service closed on purpose and has not started again.
     rule_closed: RuleClosed,
     /// The slots whose renderer showed its first frame and is still running: only these can be the master clock.
@@ -4082,6 +4185,7 @@ impl Fleet {
             event_signals: Signals::default(),
             signal_worker: None,
             graphic_target: None,
+            network_target: None,
             rule_closed: RuleClosed::default(),
             playing: HashSet::new(),
             library_move: None,
@@ -4331,11 +4435,13 @@ impl Fleet {
             signals.cpu_load = slow.cpu_load;
             signals.gpu_load = slow.gpu_load;
             signals.power = slow.power;
+            signals.network = slow.network;
             self.event_signals.remote_tool = slow.remote_tool;
             self.event_signals.virtual_app = slow.virtual_app;
             self.event_signals.cpu_load = slow.cpu_load;
             self.event_signals.gpu_load = slow.gpu_load;
             self.event_signals.power = slow.power;
+            self.event_signals.network = slow.network;
         }
         self.governor_evaluate(&signals, true, platform, ctx);
     }
@@ -4358,6 +4464,10 @@ impl Fleet {
                     .then(|| self.graphic_target.clone())
                     .flatten(),
                 power: governor.reads(RuleCondition::Battery) || governor.reads(RuleCondition::BatterySaver),
+                network: governor
+                    .reads(RuleCondition::Network)
+                    .then(|| self.network_target.clone())
+                    .flatten(),
             })
             .unwrap_or_default();
         if self.signal_worker.as_ref().map(SignalWorker::wants) == wants.any().then(|| wants.clone()) {
@@ -4370,6 +4480,7 @@ impl Fleet {
         self.event_signals.cpu_load = None;
         self.event_signals.gpu_load = None;
         self.event_signals.power = None;
+        self.event_signals.network = None;
         if wants.any() {
             self.signal_worker = Some(SignalWorker::start(wants));
         }
@@ -4440,7 +4551,14 @@ impl Fleet {
         let actions = governor.evaluate(signals, &all, poll);
         match (before, governor.state()) {
             (None, Some((condition, action))) => {
-                tracing::info!(?condition, ?action, monitors = ?actions.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), "rule active");
+                let monitors = actions.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+                if condition == RuleCondition::Network {
+                    // The sub-check that acted is the one that decides the recovery.
+                    let kind = governor.network_kind().unwrap_or("none");
+                    tracing::info!(?condition, ?action, kind, monitors = ?monitors, "rule active");
+                } else {
+                    tracing::info!(?condition, ?action, monitors = ?monitors, "rule active");
+                }
             }
             (Some((condition, _)), None) => tracing::info!(?condition, "rule recovered"),
             _ => {}
@@ -10409,6 +10527,102 @@ mod tests {
         sync(&mut fleet, &mut host, true);
         assert!(fleet.graphic_target.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_network_adapter_is_resolved_while_the_rule_is_armed_and_an_unknown_one_is_replaced_and_saved() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let list = || vec!["Ethernet".to_owned(), "Wi-Fi".to_owned()];
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-network-adapter", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut host, _) = SettingsHost::open(&dir, None);
+        let data = DataSettings::default();
+        let mut portals = PortalRegistry::default();
+        let mut resolved = None;
+        let mut sync = |fleet: &mut Fleet, host: &mut SettingsHost, quitting: bool| {
+            sync_network_adapter(&mut resolved, fleet, host, &data, &mut portals, quitting, &list);
+        };
+
+        // Not armed: nothing is resolved and nothing is saved.
+        sync(&mut fleet, &mut host, false);
+        assert!(fleet.network_target.is_none());
+        assert_eq!(host.settings().backgroundog.network_adapter, "");
+
+        // Armed with an empty setting: the first adapter is measured and saved; the ping is on at the default 100 ms.
+        let network = Backgroundog {
+            network_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&network)));
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(
+            fleet.network_target,
+            Some(NetworkTarget {
+                adapter: "Ethernet".to_owned(),
+                ping_host: Some(host.settings().backgroundog.ping_type.clone()),
+            })
+        );
+        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+
+        // A stored adapter the machine lists is kept.
+        host.apply(SettingChange::NetworkAdapter("Wi-Fi".to_owned()))
+            .expect("a valid adapter name");
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(
+            fleet.network_target.as_ref().map(|target| target.adapter.as_str()),
+            Some("Wi-Fi")
+        );
+        assert_eq!(host.settings().backgroundog.network_adapter, "Wi-Fi");
+
+        // An adapter that is gone is replaced again.
+        host.apply(SettingChange::NetworkAdapter("Unplugged".to_owned()))
+            .expect("a valid adapter name");
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+
+        // A ping threshold of 0 pings nothing, and the target follows the setting at once.
+        host.apply(SettingChange::PingValue(0)).expect("a valid ping value");
+        sync(&mut fleet, &mut host, false);
+        assert_eq!(
+            fleet.network_target.as_ref().map(|target| target.ping_host.clone()),
+            Some(None)
+        );
+
+        // While the service quits nothing is measured.
+        sync(&mut fleet, &mut host, true);
+        assert!(fleet.network_target.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_signal_worker_reads_the_network_only_while_its_rule_is_armed_and_an_adapter_is_resolved() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let network = Backgroundog {
+            network_performance: PerformanceType::Pause,
+            ..all_resume()
+        };
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&network)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none(), "no adapter resolved, nothing to read");
+
+        let target = NetworkTarget {
+            adapter: "Ethernet".to_owned(),
+            ping_host: None,
+        };
+        fleet.network_target = Some(target.clone());
+        fleet.sync_signal_worker(false);
+        assert_eq!(
+            fleet.signal_worker.as_ref().map(SignalWorker::wants),
+            Some(Wants {
+                network: Some(target),
+                ..Wants::default()
+            })
+        );
+
+        fleet.governor = Some(Governor::new(fullscreen_rules(PerformanceType::Pause)));
+        fleet.sync_signal_worker(false);
+        assert!(fleet.signal_worker.is_none(), "a rule that is not armed reads nothing");
+        assert!(fleet.event_signals.network.is_none());
     }
 
     /// A one-monitor recording fleet with a governor for `settings`, and what is needed to feed it events.

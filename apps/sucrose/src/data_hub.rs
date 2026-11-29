@@ -421,9 +421,20 @@ impl DataModule {
 #[derive(Debug, Clone, Default)]
 pub struct DataSettings {
     graphic_adapter: Arc<Mutex<String>>,
+    /// The stored `NetworkAdapter` and `PingType`.
+    network: Arc<Mutex<(String, String)>>,
 }
 
 impl DataSettings {
+    /// The stored `NetworkAdapter` and `PingType`: the adapter the Network group measures (empty for the first one) and
+    /// the host it pings.
+    pub fn set_network(&self, adapter: &str, ping_type: &str) {
+        let mut stored = self.network.lock().unwrap_or_else(PoisonError::into_inner);
+        if stored.0 != adapter || stored.1 != ping_type {
+            *stored = (adapter.to_owned(), ping_type.to_owned());
+        }
+    }
+
     /// The stored `GraphicAdapter`: the adapter the Graphic group measures; empty for the first hardware adapter.
     pub fn set_graphic_adapter(&self, name: &str) {
         let mut stored = self.graphic_adapter.lock().unwrap_or_else(PoisonError::into_inner);

@@ -29,8 +29,7 @@ pub const HOSTS: [(&str, &str); 8] = [
 /// user or a page writes ever becomes a host.
 #[must_use]
 pub fn host_address(key: &str) -> Option<&'static str> {
-    let _ = key;
-    None
+    HOSTS.iter().find(|(name, _)| *name == key).map(|(_, address)| *address)
 }
 
 /// The adapter that is measured: the stored one when the machine lists it, else the first listed one (the legacy
@@ -38,15 +37,42 @@ pub fn host_address(key: &str) -> Option<&'static str> {
 /// lists no adapter.
 #[must_use]
 pub fn resolve_network_adapter(stored: &str, adapters: &[String]) -> Option<(String, bool)> {
-    let _ = (stored, adapters);
-    None
+    if adapters.iter().any(|adapter| adapter == stored) {
+        return Some((stored.to_owned(), false));
+    }
+    adapters.first().map(|first| (first.clone(), true))
 }
 
 /// The name .NET prints for an `IPStatus` value; an undefined value prints its number.
 #[must_use]
 pub fn status_name(status: i32) -> String {
-    let _ = status;
-    String::new()
+    match status {
+        -1 => "Unknown",
+        0 => "Success",
+        11002 => "DestinationNetworkUnreachable",
+        11003 => "DestinationHostUnreachable",
+        11004 => "DestinationProtocolUnreachable",
+        11005 => "DestinationPortUnreachable",
+        11006 => "NoResources",
+        11007 => "BadOption",
+        11008 => "HardwareError",
+        11009 => "PacketTooBig",
+        11010 => "TimedOut",
+        11012 => "BadRoute",
+        11013 => "TtlExpired",
+        11014 => "TtlReassemblyTimeExceeded",
+        11015 => "ParameterProblem",
+        11016 => "SourceQuench",
+        11018 => "BadDestination",
+        11040 => "DestinationUnreachable",
+        11041 => "TimeExceeded",
+        11042 => "BadHeader",
+        11043 => "UnrecognizedNextHeader",
+        11044 => "IcmpError",
+        11045 => "DestinationScopeMismatch",
+        other => return other.to_string(),
+    }
+    .to_owned()
 }
 
 /// One echo as the legacy `PingSendStruct` holds it.
@@ -70,6 +96,13 @@ pub struct PingSend {
 pub const STATUS_SUCCESS: i32 = 0;
 /// The status of an echo that got no answer in time.
 pub const STATUS_TIMED_OUT: i32 = 11010;
+/// The status of an echo that could not be sent at all.
+pub const STATUS_UNKNOWN: i32 = -1;
+
+/// The legacy default time to live of an echo (Skylark `PingManage.Ttl`).
+const DEFAULT_TTL: i32 = 64;
+/// The text the legacy sends as the echo data (Skylark `PingManage.Data`, 32 characters).
+const PAYLOAD: &[u8] = b"TaiizorSkylark_Ping_Package_Data";
 
 impl PingSend {
     /// Whether the host answered.
@@ -78,11 +111,32 @@ impl PingSend {
         self.status == STATUS_SUCCESS
     }
 
+    /// An echo that got no answer, with the legacy defaults of the other fields.
+    #[must_use]
+    pub fn unanswered(status: i32, address: &str) -> Self {
+        Self {
+            status,
+            address: address.to_owned(),
+            round_trip: 0,
+            fragment: true,
+            buffer: 0,
+            ttl: 0,
+        }
+    }
+
     /// The legacy object: `ResultText`, `Result`, `Address`, `RoundTrip`, `Fragment`, `Buffer`, `Ttl` (the status is the enum's number, as
     /// Newtonsoft writes it).
     #[must_use]
     pub fn json(&self) -> Value {
-        json!({})
+        json!({
+            "ResultText": status_name(self.status),
+            "Result": self.status,
+            "Address": self.address,
+            "RoundTrip": self.round_trip,
+            "Fragment": self.fragment,
+            "Buffer": self.buffer,
+            "Ttl": self.ttl
+        })
     }
 }
 
@@ -91,15 +145,30 @@ impl PingSend {
 /// its payload text); any other status is kept as it is.
 #[must_use]
 pub fn fallback(echo: PingSend, connect: impl FnOnce() -> Option<i64>) -> PingSend {
-    let _ = connect;
-    echo
+    if echo.status != STATUS_TIMED_OUT {
+        return echo;
+    }
+    match connect() {
+        Some(round_trip) => PingSend {
+            status: STATUS_SUCCESS,
+            address: echo.address,
+            round_trip,
+            fragment: true,
+            buffer: i32::try_from(PAYLOAD.len()).unwrap_or(0),
+            ttl: DEFAULT_TTL,
+        },
+        None => echo,
+    }
 }
 
 /// Splits a multi-string buffer (strings separated by NUL, ended by an empty string) into its strings.
 #[must_use]
 pub fn split_multi_sz(buffer: &[u16]) -> Vec<String> {
-    let _ = buffer;
-    Vec::new()
+    buffer
+        .split(|unit| *unit == 0)
+        .take_while(|part| !part.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
 }
 
 /// What a pinger knows after one cycle.
@@ -141,38 +210,443 @@ pub struct Pinger {
     stop: Option<mpsc::Sender<()>>,
 }
 
+/// One cycle: the online check, the address of the host (resolved again only when the key changed) and one echo.
+fn cycle(backend: &mut dyn PingBackend, key: &str, cached: &mut Option<(String, String)>) -> PingReading {
+    if !backend.online() {
+        *cached = None;
+        return PingReading {
+            online: false,
+            host: String::new(),
+            sent: None,
+        };
+    }
+    let Some(host) = host_address(key) else {
+        return PingReading {
+            online: true,
+            host: String::new(),
+            sent: None,
+        };
+    };
+    let address = match cached {
+        Some((cached_key, address)) if cached_key == key => address.clone(),
+        _ => {
+            let Some(first) = backend.resolve(host).into_iter().next() else {
+                *cached = None;
+                return PingReading {
+                    online: true,
+                    host: host.to_owned(),
+                    sent: None,
+                };
+            };
+            *cached = Some((key.to_owned(), first.clone()));
+            first
+        }
+    };
+    let sent = backend.send(&address, PING_TIMEOUT_MS);
+    PingReading {
+        online: true,
+        host: host.to_owned(),
+        sent: Some(sent),
+    }
+}
+
 impl Pinger {
     /// Starts a pinger for the host with the legacy key `key` on the real network.
     ///
     /// # Errors
-    /// [`SysInfoError::Unsupported`] on an OS without a provider; [`SysInfoError::Os`] when the thread cannot start.
+    /// [`SysInfoError::Unsupported`] on an OS without a provider.
     pub fn start(key: &str) -> Result<Self, SysInfoError> {
-        let _ = key;
-        Err(SysInfoError::Unsupported("ping"))
+        #[cfg(windows)]
+        {
+            Ok(Self::with_backend(key, Box::new(system::System::new()), PING_EVERY))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = key;
+            Err(SysInfoError::Unsupported("ping"))
+        }
     }
 
     /// Starts a pinger on `backend`, which cycles every `interval` after the last echo ended.
     #[must_use]
-    pub fn with_backend(key: &str, backend: Box<dyn PingBackend>, interval: Duration) -> Self {
-        let _ = (key, backend, interval);
-        let (stop, _stopped) = mpsc::channel::<()>();
-        let _ = thread::Builder::new();
+    pub fn with_backend(key: &str, mut backend: Box<dyn PingBackend>, interval: Duration) -> Self {
+        let latest = SharedReading::default();
+        let key = Arc::new(Mutex::new(key.to_owned()));
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (published, wanted) = (Arc::clone(&latest), Arc::clone(&key));
+        let spawned = thread::Builder::new().name("network-ping".to_owned()).spawn(move || {
+            let mut cached = None;
+            loop {
+                let key = wanted.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let reading = cycle(backend.as_mut(), &key, &mut cached);
+                *published.lock().unwrap_or_else(PoisonError::into_inner) = Some(reading);
+                match stopped.recv_timeout(interval) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "the ping thread could not start, the network data has no ping");
+        }
         Self {
-            latest: Arc::default(),
-            key: Arc::default(),
+            latest,
+            key,
             stop: Some(stop),
         }
     }
 
     /// Another host: the next cycle resolves its address and pings it.
     pub fn set_host(&self, key: &str) {
-        let _ = key;
+        let mut stored = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stored != key {
+            key.clone_into(&mut stored);
+        }
     }
 
     /// The newest completed reading, `None` before the first cycle ended. Never waits for a ping.
     #[must_use]
     pub fn latest(&self) -> Option<PingReading> {
         self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl Drop for Pinger {
+    fn drop(&mut self) {
+        // Closing the channel ends the thread's wait; the echo in progress ends by itself, nothing joins it.
+        drop(self.stop.take());
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    //! The real network: the system resolver, `IcmpSendEcho` and a TCP connect for the timeout fallback.
+
+    use std::{
+        net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
+        time::{Duration, Instant},
+    };
+
+    use windows::Win32::{
+        Foundation::{GetLastError, HANDLE},
+        NetworkManagement::IpHelper::{
+            ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+        },
+    };
+
+    use super::{
+        DEFAULT_TTL, HOSTS, PAYLOAD, PingBackend, PingSend, STATUS_SUCCESS, STATUS_TIMED_OUT, STATUS_UNKNOWN, fallback,
+    };
+
+    /// The do-not-fragment bit of the IP option flags.
+    const FLAG_DONT_FRAGMENT: u8 = 0x02;
+
+    /// The ICMP handle lives as long as the pinger's thread uses it.
+    pub(super) struct System {
+        icmp: Option<HANDLE>,
+    }
+
+    // SAFETY: an ICMP handle is not tied to the thread that created it; the backend is moved into the pinger's thread
+    // and used there by one thread only.
+    unsafe impl Send for System {}
+
+    impl System {
+        pub(super) fn new() -> Self {
+            Self { icmp: None }
+        }
+
+        fn handle(&mut self) -> Option<HANDLE> {
+            if self.icmp.is_none() {
+                // SAFETY: the call has no pointer arguments; the handle is closed in drop.
+                self.icmp = unsafe { IcmpCreateFile() }.ok();
+            }
+            self.icmp
+        }
+
+        fn echo(&mut self, ip: Ipv4Addr, timeout_ms: u32) -> PingSend {
+            let address = ip.to_string();
+            let Some(handle) = self.handle() else {
+                return PingSend::unanswered(STATUS_UNKNOWN, &address);
+            };
+            let options = IP_OPTION_INFORMATION {
+                Ttl: DEFAULT_TTL as u8,
+                Flags: FLAG_DONT_FRAGMENT,
+                ..IP_OPTION_INFORMATION::default()
+            };
+            // The reply holds an ICMP_ECHO_REPLY, the echoed data and room for an ICMP error; 8-byte words keep it aligned.
+            let mut reply = vec![0_u64; 128];
+            let size = u32::try_from(reply.len() * 8).unwrap_or(1024);
+            // SAFETY: `handle` is an open ICMP handle; the payload, the options and the reply buffer are valid for the
+            // call and the sizes passed are theirs; the address is in network byte order as the call expects.
+            let count = unsafe {
+                IcmpSendEcho(
+                    handle,
+                    u32::from_ne_bytes(ip.octets()),
+                    PAYLOAD.as_ptr().cast(),
+                    u16::try_from(PAYLOAD.len()).unwrap_or(0),
+                    Some(&raw const options),
+                    reply.as_mut_ptr().cast(),
+                    size,
+                    timeout_ms,
+                )
+            };
+            if count == 0 {
+                // SAFETY: reads the last error of this thread.
+                let code = unsafe { GetLastError() }.0;
+                let status = if (11001..11100).contains(&code) {
+                    i32::try_from(code).unwrap_or(STATUS_UNKNOWN)
+                } else {
+                    STATUS_UNKNOWN
+                };
+                return PingSend::unanswered(status, &address);
+            }
+            // SAFETY: the call returned at least one reply, so the buffer starts with an initialized ICMP_ECHO_REPLY; the
+            // buffer is 8-byte aligned, which is what the structure needs.
+            let reply = unsafe { &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>() };
+            let status = i32::try_from(reply.Status).unwrap_or(STATUS_UNKNOWN);
+            if status != STATUS_SUCCESS {
+                return PingSend::unanswered(status, &address);
+            }
+            PingSend {
+                status,
+                address: Ipv4Addr::from(reply.Address.to_ne_bytes()).to_string(),
+                round_trip: i64::from(reply.RoundTripTime),
+                fragment: reply.Options.Flags & FLAG_DONT_FRAGMENT != 0,
+                buffer: i32::from(reply.DataSize),
+                ttl: i32::from(reply.Options.Ttl),
+            }
+        }
+    }
+
+    impl Drop for System {
+        fn drop(&mut self) {
+            if let Some(handle) = self.icmp.take() {
+                // SAFETY: the handle came from IcmpCreateFile and nothing uses it after this; a failing close cannot be
+                // acted on.
+                let _ = unsafe { IcmpCloseHandle(handle) };
+            }
+        }
+    }
+
+    impl PingBackend for System {
+        fn online(&mut self) -> bool {
+            HOSTS.iter().any(|(_, host)| {
+                (*host, 80)
+                    .to_socket_addrs()
+                    .is_ok_and(|mut found| found.next().is_some())
+            })
+        }
+
+        fn resolve(&mut self, host: &str) -> Vec<String> {
+            (host, 80)
+                .to_socket_addrs()
+                .map(|found| {
+                    found
+                        .filter_map(|address| match address {
+                            SocketAddr::V4(v4) => Some(v4.ip().to_string()),
+                            SocketAddr::V6(_) => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn send(&mut self, address: &str, timeout_ms: u32) -> PingSend {
+            let Ok(ip) = address.parse::<Ipv4Addr>() else {
+                return PingSend::unanswered(STATUS_UNKNOWN, address);
+            };
+            let echo = self.echo(ip, timeout_ms);
+            fallback(echo, || {
+                let started = Instant::now();
+                TcpStream::connect_timeout(
+                    &SocketAddr::new(ip.into(), 80),
+                    Duration::from_millis(u64::from(timeout_ms)),
+                )
+                .ok()
+                .map(|_| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
+            })
+        }
+    }
+
+    const _: () = assert!(STATUS_TIMED_OUT == 11010);
+}
+
+/// The names of the network interfaces the OS has counters for (the legacy `PerformanceCounterCategory("Network
+/// Interface").GetInstanceNames()`).
+///
+/// # Errors
+/// [`SysInfoError::Os`] when PDH refuses; [`SysInfoError::Unsupported`] on an OS without the counters.
+pub fn adapters() -> Result<Vec<String>, SysInfoError> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            Win32::System::Performance::{
+                PDH_MORE_DATA, PERF_DETAIL_WIZARD, PdhEnumObjectItemsW, PdhLookupPerfNameByIndexW,
+            },
+            core::{PCWSTR, PWSTR},
+        };
+
+        /// The counter index of the "Network Interface" object; its name is translated on a localized Windows, so the
+        /// name is looked up by index (the English counter paths of PDH do not cover the object enumeration).
+        const NETWORK_INTERFACE_INDEX: u32 = 510;
+
+        fn failed(status: u32) -> SysInfoError {
+            SysInfoError::Os {
+                call: "PdhEnumObjectItems",
+                message: format!("PDH status {status:#010x}"),
+            }
+        }
+
+        let mut name = vec![0_u16; 256];
+        let mut name_length = 256_u32;
+        // SAFETY: a null machine means the local one; the buffer holds `name_length` wide characters and both outlive the call.
+        let status = unsafe {
+            PdhLookupPerfNameByIndexW(
+                PCWSTR::null(),
+                NETWORK_INTERFACE_INDEX,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut name_length,
+            )
+        };
+        if status != 0 {
+            return Err(SysInfoError::Os {
+                call: "PdhLookupPerfNameByIndex",
+                message: format!("PDH status {status:#010x}"),
+            });
+        }
+        let object = PCWSTR(name.as_ptr());
+        // The size can grow between the sizing call and the reading call, so the pair is retried.
+        for _ in 0..3 {
+            let (mut counters, mut instances) = (0_u32, 0_u32);
+            // SAFETY: a null data source and machine mean the live local counters; null buffers with zero sizes ask for
+            // the sizes, and the size variables are valid out pointers.
+            let status = unsafe {
+                PdhEnumObjectItemsW(
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    object,
+                    None,
+                    &mut counters,
+                    None,
+                    &mut instances,
+                    PERF_DETAIL_WIZARD,
+                    0,
+                )
+            };
+            if status == 0 {
+                return Ok(Vec::new());
+            }
+            if status != PDH_MORE_DATA {
+                return Err(failed(status));
+            }
+            let mut counter_buffer = vec![0_u16; counters as usize];
+            let mut instance_buffer = vec![0_u16; instances as usize];
+            // SAFETY: both buffers have the sizes the sizing call asked for and outlive the call; the size variables are
+            // valid out pointers.
+            let status = unsafe {
+                PdhEnumObjectItemsW(
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    object,
+                    Some(PWSTR(counter_buffer.as_mut_ptr())),
+                    &mut counters,
+                    Some(PWSTR(instance_buffer.as_mut_ptr())),
+                    &mut instances,
+                    PERF_DETAIL_WIZARD,
+                    0,
+                )
+            };
+            if status == 0 {
+                instance_buffer.truncate(instances as usize);
+                return Ok(split_multi_sz(&instance_buffer));
+            }
+            if status != PDH_MORE_DATA {
+                return Err(failed(status));
+            }
+        }
+        Err(SysInfoError::Os {
+            call: "PdhEnumObjectItems",
+            message: "the instance list kept growing".to_owned(),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Err(SysInfoError::Unsupported("the network interface counters"))
+    }
+}
+
+/// Whether `name` can stand in the instance part of a counter path: an enumerated instance never holds a path
+/// separator, a parenthesis, a wildcard or a control character, so anything else was not enumerated.
+fn instance_is_plain(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '(' | ')' | '*' | '/'))
+}
+
+/// Reads the bytes per second one network interface sends and receives (the legacy `Bytes Sent/sec` and `Bytes
+/// Received/sec` counters). It exists only while a rule or a page needs it and closes its query when dropped.
+#[cfg(windows)]
+pub struct ThroughputSampler {
+    query: crate::processor::pdh::Query,
+    sent: crate::processor::pdh::Counter,
+    received: crate::processor::pdh::Counter,
+}
+
+#[cfg(windows)]
+impl ThroughputSampler {
+    /// Opens the two counters of the interface `adapter` (a name from [`adapters`]) and takes the first collection, which
+    /// only primes the rate counters.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when the name cannot be an instance or PDH refuses.
+    pub fn new(adapter: &str) -> Result<Self, SysInfoError> {
+        if !instance_is_plain(adapter) {
+            return Err(SysInfoError::Os {
+                call: "ThroughputSampler",
+                message: "the adapter name is not an enumerated instance".to_owned(),
+            });
+        }
+        let query = crate::processor::pdh::Query::open()?;
+        let sent = query.add(&format!(r"\Network Interface({adapter})\Bytes Sent/sec"))?;
+        let received = query.add(&format!(r"\Network Interface({adapter})\Bytes Received/sec"))?;
+        query.collect()?;
+        Ok(Self { query, sent, received })
+    }
+
+    /// The bytes per second sent and received between the last two readings; a counter PDH has no value for reads 0.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when PDH cannot collect.
+    pub fn read(&mut self) -> Result<(f32, f32), SysInfoError> {
+        self.query.collect()?;
+        let sent = self.query.value(self.sent).unwrap_or(0.0).max(0.0);
+        let received = self.query.value(self.received).unwrap_or(0.0).max(0.0);
+        Ok((sent as f32, received as f32))
+    }
+}
+
+/// Reads the throughput of one network interface (not available on this OS).
+#[cfg(not(windows))]
+pub struct ThroughputSampler;
+
+#[cfg(not(windows))]
+impl ThroughputSampler {
+    /// Opens the counters.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Unsupported`]: there is no provider on this OS.
+    pub fn new(adapter: &str) -> Result<Self, SysInfoError> {
+        let _ = (adapter, instance_is_plain(adapter));
+        Err(SysInfoError::Unsupported("the network interface counters"))
+    }
+
+    /// The bytes per second sent and received.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Unsupported`]: there is no provider on this OS.
+    pub fn read(&mut self) -> Result<(f32, f32), SysInfoError> {
+        Err(SysInfoError::Unsupported("the network interface counters"))
     }
 }
 
@@ -515,5 +989,22 @@ mod tests {
         assert!(nothing.host.is_empty());
         assert_eq!(counts.sends.load(Ordering::SeqCst), 0);
         assert_eq!(counts.resolves.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_interfaces_of_this_machine_can_be_listed_and_read() {
+        let list = super::adapters().expect("the counters are listed");
+        let Some(first) = list.first() else {
+            return;
+        };
+        let mut sampler = super::ThroughputSampler::new(first).expect("the counters open");
+        thread::sleep(Duration::from_millis(300));
+        let (sent, received) = sampler.read().expect("the counters are read");
+        assert!(sent >= 0.0 && received >= 0.0);
+        assert!(
+            super::ThroughputSampler::new(r"x)\Processor(_Total").is_err(),
+            "a path is not an instance"
+        );
     }
 }

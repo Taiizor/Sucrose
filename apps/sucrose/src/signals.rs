@@ -2,7 +2,7 @@
 //! read of the OS and are not announced by an event. Today that is the process list, for the Remote rule (a remote-control
 //! tool runs) and the Virtual rule (a virtual machine or emulator runs), and the processor and graphics loads, for the
 //! Processor and Graphic rules (PERF-06), and the power state (`GetSystemPowerStatus`), for the Battery and Battery saver
-//! rules (PERF-08).
+//! rules (PERF-08), and the ping and the throughput of one network adapter, for the Network rule (PERF-07).
 //!
 //! A [`SignalWorker`] exists only while one of its rules is armed. It samples on its own thread and cadence and
 //! publishes the latest answer through atomics, which the governor tick copies without ever waiting for the worker; the
@@ -11,7 +11,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::{self, JoinHandle},
@@ -21,9 +21,14 @@ use std::{
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use sucrose_core::process_lists::{REMOTE_TOOLS, VIRTUAL_APPS, matched};
 pub use sucrose_sysinfo::GraphicTarget;
-use sucrose_sysinfo::{GraphicSampler, PowerStatus, ProcessWatch, ProcessorSampler, power_status};
+use sucrose_sysinfo::{
+    GraphicSampler, Pinger, PowerStatus, ProcessWatch, ProcessorSampler, ThroughputSampler, power_status,
+};
 
-use crate::{governor::PowerSample, modules::module_off};
+use crate::{
+    governor::{NetworkSample, PowerSample},
+    modules::module_off,
+};
 
 /// How often the loads are read.
 pub const LOAD_POLL: Duration = Duration::from_secs(1);
@@ -53,6 +58,16 @@ pub fn graphic_targets(adapters: &[sucrose_platform::GpuAdapter]) -> Vec<Graphic
 /// The stored form of a load that was not read.
 const NO_LOAD: u32 = u32::MAX;
 
+/// What the Network rule measures: the adapter whose throughput counters are read (empty when the machine has none) and
+/// the host that is pinged, which is set only while the ping threshold is above 0 (a ping threshold of 0 sends nothing).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NetworkTarget {
+    /// The network adapter in the form of the counter instance names.
+    pub adapter: String,
+    /// The legacy host key to ping, `None` when the ping sub-check is off.
+    pub ping_host: Option<String>,
+}
+
 /// Which slow signals the armed rules need.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wants {
@@ -66,12 +81,19 @@ pub struct Wants {
     pub graphic: Option<GraphicTarget>,
     /// The Battery or the Battery saver rule is armed: read the power state.
     pub power: bool,
+    /// The Network rule is armed: sample the throughput of the adapter and ping the host.
+    pub network: Option<NetworkTarget>,
 }
 
 impl Wants {
     /// Whether anything is wanted at all; with nothing no worker exists.
     pub fn any(&self) -> bool {
-        self.remote_tool || self.virtual_app || self.processor || self.graphic.is_some() || self.power
+        self.remote_tool
+            || self.virtual_app
+            || self.processor
+            || self.graphic.is_some()
+            || self.power
+            || self.network.is_some()
     }
 
     fn processes(&self) -> bool {
@@ -96,6 +118,8 @@ pub struct SlowSignals {
     pub gpu_load: Option<f32>,
     /// The power state, `None` until it was read or when it could not be.
     pub power: Option<PowerSample>,
+    /// The ping and the throughput, `None` until they were read.
+    pub network: Option<NetworkSample>,
 }
 
 #[derive(Debug)]
@@ -105,6 +129,8 @@ struct Shared {
     cpu_load: AtomicU32,
     gpu_load: AtomicU32,
     power: AtomicU32,
+    /// A sample is three numbers, so it sits behind a lock that is only ever held to copy it.
+    network: Mutex<Option<NetworkSample>>,
 }
 
 impl Default for Shared {
@@ -115,6 +141,7 @@ impl Default for Shared {
             cpu_load: AtomicU32::new(NO_LOAD),
             gpu_load: AtomicU32::new(NO_LOAD),
             power: AtomicU32::new(NO_POWER),
+            network: Mutex::new(None),
         }
     }
 }
@@ -200,12 +227,17 @@ type LoadSource = Box<dyn FnMut() -> Loads + Send>;
 /// Reads the power state once; `None` when the OS could not say.
 type PowerSource = Box<dyn FnMut() -> Option<PowerSample> + Send>;
 
+/// Reads the ping and the throughput once; `None` while the counters are being primed.
+type NetworkSource = Box<dyn FnMut() -> Option<NetworkSample> + Send>;
+
 /// What a worker reads: the process names when the Remote or the Virtual rule is armed, the loads when the Processor or
-/// the Graphic rule is, the power state when the Battery or the Battery saver rule is.
+/// the Graphic rule is, the power state when the Battery or the Battery saver rule is, the network when the Network rule
+/// is.
 struct Sources {
     names: Option<NameSource>,
     loads: Option<LoadSource>,
     power: Option<PowerSource>,
+    network: Option<NetworkSource>,
 }
 
 /// The running worker; none of its lists is looked at unless its rule is armed.
@@ -254,10 +286,24 @@ impl SignalWorker {
                 }
             }) as PowerSource
         });
-        if names.is_none() && loads.is_none() && power.is_none() {
+        let network: Option<NetworkSource> = wants.network.clone().map(|target| {
+            let mut real = RealNetwork::new(&target);
+            Box::new(move || real.read()) as NetworkSource
+        });
+        if names.is_none() && loads.is_none() && power.is_none() && network.is_none() {
             return Self::inert(wants);
         }
-        Self::spawn(wants, LOAD_POLL, PROCESS_EVERY, Sources { names, loads, power })
+        Self::spawn(
+            wants,
+            LOAD_POLL,
+            PROCESS_EVERY,
+            Sources {
+                names,
+                loads,
+                power,
+                network,
+            },
+        )
     }
 
     fn inert(wants: Wants) -> Self {
@@ -293,6 +339,7 @@ impl SignalWorker {
                     processor = wants.processor,
                     graphic = wants.graphic.is_some(),
                     power = wants.power,
+                    network = wants.network.is_some(),
                     "module started"
                 );
                 Self {
@@ -322,6 +369,7 @@ impl SignalWorker {
             cpu_load: read_load(&self.shared.cpu_load),
             gpu_load: read_load(&self.shared.gpu_load),
             power: unpack_power(self.shared.power.load(Ordering::Relaxed)),
+            network: *self.shared.network.lock().unwrap_or_else(PoisonError::into_inner),
         }
     }
 }
@@ -440,6 +488,86 @@ impl RealLoads {
     }
 }
 
+/// The real network source: the throughput counters of the adapter and the pinger exist only for what the rule needs, are
+/// opened on the worker's thread and go with the worker.
+struct RealNetwork {
+    adapter: String,
+    throughput: Slot<ThroughputSampler>,
+    pinger: Option<Pinger>,
+}
+
+impl RealNetwork {
+    fn new(target: &NetworkTarget) -> Self {
+        let pinger = target.ping_host.as_deref().and_then(|host| match Pinger::start(host) {
+            Ok(pinger) => Some(pinger),
+            Err(error) => {
+                tracing::warn!(%error, "the ping cannot be sent, the Network rule sees no ping");
+                None
+            }
+        });
+        Self {
+            adapter: target.adapter.clone(),
+            throughput: Slot::new(),
+            pinger,
+        }
+    }
+
+    /// The bytes per second sent and received; `None` while the counters are being primed, 0 and 0 for an adapter that
+    /// cannot be read (it then never triggers and always recovers).
+    fn bytes(&mut self) -> Option<(f64, f64)> {
+        if self.adapter.is_empty() {
+            return Some((0.0, 0.0));
+        }
+        let slot = &mut self.throughput;
+        if slot.may_open() {
+            match ThroughputSampler::new(&self.adapter) {
+                Ok(sampler) => {
+                    slot.sampler = Some(sampler);
+                    slot.failed = None;
+                    slot.fresh = true;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, adapter = %self.adapter, "the network throughput cannot be read, the Network rule sees no traffic");
+                    slot.failed = Some(Instant::now());
+                }
+            }
+        }
+        let Some(sampler) = slot.sampler.as_mut() else {
+            return Some((0.0, 0.0));
+        };
+        if std::mem::take(&mut slot.fresh) {
+            return None;
+        }
+        match sampler.read() {
+            Ok((sent, received)) => Some((f64::from(sent), f64::from(received))),
+            Err(error) => {
+                // The query is opened again after the pause.
+                tracing::warn!(%error, adapter = %self.adapter, "the network throughput could not be read");
+                slot.sampler = None;
+                slot.failed = Some(Instant::now());
+                Some((0.0, 0.0))
+            }
+        }
+    }
+
+    fn read(&mut self) -> Option<NetworkSample> {
+        let (upload_bps, download_bps) = self.bytes()?;
+        // A host that did not answer is an unknown ping, never a ping of 0.
+        let ping_ms = self
+            .pinger
+            .as_ref()
+            .and_then(Pinger::latest)
+            .and_then(|reading| reading.sent)
+            .filter(sucrose_sysinfo::PingSend::answered)
+            .and_then(|sent| u64::try_from(sent.round_trip).ok());
+        Some(NetworkSample {
+            ping_ms,
+            upload_bps,
+            download_bps,
+        })
+    }
+}
+
 /// The name of the list entry that matched last, so a log line is written when it changes and never per sample.
 #[derive(Default)]
 struct LastMatch(Option<&'static str>);
@@ -534,6 +662,18 @@ fn run(
             }
             store_power(&shared.power, sample);
         }
+        if let Some(source) = sources.network.as_mut() {
+            let sample = source();
+            if let Some(sample) = sample {
+                tracing::debug!(
+                    ping = ?sample.ping_ms,
+                    up = sample.upload_bps,
+                    down = sample.download_bps,
+                    "network sampled"
+                );
+            }
+            *shared.network.lock().unwrap_or_else(PoisonError::into_inner) = sample;
+        }
         tick = tick.wrapping_add(1);
         match stopped.recv_timeout(interval) {
             Err(RecvTimeoutError::Timeout) => {}
@@ -552,8 +692,8 @@ mod tests {
     use sucrose_sysinfo::PowerStatus;
 
     use super::{
-        GraphicTarget, LoadSource, Loads, PowerSample, SignalWorker, SlowSignals, Sources, Wants, pack_power,
-        power_sample, unpack_power,
+        GraphicTarget, LoadSource, Loads, NetworkSample, NetworkTarget, PowerSample, SignalWorker, SlowSignals,
+        Sources, Wants, pack_power, power_sample, unpack_power,
     };
 
     const FAST: Duration = Duration::from_millis(10);
@@ -582,6 +722,7 @@ mod tests {
                 })),
                 loads: None,
                 power: None,
+                network: None,
             },
         )
     }
@@ -737,6 +878,7 @@ mod tests {
                 names: None,
                 loads: Some(source),
                 power: None,
+                network: None,
             },
         )
     }
@@ -786,6 +928,7 @@ mod tests {
                 names: None,
                 loads: None,
                 power: Some(source),
+                network: None,
             },
         )
     }
@@ -903,6 +1046,7 @@ mod tests {
                     Loads::default()
                 })),
                 power: None,
+                network: None,
             },
         );
         std::thread::sleep(Duration::from_millis(200));
@@ -910,5 +1054,82 @@ mod tests {
         let (names, loads) = *reads.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(loads >= 6, "loads {loads}");
         assert!(names >= 2 && names * 2 <= loads + 3, "names {names} loads {loads}");
+    }
+
+    fn network_worker(source: super::NetworkSource) -> SignalWorker {
+        SignalWorker::spawn(
+            Wants {
+                network: Some(NetworkTarget {
+                    adapter: "Ethernet".to_owned(),
+                    ping_host: Some("Bing".to_owned()),
+                }),
+                ..Wants::default()
+            },
+            FAST,
+            1,
+            Sources {
+                names: None,
+                loads: None,
+                power: None,
+                network: Some(source),
+            },
+        )
+    }
+
+    fn traffic(ping_ms: Option<u64>, upload_bps: f64, download_bps: f64) -> NetworkSample {
+        NetworkSample {
+            ping_ms,
+            upload_bps,
+            download_bps,
+        }
+    }
+
+    #[test]
+    fn the_network_sample_is_published_and_stays_unknown_while_the_counters_are_primed() {
+        assert!(
+            Wants {
+                network: Some(NetworkTarget::default()),
+                ..Wants::default()
+            }
+            .any()
+        );
+        let mut reads = 0_u32;
+        let worker = network_worker(Box::new(move || {
+            reads += 1;
+            // The first reading only primes the counters, then the ping answers once and is lost after.
+            match reads {
+                1 => None,
+                2 => Some(traffic(Some(23), 1500.0, 250_000.0)),
+                _ => Some(traffic(None, 0.0, 0.0)),
+            }
+        }));
+        assert!(wait_for(
+            &worker,
+            SlowSignals {
+                network: Some(traffic(None, 0.0, 0.0)),
+                ..SlowSignals::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn a_worker_without_a_network_source_never_reports_a_sample() {
+        let list = names(&["explorer.exe"]);
+        let worker = worker(both(), &list);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(worker.latest().network, None);
+    }
+
+    #[test]
+    fn the_network_source_is_read_every_tick() {
+        let reads = Arc::new(Mutex::new(0_u32));
+        let counted = Arc::clone(&reads);
+        let worker = network_worker(Box::new(move || {
+            *counted.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            Some(traffic(Some(5), 1.0, 2.0))
+        }));
+        std::thread::sleep(Duration::from_millis(200));
+        drop(worker);
+        assert!(*reads.lock().unwrap_or_else(PoisonError::into_inner) >= 6);
     }
 }

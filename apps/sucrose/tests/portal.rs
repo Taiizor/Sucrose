@@ -3375,6 +3375,189 @@ fn a_graphics_rule_samples_the_selected_adapter() {
     );
 }
 
+/// Network traffic made on purpose while a test waits: datagrams to the documentation address 192.0.2.1 (nobody answers,
+/// but they leave through the adapter) and downloads of a public page. It stops and is joined when dropped.
+struct Traffic {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Traffic {
+    fn start(upload: bool, download: bool) -> Self {
+        use std::sync::atomic::Ordering;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut threads = Vec::new();
+        if upload {
+            let stop = std::sync::Arc::clone(&stop);
+            threads.push(std::thread::spawn(move || {
+                let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+                    return;
+                };
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = socket.send_to(&[0_u8; 1024], "192.0.2.1:9");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }));
+        }
+        if download {
+            let stop = std::sync::Arc::clone(&stop);
+            threads.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("curl.exe")
+                        .args(["-s", "-o", "NUL", "--max-time", "5", "https://www.bing.com"])
+                        .status();
+                }
+            }));
+        }
+        Self { stop, threads }
+    }
+}
+
+impl Drop for Traffic {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The network adapter that carries the most traffic while the test makes some: the machine has several interfaces (a
+/// virtual switch, a VPN), and the legacy auto-fill takes the first one listed, which may carry nothing.
+#[allow(clippy::print_stderr)]
+fn adapter_with_traffic(name: &str) -> String {
+    let list = sucrose_sysinfo::adapters().expect("the network interfaces are listed");
+    eprintln!("{name}: adapters {list:?}");
+    let mut samplers: Vec<(String, sucrose_sysinfo::ThroughputSampler)> = list
+        .iter()
+        .filter_map(|adapter| {
+            sucrose_sysinfo::ThroughputSampler::new(adapter)
+                .ok()
+                .map(|sampler| (adapter.clone(), sampler))
+        })
+        .collect();
+    let traffic = Traffic::start(true, true);
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let best = samplers
+        .iter_mut()
+        .map(|(adapter, sampler)| {
+            let (sent, received) = sampler.read().unwrap_or((0.0, 0.0));
+            (sent + received, adapter.clone())
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("the machine has a network interface");
+    drop(traffic);
+    eprintln!("{name}: the busiest adapter is {:?} at {:.0} bytes/s", best.1, best.0);
+    best.1
+}
+
+/// One network sub-check pauses the playing wallpaper (PERF-01, PERF-07, D-25): NetworkPerformance Pause with only the
+/// thresholds in `thresholds` above 0 and every other rule Resume; the service log says `rule active` for Network with the
+/// sub-check that acted as `kind`. `traffic` makes the upload and download the threshold needs.
+#[allow(clippy::print_stderr)]
+fn a_network_threshold_pauses(
+    name: &str,
+    label: &str,
+    kind: &str,
+    thresholds: &[(&str, serde_json::Value)],
+    traffic: (bool, bool),
+) {
+    if !service_runs(name) {
+        return;
+    }
+    let mut rules: Vec<(&str, serde_json::Value)> = vec![
+        ("NetworkPerformance", json!("Pause")),
+        ("PingValue", json!(0)),
+        ("UploadValue", json!(0)),
+        ("DownloadValue", json!(0)),
+    ];
+    for (key, value) in thresholds {
+        rules.retain(|(existing, _)| existing != key);
+        rules.push((key, value.clone()));
+    }
+    if traffic.0 || traffic.1 {
+        rules.push(("NetworkAdapter", json!(adapter_with_traffic(name))));
+    }
+    let service = TestService::start_logging(
+        label,
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": rules_resume_except(&rules),
+        }),
+        "info,sucrose::signals=debug",
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{name}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"BuiltInGif\""),
+            "the built-in GIF renderer plays on slot {slot}: {log}"
+        );
+    }
+    let _traffic = Traffic::start(traffic.0, traffic.1);
+    let wanted = format!("kind=\"{kind}\"");
+    let log = wait_for_service_log(&service, "the network rule becoming active", |log| {
+        log.lines()
+            .any(|line| line.contains("rule active") && line.contains("Network") && line.contains(&wanted))
+    });
+    let active = log
+        .lines()
+        .find(|line| line.contains("rule active") && line.contains("Network"))
+        .expect("the line was just found");
+    eprintln!("{name}: {active}");
+    if let Some(sampled) = log.lines().rev().find(|line| line.contains("network sampled")) {
+        eprintln!("{name}: {sampled}");
+    }
+    let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
+    assert_eq!(runtime.rule_condition, Some(RuleCondition::Network));
+}
+
+/// The ping threshold alone pauses the wallpaper (PERF-07): PingValue 1 with the upload and download thresholds at 0,
+/// which the legacy order would have shadowed the other way round. It plays a real GIF wallpaper on the desktop from a
+/// scratch data folder and pings a public host, so it runs on purpose.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop and uses the network; plan 63 runs it"]
+fn a_ping_threshold_pauses_the_wallpaper() {
+    a_network_threshold_pauses(
+        "a_ping_threshold_pauses_the_wallpaper",
+        "ping-rule",
+        "Ping",
+        &[("PingValue", json!(1))],
+        (false, false),
+    );
+}
+
+/// The upload threshold alone pauses the wallpaper (PERF-07): UploadValue 1 Byte with the ping and download thresholds at 0
+/// (a ping threshold of 0 must not shadow it). The test sends datagrams while it waits.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop and uses the network; plan 63 runs it"]
+fn an_upload_threshold_pauses_the_wallpaper() {
+    a_network_threshold_pauses(
+        "an_upload_threshold_pauses_the_wallpaper",
+        "upload-rule",
+        "Upload",
+        &[("UploadValue", json!(1)), ("UploadType", json!("Byte"))],
+        (true, false),
+    );
+}
+
+/// The download threshold alone pauses the wallpaper (PERF-07): DownloadValue 1 Byte with the ping and upload thresholds at
+/// 0. The test downloads a public page again and again while it waits.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop and uses the network; plan 63 runs it"]
+fn a_download_threshold_pauses_the_wallpaper() {
+    a_network_threshold_pauses(
+        "a_download_threshold_pauses_the_wallpaper",
+        "download-rule",
+        "Download",
+        &[("DownloadValue", json!(1)), ("DownloadType", json!("Byte"))],
+        (false, true),
+    );
+}
+
 /// A rule change from a Portal client takes effect at once (PERF-01, D-24): with a memory rule that pauses the playing
 /// GIF wallpaper (MemoryUsage 1, so any machine is above it), Resume releases it after the recovery debounce, Close
 /// closes it after the five polls, and switching PerformanceCounter off starts the closed renderer again and stops the
