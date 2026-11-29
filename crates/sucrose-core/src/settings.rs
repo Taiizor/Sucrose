@@ -399,6 +399,74 @@ legacy_enum! {
 /// key, the same enum as [`FullScreenAction`].
 pub type PerformanceType = FullScreenAction;
 
+/// The performance conditions the governor evaluates, declared in the legacy evaluation order (Backgroundog): when
+/// two of them complete in the same evaluation the earlier one wins (D-25).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize)]
+pub enum RuleCondition {
+    /// The session is locked (`LockPerformance`).
+    Lock,
+    /// Another window has the focus instead of the desktop (`FocusPerformance`).
+    Focus,
+    /// The PC goes to sleep (`SleepPerformance`).
+    Sleep,
+    /// The memory load reaches `MemoryUsage` (`MemoryPerformance`).
+    Memory,
+    /// A remote desktop session or remote-control tool is running (`RemotePerformance`).
+    Remote,
+    /// The PC runs on a battery at or below `BatteryUsage` (`BatteryPerformance`).
+    Battery,
+    /// The console session is disconnected, a user switch (`ConsolePerformance`).
+    Console,
+    /// The graphics load reaches `GraphicUsage` (`GraphicPerformance`).
+    Graphic,
+    /// The ping, upload or download reaches its limit (`NetworkPerformance`).
+    Network,
+    /// The user logs out (`SessionPerformance`).
+    Session,
+    /// A virtual machine or emulator session runs (`VirtualPerformance`).
+    Virtual,
+    /// The processor load reaches `ProcessorUsage` (`ProcessorPerformance`).
+    Processor,
+    /// A fullscreen application is in front (`FullScreenPerformance`).
+    FullScreen,
+    /// The screen saver runs (`ScreenSaverPerformance`).
+    ScreenSaver,
+    /// Battery saver is on (`BatterySaverPerformance`).
+    BatterySaver,
+}
+
+impl RuleCondition {
+    /// Every condition in the legacy evaluation order.
+    pub const ORDER: [Self; 15] = [
+        Self::Lock,
+        Self::Focus,
+        Self::Sleep,
+        Self::Memory,
+        Self::Remote,
+        Self::Battery,
+        Self::Console,
+        Self::Graphic,
+        Self::Network,
+        Self::Session,
+        Self::Virtual,
+        Self::Processor,
+        Self::FullScreen,
+        Self::ScreenSaver,
+        Self::BatterySaver,
+    ];
+
+    /// The legacy English row title of the condition, as the tray tooltip and the Portal name it.
+    pub fn title(self) -> &'static str {
+        todo!("RED: the row titles")
+    }
+
+    /// Whether the OS announces the condition as an event, so the governor acts on it at once instead of counting
+    /// polls: lock, sleep, console (user switch), session (log out) and the screen saver.
+    pub fn is_immediate(self) -> bool {
+        todo!("RED: the immediate conditions")
+    }
+}
+
 macro_rules! legacy_index {
     ($($name:ident),+) => {
         $(
@@ -448,6 +516,54 @@ mod tests {
         assert_eq!(SortKind::default(), SortKind::Descending);
         assert_eq!(ThemeMode::default(), ThemeMode::System);
         assert_eq!(Backdrop::default(), Backdrop::None);
+    }
+
+    #[test]
+    fn rule_conditions_are_in_the_legacy_order_with_their_row_titles() {
+        let titles: Vec<&str> = RuleCondition::ORDER.iter().map(|condition| condition.title()).collect();
+
+        assert_eq!(
+            titles,
+            [
+                "Session Lock",
+                "Focus Mode",
+                "Sleep Mode",
+                "Memory Usage",
+                "Remote Desktop",
+                "Battery Power",
+                "User Switch",
+                "Graphics Usage",
+                "Network Usage",
+                "Log Out",
+                "Virtualization",
+                "Processor Usage",
+                "Full Screen Mode",
+                "Screen Saver",
+                "Battery Saver",
+            ]
+        );
+        for (index, condition) in RuleCondition::ORDER.iter().enumerate() {
+            assert_eq!(*condition as usize, index, "{condition:?} is declared at its place in the order");
+        }
+    }
+
+    #[test]
+    fn only_the_event_conditions_are_immediate() {
+        let immediate: Vec<RuleCondition> = RuleCondition::ORDER
+            .into_iter()
+            .filter(|condition| condition.is_immediate())
+            .collect();
+
+        assert_eq!(
+            immediate,
+            [
+                RuleCondition::Lock,
+                RuleCondition::Sleep,
+                RuleCondition::Console,
+                RuleCondition::Session,
+                RuleCondition::ScreenSaver,
+            ]
+        );
     }
 
     #[test]

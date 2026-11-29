@@ -2,7 +2,7 @@
 //! aside. Everything here is pure: the service reads the foreground window and the monitors, feeds them in and
 //! performs what comes out, so the rule is tested without a desktop.
 
-use sucrose_core::settings::FullScreenAction;
+use sucrose_core::settings::{FullScreenAction, FullScreenScope};
 use sucrose_platform::{ForegroundWindow, MonitorInfo};
 
 /// The loop timer that samples the foreground window. It only exists while the rule is on (D-008).
@@ -113,6 +113,14 @@ pub enum ActionScope {
     AllMonitors,
     /// Only the renderers of the monitors the fullscreen window covers.
     AffectedMonitor,
+}
+
+/// The monitors the rule acts on for `Backgroundog.FullScreenScope` (Phase 2 D-05).
+pub fn action_scope(scope: FullScreenScope) -> ActionScope {
+    match scope {
+        FullScreenScope::AllMonitors => ActionScope::AllMonitors,
+        FullScreenScope::AffectedMonitor => ActionScope::AffectedMonitor,
+    }
 }
 
 /// What the service does to the renderer of one monitor.
