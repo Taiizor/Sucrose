@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use sucrose_core::{
     library::scan,
     paths::legacy_data_dir,
-    settings::{DisplayScreenType, EngineType, FullScreenAction, RuleCondition, ScreenArea, Stretch, ThemeMode},
+    settings::{
+        DisplayScreenType, EngineType, FullScreenAction, PauseKind, RuleCondition, ScreenArea, Stretch, ThemeMode,
+    },
     theme::{WallpaperType, check_selected},
     version::app_version,
 };
@@ -3283,6 +3285,12 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     });
     wait_for_renderer_log(&service, "paused=true", 20);
 
+    // The Pause Rule reaches the running renderer without a restart and applies from its next pause.
+    portal.request(&PortalRequest::Change(SettingChange::PausePerformanceType(
+        PauseKind::Heavy,
+    )));
+    wait_for_renderer_log(&service, "pause level changed", 10);
+
     // Resume releases the wallpaper after the recovery debounce.
     portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
         condition: RuleCondition::Memory,
@@ -3333,6 +3341,7 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     }
 
     let settings = service.settings_file();
+    assert_eq!(settings["Backgroundog"]["PausePerformanceType"], "Heavy");
     assert_eq!(settings["Backgroundog"]["PerformanceCounter"], false);
     assert_eq!(settings["Backgroundog"]["MemoryPerformance"], "Close");
 }
