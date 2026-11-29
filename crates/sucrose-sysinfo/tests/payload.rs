@@ -692,3 +692,43 @@ fn a_disk_instance_has_the_seven_legacy_keys_with_the_rates_in_their_units() {
     assert_eq!(physical["Write"], 2048.0);
     assert_eq!(physical["FormatWriteData"], "2.00 Kilobyte");
 }
+
+#[cfg(windows)]
+#[test]
+fn the_storage_group_of_this_machine_has_the_legacy_keys_and_value_types() {
+    let mut sampler = sucrose_sysinfo::StorageSampler::new().expect("the disk counters open");
+    thread::sleep(Duration::from_millis(1100));
+    let readings = sampler.read().expect("the disk counters read");
+    assert!(sampler.take_drives_error().is_none(), "WMI gives the logical drives");
+    let value = storage_snapshot(&readings);
+
+    assert_eq!(keys(&value), STORAGE_KEYS);
+    assert_eq!(value["State"], true, "this machine has a logical drive");
+    for row in value["Drivers"].as_array().expect("a list") {
+        assert_eq!(keys(row), DRIVE_KEYS);
+        assert!(row["Size"].is_i64() && row["FreeSpace"].is_i64() && row["UsedSpace"].is_i64());
+        assert!(row["Name"].as_str().is_some_and(|name| name.ends_with(':')), "{row}");
+        assert!(row["FormatSizeData"].is_string());
+    }
+    for list in ["LogicalDrivers", "PhysicalDrivers"] {
+        let disks = value[list].as_array().expect("a list");
+        assert!(
+            disks.iter().any(|disk| disk["Name"] == "_Total"),
+            "{list} has the _Total instance: {disks:?}"
+        );
+        for disk in disks {
+            assert_eq!(keys(disk), DISK_KEYS);
+            assert!(disk["Read"].as_f64().is_some_and(|rate| rate >= 0.0), "{disk}");
+            assert!(disk["Write"].as_f64().is_some_and(|rate| rate >= 0.0), "{disk}");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn other_systems_report_the_disk_counters_as_unsupported() {
+    assert!(matches!(
+        sucrose_sysinfo::StorageSampler::new(),
+        Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
+    ));
+}

@@ -16,7 +16,7 @@ use sucrose_core::compatible::DataGroup;
 use sucrose_ipc::blob::BLOB_MAX;
 use sucrose_platform::PlatformError;
 use sucrose_sysinfo::{
-    AudioCapture, GraphicSampler, MediaSession, NetworkReading, Pinger, ProcessorSampler, SysInfoError,
+    AudioCapture, GraphicSampler, MediaSession, NetworkReading, Pinger, ProcessorSampler, StorageSampler, SysInfoError,
     ThroughputSampler,
 };
 
@@ -507,6 +507,8 @@ struct SystemState {
     graphic_for: String,
     /// The throughput counters and the pinger of the Network group, open while a page wants it.
     network: Held<NetworkState>,
+    /// The disk counters and the drive list of the Storage group, open while a page wants it.
+    storage: Held<StorageSampler>,
     settings: DataSettings,
     audio: Held<AudioCapture>,
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
@@ -528,6 +530,7 @@ impl SystemState {
             graphic: Held::Empty,
             graphic_for: String::new(),
             network: Held::Empty,
+            storage: Held::Empty,
             settings,
             audio: Held::Empty,
             media: Held::Empty,
@@ -557,6 +560,7 @@ impl SystemState {
             DataGroup::Processor => self.processor(),
             DataGroup::Graphic => self.graphic(),
             DataGroup::Network => self.network(),
+            DataGroup::Storage => self.storage(),
             // Nothing is held between readings: the sources are read when a page asks and not at all otherwise (D-24).
             DataGroup::Battery => self.plain(
                 group,
@@ -586,7 +590,6 @@ impl SystemState {
                 self.motherboard = held;
                 value
             }
-            _ => None,
         }
     }
 
@@ -765,6 +768,41 @@ impl SystemState {
         }))
     }
 
+    /// The Storage group: the disk counters are opened by the first reading and kept until the group is released; the
+    /// sampler asks WMI for the drive list at most every 10 s. A failing source gives the legacy default and is tried again
+    /// after [`RETRY_AFTER`]; a failed drive list keeps the drives the group had (D-24).
+    fn storage(&mut self) -> Option<Value> {
+        if self.storage.may_try() {
+            match StorageSampler::new() {
+                Ok(sampler) => self.storage = Held::Ready(sampler),
+                Err(SysInfoError::Unsupported(what)) => {
+                    tracing::debug!(group = ?DataGroup::Storage, what, "the data group has no provider on this OS");
+                    return None;
+                }
+                Err(error) => {
+                    self.failed(DataGroup::Storage, &error);
+                    self.storage = Held::Failed(Instant::now());
+                }
+            }
+        }
+        let Held::Ready(sampler) = &mut self.storage else {
+            return Some(sucrose_sysinfo::storage_unavailable());
+        };
+        let read = sampler.read();
+        let drives_error = sampler.take_drives_error();
+        if let Some(error) = drives_error {
+            self.failed(DataGroup::Storage, &error);
+        }
+        match read {
+            Ok(readings) => Some(sucrose_sysinfo::storage_snapshot(&readings)),
+            Err(error) => {
+                self.failed(DataGroup::Storage, &error);
+                self.storage = Held::Failed(Instant::now());
+                Some(sucrose_sysinfo::storage_unavailable())
+            }
+        }
+    }
+
     /// The Audio group: the loopback capture is opened by the first reading and kept until the group is released (D-24). A
     /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`].
     fn audio(&mut self) -> Option<Value> {
@@ -834,6 +872,8 @@ impl SystemState {
             DataGroup::Graphic => self.graphic = Held::Empty,
             // The pinger ends with its state; the counters close.
             DataGroup::Network => self.network = Held::Empty,
+            // The counters close and the cached drive list goes with the sampler.
+            DataGroup::Storage => self.storage = Held::Empty,
             DataGroup::Audio => {
                 if matches!(self.audio, Held::Ready(_)) {
                     tracing::info!("audio capture stopped");
@@ -1258,10 +1298,11 @@ mod tests {
     }
 
     #[test]
-    fn the_system_sampler_gives_the_date_and_nothing_for_groups_without_a_provider() {
+    fn the_system_sampler_gives_the_date_and_leaves_out_what_this_os_cannot_read() {
         let sample = system_sampler();
 
-        assert!(sample(DataGroup::Storage).is_none(), "the storage has no provider yet");
+        #[cfg(not(windows))]
+        assert!(sample(DataGroup::Storage).is_none(), "no disk counters on this OS");
         #[cfg(windows)]
         {
             let text = sample(DataGroup::Date).expect("the date reads");
@@ -1321,6 +1362,37 @@ mod tests {
         state.release(DataGroup::Network);
         assert!(
             matches!(state.network, Held::Empty),
+            "nothing is held once no page wants the group"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_storage_group_has_the_legacy_keys_and_its_counters_go_with_the_group() {
+        let mut state = SystemState::new();
+        let first = state.read(DataGroup::Storage).expect("the storage group reads");
+        let keys: Vec<&str> = first
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["State", "Drivers", "LogicalDrivers", "PhysicalDrivers"]);
+        assert!(matches!(state.storage, Held::Ready(_)), "the counters are held");
+
+        thread::sleep(Duration::from_millis(1100));
+        let second = state.read(DataGroup::Storage).expect("the storage group reads");
+        assert_eq!(second["State"], true, "this machine has a logical drive");
+        assert!(
+            second["LogicalDrivers"]
+                .as_array()
+                .is_some_and(|disks| disks.iter().any(|disk| disk["Name"] == "_Total")),
+            "the disk rates are read: {second}"
+        );
+
+        state.release(DataGroup::Storage);
+        assert!(
+            matches!(state.storage, Held::Empty),
             "nothing is held once no page wants the group"
         );
     }
