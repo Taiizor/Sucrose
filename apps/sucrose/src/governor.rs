@@ -91,8 +91,20 @@ impl RuleSet {
 
 /// The size in bytes of `value` in the legacy `StorageType` unit `unit` (Bit, Byte, Kilobyte up to Yottabyte, base 1024
 /// as the C# Palila mode does); a name this build does not know counts as bytes.
-pub fn storage_bytes(_value: u32, _unit: &str) -> f64 {
-    0.0
+pub fn storage_bytes(value: u32, unit: &str) -> f64 {
+    let factor = match unit {
+        "Bit" => 0.125,
+        "Kilobyte" => 1024_f64,
+        "Megabyte" => 1024_f64.powi(2),
+        "Gigabyte" => 1024_f64.powi(3),
+        "Terabyte" => 1024_f64.powi(4),
+        "Petabyte" => 1024_f64.powi(5),
+        "Exabyte" => 1024_f64.powi(6),
+        "Zetabyte" => 1024_f64.powi(7),
+        "Yottabyte" => 1024_f64.powi(8),
+        _ => 1.0,
+    };
+    f64::from(value) * factor
 }
 
 /// What the power state says, when the PC has a battery or not.
@@ -177,6 +189,18 @@ impl Default for Signals {
     }
 }
 
+/// The three sub-checks of the network condition, in the order the legacy rule tries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetworkCheck {
+    Ping,
+    Upload,
+    Download,
+}
+
+impl NetworkCheck {
+    const ORDER: [Self; 3] = [Self::Ping, Self::Upload, Self::Download];
+}
+
 /// The rule that acts now.
 #[derive(Debug, Clone)]
 struct Active {
@@ -195,6 +219,8 @@ pub struct Governor {
     rules: RuleSet,
     debounces: Vec<Debounce>,
     active: Option<Active>,
+    /// The sub-check that made the network condition act: only it decides the recovery.
+    network_check: Option<NetworkCheck>,
 }
 
 impl Governor {
@@ -204,12 +230,28 @@ impl Governor {
             rules,
             debounces: RuleCondition::ORDER.into_iter().map(debounce_of).collect(),
             active: None,
+            network_check: None,
         }
     }
 
     /// Replaces the rules after a settings change: what is active stays until its recovery, which a rule now set to
     /// Resume or a counter now off lets happen after the usual 3 samples.
-    pub fn set_rules(&mut self, _rules: RuleSet) {}
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the settings that change a rule while it runs arrive with the Portal's rule page"
+        )
+    )]
+    pub fn set_rules(&mut self, rules: RuleSet) {
+        self.rules = rules;
+        for condition in RuleCondition::ORDER {
+            let acts = self.active.as_ref().is_some_and(|active| active.condition == condition);
+            if !acts && !self.rules.is_armed(condition) {
+                self.debounces[condition as usize] = debounce_of(condition);
+            }
+        }
+    }
 
     /// Whether the signal of `condition` has to be read.
     pub fn reads(&self, condition: RuleCondition) -> bool {
@@ -246,6 +288,9 @@ impl Governor {
             if other != condition {
                 self.debounces[other as usize] = debounce_of(other);
             }
+        }
+        if condition == RuleCondition::Network {
+            self.network_check = signals.network.and_then(|sample| self.triggering_check(&sample));
         }
         let action = self.rules.action(condition);
         let scope = if condition == RuleCondition::FullScreen {
@@ -295,20 +340,73 @@ impl Governor {
         let Some(active) = self.active.take() else {
             return Vec::new();
         };
+        self.network_check = None;
         plan_action(active.action, active.scope, false, &active.acted, all)
     }
 
     /// Whether `condition` holds in `signals`; `None` when its signal was not read, which neither triggers nor recovers.
     fn holds(&self, condition: RuleCondition, signals: &Signals) -> Option<bool> {
+        let rules = &self.rules;
         match condition {
-            RuleCondition::Memory => {
-                let load = signals.memory_load?;
-                let limit = self.rules.memory_usage;
-                Some(limit > 0 && load >= f32::from(limit))
+            RuleCondition::Lock => Some(signals.locked),
+            RuleCondition::Focus => Some(!signals.desktop_focused),
+            RuleCondition::Sleep => Some(signals.asleep),
+            RuleCondition::Memory => load_holds(signals.memory_load, rules.memory_usage),
+            RuleCondition::Remote => Some(signals.remote_session || signals.remote_tool),
+            RuleCondition::Battery => {
+                let power = signals.power?;
+                if !power.has_battery || power.on_ac || rules.battery_usage == 0 {
+                    return Some(false);
+                }
+                power.percent.map(|percent| percent <= rules.battery_usage)
             }
+            RuleCondition::Console => Some(!signals.console_connected),
+            RuleCondition::Graphic => load_holds(signals.gpu_load, rules.graphic_usage),
+            RuleCondition::Network => {
+                let sample = signals.network?;
+                match self.network_check {
+                    // While it acts only the sub-check that triggered it counts.
+                    Some(check) => self.network_holds(check, &sample),
+                    None => {
+                        let results = NetworkCheck::ORDER.map(|check| self.network_holds(check, &sample));
+                        if results.contains(&Some(true)) {
+                            Some(true)
+                        } else if results.contains(&Some(false)) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+            RuleCondition::Session => Some(!signals.logged_on),
+            RuleCondition::Virtual => Some(signals.virtual_app),
+            RuleCondition::Processor => load_holds(signals.cpu_load, rules.processor_usage),
             RuleCondition::FullScreen => Some(!signals.fullscreen.is_empty()),
-            _ => None,
+            RuleCondition::ScreenSaver => Some(signals.screen_saver),
+            RuleCondition::BatterySaver => signals.power.map(|power| power.has_battery && power.saver_on),
         }
+    }
+
+    /// Whether the sub-check `check` of the network condition holds. A check counts only when its threshold is above
+    /// 0 (a ping of 0 never shadows the upload and download checks); an unread ping is unknown.
+    fn network_holds(&self, check: NetworkCheck, sample: &NetworkSample) -> Option<bool> {
+        let rules = &self.rules;
+        match check {
+            NetworkCheck::Ping if rules.ping_value == 0 => Some(false),
+            NetworkCheck::Ping => sample.ping_ms.map(|ping| ping >= u64::from(rules.ping_value)),
+            NetworkCheck::Upload if rules.upload_value == 0 => Some(false),
+            NetworkCheck::Upload => Some(sample.upload_bps >= rules.upload_bytes),
+            NetworkCheck::Download if rules.download_value == 0 => Some(false),
+            NetworkCheck::Download => Some(sample.download_bps >= rules.download_bytes),
+        }
+    }
+
+    /// The first sub-check, in the legacy order, that holds in `sample`.
+    fn triggering_check(&self, sample: &NetworkSample) -> Option<NetworkCheck> {
+        NetworkCheck::ORDER
+            .into_iter()
+            .find(|check| self.network_holds(*check, sample) == Some(true))
     }
 
     /// The condition that acts now and its action.
@@ -329,6 +427,12 @@ impl Governor {
             .as_ref()
             .is_some_and(|active| active.action == PerformanceType::Pause && active.acts_on(monitor))
     }
+}
+
+/// Whether a load of `load` percent reaches `limit`: at the limit it triggers, a limit of 0 never does, an unread load is
+/// unknown.
+fn load_holds(load: Option<f32>, limit: u8) -> Option<bool> {
+    load.map(|load| limit > 0 && load >= f32::from(limit))
 }
 
 /// The debounce of `condition`: the event conditions act at once, the polled ones after 5 samples and recover after 3.
@@ -590,11 +694,7 @@ mod tests {
     fn table() -> Vec<(RuleCondition, Signals, Signals)> {
         let on = Signals::default;
         vec![
-            (
-                RuleCondition::Lock,
-                Signals { locked: true, ..on() },
-                on(),
-            ),
+            (RuleCondition::Lock, Signals { locked: true, ..on() }, on()),
             (
                 RuleCondition::Focus,
                 Signals {
@@ -926,7 +1026,10 @@ mod tests {
         );
         assert_eq!(governor.state(), None);
         for _ in 0..10 {
-            assert!(governor.evaluate(&memory(90.0), &all, true).is_empty(), "a Resume rule never acts");
+            assert!(
+                governor.evaluate(&memory(90.0), &all, true).is_empty(),
+                "a Resume rule never acts"
+            );
         }
     }
 
@@ -990,7 +1093,11 @@ mod tests {
             for _ in 0..20 {
                 governor.evaluate(&load(100.0), &all, true);
             }
-            assert_eq!(governor.state(), None, "{condition:?} with a threshold of 0 never triggers");
+            assert_eq!(
+                governor.state(),
+                None,
+                "{condition:?} with a threshold of 0 never triggers"
+            );
         }
     }
 
@@ -1002,7 +1109,10 @@ mod tests {
             remote_tool: true,
             ..Signals::default()
         };
-        assert!(!run_until_it_acts(&mut remote, &tool, &all).is_empty(), "a remote-control tool counts");
+        assert!(
+            !run_until_it_acts(&mut remote, &tool, &all).is_empty(),
+            "a remote-control tool counts"
+        );
 
         for (sample, triggers) in [
             (power(false, 50, false), true),
@@ -1039,7 +1149,10 @@ mod tests {
             }),
             ..Signals::default()
         };
-        assert!(run_until_it_acts(&mut saver, &no_battery, &all).is_empty(), "battery saver needs a battery");
+        assert!(
+            run_until_it_acts(&mut saver, &no_battery, &all).is_empty(),
+            "battery saver needs a battery"
+        );
     }
 
     #[test]
@@ -1073,7 +1186,10 @@ mod tests {
             network: network(Some(5000), 1e12, 1e12),
             ..Signals::default()
         };
-        assert!(run_until_it_acts(&mut governor, &everything, &all).is_empty(), "every threshold 0 never triggers");
+        assert!(
+            run_until_it_acts(&mut governor, &everything, &all).is_empty(),
+            "every threshold 0 never triggers"
+        );
     }
 
     #[test]
@@ -1096,7 +1212,10 @@ mod tests {
         for _ in 0..RECOVER_SAMPLES - 1 {
             assert!(governor.evaluate(&ping_fine, &all, true).is_empty());
         }
-        assert_eq!(governor.evaluate(&ping_fine, &all, true), acts(&[("A", RuleAction::Resume)]));
+        assert_eq!(
+            governor.evaluate(&ping_fine, &all, true),
+            acts(&[("A", RuleAction::Resume)])
+        );
 
         // An upload trigger is not recovered by a fine ping.
         let upload_only = Signals {
