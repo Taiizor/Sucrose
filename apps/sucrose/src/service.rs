@@ -1615,7 +1615,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let engines = engines::detect(&engines::exe_dir(), &*platform);
     let (plan, mut host) = plan_wallpapers(&engines);
     let assignments = SharedAssignments::default();
-    let mut fleet = Fleet::new(plan.job, Arc::clone(&assignments), engines);
+    let mut fleet = Fleet::new(
+        plan.job,
+        host.settings().engine.volume,
+        Arc::clone(&assignments),
+        engines,
+    );
     fleet.configure(Placement::from_settings(host.settings()), plan.others);
     let mut status = plan.status;
 
@@ -4405,13 +4410,13 @@ impl Fleet {
     }
 
     /// A fleet whose one job plays on every monitor, until [`Fleet::configure`] gives it the placement of the settings.
-    fn new(job: Option<Job>, assignments: SharedAssignments, engines: EngineReport) -> Self {
+    /// `volume` is the saved Engine Volume. It is not taken from the job: with nothing to play at the start there is
+    /// none, and the themes used later still play at the saved volume (PLAY-02).
+    fn new(job: Option<Job>, volume: u8, assignments: SharedAssignments, engines: EngineReport) -> Self {
         let mut fallbacks = Fallbacks::default();
         let mut jobs = BTreeMap::new();
         let mut selected = String::new();
-        let mut volume = 100;
         if let Some(job) = job {
-            volume = job.settings.volume;
             fallbacks.set(job.kind, job.fallback.clone());
             selected = job.folder();
             jobs.insert(selected.clone(), job);
@@ -7915,7 +7920,7 @@ mod tests {
             properties: None,
             properties_kind: None,
         };
-        Fleet::new(Some(job), SharedAssignments::default(), installed_engines())
+        Fleet::new(Some(job), 100, SharedAssignments::default(), installed_engines())
     }
 
     /// A fleet whose monitors each have a slot; `playing` names the monitors whose renderer shows its first frame.
@@ -8205,6 +8210,33 @@ mod tests {
                 [40, 0, 0, 70, 100].map(ToRenderer::SetVolume),
                 "slot {slot}"
             );
+        }
+    }
+
+    #[test]
+    fn a_fleet_started_without_a_job_gives_the_theme_used_later_the_saved_volume() {
+        // Nothing is selected at the start (or the selected theme is refused), so no job carries the volume. 0 is the
+        // worst case: a wallpaper the user silenced must not play.
+        for saved in [0, 50] {
+            let mut fleet = Fleet::new(None, saved, SharedAssignments::default(), installed_engines());
+            let renderers = SharedRenderers::default();
+            let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+            let ctx = Ctx {
+                supervisor: &supervisor,
+                renderers: &renderers,
+            };
+            // A rule holds the monitor closed: the first Use makes its slot and assignment and starts no process.
+            fleet.governor = Some(triggered(PerformanceType::Close, &[D1]));
+            let mut job = use_job("C:/themes/new/video.mp4");
+            job.settings.volume = saved;
+
+            fleet.placement.selected = job.folder();
+            fleet.adopt_job(job);
+            fleet.apply_snapshot(vec![monitor_at(D1, true, [0, 0, 1920, 1080])], &ctx);
+
+            let slot = fleet.slots.slot_of(D1).expect("a slot");
+            assert_eq!(lock_assignments(&fleet.assignments)[&slot].settings.volume, saved);
+            assert_eq!(fleet.heard(), saved, "what a promoted master is told");
         }
     }
 
@@ -9402,7 +9434,7 @@ mod tests {
 
     #[test]
     fn enable_governor_without_a_job_stays_off() {
-        let mut fleet = Fleet::new(None, SharedAssignments::default(), installed_engines());
+        let mut fleet = Fleet::new(None, 100, SharedAssignments::default(), installed_engines());
 
         assert!(!fleet.enable_governor(fullscreen_rules(PerformanceType::Pause), PauseKind::Light));
         assert!(fleet.governor.is_none());
