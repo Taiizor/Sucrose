@@ -5,10 +5,11 @@ use std::{path::Path, time::Duration};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
+    input::{Input, InputEvent},
     slider::{Slider, SliderEvent, SliderState},
     tooltip::Tooltip,
 };
@@ -19,8 +20,8 @@ use sucrose_ipc::portal::{
 };
 
 use super::row::{
-    Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SLIDER_WIDTH, SettingRow, choice_select, control_state,
-    footer_line, label_text, on_choice, select_box, show_choice, slider_percent,
+    Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
+    choice_select, control_state, footer_line, label_text, on_choice, select_box, show_choice, slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -216,6 +217,29 @@ const PATH_CHARS: usize = 64;
 /// How long the opacity slider rests before its value is sent.
 const SLIDER_REST: Duration = Duration::from_millis(150);
 
+/// The titles of the page's groups, from the top (UI-SPEC: General).
+pub const GROUP_TITLES: [&str; 3] = [
+    "Portal.SettingsPage.GroupBehavior",
+    "Portal.Area.Sound",
+    "Portal.SettingsPage.GroupLibrary",
+];
+
+/// The least and the most of the sensitivity of the others-silent rule, in seconds (legacy: 1 to 10).
+const SENSITIVITY_RANGE: (u32, u32) = (1, 10);
+
+/// Width of the readout beside the volume slider.
+const VOLUME_READOUT_WIDTH: f32 = 48.0;
+
+/// The speaker that shows an Engine Volume of `percent`: crossed out at 0, then one more wave for each third.
+pub fn volume_icon(percent: u8) -> IconName {
+    match percent {
+        0 => IconName::VolumeX,
+        1..=33 => IconName::Volume,
+        34..=66 => IconName::Volume1,
+        _ => IconName::Volume2,
+    }
+}
+
 fn theme_choices() -> Vec<Choice<ThemeMode>> {
     [
         (ThemeMode::Light, "Portal.GeneralSettingPage.ThemeMode.Light"),
@@ -343,6 +367,10 @@ pub struct GeneralPage {
     opacity: Entity<SliderState>,
     /// The send that waits for the slider to rest; replacing it cancels the one before.
     opacity_rest: Option<Task<()>>,
+    /// The Engine Volume slider; it sends on release only.
+    volume: Entity<SliderState>,
+    /// The sensitivity of the others-silent rule, 1 to 10 seconds.
+    sensitivity: NumberField,
     /// Why the image the user picked last was not used.
     image_error: Option<BackgroundError>,
     /// The folder a MoveLibrary request is on its way for; the answer says what became of it.
@@ -376,6 +404,8 @@ impl GeneralPage {
         let backdrop = choice_select(backdrop_choices(window_backdrop), None, window, cx);
         let stretch = choice_select(stretch_choices(), None, window, cx);
         let opacity = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(100.0));
+        let volume = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0));
+        let sensitivity = NumberField::new(SENSITIVITY_RANGE.0, SENSITIVITY_RANGE.1, window, cx);
         let subscriptions = vec![
             on_choice(&theme, window, cx, |this, mode, _, _| {
                 this.send(SettingChange::ThemeMode(mode));
@@ -399,6 +429,20 @@ impl GeneralPage {
                     this.send_opacity(slider_percent(value.start()));
                 }
             }),
+            // Dragging the volume only moves the icon and the readout; the volume is sent once, on release.
+            cx.subscribe_in(&volume, window, |this, _, event: &SliderEvent, _, cx| match event {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(value) => {
+                    this.send_volume(slider_percent(value.start()));
+                    cx.notify();
+                }
+            }),
+            // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
+            cx.subscribe_in(&sensitivity.state, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_sensitivity(window, cx);
+                }
+            }),
             // The layer's decode error shows in the row.
             cx.observe(&background, |_, _, cx| cx.notify()),
         ];
@@ -414,6 +458,8 @@ impl GeneralPage {
             stretch,
             opacity,
             opacity_rest: None,
+            volume,
+            sensitivity,
             image_error: None,
             pending_move: None,
             startup_info: None,
@@ -588,6 +634,7 @@ impl GeneralPage {
         show_choice(&self.backdrop, &settings.backdrop, window, cx);
         show_choice(&self.stretch, &settings.background_stretch, window, cx);
         self.show_opacity(settings.background_opacity, window, cx);
+        self.show_sound(settings, window, cx);
         cx.notify();
     }
 
@@ -631,6 +678,9 @@ impl GeneralPage {
                 show_choice(&self.stretch, &settings.background_stretch, window, cx);
             }
             SettingChange::BackgroundOpacity(_) => self.show_opacity(settings.background_opacity, window, cx),
+            SettingChange::WallpaperVolume(_) | SettingChange::VolumeSilentSensitivity(_) => {
+                self.show_sound(settings, window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -643,6 +693,7 @@ impl GeneralPage {
             || self.notify.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.backdrop.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.stretch.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.sensitivity.focused(window, cx)
     }
 
     fn state(&self) -> ControlState {
@@ -667,6 +718,36 @@ impl GeneralPage {
     fn show_opacity(&self, percent: u8, window: &mut Window, cx: &mut App) {
         self.opacity
             .update(cx, |slider, cx| slider.set_value(f32::from(percent), window, cx));
+    }
+
+    /// The volume slider and the sensitivity field show the broadcast values.
+    fn show_sound(&self, settings: &PortalSettings, window: &mut Window, cx: &mut App) {
+        self.volume.update(cx, |slider, cx| {
+            slider.set_value(f32::from(settings.sound.volume), window, cx)
+        });
+        self.sensitivity.show(u32::from(settings.sound.sensitivity), window, cx);
+    }
+
+    /// Sends the Engine Volume the slider was released on, unless it is the one the service reported.
+    fn send_volume(&self, percent: u8) {
+        if self.settings.as_ref().is_some_and(|s| s.sound.volume != percent) {
+            self.send(SettingChange::WallpaperVolume(percent));
+        }
+    }
+
+    /// Commits the sensitivity field: the clamped value is shown and sent when it differs from the broadcast one.
+    fn commit_sensitivity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let previous = u32::from(settings.sound.sensitivity);
+        if self.state() != ControlState::Enabled {
+            self.sensitivity.show(previous, window, cx);
+            return;
+        }
+        if let Some(value) = self.sensitivity.commit(previous, window, cx) {
+            let seconds = u8::try_from(value).unwrap_or(u8::try_from(SENSITIVITY_RANGE.1).unwrap_or(10));
+            self.link
+                .send(PortalRequest::Change(SettingChange::VolumeSilentSensitivity(seconds)));
+        }
     }
 
     fn send_opacity(&self, percent: u8) {
@@ -951,14 +1032,56 @@ impl Render for GeneralPage {
         .state(state)
         .build(cx);
 
+        // Engine Volume: the level speaker, the slider and the number; the sound rules sit under it.
+        let level = slider_percent(self.volume.read(cx).value().start());
+        let sound_row = SettingRow::new(
+            tr("Portal.GeneralSettingPage.EngineVolume"),
+            Some(tr("Portal.GeneralSettingPage.EngineVolume.Description")),
+        )
+        .control(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(Icon::new(volume_icon(level)).small().text_color(muted))
+                .child(Slider::new(&self.volume).w(px(SLIDER_WIDTH)).disabled(disabled))
+                .child(
+                    div()
+                        .w(px(VOLUME_READOUT_WIDTH))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{level}%")),
+                ),
+            SLIDER_WIDTH + VOLUME_READOUT_WIDTH + 52.0,
+        )
+        .footer(self.checkbox(
+            "volume-desktop",
+            settings.as_ref().is_some_and(|s| s.sound.desktop),
+            tr("Portal.GeneralSettingPage.EngineVolume.VolumeDesktop"),
+            SettingChange::VolumeDesktop,
+            cx,
+        ))
+        .footer(self.checkbox(
+            "volume-silent",
+            settings.as_ref().is_some_and(|s| s.sound.silent),
+            tr("Portal.GeneralSettingPage.EngineVolume.VolumeActive"),
+            SettingChange::VolumeSilent,
+            cx,
+        ))
+        .footer(footer_line(
+            label_text("Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity"),
+            div()
+                .w(px(NUMBER_WIDTH))
+                .child(Input::new(&self.sensitivity.state).disabled(disabled)),
+        ))
+        .state(state)
+        .build(cx);
+
         super::column(
             "settings-general",
             vec![
-                super::group(
-                    tr("Portal.SettingsPage.GroupBehavior"),
-                    vec![theme, startup, notify, backdrop],
-                ),
-                super::group(tr("Portal.SettingsPage.GroupLibrary"), vec![library_row]),
+                super::group(tr(GROUP_TITLES[0]), vec![theme, startup, notify, backdrop]),
+                super::group(tr(GROUP_TITLES[1]), vec![sound_row]),
+                super::group(tr(GROUP_TITLES[2]), vec![library_row]),
             ],
         )
     }
@@ -1250,5 +1373,211 @@ mod tests {
                 Some("Available in a later version")
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange, SoundView};
+
+    use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, volume_icon};
+    use crate::{background::BackgroundImage, ipc::ServiceLink};
+
+    fn settings() -> PortalSettings {
+        PortalSettings {
+            app_visible: true,
+            app_exit: false,
+            run_startup: 0,
+            theme_mode: sucrose_core::settings::ThemeMode::default(),
+            backdrop: sucrose_core::settings::Backdrop::default(),
+            background_image: String::new(),
+            background_stretch: sucrose_core::settings::Stretch::default(),
+            background_opacity: 0,
+            library_pagination: 1,
+            adaptive_layout: 0,
+            adaptive_margin: 5,
+            library_preview: false,
+            library_preview_hide: false,
+            library_sort_mode: sucrose_core::settings::SortMode::default(),
+            library_sort_kind: sucrose_core::settings::SortKind::default(),
+            library_location: String::new(),
+            library_move: false,
+            delete_corrupt: false,
+            hint_tray_icon: false,
+            gif_engine: sucrose_core::settings::EngineType::default(),
+            url_engine: sucrose_core::settings::EngineType::default(),
+            web_engine: sucrose_core::settings::EngineType::default(),
+            video_engine: sucrose_core::settings::EngineType::default(),
+            youtube_engine: sucrose_core::settings::EngineType::default(),
+            application_engine: sucrose_core::settings::EngineType::default(),
+            wallpaper_loop: true,
+            wallpaper_shuffle: true,
+            hardware_acceleration: true,
+            input_type: sucrose_core::settings::InputType::default(),
+            input_module_type: sucrose_core::settings::InputModuleType::default(),
+            input_desktop: false,
+            allow_invalid_certificates: false,
+            developer_mode: false,
+            developer_port: 0,
+            webview_smartscreen: false,
+            screen_device: String::new(),
+            display_screen_type: sucrose_core::settings::DisplayScreenType::PerDisplay,
+            screen_type: sucrose_core::settings::ScreenArea::default(),
+            stretch: sucrose_core::settings::Stretch::default(),
+            performance: Box::default(),
+            sound: SoundView::default(),
+        }
+    }
+
+    fn sound(volume: u8, desktop: bool, silent: bool, sensitivity: u8) -> PortalSettings {
+        PortalSettings {
+            sound: SoundView {
+                volume,
+                desktop,
+                silent,
+                sensitivity,
+            },
+            ..settings()
+        }
+    }
+
+    /// A page the service reported `settings` to, connected or not, and the requests it sends.
+    fn page<'a>(
+        cx: &'a mut TestAppContext,
+        settings: &PortalSettings,
+        connected: bool,
+    ) -> (
+        gpui_kit::Entity<GeneralPage>,
+        &'a mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| {
+            let background = cx.new(|cx| BackgroundImage::new(window, cx));
+            GeneralPage::new(link, true, background, window, cx)
+        });
+        let settings = settings.clone();
+        page.update_in(window, move |page, window, cx| {
+            page.set_connected(connected, cx);
+            page.load(&settings, window, cx);
+        });
+        window.run_until_parked();
+        (page, window, queue)
+    }
+
+    fn requests(queue: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<PortalRequest> {
+        queue.try_iter().collect()
+    }
+
+    #[test]
+    fn sound_the_group_sits_between_appearance_and_library() {
+        assert_eq!(
+            GROUP_TITLES,
+            [
+                "Portal.SettingsPage.GroupBehavior",
+                "Portal.Area.Sound",
+                "Portal.SettingsPage.GroupLibrary"
+            ]
+        );
+    }
+
+    #[test]
+    fn sound_the_speaker_follows_the_level_bands() {
+        let bands = [
+            (0, IconName::VolumeX),
+            (1, IconName::Volume),
+            (33, IconName::Volume),
+            (34, IconName::Volume1),
+            (66, IconName::Volume1),
+            (67, IconName::Volume2),
+            (100, IconName::Volume2),
+        ];
+        for (percent, icon) in bands {
+            assert_eq!(volume_icon(percent), icon, "level {percent}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sound_dragging_the_slider_sends_nothing_and_releasing_it_sends_once(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &sound(20, false, false, 3), true);
+        let slider = page.read_with(window, |page, _| page.volume.clone());
+
+        // A drag: the slider changes, no request.
+        slider.update_in(window, |slider, window, cx| slider.set_value(55.0, window, cx));
+        slider.update(window, |_, cx| cx.emit(SliderEvent::Change(55.0.into())));
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "dragging sends nothing");
+
+        slider.update(window, |_, cx| cx.emit(SliderEvent::Release(55.0.into())));
+        window.run_until_parked();
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::Change(SettingChange::WallpaperVolume(55))]
+        );
+
+        // The release on the reported value changes nothing.
+        slider.update(window, |_, cx| cx.emit(SliderEvent::Release(20.0.into())));
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "the stored value needs no write");
+    }
+
+    #[gpui_kit::test]
+    fn sound_a_refused_volume_shows_the_broadcast_value_again(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &sound(20, false, false, 3), true);
+        let slider = page.read_with(window, |page, _| page.volume.clone());
+        slider.update_in(window, |slider, window, cx| slider.set_value(90.0, window, cx));
+        slider.update(window, |_, cx| cx.emit(SliderEvent::Release(90.0.into())));
+        window.run_until_parked();
+        assert_eq!(requests(&queue).len(), 1);
+
+        // The service refused: the broadcast carries the old value, and the slider returns to it.
+        let broadcast = sound(20, false, false, 3);
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(&broadcast, &SettingChange::WallpaperVolume(90), window, cx);
+        });
+        let shown = slider.read_with(window, |slider, _| slider.value().start());
+        assert!((shown - 20.0).abs() < f32::EPSILON, "shows {shown}");
+    }
+
+    #[gpui_kit::test]
+    fn sound_the_sensitivity_commits_clamped_to_one_through_ten(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &sound(20, true, true, 3), true);
+        let field = page.read_with(window, |page, _| page.sensitivity.state.clone());
+
+        field.update_in(window, |state, window, cx| state.set_value("15", window, cx));
+        page.update_in(window, |page, window, cx| page.commit_sensitivity(window, cx));
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::Change(SettingChange::VolumeSilentSensitivity(10))]
+        );
+        assert_eq!(field.read_with(window, |state, _| state.value().to_string()), "10");
+
+        field.update_in(window, |state, window, cx| state.set_value("0", window, cx));
+        page.update_in(window, |page, window, cx| page.commit_sensitivity(window, cx));
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::Change(SettingChange::VolumeSilentSensitivity(1))]
+        );
+
+        // The reported value again sends nothing.
+        field.update_in(window, |state, window, cx| state.set_value("3", window, cx));
+        page.update_in(window, |page, window, cx| page.commit_sensitivity(window, cx));
+        assert!(requests(&queue).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn sound_without_a_connection_nothing_is_sent(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &sound(20, false, false, 3), false);
+        let slider = page.read_with(window, |page, _| page.volume.clone());
+        slider.update(window, |_, cx| cx.emit(SliderEvent::Release(80.0.into())));
+        let field = page.read_with(window, |page, _| page.sensitivity.state.clone());
+        field.update_in(window, |state, window, cx| state.set_value("7", window, cx));
+        page.update_in(window, |page, window, cx| page.commit_sensitivity(window, cx));
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty());
+        // The field returns to the reported value.
+        assert_eq!(field.read_with(window, |state, _| state.value().to_string()), "3");
     }
 }

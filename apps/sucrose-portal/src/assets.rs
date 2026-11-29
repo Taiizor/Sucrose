@@ -54,6 +54,10 @@ gpui_kit::assets::icon_assets!(
         Trash,
         TriangleAlert,
         Users,
+        Volume,
+        Volume1,
+        Volume2,
+        VolumeX,
         X
     ]
 );
