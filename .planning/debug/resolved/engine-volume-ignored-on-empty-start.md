@@ -131,3 +131,10 @@ whys:
     actionable: "a unit test with no job and a saved volume of 0 and 50; the ignored tests are named in the 04-71 plan's U3"
 why_not_caught: "the 04-68 unit tests only built fleets with a job at volume 100; the ignored desktop tests that start empty were not re-run after 04-68 (they first ran again in 04-71 U3); review did not ask where Fleet.volume comes from without a job"
 recurrence_guard: "apps/sucrose/src/service.rs service::tests::a_fleet_started_without_a_job_gives_the_theme_used_later_the_saved_volume (fails with the 100 fallback); the required volume argument of Fleet::new (the compiler stops a caller that does not pass one); ignored tests the_global_volume_reaches_a_theme_with_its_own_properties_on_cef and _on_webview2; KB pattern: state seeded from an optional startup object needs its own source for the empty case, test the start with nothing selected"
+
+## Post-resolution check (maintainer, 2026-11-29, after the session was closed)
+
+- Scratch data target/vol-check (no theme selected, no display assignment, Engine.WallpaperVolume 60, every rule Resume), release build 9fffcc24, Portal with focus.
+- Maintainer (verbatim): "ilk açılıştaki yani 60 seviyesindeki ses 100e çekip tekrar 60 yapıncaki sesden daha az geliyor" (EN: "the sound at the first start, at level 60, is quieter than after moving to 100 and back to 60"). A first try at 30 was inaudible ("temayı seçtiğim anda hiç ses çıkmadı. ses seviyesini 100 yapınca duyulmaya başladı"; the tone fixture is quiet and mpv's volume curve is cubic).
+- Renderer log: "volume changed volume=60" at the master election, then 100 and 60 from the slider; the first Use does not get 100, so this session's fix holds.
+- The quieter first start is the separate 04-71 defect V1/V4 (first-start level low until the slider moves), for its own /gsd-debug session; logs kept in target/vol-check-logs.
