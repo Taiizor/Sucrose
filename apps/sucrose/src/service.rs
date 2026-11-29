@@ -4484,10 +4484,7 @@ impl Fleet {
         if !rules.armed() || !self.has_jobs() {
             return false;
         }
-        if pause == PauseKind::Heavy {
-            tracing::info!("PausePerformanceType Heavy is handled like Light in M1");
-        }
-        tracing::info!("performance governor on");
+        tracing::info!(pause_level = ?pause, "performance governor on");
         tracing::info!(conditions = ?rules.armed_conditions(), "performance rules armed");
         self.governor = Some(Governor::new(rules));
         true

@@ -313,8 +313,10 @@ impl Engine for GifEngine {
         NAME
     }
 
-    /// Light and Heavy are alike until Round D: the frame timer stops and the decode thread waits on its full channel,
-    /// so a paused animation uses no CPU and keeps its frame.
+    /// Light stops the frame timer, and the decode thread waits on its full channel, so a paused animation uses no CPU and
+    /// keeps its frame. Heavy, which the renderer asks for after the Light step, also ends the decode thread and drops the
+    /// frames it had decoded; the presented frame and the frame index stay, and the resume starts the decoder again at the
+    /// next frame (D-044).
     fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
         self.shared.paused.store(paused, Ordering::SeqCst);
         self.queue(Command::Pause { paused, level });
@@ -374,6 +376,9 @@ pub struct GifPump {
     decoder: Option<Decoder>,
     /// A message taken from the channel before the pump was ready for it (`start` waits for the first one).
     peeked: Option<Message>,
+    /// While a Heavy pause holds the decoder released: the frame index the decoder starts at on the resume. No decoder
+    /// is started meanwhile, whatever asks for one (a new size, a new source).
+    released: Option<usize>,
     /// Counts the decoders started, for tests.
     generation: u32,
     paused: bool,
@@ -446,6 +451,7 @@ impl GifPump {
             logged_fit: None,
             decoder: None,
             peeked: None,
+            released: None,
             generation: 0,
             paused: false,
             remaining: None,
@@ -471,7 +477,6 @@ impl GifPump {
     fn restart(&mut self, skip: usize) {
         self.decoder = None;
         self.peeked = None;
-        self.generation += 1;
         self.finished = false;
         self.still = false;
         self.failed = false;
@@ -480,6 +485,12 @@ impl GifPump {
         if self.recording {
             self.delays.clear();
         }
+        if self.released.is_some() {
+            // A Heavy pause holds the decoder: it starts at this frame when the wallpaper resumes.
+            self.released = Some(skip);
+            return;
+        }
+        self.generation += 1;
         self.decoder = Some(Decoder::spawn(
             self.source.clone(),
             self.bound,
@@ -727,7 +738,7 @@ impl GifPump {
         while let Ok(command) = self.commands.try_recv() {
             tracing::debug!(?command, "queued command reached the GIF thread");
             match command {
-                Command::Pause { paused, .. } => self.pause(paused, now),
+                Command::Pause { paused, level } => self.pause(paused, level, now),
                 Command::Loop(looping) => {
                     if looping && self.finished && !self.still {
                         // set_loop(true) after the last frame: start again from frame 0.
@@ -755,17 +766,47 @@ impl GifPump {
         }
     }
 
-    fn pause(&mut self, paused: bool, now: Instant) {
-        if paused == self.paused {
+    fn pause(&mut self, paused: bool, level: PauseLevel, now: Instant) {
+        if paused != self.paused {
+            self.paused = paused;
+            if paused {
+                self.remaining = self.due.map(|due| due.saturating_duration_since(now));
+                self.due = None;
+                self.timers.kill(GIF_TIMER);
+            } else {
+                self.due = self.remaining.take().map(|left| now + left);
+            }
+        }
+        if !paused {
+            self.reacquire_decoder();
+        } else if level == PauseLevel::Heavy {
+            self.release_decoder();
+        }
+    }
+
+    /// The Heavy step: ends the decode thread and drops the frames it decoded, keeping the presented frame and the frame
+    /// index. Nothing is released when no decoder runs (a still picture, a finished or failed pass) or when it already is.
+    fn release_decoder(&mut self) {
+        if self.released.is_some() || self.decoder.is_none() {
             return;
         }
-        self.paused = paused;
-        if paused {
-            self.remaining = self.due.map(|due| due.saturating_duration_since(now));
-            self.due = None;
-            self.timers.kill(GIF_TIMER);
-        } else {
-            self.due = self.remaining.take().map(|left| now + left);
+        // A decoder that was reopened for a new size has not redrawn the frame on screen yet: it starts there again.
+        let next = match self.shown {
+            Some(index) if self.resync => index,
+            Some(index) => index + 1,
+            None => 0,
+        };
+        self.decoder = None;
+        self.peeked = None;
+        self.released = Some(next);
+        tracing::info!(next_frame = next, "gif heavy pause");
+    }
+
+    /// The Heavy resume: the decoder starts again at the frame after the one on screen.
+    fn reacquire_decoder(&mut self) {
+        if let Some(next) = self.released.take() {
+            self.restart(next);
+            tracing::info!(next_frame = next, "gif heavy resume");
         }
     }
 
@@ -1149,6 +1190,82 @@ mod tests {
                 "{level:?}: resume goes on with the next frame"
             );
         }
+    }
+
+    #[test]
+    fn a_light_pause_keeps_the_decoder_and_a_heavy_one_after_it_ends_the_decode_thread() {
+        let mut rig = Rig::new(4, (16, 9), (16, 9), true);
+        rig.run_until(|rig| rig.numbers().len() >= 2);
+
+        rig.engine.set_paused(true, PauseLevel::Light).expect("pause");
+        rig.settle();
+        assert!(rig.pump.decoder.is_some(), "Light keeps the decoder");
+
+        rig.engine.set_paused(true, PauseLevel::Heavy).expect("pause");
+        rig.settle();
+        assert!(
+            rig.pump.decoder.is_none(),
+            "Heavy ends the decode thread and drops its frames"
+        );
+        assert!(rig.pump.peeked.is_none(), "no decoded frame is kept");
+        assert_eq!(
+            rig.numbers().len(),
+            2,
+            "the presented frame stays and nothing new is shown"
+        );
+        assert_eq!(rig.pump.shown, Some(1), "the frame index is kept");
+        // Light alone restarts nothing and a long pause starts no decoder.
+        let generation = rig.pump.generation();
+        rig.clock += Duration::from_secs(10);
+        rig.settle();
+        assert_eq!(rig.pump.generation(), generation);
+        assert!(rig.pump.decoder.is_none());
+    }
+
+    #[test]
+    fn a_heavy_resume_starts_the_decoder_again_and_goes_on_with_the_next_frame() {
+        let mut rig = Rig::new(4, (16, 9), (16, 9), true);
+        rig.run_until(|rig| rig.numbers().len() >= 2);
+        rig.engine.set_paused(true, PauseLevel::Light).expect("pause");
+        rig.engine.set_paused(true, PauseLevel::Heavy).expect("pause");
+        rig.settle();
+        assert!(rig.pump.decoder.is_none());
+
+        rig.engine.set_paused(false, PauseLevel::Heavy).expect("resume");
+        rig.run_until(|rig| rig.numbers().len() >= 6);
+
+        assert!(rig.pump.decoder.is_some(), "the decoder runs again");
+        assert_eq!(
+            &rig.numbers()[..6],
+            [0, 1, 2, 3, 0, 1],
+            "the next frame follows the one on screen and the loop wraps as before"
+        );
+    }
+
+    #[test]
+    fn a_new_size_while_the_decoder_is_released_waits_for_the_resume() {
+        let mut rig = Rig::new(4, (32, 18), (32, 18), true);
+        rig.run_until(|rig| rig.numbers().len() >= 3);
+        rig.engine.set_paused(true, PauseLevel::Light).expect("pause");
+        rig.engine.set_paused(true, PauseLevel::Heavy).expect("pause");
+        rig.settle();
+        let generation = rig.pump.generation();
+
+        rig.pump.resize_to([0, 0, 16, 9]);
+        rig.settle();
+        assert!(rig.pump.decoder.is_none(), "no decoder is started while released");
+        assert_eq!(rig.pump.generation(), generation);
+
+        rig.engine.set_paused(false, PauseLevel::Heavy).expect("resume");
+        let before = rig.recorder.shown.lock().expect("lock").len();
+        rig.run_until(|rig| rig.recorder.shown.lock().expect("lock").len() >= before + 2);
+        let shown = rig.recorder.shown.lock().expect("lock").clone();
+        assert_eq!(
+            shown[before],
+            (2, 16, 9),
+            "the frame on screen is drawn again at the new size"
+        );
+        assert_eq!(shown[before + 1], (3, 16, 9), "and the next frame follows");
     }
 
     #[test]

@@ -86,8 +86,11 @@ pub trait Engine: Send + Sync {
     /// The engine's identity, for the log.
     fn name(&self) -> &'static str;
     /// Pauses or resumes. `level` is the migrated `PausePerformanceType` (D-22): Light resumes instantly, Heavy also
-    /// frees resources; until Round D every engine treats Heavy like Light, as Phase 2 did. No engine suspends a
-    /// process or attaches a debugger to pause (PLAY-05).
+    /// frees resources and keeps the position. The renderer carries a Heavy pause out in two steps (D-044): `Light`
+    /// first, then `Heavy` once the desktop surface holds the last picture, so Heavy may arrive while the engine is
+    /// already paused at Light, and again while it is already released (no change then); a resume restores what
+    /// Heavy released and plays on from the same position. An engine that cannot release anything treats Heavy like
+    /// Light. No engine suspends a process or attaches a debugger to pause (PLAY-05).
     fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError>;
     /// Sets the playback volume, 0..=100.
     fn set_volume(&self, volume: u8) -> Result<(), EngineError>;
