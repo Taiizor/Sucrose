@@ -6,6 +6,7 @@
 pub mod compatible;
 pub mod library;
 pub mod paths;
+pub mod process_lists;
 /// Property lists of themes (`SucroseProperties.json`).
 pub mod properties;
 pub mod settings;
