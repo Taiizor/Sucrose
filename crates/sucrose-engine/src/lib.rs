@@ -4,6 +4,7 @@
 
 pub mod choice;
 pub mod engine;
+pub mod fit;
 pub mod prereq;
 pub mod sync;
 

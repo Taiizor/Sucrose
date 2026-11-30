@@ -82,7 +82,7 @@ mod imp {
         let path = local_file(&assignment.source)?;
         let (width, height) = surface_size(assignment.rect);
         let window = PlaybackWindow::create(wid, width, height)?;
-        let player = Player::open(&window, path, &assignment.settings)?;
+        let player = Player::open(&window, path, &assignment.settings, (width, height))?;
         tracing::info!(
             volume = assignment.settings.volume,
             looping = assignment.settings.looping,
@@ -128,6 +128,8 @@ mod imp {
             let (width, height) = surface_size(rect);
             if let Some(window) = &self.window {
                 window.resize(width, height);
+                // The video's destination is in pixels of the window, so it follows the new size (DESK-05).
+                self.engine.player.set_surface((width, height));
             }
         }
 
@@ -147,9 +149,14 @@ mod imp {
             NAME
         }
 
-        /// Heavy is treated like Light until plan 04-77 decides what Media Foundation can release.
-        fn set_paused(&self, paused: bool, _level: PauseLevel) -> Result<(), EngineError> {
-            self.player.set_paused(paused)
+        /// Light pauses and plays. Heavy, after the surface holds the picture, remembers the position and shuts the media
+        /// engine down, which frees the decoder and the video output; the resume creates it again, seeks and plays (D-044).
+        fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
+            match (paused, level) {
+                (true, PauseLevel::Heavy) => self.player.release(),
+                (true, PauseLevel::Light) => self.player.set_paused(true),
+                (false, _) => self.player.resume(),
+            }
         }
 
         /// The media engine's own volume is not what the user hears: with it at 30, 100 and 0 the renderer's audio session kept
@@ -170,10 +177,8 @@ mod imp {
             self.player.set_loop(looping)
         }
 
-        fn set_stretch(&self, _stretch: Stretch) -> Result<(), EngineError> {
-            Err(EngineError::Unsupported {
-                what: "The stretch mode of the built-in video player".to_owned(),
-            })
+        fn set_stretch(&self, stretch: Stretch) -> Result<(), EngineError> {
+            self.player.set_stretch(stretch)
         }
 
         /// The master selects the audio stream and a follower deselects it (D-02); the mute is the audio controller's.
@@ -182,10 +187,21 @@ mod imp {
             Ok(())
         }
 
-        fn load_source(&self, _source: &Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
-            Err(EngineError::Unsupported {
-                what: "Loading another video into the built-in video player".to_owned(),
-            })
+        /// Plays another verified local file in the same media engine (D-26): the surface, the window and the connection stay.
+        fn load_source(&self, source: &Path, settings: &PlaybackSettings) -> Result<(), EngineError> {
+            let text = source.to_string_lossy();
+            let source = local_file(&text)?;
+            self.player.load(source, settings)
+        }
+
+        /// After a Heavy pause the media engine renders into a window that shows black until its first frame, so the held
+        /// frame stays above it (as CEF's does) and goes when the first frame of the resumed video is shown.
+        fn held_frame_above(&self) -> bool {
+            true
+        }
+
+        fn shows_resumed_picture(&self) -> bool {
+            self.player.events().has_started()
         }
 
         fn clock(&self) -> Option<&dyn EngineClock> {

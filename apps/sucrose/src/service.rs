@@ -4042,14 +4042,14 @@ const PLAYABLE: &[WallpaperType] = &[
     WallpaperType::YouTube,
 ];
 
-/// Whether a running renderer can load another wallpaper in place: only mpv and libVLC can, and only from one to the same
-/// one. A renderer is one process with one engine, so a Use that changes the engine (mpv, libVLC, the built-in GIF
-/// renderer, a web engine) needs a new renderer; and neither a web engine nor the built-in renderer switches to another
-/// file in place yet (their `load_source` is a restart until later plans), so a Use while one of them runs starts a new
-/// renderer too.
+/// Whether a running renderer can load another wallpaper in place: only the video players (mpv, libVLC and the built-in
+/// video player on Media Foundation) can, and only from one to the same one. A renderer is one process with one engine, so
+/// a Use that changes the engine (mpv, libVLC, the built-in video player, the built-in GIF renderer, a web engine) needs a
+/// new renderer; and neither a web engine nor the built-in GIF renderer switches to another file in place yet (their
+/// `load_source` is a restart until later plans), so a Use while one of them runs starts a new renderer too.
 fn loads_in_place(running: EngineType, next: EngineType) -> bool {
     let running = EngineId::from_legacy(running);
-    matches!(running, EngineId::Mpv | EngineId::Vlc) && running == EngineId::from_legacy(next)
+    matches!(running, EngineId::Mpv | EngineId::Vlc | EngineId::BuiltInVideo) && running == EngineId::from_legacy(next)
 }
 
 /// What every renderer plays: the same video or web page with the same settings on each monitor (D-01).
@@ -9951,6 +9951,11 @@ mod tests {
         fn loads_in_place_is_true_only_from_one_player_to_the_same_player() {
             assert!(loads_in_place(EngineType::MpvPlayerLive, EngineType::MpvPlayerLive));
             assert!(loads_in_place(EngineType::VlcPlayerLive, EngineType::VlcPlayerLive));
+            assert!(loads_in_place(EngineType::NebulaLive, EngineType::NebulaLive));
+            assert!(!loads_in_place(EngineType::NebulaLive, EngineType::MpvPlayerLive));
+            assert!(!loads_in_place(EngineType::NebulaLive, EngineType::VlcPlayerLive));
+            assert!(!loads_in_place(EngineType::MpvPlayerLive, EngineType::NebulaLive));
+            assert!(!loads_in_place(EngineType::NebulaLive, EngineType::WebViewLive));
             assert!(!loads_in_place(EngineType::VlcPlayerLive, EngineType::MpvPlayerLive));
             assert!(!loads_in_place(EngineType::MpvPlayerLive, EngineType::VlcPlayerLive));
             assert!(!loads_in_place(EngineType::VlcPlayerLive, EngineType::WebViewLive));

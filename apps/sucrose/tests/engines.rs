@@ -363,9 +363,10 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
 
 /// An H.264 Video theme plays on the built-in video player (Media Foundation): the renderer logs
 /// `engine started engine="MediaFoundation"` and `media foundation first frame`. The Video engine is NebulaLive, so the
-/// choice needs no engine file next to the executable (D-006).
+/// choice needs no engine file next to the executable (D-006). A second theme on the same engine loads in the running
+/// renderer (plan 77).
 #[test]
-#[ignore = "plays a video on the desktop from a scratch data folder; plan 76 runs it"]
+#[ignore = "plays a video on the desktop from a scratch data folder; plans 76 and 77 run it"]
 #[allow(clippy::print_stderr)]
 fn a_video_plays_on_media_foundation() {
     const NAME: &str = "a_video_plays_on_media_foundation";
@@ -410,17 +411,33 @@ fn a_video_plays_on_media_foundation() {
         .expect("the first frame line");
     eprintln!("{NAME}: {first}");
 
-    // Another theme on the same engine ends the renderer through its normal close (the player loads no other file in
-    // place, 04-77), and the next one plays: neither may crash on the way.
+    // Another theme on the same engine is loaded in the running renderer (D-26, plan 77): no new renderer starts, the
+    // renderer logs `source loaded` and shows the new file's first frame.
     write_video_theme(&service, "h264-video-2", &video);
     assert_eq!(use_theme(&mut portal, "h264-video-2"), UseOutcome::Applied);
-    let restarted = wait_for_engine_starts_on_every_slot(&service, 2);
-    for (slot, log) in &restarted {
+    wait_for_renderer_log(&service, "source loaded", 20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        if by_slot
+            .values()
+            .all(|log| log.matches("media foundation first frame").count() >= 2)
+        {
+            for (slot, log) in &by_slot {
+                assert_eq!(
+                    starts(log).len(),
+                    1,
+                    "the renderer of slot {slot} was not started again: {log}"
+                );
+                assert!(!log.contains("ERROR"), "no error on slot {slot}: {log}");
+            }
+            break;
+        }
         assert!(
-            log.contains("the renderer stopped"),
-            "the first renderer of slot {slot} closed cleanly: {log}"
+            std::time::Instant::now() < deadline,
+            "the new file shows no first frame: {by_slot:?}"
         );
-        assert!(!log.contains("ERROR"), "no error on slot {slot}: {log}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
@@ -524,4 +541,129 @@ fn a_video_on_media_foundation_plays_in_step_on_two_monitors() {
             "no seek for drift after the first 5 s: {line}"
         );
     }
+}
+
+/// A Heavy pause keeps the picture and releases Media Foundation (PERF-01, PLAY-05, D-044): with PausePerformanceType Heavy
+/// and a memory rule that pauses (MemoryUsage 1), the renderer pauses like Light, the surface holds the picture (a share of
+/// lit pixels above 0.01) and the media engine is shut down; `PerformanceAction` Memory Resume creates it again and plays
+/// on from the saved position (within 0.3 s); a second pause after the resume captures a picture again. It plays the
+/// H.264 fixture on the desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 77 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_heavy_pause_keeps_the_picture_and_releases_media_foundation() {
+    const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_media_foundation";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "heavy-pause-mf",
+        &json!({
+            "Engine": { "Video": "NebulaLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[
+                ("MemoryPerformance", json!("Pause")),
+                ("MemoryUsage", json!(1)),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+    );
+    write_video_theme(&service, "h264-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(
+        report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::NebulaLive),
+        "the built-in video player is ready: {report:?}"
+    );
+    assert_eq!(use_theme(&mut portal, "h264-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"MediaFoundation\""),
+            "Media Foundation plays on slot {slot}: {log}"
+        );
+    }
+
+    // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
+    wait_for_renderer_log(&service, "heavy pause engine=\"MediaFoundation\" frame=", 40);
+    let logs = renderer_logs(&service);
+    let held = logs
+        .lines()
+        .find(|line| {
+            line.contains("heavy pause") && line.contains("engine=\"MediaFoundation\"") && line.contains("frame=")
+        })
+        .expect("the held-frame line");
+    eprintln!("{NAME}: {held}");
+    assert!(
+        field_number(held, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the held frame has a picture: {held}"
+    );
+    assert!(
+        !logs.contains("no frame captured"),
+        "Media Foundation must keep a held frame, not stay at Light: {logs}"
+    );
+    wait_for_renderer_log(&service, "heavy pause position=", 10);
+    let logs = renderer_logs(&service);
+    let paused_line = logs
+        .lines()
+        .find(|line| line.contains("heavy pause position="))
+        .expect("Media Foundation logs the position it stopped at");
+    eprintln!("{NAME}: {paused_line}");
+    let paused = field_number(paused_line, "position").expect("a position");
+
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    wait_for_renderer_log(&service, "heavy resume position=", 20);
+    wait_for_renderer_log(&service, "held frame released", 20);
+    let logs = renderer_logs(&service);
+    for line in logs
+        .lines()
+        .filter(|line| line.contains("heavy resume") || line.contains("held frame released"))
+    {
+        eprintln!("{NAME}: {line}");
+    }
+    let resumed_line = logs
+        .lines()
+        .find(|line| line.contains("heavy resume position="))
+        .expect("the resume line");
+    let resumed = field_number(resumed_line, "position").expect("a position");
+    assert!(
+        (resumed - paused).abs() <= 0.3,
+        "playback goes on within 0.3 s of {paused}, it came back at {resumed}"
+    );
+
+    // A second pause after the resume captures a picture again.
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Pause,
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let second = loop {
+        let logs = renderer_logs(&service);
+        let frames: Vec<&str> = logs
+            .lines()
+            .filter(|line| {
+                line.contains("heavy pause") && line.contains("engine=\"MediaFoundation\"") && line.contains("frame=")
+            })
+            .collect();
+        if frames.len() >= 2 {
+            break frames[1].to_owned();
+        }
+        assert!(std::time::Instant::now() < deadline, "no second held frame: {logs}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    eprintln!("{NAME}: {second}");
+    assert!(
+        field_number(&second, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the second held frame has a picture: {second}"
+    );
 }
