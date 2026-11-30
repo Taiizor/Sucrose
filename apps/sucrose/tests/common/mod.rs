@@ -594,6 +594,22 @@ pub fn tone_video_file() -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
+/// The H.264 tone video Media Foundation plays (`ffmpeg ... -c:v libx264 ... target/tone-h264/tone.mp4`, scratch and never
+/// committed): `SUCROSE_TEST_H264_VIDEO` when set, else `target/tone-h264/tone.mp4`.
+pub fn h264_video_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SUCROSE_TEST_H264_VIDEO").map(PathBuf::from) {
+        return Some(path).filter(|path| path.is_file());
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = root
+        .ancestors()
+        .nth(2)?
+        .join("target")
+        .join("tone-h264")
+        .join("tone.mp4");
+    file.is_file().then_some(file)
+}
+
 /// The number after `name=` on `line` (a tracing field), when there is one.
 pub fn field_number(line: &str, name: &str) -> Option<f64> {
     line.split(&format!("{name}="))

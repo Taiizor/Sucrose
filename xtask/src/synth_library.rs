@@ -13,7 +13,8 @@
 //! themes the run wrote, so an engine run needs neither the maintainer's library nor his settings. `--media-fixtures`
 //! adds the animation themes `gif-anim`, `apng-anim` and `webp-anim` (480 x 270, 24 frames of 50 ms that draw their frame
 //! number as blocks, built by `media.rs`) and the Video themes `video-clip` (placeholder clip bytes) and `tone-video` (a 5 s AVI with a counter and a quiet 440 Hz
-//! tone that really plays), which `--select` can name too. `--engine
+//! tone that really plays), which `--select` can name too. `--video-file <path>` copies one real video into the Video theme
+//! `video-file` (its Source is the file's name), for the engines that need a codec the fixtures do not use. `--engine
 //! <Type>=<EngineType>` (repeatable, legacy names) sets the engine of a wallpaper type in those settings; an engine the
 //! type does not allow, or an unknown type, is refused before anything is written.
 
@@ -90,6 +91,8 @@ pub struct Plan {
     /// `--assign <device name>=<folder>`: the wallpaper of a connected monitor in Per display, stored under the stable
     /// id the platform reports (`Engine.DisplayAssignments`), in the order given.
     pub assigns: Vec<(String, String)>,
+    /// `--video-file <path>`: a real video copied into the Video theme `video-file` (its Source is the file's name).
+    pub video_file: Option<PathBuf>,
 }
 
 /// Reads one `--assign` value, `<device name>=<folder>`: the device name is a Windows display device (it starts with
@@ -165,8 +168,8 @@ fn set_engine(settings: &mut Settings, kind: WallpaperType, engine: EngineType) 
 }
 
 impl Plan {
-    /// Reads `--out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--select <folder>]
-    /// [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
+    /// Reads `--out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--video-file <path>]
+    /// [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
     /// [--assign <device name>=<folder>]...`.
     fn parse(args: &[String]) -> Outcome<Self> {
         let mut out = None;
@@ -180,6 +183,7 @@ impl Plan {
         let mut display_mode = None;
         let mut screen_device = None;
         let mut assigns: Vec<(String, String)> = Vec::new();
+        let mut video_file = None;
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -204,6 +208,7 @@ impl Plan {
                 "--web-fixtures" => web_fixtures = true,
                 "--media-fixtures" => media_fixtures = true,
                 "--select" => select = Some(value("--select")?.clone()),
+                "--video-file" => video_file = Some(PathBuf::from(value("--video-file")?)),
                 "--engine" => engines.push(parse_engine(value("--engine")?)?),
                 "--display-mode" => display_mode = Some(parse_display_mode(value("--display-mode")?)?),
                 "--screen-device" => screen_device = Some(value("--screen-device")?.clone()),
@@ -229,12 +234,13 @@ impl Plan {
             display_mode,
             screen_device,
             assigns,
+            video_file,
         })
     }
 }
 
 /// `cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures]
-/// [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
+/// [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
 /// [--assign <device name>=<folder>]...`
 pub fn run(args: &[String]) -> ExitCode {
     let result = Plan::parse(args).and_then(|plan| generate(&plan));
@@ -244,7 +250,7 @@ pub fn run(args: &[String]) -> ExitCode {
             eprintln!("synth-library: {message}");
             eprintln!(
                 "usage: cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] \
-                 [--media-fixtures] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] \
+                 [--media-fixtures] [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] \
                  [--screen-device <device name>] [--assign <device name>=<folder>]..."
             );
             ExitCode::FAILURE
@@ -569,6 +575,9 @@ fn marker_for(plan: &Plan) -> String {
     if plan.media_fixtures {
         text.push_str("media-fixtures\n");
     }
+    if let Some(video) = &plan.video_file {
+        text.push_str(&format!("video-file={}\n", video.display()));
+    }
     for (kind, engine) in &plan.engines {
         text.push_str(&format!("engine={kind:?}={}\n", engine.legacy_name()));
     }
@@ -600,6 +609,8 @@ const VIDEO_FIXTURE_SOURCE: &str = "clip.mp4";
 /// (04-65).
 const TONE_FIXTURE_FOLDER: &str = "tone-video";
 const TONE_FIXTURE_SOURCE: &str = "tone.avi";
+/// The Video theme `--video-file` writes: the maintainer's own file, copied as it is.
+const VIDEO_FILE_FOLDER: &str = "video-file";
 /// The themes `--media-fixtures` writes, by folder name.
 const MEDIA_FIXTURE_FOLDERS: [&str; 5] = [
     GIF_FIXTURE_FOLDER,
@@ -750,7 +761,9 @@ fn marker_matches(text: &str, plan: &Plan) -> bool {
 /// wallpapers: the service rewrites the settings it reads (the stored assignments), so they are written again.
 fn is_up_to_date(out: &Path, plan: &Plan) -> bool {
     let placed = plan.display_mode.is_some() || plan.screen_device.is_some() || !plan.assigns.is_empty();
+    // A run with a video file is never up to date either: the file may have changed since.
     let marked = !plan.web_fixtures
+        && plan.video_file.is_none()
         && !placed
         && fs::read_to_string(out.join(MARKER)).is_ok_and(|text| marker_matches(&text, plan));
     let wrote = plan.count
@@ -758,7 +771,8 @@ fn is_up_to_date(out: &Path, plan: &Plan) -> bool {
             MEDIA_FIXTURE_FOLDERS.len()
         } else {
             0
-        };
+        }
+        + usize::from(plan.video_file.is_some());
     marked
         && out.join("Setting").join(SETTINGS_FILE).is_file()
         && library::scan(&out.join("Library"), &app_version())
@@ -778,7 +792,8 @@ fn generate_with(plan: &Plan, pool: &PoolPlan) -> Outcome<Generated> {
 fn writes_theme(plan: &Plan, fixtures: &[String], name: &str) -> bool {
     let synthetic = (0..plan.count).any(|index| theme_name(plan.seed, index) == name);
     let media = plan.media_fixtures && MEDIA_FIXTURE_FOLDERS.contains(&name);
-    synthetic || media || fixtures.iter().any(|fixture| fixture == name)
+    let video = plan.video_file.is_some() && name == VIDEO_FILE_FOLDER;
+    synthetic || media || video || fixtures.iter().any(|fixture| fixture == name)
 }
 
 /// `generate_with` with the fixtures folder given, so tests can use their own.
@@ -794,8 +809,20 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
             ));
         }
     }
-    // Everything that can be refused is refused before the first write: the fixtures are listed and --select is checked
-    // against the themes this run will write.
+    // Everything that can be refused is refused before the first write: the video file is read, the fixtures are listed and
+    // --select is checked against the themes this run will write.
+    let video = match &plan.video_file {
+        Some(path) => {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| format!("--video-file {}: the path names no file", path.display()))?;
+            let bytes = fs::read(path).map_err(io_error("read", path))?;
+            Some((name.to_owned(), bytes))
+        }
+        None => None,
+    };
     let fixtures = if plan.web_fixtures {
         fixture_folders(fixtures_dir)?
     } else {
@@ -981,6 +1008,23 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
         }
     }
 
+    if let Some((name, bytes)) = &video {
+        if fixtures.iter().any(|fixture| fixture == VIDEO_FILE_FOLDER) {
+            return Err(format!(
+                "the Web fixture folder '{VIDEO_FILE_FOLDER}' has the name of the --video-file theme"
+            ));
+        }
+        let dir = library_dir.join(VIDEO_FILE_FOLDER);
+        create_dir(&dir)?;
+        let mut info = theme_info(0, WallpaperType::Video, name, APP_VERSION)?;
+        info.title = format!("Video file ({name})");
+        info.description = "A video theme whose file was copied by cargo xtask synth-library --video-file.".to_owned();
+        write_file(&dir.join("SucroseInfo.json"), &info_bytes(&info)?)?;
+        write_file(&dir.join("Thumbnail.jpg"), &thumbnails[0])?;
+        write_file(&dir.join("Preview.gif"), &previews[0])?;
+        write_file(&dir.join(name), bytes)?;
+    }
+
     // Corrupt folder one: valid description, thumbnail and source, but no Preview.gif.
     let no_preview = library_dir.join(theme_name(plan.seed, plan.count));
     create_dir(&no_preview)?;
@@ -1028,7 +1072,8 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
             MEDIA_FIXTURE_FOLDERS.len()
         } else {
             0
-        };
+        }
+        + usize::from(video.is_some());
     if scan.themes.len() != expected || scan.corrupt.len() != CORRUPT {
         return Err(format!(
             "the library scan found {} themes and {} corrupt folders, expected {expected} and {CORRUPT}",
@@ -1178,6 +1223,7 @@ mod tests {
             display_mode: None,
             screen_device: None,
             assigns: Vec::new(),
+            video_file: None,
         };
         let text = marker_text(40, 7);
         assert!(marker_matches(&text, &plan(40, 7, None)));
@@ -1238,6 +1284,7 @@ mod tests {
             display_mode: None,
             screen_device: None,
             assigns: Vec::new(),
+            video_file: None,
         };
         assert_eq!(generate_with(&plan, &pool).unwrap(), Generated::Written);
         let probe = out.join("Library").join(theme_name(7, 0)).join("SucroseInfo.json");
@@ -1386,6 +1433,7 @@ mod tests {
             display_mode: None,
             screen_device: None,
             assigns: Vec::new(),
+            video_file: None,
         };
         // The real data folder of this machine is guarded by name, so a plan inside it is refused whatever else is true.
         if let Some(real) = paths::legacy_data_dir() {
@@ -1457,6 +1505,7 @@ mod tests {
             display_mode: None,
             screen_device: None,
             assigns: Vec::new(),
+            video_file: None,
         }
     }
 
@@ -1621,6 +1670,81 @@ mod tests {
         // Without the flag the animation cannot be selected.
         let refused = generate_full(&plan_for(&out, false, Some("gif-anim")), &tiny_pool(), &fixtures).unwrap_err();
         assert!(refused.contains("--select"), "{refused}");
+        fs::remove_dir_all(&fixtures).unwrap();
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn synth_parse_reads_a_video_file() {
+        let strings = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+        let plan = Plan::parse(&strings(&[
+            "--out",
+            "x",
+            "--count",
+            "2",
+            "--video-file",
+            "clip.mp4",
+            "--select",
+            "video-file",
+        ]))
+        .unwrap();
+
+        assert_eq!(plan.video_file, Some(PathBuf::from("clip.mp4")));
+        assert_eq!(
+            Plan::parse(&strings(&["--out", "x", "--count", "2"]))
+                .unwrap()
+                .video_file,
+            None
+        );
+        assert!(Plan::parse(&strings(&["--out", "x", "--count", "2", "--video-file"])).is_err());
+    }
+
+    #[test]
+    fn synth_video_file_is_copied_into_a_video_theme_and_selected() {
+        let fixtures = scratch_fixtures("video-file");
+        let out = temp_folder("video-file-out");
+        let clip = temp_folder("video-file-clip").join("my clip.mp4");
+        fs::write(&clip, b"not really a video").unwrap();
+        let mut plan = plan_for(&out, false, Some("video-file"));
+        plan.video_file = Some(clip.clone());
+        plan.engines = vec![(WallpaperType::Video, EngineType::NebulaLive)];
+
+        assert_eq!(
+            generate_full(&plan, &tiny_pool(), &fixtures).unwrap(),
+            Generated::Written
+        );
+
+        let theme = out.join("Library").join("video-file");
+        assert_eq!(fs::read(theme.join("my clip.mp4")).unwrap(), b"not really a video");
+        let scan = library::scan(&out.join("Library"), &app_version()).unwrap();
+        assert_eq!(scan.themes.len(), 3, "two synthetic themes and the video file");
+        let found = scan.themes.iter().find(|theme| theme.folder == "video-file").unwrap();
+        assert_eq!(found.info.kind, WallpaperType::Video);
+        assert_eq!(found.info.source, "my clip.mp4");
+        let settings = fs::read_to_string(out.join("Setting").join(SETTINGS_FILE)).unwrap();
+        assert!(settings.contains("\"Selected\": \"video-file\""), "{settings}");
+        assert!(settings.contains("NebulaLive"), "{settings}");
+        // The file may change between runs, so a second run writes again.
+        assert_eq!(
+            generate_full(&plan, &tiny_pool(), &fixtures).unwrap(),
+            Generated::Written
+        );
+        fs::remove_dir_all(&fixtures).unwrap();
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(clip.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn synth_a_missing_video_file_is_refused_before_anything_is_written() {
+        let fixtures = scratch_fixtures("video-file-missing");
+        let out = temp_folder("video-file-missing-out");
+        let mut plan = plan_for(&out, false, None);
+        plan.video_file = Some(out.join("no-such.mp4"));
+
+        let error = generate_full(&plan, &tiny_pool(), &fixtures).unwrap_err();
+
+        assert!(error.contains("no-such.mp4") || error.contains("read"), "{error}");
+        assert!(!out.join("Library").exists());
         fs::remove_dir_all(&fixtures).unwrap();
         fs::remove_dir_all(&out).unwrap();
     }

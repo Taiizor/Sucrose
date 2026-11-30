@@ -276,7 +276,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         );
         controller.set_follower(true);
         Some(controller)
-    } else if id == EngineId::Mpv {
+    } else if id == EngineId::Mpv || id == EngineId::BuiltInVideo {
+        // The built-in video player applies the volume in its own media engine like mpv does (plan 04-77 decides the rest).
         Some(Arc::new(AudioController::for_player(
             Arc::from(sucrose_platform::current()),
             std::process::id(),
@@ -604,6 +605,7 @@ fn start_engine(
         EngineId::Cef => sucrose_engine_cef::engine::start(wid, assignment, hooks()),
         EngineId::WebView2 => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
+        EngineId::BuiltInVideo => sucrose_engine_mf::engine::start(wid, assignment),
         other => Err(EngineError::Unsupported {
             what: format!("The {other:?} engine"),
         }),
@@ -1265,11 +1267,11 @@ mod tests {
     #[test]
     fn an_engine_the_build_does_not_contain_is_refused_with_a_hint_to_the_settings() {
         let (reason, hint, code) = engine_failure(&EngineError::Unsupported {
-            what: "The BuiltInVideo engine".to_owned(),
+            what: "The AppEmbedder engine".to_owned(),
         });
 
         assert_eq!(code, EXIT_START_FAILURE);
-        assert!(reason.contains("BuiltInVideo"), "{reason}");
+        assert!(reason.contains("AppEmbedder"), "{reason}");
         assert!(hint.contains("Wallpaper settings"), "{hint}");
     }
 
@@ -1292,10 +1294,10 @@ mod tests {
             properties_kind: None,
         };
 
-        let error = start_engine(EngineId::BuiltInVideo, 0, &assignment, || {
+        let error = start_engine(EngineId::AppEmbedder, 0, &assignment, || {
             unreachable!("only the web engines take the surface hooks")
         })
-        .expect_err("the built-in video player is not in this build");
+        .expect_err("the application embedder is not in this build");
 
         assert!(matches!(error, EngineError::Unsupported { .. }), "{error:?}");
     }

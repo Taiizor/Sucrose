@@ -18,6 +18,7 @@ sucrose-core = { path = "crates/sucrose-core" }
 sucrose-engine = { path = "crates/sucrose-engine" }
 sucrose-engine-cef = { path = "crates/sucrose-engine-cef" }
 sucrose-engine-gif = { path = "crates/sucrose-engine-gif" }
+sucrose-engine-mf = { path = "crates/sucrose-engine-mf" }
 sucrose-engine-mpv = { path = "crates/sucrose-engine-mpv" }
 sucrose-engine-vlc = { path = "crates/sucrose-engine-vlc" }
 sucrose-engine-webview2 = { path = "crates/sucrose-engine-webview2" }

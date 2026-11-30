@@ -441,6 +441,7 @@ fn detect_with(
         EngineId::Cef => cef_state(exe_dir, exists, vc_missing.clone()),
         EngineId::WebView2 => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
+        EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
         _ => Availability::Unsupported {
             why: Unsupported::NotInThisBuild,
         },
@@ -457,6 +458,12 @@ fn built_in_gif_state(built: bool) -> Availability {
             why: Unsupported::NotInThisBuild,
         }
     }
+}
+
+/// The built-in video player (Media Foundation): part of the executable like the GIF renderer, so it is installed wherever it is
+/// built (Windows, D-002) and has no files and no version of its own; which codecs it plays is the Windows installation's.
+fn built_in_video_state(built: bool) -> Availability {
+    built_in_gif_state(built)
 }
 
 /// CEF: built for this architecture, its files next to the executable and its prerequisite installed.
@@ -1109,15 +1116,28 @@ mod tests {
     fn engines_that_are_not_built_report_not_in_this_build() {
         let report = detect_with(Path::new("."), None, &everything_there, None, None);
 
-        for engine in [EngineId::BuiltInVideo, EngineId::AppEmbedder] {
-            assert_eq!(
-                report.availability(engine),
-                Availability::Unsupported {
-                    why: Unsupported::NotInThisBuild
-                },
-                "{engine:?}"
-            );
-        }
+        assert_eq!(
+            report.availability(EngineId::AppEmbedder),
+            Availability::Unsupported {
+                why: Unsupported::NotInThisBuild
+            }
+        );
+    }
+
+    #[test]
+    fn the_built_in_video_player_is_installed_where_it_is_built() {
+        assert_eq!(built_in_video_state(true), Availability::Installed { version: None });
+        assert_eq!(
+            built_in_video_state(false),
+            Availability::Unsupported {
+                why: Unsupported::NotInThisBuild
+            }
+        );
+        let report = detect_with(Path::new("."), None, &everything_there, None, None);
+        assert_eq!(
+            report.availability(EngineId::BuiltInVideo),
+            built_in_video_state(sucrose_engine_mf::BUILT)
+        );
     }
 
     #[test]

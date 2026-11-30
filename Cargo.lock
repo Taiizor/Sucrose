@@ -7061,6 +7061,7 @@ dependencies = [
  "sucrose-engine",
  "sucrose-engine-cef",
  "sucrose-engine-gif",
+ "sucrose-engine-mf",
  "sucrose-engine-mpv",
  "sucrose-engine-vlc",
  "sucrose-engine-web",
@@ -7132,6 +7133,18 @@ dependencies = [
  "sucrose-engine",
  "sucrose-ipc",
  "sucrose-platform",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "sucrose-engine-mf"
+version = "26.11.22+1"
+dependencies = [
+ "sucrose-core",
+ "sucrose-engine",
+ "sucrose-ipc",
  "thiserror 2.0.21",
  "tracing",
  "windows 0.62.2",

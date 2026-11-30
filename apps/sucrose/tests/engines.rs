@@ -5,9 +5,10 @@
 mod common;
 
 use common::{
-    PortalClient, TestService, engine_ready, field_number, log_instant, log_span, open_properties, renderer_logs,
-    renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts, tone_video_file, use_theme,
-    wait_for_copy, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, write_video_theme,
+    PortalClient, TestService, engine_ready, field_number, h264_video_file, log_instant, log_span, open_properties,
+    renderer_logs, renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts, tone_video_file,
+    use_theme, wait_for_copy, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log,
+    write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -358,4 +359,54 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
         !logs.contains("property not applied") && !logs.contains("libVLC refused"),
         "no property was refused: {logs}"
     );
+}
+
+/// An H.264 Video theme plays on the built-in video player (Media Foundation): the renderer logs
+/// `engine started engine="MediaFoundation"` and `media foundation first frame`. The Video engine is NebulaLive, so the
+/// choice needs no engine file next to the executable (D-006).
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 76 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_video_plays_on_media_foundation() {
+    const NAME: &str = "a_video_plays_on_media_foundation";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "mf-video",
+        &json!({
+            "Engine": { "Video": "NebulaLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "h264-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(
+        report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::NebulaLive),
+        "the built-in video player is ready: {report:?}"
+    );
+    assert_eq!(use_theme(&mut portal, "h264-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"MediaFoundation\""),
+            "Media Foundation plays on slot {slot}: {log}"
+        );
+    }
+    wait_for_renderer_log(&service, "media foundation first frame", 20);
+    let logs = renderer_logs(&service);
+    let first = logs
+        .lines()
+        .find(|line| line.contains("media foundation first frame"))
+        .expect("the first frame line");
+    eprintln!("{NAME}: {first}");
 }
