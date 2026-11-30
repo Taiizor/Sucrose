@@ -195,6 +195,12 @@ impl AppProcess {
         Err(PlatformError::Unsupported("application wallpapers"))
     }
 
+    /// Always `None`: no window is embedded on this OS.
+    #[must_use]
+    pub fn screen_rect(_hwnd: u64) -> Option<[i32; 4]> {
+        None
+    }
+
     /// Does nothing: no window is embedded on this OS.
     pub fn move_to(&self, _window: &AppWindow, _surface: u64, _rect: [i32; 4]) {}
 }

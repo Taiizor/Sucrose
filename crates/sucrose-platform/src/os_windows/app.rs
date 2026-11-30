@@ -25,10 +25,10 @@ use windows::{
             WindowsAndMessaging::{
                 BM_CLICK, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, EnumWindows, FindWindowExW, GA_PARENT, GW_OWNER,
                 GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetDesktopWindow, GetWindow,
-                GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW, SMTO_ABORTIFHUNG,
-                SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos,
-                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_NULL,
+                GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW,
+                SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetParent, SetWindowLongPtrW,
+                SetWindowPos, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_NULL,
             },
         },
     },
@@ -264,6 +264,16 @@ impl AppProcess {
             )
         }
         .map_err(|error| os_error("SetWindowPos for the application's window", &error))
+    }
+
+    /// The rectangle of the window `hwnd` on the virtual screen (left, top, right, bottom), `None` when the handle names no
+    /// window. A read-only query: it shows where an embedded window really is, whatever the program did to it.
+    #[must_use]
+    pub fn screen_rect(hwnd: u64) -> Option<[i32; 4]> {
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a valid out pointer; a handle that names no window only makes the call fail.
+        unsafe { GetWindowRect(handle_of(hwnd as isize), &mut rect) }.ok()?;
+        Some([rect.left, rect.top, rect.right, rect.bottom])
     }
 
     /// Fits `window` to the surface after the surface moved or changed its size (`rect` is its new rectangle on the

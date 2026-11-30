@@ -66,6 +66,8 @@ fn start_with(
         class = %window.class,
         hwnd = format_args!("{:#x}", window.hwnd),
         pid = window.pid,
+        renderer_pid = std::process::id(),
+        rect = ?assignment.rect,
         "application window embedded"
     );
     on_playing();

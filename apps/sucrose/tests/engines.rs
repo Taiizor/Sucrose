@@ -5,10 +5,11 @@
 mod common;
 
 use common::{
-    PortalClient, TestService, engine_ready, field_number, h264_video_file, log_instant, log_span, open_properties,
-    renderer_logs, renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts, tone_video_file,
-    use_theme, wait_for_copy, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log,
-    write_video_theme,
+    PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
+    field_number, h264_video_file, kill_process, log_instant, log_span, monitor_rect, monitor_slots, monitors_union,
+    open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts,
+    tone_video_file, use_theme, wait_for_copy, wait_for_embedded, wait_for_engine_starts_on_every_slot,
+    wait_for_engines, wait_for_renderer_log, wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -27,6 +28,38 @@ fn tone_video_or_skip(test: &str) -> Option<std::path::PathBuf> {
         );
     }
     video
+}
+
+/// The test app, or a skip message when it was not built.
+fn app_exe_or_skip(test: &str) -> Option<std::path::PathBuf> {
+    let exe = app_wallpaper_exe();
+    if exe.is_none() {
+        skipped(
+            test,
+            "the test app is not built: run cargo build -p sucrose-platform --example app_wallpaper first",
+        );
+    }
+    exe
+}
+
+/// The settings entry that puts `theme` on `monitor` in Per display.
+fn assignment(monitor: &sucrose_platform::MonitorInfo, theme: &str) -> serde_json::Value {
+    json!({ "MonitorId": monitor.stable_id(), "DeviceName": monitor.id, "Theme": theme })
+}
+
+/// Whether the window of `found` fills its monitor (or `want`) on the real desktop, as the window itself reports.
+fn assert_embedded_fills(test: &str, found: &common::Embedded, want: [i32; 4]) {
+    assert_eq!(
+        found.rect, want,
+        "the renderer embeds the window in {want:?}: {}",
+        found.line
+    );
+    let actual = wait_for_window_rect(found.hwnd, want, 3.0);
+    eprintln!(
+        "{test}: slot {} window {:#x} fills {actual:?} (wanted {want:?})",
+        found.slot, found.hwnd
+    );
+    assert_eq!(actual, Some(want), "the window itself fills {want:?}: {}", found.line);
 }
 
 /// Whether the service reports libVLC ready and Video playable.
@@ -730,4 +763,237 @@ fn loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again() {
         "no error: {}",
         renderer_logs(&service)
     );
+}
+
+/// An Application theme runs one program per assigned monitor in Per display (TYPE-06, D-28): `app-plain` on the first
+/// monitor and a window of class `Engine` on the last, each program's window embedded in its own monitor's surface and
+/// filling exactly that monitor. It needs the second monitor (DISPLAY9) and plays on the desktop.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn an_application_theme_runs_one_process_per_assigned_monitor() {
+    const NAME: &str = "an_application_theme_runs_one_process_per_assigned_monitor";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let mut monitors = sucrose_platform::current().monitors();
+    monitors.sort_by(|a, b| a.id.cmp(&b.id));
+    if monitors.len() < 2 {
+        skipped(NAME, "only one monitor is attached (DISPLAY9 is needed)");
+        return;
+    }
+    let (first, last) = (monitors[0].clone(), monitors[monitors.len() - 1].clone());
+    let service = TestService::start(
+        "app-per-display",
+        &json!({
+            "Library": { "Selected": "app-plain" },
+            "Engine": {
+                "DisplayScreenType": "PerDisplay",
+                "ScreenDevice": "",
+                "DisplayAssignments": [assignment(&first, "app-plain"), assignment(&last, "app-engine")],
+            },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-plain", &exe, None);
+    write_app_theme(&service, "app-engine", &exe, Some("engine-class"));
+    let service = service.restart();
+    let embedded = wait_for_embedded(&service, 2, 40);
+    let apps = app_processes();
+    eprintln!("{NAME}: app processes {apps:?}");
+    assert_eq!(apps.len(), 2, "one program per assigned monitor: {apps:?}");
+    assert_eq!(embedded.len(), 2, "two windows were embedded: {embedded:?}");
+    for found in &embedded {
+        eprintln!("{NAME}: {}", found.line);
+        let (want_class, monitor) = if found.monitor.eq_ignore_ascii_case(&first.id) {
+            ("SucroseAppFixture", &first)
+        } else {
+            ("Engine", &last)
+        };
+        assert_eq!(
+            found.class, want_class,
+            "the theme of {} runs there: {}",
+            monitor.id, found.line
+        );
+        let want = monitor_rect(&monitor.id).expect("the monitor is connected");
+        assert_embedded_fills(NAME, found, want);
+    }
+    assert_ne!(embedded[0].app_pid, embedded[1].app_pid, "two programs, two processes");
+}
+
+/// Duplicate runs one program per monitor, every window filling its own monitor (TYPE-06, DESK-02, D-28).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn duplicate_runs_one_application_per_monitor() {
+    const NAME: &str = "duplicate_runs_one_application_per_monitor";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = TestService::start(
+        "app-duplicate",
+        &json!({
+            "Library": { "Selected": "app-plain" },
+            "Engine": { "DisplayScreenType": "SameDuplicate" },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-plain", &exe, None);
+    let service = service.restart();
+    let want = monitor_slots();
+    let embedded = wait_for_embedded(&service, want, 40);
+    let apps = app_processes();
+    eprintln!("{NAME}: {want} monitor(s), app processes {apps:?}");
+    assert_eq!(apps.len(), want, "one program per monitor: {apps:?}");
+    assert_eq!(embedded.len(), want, "one window per monitor: {embedded:?}");
+    let mut slots: Vec<u32> = embedded.iter().map(|found| found.slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    assert_eq!(slots.len(), want, "every renderer embeds its own program");
+    for found in &embedded {
+        eprintln!("{NAME}: {}", found.line);
+        let monitor = monitor_rect(&found.monitor).expect("the monitor is connected");
+        assert_embedded_fills(NAME, found, monitor);
+    }
+}
+
+/// Span runs one program whose window covers the union of the monitors with no seam (TYPE-06, D-28).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn span_runs_one_application_over_the_union() {
+    const NAME: &str = "span_runs_one_application_over_the_union";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = TestService::start(
+        "app-span",
+        &json!({
+            "Library": { "Selected": "app-plain" },
+            "Engine": { "DisplayScreenType": "SpanAcross" },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-plain", &exe, None);
+    let service = service.restart();
+    let embedded = wait_for_embedded(&service, 1, 40);
+    // A second renderer would show up within a moment.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let embedded_all = embedded_windows(&service);
+    let apps = app_processes();
+    eprintln!("{NAME}: app processes {apps:?}");
+    assert_eq!(apps.len(), 1, "one program over the union: {apps:?}");
+    assert_eq!(embedded_all.len(), 1, "one window: {embedded_all:?}");
+    let union = monitors_union();
+    eprintln!("{NAME}: {} (union {union:?})", embedded[0].line);
+    assert_embedded_fills(NAME, &embedded[0], union);
+}
+
+/// Ending a renderer ends its program at once (the kill-on-close job, D-28), and the restart brings a new one (TYPE-06).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn the_application_ends_with_its_renderer() {
+    const NAME: &str = "the_application_ends_with_its_renderer";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = TestService::start(
+        "app-kill",
+        &json!({
+            "Library": { "Selected": "app-plain" },
+            "Engine": { "DisplayScreenType": "SameDuplicate" },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-plain", &exe, None);
+    let service = service.restart();
+    let want = monitor_slots();
+    let first = wait_for_embedded(&service, want, 40);
+    let victim = first[0].clone();
+    assert!(
+        app_processes().contains(&victim.app_pid),
+        "the program runs before its renderer is killed"
+    );
+    kill_process(victim.renderer_pid);
+    let took = wait_until_gone(victim.app_pid, 2.0).expect("the program ends within 2 s of its renderer");
+    eprintln!(
+        "{NAME}: renderer {} killed, program {} gone after {took:?}",
+        victim.renderer_pid, victim.app_pid
+    );
+
+    // The restart budget brings a new renderer with a new program on the same monitor.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    loop {
+        let again = embedded_windows(&service)
+            .into_iter()
+            .filter(|found| found.slot == victim.slot)
+            .count();
+        if again >= 2 && app_processes().len() == want {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the renderer of slot {} was not restarted with a program: {:?}, programs {:?}",
+            victim.slot,
+            embedded_windows(&service),
+            app_processes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let restarted: Vec<_> = embedded_windows(&service)
+        .into_iter()
+        .filter(|found| found.slot == victim.slot)
+        .collect();
+    let newest = restarted.last().expect("the restart embedded a window");
+    eprintln!("{NAME}: {}", newest.line);
+    assert_ne!(newest.app_pid, victim.app_pid, "a new program, not the old one");
+}
+
+/// `Arguments` reaches the program as one quoted argument (D-30, a kept legacy quirk): the program's own log shows the
+/// command line ending with the quoted words, and they select its modes (a window of class `Engine`, a tone).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn arguments_reach_the_application_as_one_quoted_argument() {
+    const NAME: &str = "arguments_reach_the_application_as_one_quoted_argument";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let mut monitors = sucrose_platform::current().monitors();
+    monitors.sort_by(|a, b| a.id.cmp(&b.id));
+    let first = monitors.first().expect("a monitor is connected").clone();
+    // Only the first monitor plays: the program writes its log next to its exe, one program keeps it readable.
+    let service = TestService::start(
+        "app-arguments",
+        &json!({
+            "Library": { "Selected": "app-engine" },
+            "Engine": {
+                "DisplayScreenType": "PerDisplay",
+                "ScreenDevice": "",
+                "DisplayAssignments": [assignment(&first, "app-engine")],
+            },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-engine", &exe, Some("engine-class sound"));
+    let service = service.restart();
+    let embedded = wait_for_embedded(&service, 1, 40);
+    let log = wait_for_copy(&app_log_path(&service, "app-engine"), "sound on", 10);
+    let command_line = log
+        .lines()
+        .find(|line| line.starts_with("started pid="))
+        .expect("the program logs its command line");
+    eprintln!("{NAME}: {command_line}");
+    eprintln!("{NAME}: {}", embedded[0].line);
+    assert!(
+        command_line.trim_end().ends_with("\"engine-class sound\""),
+        "the arguments are one quoted argument: {command_line}"
+    );
+    assert_eq!(embedded[0].class, "Engine", "the words selected the program's mode");
 }

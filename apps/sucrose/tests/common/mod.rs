@@ -576,6 +576,256 @@ pub fn write_video_theme(service: &TestService, name: &str, from: &Path) {
     .expect("the theme info can be written");
 }
 
+/// The test app of the Application tests (`cargo build -p sucrose-platform --example app_wallpaper`): the debug build, else the
+/// release build of the workspace's `target` folder.
+pub fn app_wallpaper_exe() -> Option<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let target = root.ancestors().nth(2)?.join("target");
+    ["debug", "release"]
+        .iter()
+        .map(|profile| target.join(profile).join("examples").join("app_wallpaper.exe"))
+        .find(|path| path.is_file())
+}
+
+/// Writes an Application theme `name` into the scratch library of `service`: a copy of the test app as its Source and
+/// `arguments` (the words the test app reads as its modes) as the theme's Arguments.
+pub fn write_app_theme(service: &TestService, name: &str, exe: &Path, arguments: Option<&str>) {
+    let dir = service.dir.join("Library").join(name);
+    fs::create_dir_all(&dir).expect("the theme folder can be created");
+    fs::copy(exe, dir.join("app_wallpaper.exe")).expect("the test app can be copied");
+    let info = json!({
+        "AppVersion": "26.6.19.0",
+        "Version": "1.0.0.0",
+        "Title": format!("Sucrose fixture: {name}"),
+        "Thumbnail": "thumbnail.jpg",
+        "Preview": "preview.gif",
+        "Description": "A fixture Application theme for engine runs.",
+        "Author": "Sucrose",
+        "Contact": "https://example.com/application",
+        "Type": 5,
+        "Source": "app_wallpaper.exe",
+        "Tags": ["fixture"],
+        "Arguments": arguments,
+    });
+    fs::write(
+        dir.join("SucroseInfo.json"),
+        serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+    )
+    .expect("the theme info can be written");
+}
+
+/// The log the test app writes next to its executable, in the theme folder `name`.
+pub fn app_log_path(service: &TestService, name: &str) -> PathBuf {
+    service.dir.join("Library").join(name).join("app-wallpaper.log")
+}
+
+/// The process ids of every running `app_wallpaper.exe`, from the process list of the machine.
+pub fn app_processes() -> Vec<u32> {
+    let output = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq app_wallpaper.exe", "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("\"app_wallpaper.exe\""))
+        .filter_map(|line| line.split(',').nth(1)?.trim_matches('"').parse().ok())
+        .collect()
+}
+
+/// Whether the process `pid` runs.
+pub fn process_alive(pid: u32) -> bool {
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+/// Ends the process `pid` at once (a renderer of these tests; the Sucrose service never kills one this way).
+pub fn kill_process(pid: u32) {
+    let status = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("taskkill runs");
+    assert!(status.success(), "taskkill ended process {pid}");
+}
+
+/// Waits until the process `pid` is gone, up to `seconds`; the time it took, or `None` when it still runs.
+pub fn wait_until_gone(pid: u32, seconds: f64) -> Option<Duration> {
+    let started = Instant::now();
+    while started.elapsed().as_secs_f64() < seconds {
+        if !process_alive(pid) {
+            return Some(started.elapsed());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    (!process_alive(pid)).then(|| started.elapsed())
+}
+
+/// The text of the service logs of `service` (`<data>/Log/Service.<date>.log`) joined in date order.
+pub fn service_log(service: &TestService) -> String {
+    let Ok(entries) = fs::read_dir(service.dir.join("Log")) else {
+        return String::new();
+    };
+    let mut files: Vec<(String, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("Service.").then_some(())?;
+            Some((name, fs::read_to_string(entry.path()).ok()?))
+        })
+        .collect();
+    files.sort();
+    files.into_iter().map(|(_, text)| text).collect()
+}
+
+/// Waits until the service log holds `needle`, up to `seconds`, and returns the log.
+pub fn wait_for_service_log(service: &TestService, needle: &str, seconds: u64) -> String {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let log = service_log(service);
+        if log.contains(needle) {
+            return log;
+        }
+        assert!(Instant::now() < deadline, "the service log never held {needle}: {log}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// One `application window embedded` line of a renderer log, read into its fields.
+#[derive(Debug, Clone)]
+pub struct Embedded {
+    /// The renderer slot whose log holds the line.
+    pub slot: u32,
+    /// The monitor the renderer was assigned (`assignment received ... monitor=`), last one of its log.
+    pub monitor: String,
+    /// Whether it is the `embedded again` line of a window the program made anew.
+    pub again: bool,
+    /// The window class.
+    pub class: String,
+    /// The window handle.
+    pub hwnd: u64,
+    /// The process id of the program that owns the window.
+    pub app_pid: u32,
+    /// The process id of the renderer that embedded it.
+    pub renderer_pid: u32,
+    /// The rectangle the window was told to fill (the surface on the virtual screen).
+    pub rect: [i32; 4],
+    /// The whole log line.
+    pub line: String,
+}
+
+/// The word after `name=` on `line`, up to the next space.
+fn field_text<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.split(&format!("{name}=")).nth(1)?.split_whitespace().next()
+}
+
+/// Reads the four numbers of `rect=[l, t, r, b]` on `line`.
+fn field_rect(line: &str) -> Option<[i32; 4]> {
+    let inner = line.split("rect=[").nth(1)?.split(']').next()?;
+    let numbers: Vec<i32> = inner.split(',').filter_map(|part| part.trim().parse().ok()).collect();
+    <[i32; 4]>::try_from(numbers).ok()
+}
+
+/// Every `application window embedded` line of every renderer log, slot by slot in log order.
+pub fn embedded_windows(service: &TestService) -> Vec<Embedded> {
+    let mut found = Vec::new();
+    for (slot, log) in renderer_logs_by_slot(service) {
+        let monitor = log
+            .lines()
+            .filter(|line| line.contains("assignment received"))
+            .last()
+            .and_then(|line| line.split("monitor=").nth(1))
+            .and_then(|rest| rest.split(" rect=").next())
+            .unwrap_or_default()
+            .to_owned();
+        for line in log.lines().filter(|line| line.contains("application window embedded")) {
+            let parsed = (|| {
+                Some(Embedded {
+                    slot,
+                    monitor: monitor.clone(),
+                    again: line.contains("embedded again"),
+                    class: field_text(line, "class")?.to_owned(),
+                    hwnd: u64::from_str_radix(field_text(line, "hwnd")?.trim_start_matches("0x"), 16).ok()?,
+                    app_pid: field_text(line, " pid")?.parse().ok()?,
+                    renderer_pid: field_text(line, "renderer_pid")?.parse().ok()?,
+                    rect: field_rect(line)?,
+                    line: line.to_owned(),
+                })
+            })();
+            if let Some(parsed) = parsed {
+                found.push(parsed);
+            }
+        }
+    }
+    found
+}
+
+/// Waits until at least `count` `application window embedded` lines are in the renderer logs, up to `seconds`, and returns
+/// every one of them.
+pub fn wait_for_embedded(service: &TestService, count: usize, seconds: u64) -> Vec<Embedded> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let found = embedded_windows(service);
+        if found.len() >= count {
+            return found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{count} embedded window(s) had to be logged, seen {}: {}",
+            found.len(),
+            renderer_logs(service)
+        );
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Waits until the window `hwnd` fills `want` on the virtual screen (its position is queued for the program's own thread),
+/// up to `seconds`; the rectangle it has at the end.
+pub fn wait_for_window_rect(hwnd: u64, want: [i32; 4], seconds: f64) -> Option<[i32; 4]> {
+    let started = Instant::now();
+    loop {
+        let rect = sucrose_platform::AppProcess::screen_rect(hwnd);
+        if rect == Some(want) || started.elapsed().as_secs_f64() >= seconds {
+            return rect;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The rectangle of the monitor `device` (`\\.\DISPLAY1`) as the platform reports it.
+pub fn monitor_rect(device: &str) -> Option<[i32; 4]> {
+    sucrose_platform::current()
+        .monitors()
+        .into_iter()
+        .find(|monitor| monitor.id.eq_ignore_ascii_case(device))
+        .map(|monitor| {
+            [
+                monitor.rect.left,
+                monitor.rect.top,
+                monitor.rect.right,
+                monitor.rect.bottom,
+            ]
+        })
+}
+
+/// The box around every connected monitor (the Span rectangle).
+pub fn monitors_union() -> [i32; 4] {
+    sucrose_platform::current()
+        .monitors()
+        .iter()
+        .fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |union, monitor| {
+            [
+                union[0].min(monitor.rect.left),
+                union[1].min(monitor.rect.top),
+                union[2].max(monitor.rect.right),
+                union[3].max(monitor.rect.bottom),
+            ]
+        })
+}
+
 /// The AVI of the `tone-video` fixture (a counter and a quiet 440 Hz tone, 5 s): `SUCROSE_TEST_TONE_VIDEO` when set, else the
 /// one `cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force` wrote.
 pub fn tone_video_file() -> Option<PathBuf> {
