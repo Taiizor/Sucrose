@@ -156,3 +156,146 @@ pub enum AppWindowError {
     #[error(transparent)]
     Platform(#[from] PlatformError),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TREE: [u32; 2] = [10, 11];
+
+    fn window(hwnd: u64, pid: u32, class: &str) -> WindowCandidate {
+        WindowCandidate {
+            hwnd,
+            pid,
+            class: class.to_owned(),
+            visible: true,
+            owned: false,
+            top_level: true,
+            play_button: None,
+        }
+    }
+
+    #[test]
+    fn arguments_become_one_quoted_argument_and_nothing_stays_nothing() {
+        assert_eq!(argument_tail(Some("a b")).as_deref(), Some("\"a b\""));
+        assert_eq!(
+            argument_tail(Some("engine-class sound")).as_deref(),
+            Some("\"engine-class sound\"")
+        );
+        assert_eq!(argument_tail(Some("")), None);
+        assert_eq!(argument_tail(None), None);
+    }
+
+    #[test]
+    fn an_argument_that_is_already_quoted_is_not_quoted_again_as_the_legacy_does() {
+        assert_eq!(argument_tail(Some("\"a b\"")).as_deref(), Some("\"a b\""));
+        assert_eq!(argument_tail(Some("\"a")).as_deref(), Some("\"a\""));
+        assert_eq!(argument_tail(Some("b\"")).as_deref(), Some("\"b\""));
+    }
+
+    #[test]
+    fn an_engine_window_is_embedded_at_once_even_beside_an_earlier_plain_one() {
+        let candidates = [window(1, 10, "Plain"), window(2, 11, "Engine")];
+
+        assert_eq!(choose(&candidates, &TREE, Duration::ZERO), Choice::Embed(2));
+        assert_eq!(
+            choose(&[window(3, 10, "engine")], &TREE, Duration::ZERO),
+            Choice::Embed(3)
+        );
+    }
+
+    #[test]
+    fn a_launcher_with_a_play_button_is_clicked_when_no_engine_window_shows() {
+        let launcher = WindowCandidate {
+            play_button: Some(99),
+            ..window(1, 10, "Dialog")
+        };
+
+        assert_eq!(
+            choose(std::slice::from_ref(&launcher), &TREE, Duration::ZERO),
+            Choice::ClickPlay(99)
+        );
+        assert_eq!(
+            choose(&[launcher, window(2, 10, "Engine")], &TREE, Duration::ZERO),
+            Choice::Embed(2),
+            "an Engine window wins over the launcher"
+        );
+    }
+
+    #[test]
+    fn the_first_plain_window_waits_for_the_grace_and_is_then_embedded() {
+        let candidates = [window(1, 10, "Plain"), window(2, 10, "Other")];
+
+        assert_eq!(choose(&candidates, &TREE, Duration::ZERO), Choice::Wait);
+        assert_eq!(
+            choose(&candidates, &TREE, ENGINE_GRACE - Duration::from_millis(1)),
+            Choice::Wait
+        );
+        assert_eq!(
+            choose(&candidates, &TREE, ENGINE_GRACE),
+            Choice::Embed(1),
+            "first shown wins"
+        );
+    }
+
+    #[test]
+    fn invisible_owned_child_and_foreign_windows_are_ignored_even_with_class_engine() {
+        let hidden = WindowCandidate {
+            visible: false,
+            ..window(1, 10, "Engine")
+        };
+        let owned = WindowCandidate {
+            owned: true,
+            ..window(2, 10, "Engine")
+        };
+        let child = WindowCandidate {
+            top_level: false,
+            ..window(3, 10, "Engine")
+        };
+        let foreign = window(4, 99, "Engine");
+
+        assert_eq!(
+            choose(&[hidden, owned, child, foreign], &TREE, Duration::from_secs(60)),
+            Choice::Wait
+        );
+        assert_eq!(choose(&[], &TREE, Duration::from_secs(60)), Choice::Wait);
+        let kept = [window(4, 99, "Engine"), window(5, 11, "Plain")];
+        assert_eq!(choose(&kept, &TREE, ENGINE_GRACE), Choice::Embed(5));
+    }
+
+    #[test]
+    fn the_embedded_style_loses_every_legacy_flag_and_gains_child() {
+        let everything = WS_POPUP | WS_MINIMIZE | WS_MAXIMIZE | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | 0x1000_0000;
+
+        let style = embedded_style(everything);
+
+        for flag in [
+            WS_CAPTION,
+            WS_THICKFRAME,
+            WS_MINIMIZE,
+            WS_MAXIMIZE,
+            WS_SYSMENU,
+            WS_DLGFRAME,
+            WS_BORDER,
+            WS_POPUP,
+        ] {
+            assert_eq!(style & flag, 0, "{flag:#x} must go");
+        }
+        assert_eq!(style & WS_CHILD, WS_CHILD);
+        assert_eq!(style & 0x1000_0000, 0x1000_0000, "WS_VISIBLE stays");
+    }
+
+    #[test]
+    fn the_client_edge_flag_belongs_to_the_extended_style_and_the_normal_style_keeps_that_bit() {
+        assert_eq!(embedded_ex_style(WS_EX_CLIENTEDGE), 0);
+        assert_eq!(embedded_style(WS_EX_CLIENTEDGE) & WS_EX_CLIENTEDGE, WS_EX_CLIENTEDGE);
+        let kept = 0x0000_0008;
+        let extended = WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW | kept;
+        assert_eq!(embedded_ex_style(extended), kept);
+    }
+
+    #[test]
+    fn the_embedder_is_built_exactly_where_windows_is() {
+        assert_eq!(EMBED_BUILT, cfg!(windows));
+    }
+}
