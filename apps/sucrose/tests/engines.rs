@@ -63,6 +63,18 @@ fn single_app_service_with(
     arguments: Option<&str>,
     engine: &serde_json::Value,
 ) -> TestService {
+    single_app_service_ruled(name, theme, exe, arguments, engine, &rules_resume_except(&[]))
+}
+
+/// [`single_app_service_with`] with the Backgroundog section `rules` (see `rules_resume_except`).
+fn single_app_service_ruled(
+    name: &str,
+    theme: &str,
+    exe: &std::path::Path,
+    arguments: Option<&str>,
+    engine: &serde_json::Value,
+    rules: &serde_json::Value,
+) -> TestService {
     let mut monitors = sucrose_platform::current().monitors();
     monitors.sort_by(|a, b| a.id.cmp(&b.id));
     let first = monitors.first().expect("a monitor is connected").clone();
@@ -81,7 +93,7 @@ fn single_app_service_with(
         &json!({
             "Library": { "Selected": theme },
             "Engine": section,
-            "Backgroundog": rules_resume_except(&[]),
+            "Backgroundog": rules,
         }),
     );
     write_app_theme(&service, theme, exe, arguments);
@@ -1444,5 +1456,94 @@ fn input_posted_to_an_application_reaches_its_window() {
         "input key vk=65 up=true",
     ] {
         assert!(log.contains(needle), "the program received {needle:?}: {log}");
+    }
+}
+
+/// A Heavy pause hides an Application's window behind the picture the surface holds, never suspends the program, and the
+/// resume shows the window again (PLAY-05, D-044): the Memory rule pauses at Heavy, the renderer logs `heavy pause` with a
+/// held frame that has a picture and `application paused level=Heavy`, the window is hidden and the program still runs;
+/// with the rule at Resume the renderer logs `application resumed` and the window is visible again. It plays on the desktop
+/// from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 80 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_heavy_pause_hides_the_application_behind_its_picture() {
+    use sucrose_platform::AppProcess;
+    const NAME: &str = "a_heavy_pause_hides_the_application_behind_its_picture";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service_ruled(
+        "app-heavy-pause",
+        "app-plain",
+        &exe,
+        None,
+        &json!({}),
+        &rules_resume_except(&[
+            ("MemoryPerformance", json!("Pause")),
+            ("MemoryUsage", json!(1)),
+            ("PausePerformanceType", json!("Heavy")),
+        ]),
+    );
+    wait_for_renderer_log(&service, "engine started engine=\"Application\"", 40);
+    let embedded = wait_for_embedded(&service, 1, 40);
+    let found = &embedded[0];
+    eprintln!("{NAME}: {}", found.line);
+
+    // The rule acts after 5 polls; the Light step comes first, the held picture and the hiding after it.
+    wait_for_renderer_log(&service, "heavy pause engine=\"Application\" frame=", 40);
+    let logs = renderer_logs(&service);
+    let held = logs
+        .lines()
+        .find(|line| line.contains("heavy pause") && line.contains("engine=\"Application\"") && line.contains("frame="))
+        .expect("the held-frame line");
+    eprintln!("{NAME}: {held}");
+    assert!(
+        field_number(held, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the held frame has a picture: {held}"
+    );
+    assert!(
+        !logs.contains("no frame captured"),
+        "the desktop must not turn black: {logs}"
+    );
+    let paused = logs
+        .lines()
+        .find(|line| line.contains("application paused level=Heavy"))
+        .expect("the Heavy pause of the application is logged");
+    eprintln!("{NAME}: {paused}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        !AppProcess::is_shown(found.hwnd),
+        "the window is hidden behind the held picture"
+    );
+    let apps = app_processes();
+    eprintln!("{NAME}: program still running while paused: {apps:?}");
+    assert_eq!(
+        apps.len(),
+        1,
+        "a pause never ends or suspends the program's process: {apps:?}"
+    );
+
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    wait_for_renderer_log(&service, "application resumed", 20);
+    wait_for_renderer_log(&service, "held frame released", 20);
+    for line in renderer_logs(&service)
+        .lines()
+        .filter(|line| line.contains("application resumed") || line.contains("held frame released"))
+    {
+        eprintln!("{NAME}: {line}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !AppProcess::is_shown(found.hwnd) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the window is visible again after the resume"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
