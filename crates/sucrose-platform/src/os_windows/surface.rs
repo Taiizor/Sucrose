@@ -16,7 +16,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+            COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE,
+            WPARAM,
         },
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC,
@@ -31,14 +32,15 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
                 EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EnumWindows, FindWindowExW, FindWindowW, GA_PARENT, GA_ROOT,
                 GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect,
-                GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-                IsWindowVisible, KillTimer, LWA_ALPHA, MA_NOACTIVATE, OBJID_CLIENT, OBJID_WINDOW, PW_RENDERFULLCONTENT,
-                PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-                SM_YVIRTUALSCREEN, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-                WINDOW_LONG_PTR_INDEX, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DESTROY, WM_ERASEBKGND,
-                WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT,
+                HWND_TOP, IsWindowVisible, KillTimer, LWA_ALPHA, MA_NOACTIVATE, OBJID_CLIENT, OBJID_WINDOW,
+                PW_RENDERFULLCONTENT, PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent, SetTimer,
+                SetWindowLongPtrW, SetWindowPos, ULW_OPAQUE, UpdateLayeredWindow, WINDOW_LONG_PTR_INDEX,
+                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+                WM_NCHITTEST, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -53,6 +55,9 @@ use crate::{
 };
 
 const CLASS_NAME: PCWSTR = w!("SucroseDesktopSurface");
+/// The class of the window that shows a held frame above the engine's own windows (see
+/// [`DesktopSurface::raise_held_frame`]).
+const ABOVE_CLASS: PCWSTR = w!("SucroseHeldFrame");
 /// How long attaching keeps retrying: explorer can create its WorkerW late, or be restarting.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 /// The undocumented Progman message that makes the shell create the wallpaper `WorkerW`.
@@ -245,6 +250,9 @@ pub struct DesktopSurface {
     /// The WinEvent hook that puts the surface back on its target when explorer moves its parent window (see
     /// [`location_watch_proc`]).
     watch: Cell<Option<HWINEVENTHOOK>>,
+    /// The layered child that shows the held frame above the engine's windows, while there is one (see
+    /// [`DesktopSurface::raise_held_frame`]).
+    above: Cell<Option<HWND>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,6 +530,133 @@ fn capture_window(hwnd: HWND) -> Result<(HeldFrame, f32), String> {
     let pixels = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), length) };
     let fraction = lit_fraction(pixels);
     Ok((frame, fraction))
+}
+
+/// The window procedure of the window that shows a held frame above the engine's windows: it never takes the mouse
+/// or the activation, and its picture is set with UpdateLayeredWindow, so it paints nothing itself.
+unsafe extern "system" fn above_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        // SAFETY: forwards the arguments the OS gave this window procedure, unchanged.
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Creates the hidden layered child of `surface` that shows its held frame above the engine's windows, as large as the
+/// surface's client area.
+fn create_above(surface: HWND) -> Result<HWND, String> {
+    // SAFETY: a null module name returns the handle of this executable.
+    let module = unsafe { GetModuleHandleW(None) }.map_err(|error| format!("GetModuleHandleW: {error}"))?;
+    let instance = HINSTANCE(module.0);
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(above_proc),
+        hInstance: instance,
+        lpszClassName: ABOVE_CLASS,
+        ..Default::default()
+    };
+    // SAFETY: `class` is fully initialized and its strings and procedure live for the whole process.
+    if unsafe { RegisterClassExW(&class) } == 0 {
+        // SAFETY: reads the calling thread's last error.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(format!("RegisterClassExW failed with {}", code.0));
+        }
+    }
+    let mut client = RECT::default();
+    // SAFETY: `client` is a valid out pointer.
+    unsafe { GetClientRect(surface, &mut client) }.map_err(|error| format!("GetClientRect: {error}"))?;
+    // SAFETY: the class is registered above, the strings are valid and `surface` is a window of this thread; no menu or
+    // creation data is passed. The window is created hidden and shown once it has its picture.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            ABOVE_CLASS,
+            w!("Sucrose held frame"),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            0,
+            client.right - client.left,
+            client.bottom - client.top,
+            Some(surface),
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .map_err(|error| format!("CreateWindowExW: {error}"))
+}
+
+/// Gives the layered window `above` the frame held for `surface`, fitted to the surface's client area, with
+/// UpdateLayeredWindow, which also sizes the window. `true` when it did.
+fn update_above(surface: HWND, above: HWND) -> bool {
+    let mut client = RECT::default();
+    // SAFETY: `client` is a valid out pointer.
+    if unsafe { GetClientRect(surface, &mut client) }.is_err() {
+        return false;
+    }
+    let size = SIZE {
+        cx: client.right - client.left,
+        cy: client.bottom - client.top,
+    };
+    if size.cx <= 0 || size.cy <= 0 {
+        return false;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size.cx,
+            biHeight: -size.cy,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `info` describes a 32-bit top-down bitmap and `bits` is a valid out pointer; the section is not backed by a
+    // file mapping. The frame owns the bitmap from here on, so it is deleted on every path.
+    let Ok(bitmap) = (unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }) else {
+        return false;
+    };
+    let frame = HeldFrame {
+        bitmap,
+        width: size.cx,
+        height: size.cy,
+    };
+    // SAFETY: a memory device context, deleted below.
+    let memory = unsafe { CreateCompatibleDC(None) };
+    if memory.is_invalid() {
+        return false;
+    }
+    // SAFETY: both handles are valid; the context's own bitmap is put back below, before the context is deleted.
+    let previous = unsafe { SelectObject(memory, frame.bitmap.into()) };
+    let source = POINT::default();
+    // SAFETY: the window belongs to this thread; the context, the size and the source point are valid for the whole call.
+    // An opaque update needs no screen context, no blend function and no colour key; the window keeps its position.
+    let updated = paint_held(surface, memory)
+        && unsafe {
+            UpdateLayeredWindow(
+                above,
+                None,
+                None,
+                Some(&raw const size),
+                Some(memory),
+                Some(&raw const source),
+                COLORREF(0),
+                None,
+                ULW_OPAQUE,
+            )
+        }
+        .is_ok();
+    // SAFETY: restores the context's bitmap and deletes the context made above, once.
+    unsafe {
+        SelectObject(memory, previous);
+        let _ = DeleteDC(memory);
+    }
+    updated
 }
 
 /// Describes `hwnd` and, `depth` levels down, its children (topmost first).
@@ -821,6 +956,7 @@ impl DesktopSurface {
             hwnd: create_window()?,
             guard: Cell::new(None),
             watch: Cell::new(None),
+            above: Cell::new(None),
         };
         let deadline = Instant::now() + ATTACH_TIMEOUT;
         let mut delay = Duration::from_millis(100);
@@ -883,6 +1019,11 @@ impl DesktopSurface {
                 Err(Busy) => tracing::debug!("the location watch is busy, it keeps its previous target"),
             }
         }
+        if let Some(above) = self.above.get()
+            && !update_above(self.hwnd, above)
+        {
+            tracing::debug!("the held frame above the engine keeps its previous size");
+        }
         Ok(placement)
     }
 
@@ -895,6 +1036,7 @@ impl DesktopSurface {
     /// When the window cannot be captured at all.
     pub fn hold_frame(&self) -> Result<f32, PlatformError> {
         // A copy held before would be painted into the new capture.
+        self.lower_held_frame();
         drop_held(self.hwnd);
         let (frame, fraction) = capture_window(self.hwnd).map_err(|message| PlatformError::Failed {
             context: "capture the desktop surface",
@@ -908,9 +1050,63 @@ impl DesktopSurface {
         Ok(fraction)
     }
 
+    /// Shows the frame [`DesktopSurface::hold_frame`] kept above the windows of the engine embedded in the surface, not
+    /// only where none covers it, until [`DesktopSurface::release_frame`]: for an engine that shows its window again
+    /// before it has painted into it (D-044). The frame is shown by a layered child window on top of the surface's other
+    /// children, which takes no input. `false` when no frame is held or that window cannot be made; the frame then
+    /// stays below the engine's windows.
+    pub fn raise_held_frame(&self) -> bool {
+        if self.above.get().is_some() {
+            return true;
+        }
+        if !is_held(self.hwnd) {
+            return false;
+        }
+        let above = match create_above(self.hwnd) {
+            Ok(above) => above,
+            Err(error) => {
+                tracing::warn!(%error, "the held frame cannot be shown above the engine");
+                return false;
+            }
+        };
+        if !update_above(self.hwnd, above) {
+            tracing::warn!("the held frame cannot be shown above the engine: its window got no picture");
+            // SAFETY: the window was created just above by this thread and is destroyed once, here.
+            let _ = unsafe { DestroyWindow(above) };
+            return false;
+        }
+        // SAFETY: a window of this thread, put on top of its siblings and shown without activation.
+        let _ = unsafe {
+            SetWindowPos(
+                above,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        };
+        self.above.set(Some(above));
+        true
+    }
+
+    /// Removes the window of [`DesktopSurface::raise_held_frame`], if there is one.
+    fn lower_held_frame(&self) {
+        if let Some(above) = self.above.take() {
+            // SAFETY: a read-only query; a handle whose window went with the surface is not destroyed again.
+            let parent = unsafe { GetAncestor(above, GA_PARENT) };
+            if parent == self.hwnd {
+                // SAFETY: the window was created by this thread as a child of the surface and is destroyed once, here.
+                let _ = unsafe { DestroyWindow(above) };
+            }
+        }
+    }
+
     /// Lets go of the frame [`DesktopSurface::hold_frame`] kept and repaints the surface; nothing happens when none is
     /// held.
     pub fn release_frame(&self) {
+        self.lower_held_frame();
         if is_held(self.hwnd) {
             drop_held(self.hwnd);
             // SAFETY: repaints a window of this thread; a failure only means the next paint shows it later.
@@ -1490,6 +1686,8 @@ impl Drop for DesktopSurface {
         if let Some(hook) = self.watch.take() {
             remove_watch(hook);
         }
+        // The window that shows the held frame above the engine is a child: it goes with the surface below.
+        self.above.take();
         drop_held(self.hwnd);
         let handle = self.hwnd.0 as isize;
         // A surface the shell already destroyed has no window left to destroy, and its handle value may be reused.
@@ -1534,6 +1732,7 @@ mod tests {
             hwnd: create_window().unwrap(),
             guard: Cell::new(None),
             watch: Cell::new(None),
+            above: Cell::new(None),
         };
         let outcome = surface.hold_frame();
         assert!(

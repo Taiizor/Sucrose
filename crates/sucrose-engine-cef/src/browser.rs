@@ -49,6 +49,65 @@ pub type LoadedCallback = Arc<dyn Fn(&str, i32) + Send + Sync>;
 /// scripts to run in it, in order (WAPI-01, WAPI-02).
 pub type PageCallsCallback = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Sync>;
 
+/// Whether the page of a CEF browser produces frames again after the latest Heavy resume (D-044). The Heavy step clears it
+/// when it hides the page; after the resume it is set once Chromium has run two animation frames for the page
+/// ([`TWO_FRAMES`]), which it does only for a visible page that paints, or at once when Chromium cannot be asked. The
+/// renderer keeps the held frame above the browser window at least a second and until then (debug session
+/// cef-heavy-resume-stays-black: the shown window was black until Chromium's first frame). Shared by the host on the
+/// surface thread and the engine handle.
+#[derive(Debug)]
+pub struct Repainted {
+    /// The DevTools message id of the evaluation that waits for the frames, 0 while none is pending.
+    pending: std::sync::atomic::AtomicI32,
+    shown: std::sync::atomic::AtomicBool,
+}
+
+impl Default for Repainted {
+    /// A page that was never hidden shows its picture.
+    fn default() -> Self {
+        Self {
+            pending: std::sync::atomic::AtomicI32::new(0),
+            shown: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+impl Repainted {
+    /// Whether the page produces frames again (or was never hidden).
+    #[must_use]
+    pub fn shown(&self) -> bool {
+        self.shown.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The page was hidden: it shows nothing of its own until it is shown and has painted again.
+    fn clear(&self) {
+        self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.shown.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The page was shown again and its frames were asked for under the DevTools message `id`; an id of 0 means CEF
+    /// refused the call, and without an answer to wait for the page counts as shown.
+    fn wait_for(&self, id: i32) {
+        if id == 0 {
+            self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
+            self.shown.store(true, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.pending.store(id, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// DevTools answered the message `id`, a success or not: when it is the pending evaluation, the page has had its
+    /// frames (or cannot have them, which waits no longer either). `true` when it was.
+    fn answered(&self, id: i32) -> bool {
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        let pending = id != 0 && self.pending.compare_exchange(id, 0, ordering, ordering).is_ok();
+        if pending {
+            self.shown.store(true, ordering);
+        }
+        pending
+    }
+}
+
 /// What the renderer hands to [`CefHost::start`].
 pub struct CefStart {
     /// The CEF log file of this renderer (`CefRenderer-<slot>.log`).
@@ -116,6 +175,13 @@ impl Freeze {
 
 /// The CPU throttling rate a page gets when its lifecycle cannot be frozen: 20 times slower.
 pub const THROTTLE_RATE: i32 = 20;
+
+/// The expression a Heavy resume evaluates in the page: a promise that settles in the page's second animation frame.
+/// Chromium runs animation frames only for a page that is visible and produces frames, so the answer says the page paints
+/// again; it comes about 10 ms after the show, before those frames are surely on screen (black was seen up to 0.05 s
+/// after the show), which the second the renderer keeps the held frame at least covers.
+pub const TWO_FRAMES: &str =
+    "new Promise(function(done){requestAnimationFrame(function(){requestAnimationFrame(function(){done(0);});});})";
 
 /// The size of the browser window for a surface rectangle (left, top, right, bottom): at least 1x1.
 #[must_use]
@@ -300,7 +366,7 @@ impl Pump {
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod imp {
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         path::Path,
         sync::{
             Arc, Mutex, PoisonError,
@@ -329,8 +395,9 @@ mod imp {
 
     use super::{
         CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID,
-        KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, THROTTLE_RATE, USER_DATA_DIR_SWITCH,
-        browser_size, close_step, do_close_answer, key_action, next_pump_delay_ms, set_focus_answer, settings_values,
+        KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, Repainted, THROTTLE_RATE, TWO_FRAMES,
+        USER_DATA_DIR_SWITCH, browser_size, close_step, do_close_answer, key_action, next_pump_delay_ms,
+        set_focus_answer, settings_values,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -791,6 +858,45 @@ mod imp {
         set == 1 && host.execute_dev_tools_method(0, Some(&CefString::from(method)), Some(&mut params)) != 0
     }
 
+    /// Asks the page of `browser`, over the in-process DevTools protocol, for the fixed promise [`TWO_FRAMES`]
+    /// (`Runtime.evaluate` with `awaitPromise`): the answer comes to [`FramesObserver`] under the returned message id
+    /// once the page has run two animation frames. 0 when CEF refused the call. Nothing of the answer is read but its
+    /// arrival (T-04-144: fixed names and values, no page text).
+    fn ask_for_frames(browser: &Browser) -> i32 {
+        let Some(host) = browser.host() else { return 0 };
+        let Some(mut params) = dictionary_value_create() else {
+            return 0;
+        };
+        let set = params.set_string(Some(&CefString::from("expression")), Some(&CefString::from(TWO_FRAMES))) == 1
+            && params.set_bool(Some(&CefString::from("awaitPromise")), 1) == 1;
+        if !set {
+            return 0;
+        }
+        host.execute_dev_tools_method(0, Some(&CefString::from("Runtime.evaluate")), Some(&mut params))
+    }
+
+    // Marks the page repainted when DevTools answers the evaluation `ask_for_frames` sent; every other answer and every
+    // event is left alone.
+    wrap_dev_tools_message_observer! {
+        struct FramesObserver {
+            repainted: Arc<Repainted>,
+        }
+
+        impl DevToolsMessageObserver {
+            fn on_dev_tools_method_result(
+                &self,
+                _browser: Option<&mut Browser>,
+                message_id: ::std::os::raw::c_int,
+                _success: ::std::os::raw::c_int,
+                _result: Option<&[u8]>,
+            ) {
+                if self.repainted.answered(message_id) {
+                    tracing::info!(engine = "Cef", "the page produces frames again after the resume");
+                }
+            }
+        }
+    }
+
     /// Shows DevTools for `browser` in a window of its own, on top of nothing (never as a child of the wallpaper), at
     /// the page point `inspect_at` when given. Only ever called for a user action (D-13).
     fn show_devtools(browser: &Browser, inspect_at: Option<&Point>) {
@@ -960,6 +1066,11 @@ mod imp {
         target: Cell<isize>,
         /// What the Heavy step did, until [`CefHost::thaw`] undoes it.
         frozen: Cell<Option<Freeze>>,
+        /// Whether the page shows a picture again after the latest Heavy resume.
+        repainted: Arc<Repainted>,
+        /// The DevTools observer that marks [`CefHost::repainted`], registered at the first Heavy step; `Some(None)`
+        /// when CEF refused it.
+        observer: RefCell<Option<Option<Registration>>>,
         /// Whether the missing widget was already reported.
         target_missing_logged: Cell<bool>,
     }
@@ -1141,6 +1252,8 @@ mod imp {
                 profile: start.profile.clone(),
                 target: Cell::new(0),
                 frozen: Cell::new(None),
+                repainted: Arc::new(Repainted::default()),
+                observer: RefCell::new(None),
                 target_missing_logged: Cell::new(false),
             })
         }
@@ -1274,6 +1387,8 @@ mod imp {
             if let Some(done) = self.frozen.get() {
                 return done;
             }
+            self.observe_frames();
+            self.repainted.clear();
             if let Some(host) = self.browser.host() {
                 let window = HWND(host.window_handle().0.cast());
                 set_shown(window, chromium_widget(window), false);
@@ -1333,7 +1448,38 @@ mod imp {
                 }
                 set_shown(window, widget, true);
             }
+            let id = if self.observe_frames() {
+                ask_for_frames(&self.browser)
+            } else {
+                0
+            };
+            if id == 0 {
+                tracing::debug!("the page's frames after the resume cannot be awaited, the held frame goes at once");
+            }
+            self.repainted.wait_for(id);
             Some(done)
+        }
+
+        /// Whether the page shows a picture again after the latest Heavy resume, shared with the engine handle.
+        pub fn repainted(&self) -> Arc<Repainted> {
+            Arc::clone(&self.repainted)
+        }
+
+        /// Registers [`FramesObserver`] once; `true` while it is registered.
+        fn observe_frames(&self) -> bool {
+            let mut observer = self.observer.borrow_mut();
+            let registration = observer.get_or_insert_with(|| {
+                let registration = self.browser.host().and_then(|host| {
+                    host.add_dev_tools_message_observer(Some(&mut FramesObserver::new(Arc::clone(&self.repainted))))
+                });
+                if registration.is_none() {
+                    tracing::warn!(
+                        "CEF refused the DevTools observer, a Heavy resume cannot wait for the page's frames"
+                    );
+                }
+                registration
+            });
+            registration.is_some()
         }
 
         /// Shows another address in the same browser (the Portal's Use between two Web themes).
@@ -1353,8 +1499,11 @@ mod imp {
                 browser,
                 shared,
                 profile,
+                observer,
                 ..
             } = self;
+            // A CEF reference: it goes before the browser closes.
+            drop(observer);
             // Before CloseBrowser: CEF may ask DoClose from inside it.
             shared.closing.store(true, Ordering::SeqCst);
             if let Some(host) = browser.host() {
@@ -1637,7 +1786,7 @@ mod imp {
 /// Targets without a CEF build (Windows x86, other systems): starting reports [`CefError::Unsupported`].
 #[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
-    use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS};
+    use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS, Repainted};
 
     /// Placeholder: no CEF on this target.
     #[derive(Debug)]
@@ -1686,6 +1835,11 @@ mod imp {
             None
         }
 
+        /// A page that is never hidden: it always shows its picture.
+        pub fn repainted(&self) -> std::sync::Arc<Repainted> {
+            std::sync::Arc::default()
+        }
+
         /// Does nothing.
         pub fn navigate(&self, _url: &str) {}
 
@@ -1699,6 +1853,43 @@ pub use imp::CefHost;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_page_shows_its_picture_once_its_frames_were_answered() {
+        let repainted = Repainted::default();
+        assert!(repainted.shown(), "a page that was never hidden shows its picture");
+        repainted.clear();
+        assert!(!repainted.shown(), "a hidden page shows nothing of its own");
+        repainted.wait_for(7);
+        assert!(!repainted.shown(), "shown again, its frames are not there yet");
+        assert!(!repainted.answered(6));
+        assert!(
+            !repainted.shown(),
+            "another DevTools answer says nothing about the frames"
+        );
+        assert!(!repainted.answered(0));
+        assert!(!repainted.shown());
+        assert!(repainted.answered(7));
+        assert!(repainted.shown(), "the evaluation that waited for two frames answered");
+        assert!(!repainted.answered(7), "an answer counts once");
+        repainted.clear();
+        assert!(!repainted.answered(7));
+        assert!(
+            !repainted.shown(),
+            "a late answer of an earlier resume does not count for the next hide"
+        );
+    }
+
+    #[test]
+    fn a_page_whose_frames_cannot_be_asked_for_counts_as_shown() {
+        let repainted = Repainted::default();
+        repainted.clear();
+        repainted.wait_for(0);
+        assert!(
+            repainted.shown(),
+            "without an answer to wait for, the held frame must not wait for one"
+        );
+    }
 
     #[test]
     fn the_browser_fills_the_rectangle_and_is_never_empty() {

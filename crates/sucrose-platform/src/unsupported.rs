@@ -42,6 +42,11 @@ impl DesktopSurface {
         Err(PlatformError::Unsupported("desktop surface"))
     }
 
+    /// Never true: no frame is held on this OS.
+    pub fn raise_held_frame(&self) -> bool {
+        false
+    }
+
     /// Does nothing on this OS: no frame is ever held.
     pub fn release_frame(&self) {}
 

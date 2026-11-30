@@ -37,7 +37,7 @@ use sucrose_platform::{
     input::{InputEvent, focus_click_messages, key_message, mouse_message},
 };
 
-use crate::browser::{CefError, CefHost, CefStart, Freeze};
+use crate::browser::{CefError, CefHost, CefStart, Freeze, Repainted};
 
 /// The timer id of the CEF message pump (D-036): the only timer a CEF renderer sets, armed with the delay
 /// [`CefHost::do_work`] returns after each pump call.
@@ -122,6 +122,8 @@ pub struct CefEngine {
     takes_input: bool,
     /// Whether the page has a property listener: every page but a Url page does (PROP-02).
     has_listener: bool,
+    /// Whether the page shows a picture again after the latest Heavy resume (D-044), as the browser host marks it.
+    repainted: Arc<Repainted>,
 }
 
 impl std::fmt::Debug for CefEngine {
@@ -331,6 +333,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             state: Arc::clone(&state),
             takes_input: page_kind.takes_input(),
             has_listener: !url_page,
+            repainted: host.repainted(),
         }),
         pump: Some(Box::new(CefPump {
             host,
@@ -466,6 +469,19 @@ impl Engine for CefEngine {
     /// A page has no timeline to follow; web clock following is Round C.
     fn clock(&self) -> Option<&dyn EngineClock> {
         None
+    }
+
+    /// The Heavy resume shows the browser window and Chromium's widget at once, and Chromium paints into them only with
+    /// its first frame after the freeze, which dropped its surfaces: the window shows black until then (debug session
+    /// cef-heavy-resume-stays-black, the blink at the resume).
+    fn held_frame_above(&self) -> bool {
+        true
+    }
+
+    /// Once Chromium has run two animation frames for the page after the resume, which the browser host asks for over
+    /// the in-process DevTools protocol right after it shows the page; at once when it could not ask.
+    fn shows_resumed_picture(&self) -> bool {
+        self.repainted.shown()
     }
 
     /// DevTools open in a window of their own on the surface thread, only when asked (D-13).
@@ -784,6 +800,7 @@ mod tests {
             state: Arc::new(State::new(&PlaybackSettings::default(), &WebOptions::default(), None)),
             takes_input: true,
             has_listener: true,
+            repainted: Arc::new(Repainted::default()),
         };
         (engine, receiver, wakes)
     }

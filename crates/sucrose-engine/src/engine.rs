@@ -119,6 +119,20 @@ pub trait Engine: Send + Sync {
     fn load_source(&self, source: &std::path::Path, settings: &PlaybackSettings) -> Result<(), EngineError>;
     /// The engine's clock, when it plays on a timeline.
     fn clock(&self) -> Option<&dyn EngineClock>;
+    /// Whether the frame the desktop surface holds during a Heavy pause has to stay above the engine's own windows (D-044).
+    /// CEF shows its window as soon as it resumes, and Chromium presents its first new frame into it a moment later, so a
+    /// held frame below that window would show black for that moment; the renderer then keeps the frame above it from
+    /// the hold on, and after a resume at least a second and until [`Engine::shows_resumed_picture`]. Every other engine
+    /// shows its picture as soon as it covers the held frame, and answers `false`.
+    fn held_frame_above(&self) -> bool {
+        false
+    }
+    /// Whether an engine whose held frame stays above its windows ([`Engine::held_frame_above`]) shows its own picture
+    /// again after a Heavy resume, so that the held frame can go. CEF does once Chromium has run two animation frames for
+    /// the page after the resume. Every other engine answers `true`; the renderer does not ask it.
+    fn shows_resumed_picture(&self) -> bool {
+        true
+    }
     /// Shows the developer tools of the page this engine plays (D-13). Only a web engine with developer tools does;
     /// every other engine answers [`EngineError::Unsupported`], which the renderer logs.
     fn open_devtools(&self) -> Result<(), EngineError> {

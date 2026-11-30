@@ -4452,6 +4452,39 @@ fn a_heavy_pause_suspends_a_web_theme(
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // CEF shows its window on the resume before Chromium has painted into it, so the held frame stays above that window
+    // from the hold on, and goes no earlier than a second after the resume and once the page produces frames again (the
+    // short black at the resume, debug session cef-heavy-resume-stays-black); WebView2 keeps the frame below its view.
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        let instant = |needle: &str| log.lines().find(|line| line.contains(needle)).and_then(log_instant);
+        let above = instant("held frame above the engine");
+        if engine_name == "Cef" {
+            let frozen = instant(&release_marker).expect("the freeze line");
+            assert!(
+                above.is_some_and(|above| log_span(above, frozen) >= 0.0),
+                "slot {slot}: the held frame is above CEF's window before the window is hidden: {log}"
+            );
+            let resumed = instant(&resume_marker).expect("the resume line");
+            let frames = instant("the page produces frames again after the resume").unwrap_or_else(|| {
+                panic!("slot {slot}: Chromium produces frames for the page after the resume: {log}")
+            });
+            let released = instant("held frame released").expect("the release line");
+            eprintln!(
+                "{test}: slot {slot}: frames {:.3} s after the resume, held frame released at {:.3} s",
+                log_span(resumed, frames),
+                log_span(resumed, released)
+            );
+            assert!(
+                log_span(resumed, released) >= 0.9 && log_span(frames, released) >= 0.0,
+                "slot {slot}: the held frame stays a second after the resume and until the page produces frames: {log}"
+            );
+        } else {
+            assert!(
+                above.is_none(),
+                "slot {slot}: {engine_name} keeps the held frame below its own window: {log}"
+            );
+        }
+    }
     std::thread::sleep(std::time::Duration::from_secs(2));
     portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
         condition: RuleCondition::Memory,

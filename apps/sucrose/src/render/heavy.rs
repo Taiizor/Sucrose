@@ -2,7 +2,9 @@
 //! picture, and only then does the engine let go of its resources (mpv its decoder and video output, the built-in GIF
 //! renderer its decoder thread). When no picture can be captured the engine stays at Light, so the desktop never turns
 //! black. After a resume the held frame stays until the engine shows its own picture again: at least a second, and for
-//! an engine with a clock (mpv, which loads the file again) until its first frame after the resume.
+//! an engine with a clock (mpv, which loads the file again) until its first frame after the resume. An engine that shows
+//! its window again before it has painted into it (CEF) gets the held frame above its windows from the hold on, and
+//! after the second the frame waits until the engine says it produces frames again.
 //!
 //! Two threads take part. The IPC reader carries out the service's pause commands through [`Heavy::set_paused`]; the
 //! thread that owns the surface (the only one that may capture it) runs [`Step`] from its message loop and arms its
@@ -29,7 +31,7 @@ pub const RELEASE_TIMER: u32 = 101;
 const HOLD_DELAY_MS: u32 = 300;
 /// How long the held frame stays at least after a resume: an engine without a clock has restored its own picture by then.
 const RELEASE_DELAY_MS: u32 = 1000;
-/// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether an engine with a clock shows its first frame.
+/// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether the engine shows its own picture.
 const RELEASE_POLL_MS: u32 = 50;
 /// How long the held frame waits at most for the engine's picture after a resume; then it goes anyway.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -194,6 +196,17 @@ impl Step {
                 };
                 if surface.holds_frame() {
                     self.phase = Phase::Held;
+                    // Before the engine lets go: its windows may show again before its picture does on the resume.
+                    if held_above(engine.as_ref()) {
+                        if surface.raise_held_frame() {
+                            tracing::info!(engine = engine.name(), "held frame above the engine");
+                        } else {
+                            tracing::warn!(
+                                engine = engine.name(),
+                                "the held frame stays below the engine's windows, the resume can show black for a moment"
+                            );
+                        }
+                    }
                     release_engine(heavy, engine, self.epoch, Some(fraction));
                 } else {
                     // The accepted reduction of D-22 for this wallpaper: the engine keeps its picture at Light.
@@ -259,11 +272,23 @@ fn release_step(picture: bool, waited: Duration) -> Release {
     }
 }
 
-/// Whether `engine` shows its own picture. An engine with a clock does once the first frame of what it plays is shown:
-/// mpv loads the file a Heavy pause released again, and its clock starts with that file's first frame. An engine without
-/// a clock restores its picture in place, by the first check.
+/// Whether `engine` shows its own picture. An engine with the held frame above its windows says so itself
+/// ([`Engine::shows_resumed_picture`]): CEF once Chromium produces frames for the page again after the resume. A
+/// capture of its window cannot tell, because the capture of a child window holds what the windows above it show, the
+/// held frame included. An engine with a clock does once the first frame of what it plays is shown: mpv loads the file a
+/// Heavy pause released again, and its clock starts with that file's first frame. Any other engine restores its picture
+/// in place, by the first check.
 fn shows_picture(engine: &dyn Engine) -> bool {
-    engine.clock().is_none_or(|clock| clock.has_started())
+    if held_above(engine) {
+        engine.shows_resumed_picture()
+    } else {
+        engine.clock().is_none_or(|clock| clock.has_started())
+    }
+}
+
+/// Whether the held frame of `engine` is shown above its windows ([`Engine::held_frame_above`]).
+fn held_above(engine: &dyn Engine) -> bool {
+    engine.held_frame_above()
 }
 
 /// Asks the engine for the Heavy step of the pause `epoch`, on a thread of its own. A resume that came in between
@@ -299,10 +324,12 @@ mod tests {
 
     use super::*;
 
-    /// An engine for the release checks: with a clock whose first frame is shown or not (`started`), or without one.
+    /// An engine for the release checks: with a clock whose first frame is shown or not (`started`), or without one, and
+    /// with the held frame above its windows or not (`above`).
     struct Fake {
         clock: bool,
         started: AtomicBool,
+        above: bool,
     }
 
     impl Fake {
@@ -310,6 +337,7 @@ mod tests {
             Self {
                 clock: true,
                 started: AtomicBool::new(started),
+                above: false,
             }
         }
 
@@ -317,6 +345,14 @@ mod tests {
             Self {
                 clock: false,
                 started: AtomicBool::new(false),
+                above: false,
+            }
+        }
+
+        fn with_frame_above() -> Self {
+            Self {
+                above: true,
+                ..Self::without_clock()
             }
         }
     }
@@ -348,6 +384,14 @@ mod tests {
 
         fn clock(&self) -> Option<&dyn EngineClock> {
             if self.clock { Some(self) } else { None }
+        }
+
+        fn held_frame_above(&self) -> bool {
+            self.above
+        }
+
+        fn shows_resumed_picture(&self) -> bool {
+            self.started.load(Ordering::SeqCst)
         }
     }
 
@@ -408,8 +452,17 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_clock_shows_its_picture_at_once() {
-        // The built-in GIF renderer, CEF and WebView2 restore their picture in place.
+        // The built-in GIF renderer and WebView2 restore their picture in place.
         assert!(shows_picture(&Fake::without_clock()));
+    }
+
+    #[test]
+    fn an_engine_with_the_frame_above_shows_its_picture_once_it_says_so() {
+        // CEF after a resume: its window is shown at once and black until Chromium's first frame.
+        let engine = Fake::with_frame_above();
+        assert!(!shows_picture(&engine));
+        engine.started.store(true, Ordering::SeqCst);
+        assert!(shows_picture(&engine));
     }
 
     #[test]
