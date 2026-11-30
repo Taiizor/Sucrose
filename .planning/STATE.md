@@ -1,18 +1,18 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 04
+current_phase: 4
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-71-PLAN.md
-last_updated: "2026-11-30T14:20:14.422Z"
+stopped_at: Completed 04-72-PLAN.md
+last_updated: "2026-11-30T14:58:51.599Z"
 last_activity: 2026-11-30
-last_activity_desc: Phase 04 execution started
-state_head: dc2fb504ea764b046923c8a56ef24792a1a77d97
+last_activity_desc: Phase 4 execution started
+state_head: 50bbe3fc6aa836d23456b4836e5326a4e6698726
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 160
-  completed_plans: 150
+  completed_plans: 151
   percent: 38
 ---
 
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-25)
 
 **Core value:** An existing user upgrades and loses nothing (themes, store, web wallpapers and their JavaScript API, settings migrated automatically) while the new app uses less memory and CPU than the C# one.
-**Current focus:** Phase 04 — M3 — Engines and the wallpaper API
+**Current focus:** Phase 4 — M3 — Engines and the wallpaper API
 
 ## Current Position
 
-Phase: 04 (M3 — Engines and the wallpaper API) — READY TO EXECUTE
-Plan: 71 of 81
-Status: Round E planned (04-72..04-81, 2026-11-30): ready to execute; Rounds A–D executed
-Last activity: 2026-11-30 — Round E planned (04-72..04-81); Round E scope and the maintainer's confirmations recorded in 04-CONTEXT D-31
+Phase: 4 (M3 — Engines and the wallpaper API) — EXECUTING
+Plan: 73 of 81
+Status: Ready to execute
+Last activity: 2026-11-30 — Phase 4 execution started
 Next step: /gsd-execute-phase 4 runs Round E (04-72..04-81, planned 2026-11-30, plan checker passed in one pass): libVLC with the audio probe and the measure role for applications (04-72..04-75), Media Foundation (04-76, 04-77), Application wallpapers (04-78..04-80), and the final maintainer checkpoint 04-81 (S5 re-check through SC_SCREENSAVE, unattended measurement of the same video on mpv, libVLC and Media Foundation and of an Application wallpaper). After 04-81 the maintainer runs S7 (sleep) and S8 (user switch) offline, with no AI agent running, from the 04-81 runbook; a later session reads those logs and marks PERF-02 through a 04-81 SUMMARY addendum. Phase verification and the code review run after Round E. Round D results: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-08 and PERF-01 Complete via 04-71 addenda (2026-11-30); V1/V4 fixed by 3c2c9a5f (debug first-start-volume-quieter, closed on measurement); CEF Heavy private bytes above Light stays for /gsd-verify-work. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b), battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC and on battery, PERF-08 marked Complete in the 04-71 addendum), mpv-loop-reenable-stays-black (98d0495f: Loop Mode turned on after the end reloads the mpv source, which keep-open=no had unloaded; V5 re-proved by the maintainer on the fixed build, PLAY-01 stays partial for Round E) and web-video-loop-on-after-end (dc133c6a: the generated Video page read video.ended after it set the loop, so Loop Mode on after the end never played it on CEF and WebView2; V5 re-proved on both web engines by the maintainer, PLAY-01 stays partial for Round E), mpv-heavy-resume-black-gap (db946390: the held frame stays until mpv's first frame after a Heavy resume; H1 re-proved by the maintainer) and cef-heavy-resume-stays-black (518d0a9d: the Heavy step hides and shows Chromium's widget window too; 7ccd28b5: on CEF the held frame is shown above the browser window until the page paints again, D-044 amendment approved; H3 re-proved by the maintainer; PERF-01 marked Complete in the 04-71 addendum) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
@@ -205,6 +205,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P69 | 20 min | 3 tasks | 15 files |
 | Phase 04 P70 | 13 min | 3 tasks | 8 files |
 | Phase 04 P71 | about 76 min (maintainer run 21:57-22:47 and measurement 22:48-23:14 local, Task 1 earlier) | 3 tasks | 2 files |
+| Phase 04 P72 | 29 min | 2 tasks | 17 files |
 
 ## Accumulated Context
 
@@ -452,6 +453,8 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-70: no rule banner when the service reports a rule without a condition; the Portal never guesses a name
 - [Phase 04]: 04-70: the Engine Volume slider sends once on release; a drag only repaints the icon and the readout
 - [Phase 04]: 04-71: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-01 (H1 black gap on mpv, H3 black CEF page after Heavy resume), PERF-02 (S7, S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 battery saver never fires) stay open and go to /gsd-debug and /gsd-verify-work. Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery, both passed, so PERF-08 is Complete (rule case 1). Addendum (2026-11-30): after the debug fixes db946390 (H1) and 518d0a9d plus 7ccd28b5 (H3) the maintainer re-checked H1 and H3 on the fixed builds, both passed, so PERF-01 is Complete (rule case 1)
+- [Phase 04]: libVLC pins record the package license GPL-2.0-or-later (COPYING.txt is the GPL v2 text; libvlc and libvlccore are LGPL-2.1-or-later)
+- [Phase 04]: libVLC first frame = first MediaPlayerVout with a video output count above 0 or first TimeChanged above 0; libvlc_new scans plugins every start (no plugins.dat in the archive)
 
 ### Pending Todos
 
@@ -513,6 +516,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T20:19:51.800Z
-Stopped at: Completed 04-71-PLAN.md
+Last session: 2026-11-30T14:58:43.159Z
+Stopped at: Completed 04-72-PLAN.md
 Resume file: None

@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 6
+open_count: 7
 waived_count: 0
 fixed_count: 1
-total_count: 7
-last_updated: 2026-11-28T21:27:48.821Z
+total_count: 8
+last_updated: 2026-11-30T14:58:51.817Z
 ---
 
 # Broken Windows Ledger
@@ -22,6 +22,7 @@ last_updated: 2026-11-28T21:27:48.821Z
 | 5 | 4 | stub | crates/sucrose-engine-webview2/src/engine.rs |  | WebView2 pump only logs pause, volume, loop, shuffle and stretch commands until 04-24 applies them | open |  | 2026-11-26T22:42:40.983Z |  |
 | 6 | 4 | stub | crates/sucrose-engine-webview2/src/host.rs |  | WebView2 answers a Range request with the whole file and 200 until 04-23 adds partial replies | open |  | 2026-11-26T22:42:41.123Z |  |
 | 7 | 04 | stub | apps/sucrose-portal/src/app/editor/controls.rs |  | The filedropdown's FolderOpen and Trash buttons are drawn disabled until plan 04-53 wires them | fixed |  | 2026-11-28T21:10:13.506Z | 2026-11-28T21:27:48.821Z |
+| 8 | 4 | stub | crates/sucrose-engine-vlc/src/engine.rs |  | VlcEngine set_loop, set_stretch and load_source answer Unsupported, Heavy pause is Light, frame_period is the default: resolved by plan 04-74 | open |  | 2026-11-30T14:58:51.817Z |  |
 
 ````json
 [
@@ -114,6 +115,19 @@ last_updated: 2026-11-28T21:27:48.821Z
     "reason": "",
     "recorded_at": "2026-11-28T21:10:13.506Z",
     "resolved_at": "2026-11-28T21:27:48.821Z",
+    "milestone": null
+  },
+  {
+    "id": 8,
+    "kind": "stub",
+    "phase": "4",
+    "file": "crates/sucrose-engine-vlc/src/engine.rs",
+    "line": null,
+    "description": "VlcEngine set_loop, set_stretch and load_source answer Unsupported, Heavy pause is Light, frame_period is the default: resolved by plan 04-74",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-11-30T14:58:51.817Z",
+    "resolved_at": null,
     "milestone": null
   }
 ]
