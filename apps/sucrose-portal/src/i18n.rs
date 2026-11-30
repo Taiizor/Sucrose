@@ -188,6 +188,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.WallpaperSettingPage.WebPlayer.Description",
     "Portal.WallpaperSettingPage.YouTubePlayer",
     "Portal.WallpaperSettingPage.YouTubePlayer.Description",
+    "Portal.WallpaperSettingPage.ApplicationPlayer",
+    "Portal.WallpaperSettingPage.ApplicationPlayer.Description",
     "Portal.WallpaperSettingPage.ScreenLayout",
     "Portal.WallpaperSettingPage.ScreenLayout.Description",
     "Portal.WallpaperSettingPage.StretchMode",

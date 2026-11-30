@@ -48,12 +48,21 @@ pub enum EngineRow {
     Web,
     /// YouTube Engine, in the Engines group.
     YouTube,
+    /// Application Engine, in the Engines group.
+    Application,
 }
 
 impl EngineRow {
     /// Every row, in the order of `WallpaperPage::selects` (the legacy page order: Gif and Video in Extensions, then Url,
-    /// Web and YouTube in Engines).
-    pub const ALL: [Self; 5] = [Self::Gif, Self::Video, Self::Url, Self::Web, Self::YouTube];
+    /// Web, YouTube and Application in Engines).
+    pub const ALL: [Self; 6] = [
+        Self::Gif,
+        Self::Video,
+        Self::Url,
+        Self::Web,
+        Self::YouTube,
+        Self::Application,
+    ];
 
     /// The wallpaper type whose engine the row sets.
     pub fn kind(self) -> WallpaperType {
@@ -63,6 +72,7 @@ impl EngineRow {
             Self::Url => WallpaperType::Url,
             Self::Web => WallpaperType::Web,
             Self::YouTube => WallpaperType::YouTube,
+            Self::Application => WallpaperType::Application,
         }
     }
 
@@ -74,6 +84,7 @@ impl EngineRow {
             Self::Url => EngineType::URL,
             Self::Web => EngineType::WEB,
             Self::YouTube => EngineType::YOUTUBE,
+            Self::Application => EngineType::APPLICATION,
         }
     }
 
@@ -89,6 +100,7 @@ impl EngineRow {
             Self::Url => settings.url_engine,
             Self::Web => settings.web_engine,
             Self::YouTube => settings.youtube_engine,
+            Self::Application => settings.application_engine,
         }
     }
 
@@ -100,6 +112,7 @@ impl EngineRow {
             Self::Url => SettingChange::UrlEngine(engine),
             Self::Web => SettingChange::WebEngine(engine),
             Self::YouTube => SettingChange::YouTubeEngine(engine),
+            Self::Application => SettingChange::ApplicationEngine(engine),
         }
     }
 
@@ -111,6 +124,7 @@ impl EngineRow {
             SettingChange::UrlEngine(_) => Some(Self::Url),
             SettingChange::WebEngine(_) => Some(Self::Web),
             SettingChange::YouTubeEngine(_) => Some(Self::YouTube),
+            SettingChange::ApplicationEngine(_) => Some(Self::Application),
             _ => None,
         }
     }
@@ -122,6 +136,7 @@ impl EngineRow {
             Self::Url => 2,
             Self::Web => 3,
             Self::YouTube => 4,
+            Self::Application => 5,
         }
     }
 
@@ -147,6 +162,10 @@ impl EngineRow {
             Self::YouTube => (
                 "Portal.WallpaperSettingPage.YouTubePlayer",
                 "Portal.WallpaperSettingPage.YouTubePlayer.Description",
+            ),
+            Self::Application => (
+                "Portal.WallpaperSettingPage.ApplicationPlayer",
+                "Portal.WallpaperSettingPage.ApplicationPlayer.Description",
             ),
         }
     }
@@ -998,6 +1017,7 @@ fn warning_alert(
         EngineRow::Url => "engine-alert-url",
         EngineRow::Web => "engine-alert-web",
         EngineRow::YouTube => "engine-alert-youtube",
+        EngineRow::Application => "engine-alert-application",
     };
     h_flex()
         .id(id)
@@ -1034,6 +1054,7 @@ fn warning_alert(
                         EngineRow::Url => "engine-install-url",
                         EngineRow::Web => "engine-install-web",
                         EngineRow::YouTube => "engine-install-youtube",
+                        EngineRow::Application => "engine-install-application",
                     })
                     .small()
                     .outline()
@@ -1129,6 +1150,7 @@ impl Render for WallpaperPage {
                         self.engine_row(EngineRow::Url, cx),
                         self.engine_row(EngineRow::Web, cx),
                         self.engine_row(EngineRow::YouTube, cx),
+                        self.engine_row(EngineRow::Application, cx),
                     ],
                 ),
                 self.web_engines_group(cx),
@@ -1483,7 +1505,8 @@ mod tests {
                 EngineRow::Video,
                 EngineRow::Url,
                 EngineRow::Web,
-                EngineRow::YouTube
+                EngineRow::YouTube,
+                EngineRow::Application
             ]
             .as_slice()
         );
@@ -1495,14 +1518,15 @@ mod tests {
                 WallpaperType::Video,
                 WallpaperType::Url,
                 WallpaperType::Web,
-                WallpaperType::YouTube
+                WallpaperType::YouTube,
+                WallpaperType::Application
             ]
         );
         let mut indexes: Vec<usize> = EngineRow::ALL.into_iter().map(EngineRow::index).collect();
         indexes.sort_unstable();
         assert_eq!(
             indexes,
-            vec![0, 1, 2, 3, 4],
+            vec![0, 1, 2, 3, 4, 5],
             "each row has its own select, in the order of ALL"
         );
         for (position, row) in EngineRow::ALL.into_iter().enumerate() {
@@ -1591,6 +1615,58 @@ mod tests {
             1
         );
         assert_eq!(row_alert(EngineRow::Gif, &settings, Some(&round_b())), None);
+    }
+
+    #[test]
+    fn wallpaper_the_application_row_follows_youtube_and_reads_and_sends_its_own_engine() {
+        assert_eq!(
+            EngineRow::ALL.last().copied(),
+            Some(EngineRow::Application),
+            "the Application Engine row is the last of the Engines group, after YouTube Engine"
+        );
+        assert_eq!(EngineRow::Application.kind(), WallpaperType::Application);
+        assert_eq!(EngineRow::Application.allowed(), EngineType::APPLICATION);
+        let mut settings = settings();
+        settings.application_engine = EngineType::AuroraLive;
+        assert_eq!(EngineRow::Application.value(&settings), EngineType::AuroraLive);
+        assert_eq!(
+            EngineRow::Application.change(EngineType::AuroraLive),
+            SettingChange::ApplicationEngine(EngineType::AuroraLive)
+        );
+        assert_eq!(
+            EngineRow::of(&SettingChange::ApplicationEngine(EngineType::AuroraLive)),
+            Some(EngineRow::Application)
+        );
+        assert_eq!(
+            EngineRow::Application.keys(),
+            (
+                "Portal.WallpaperSettingPage.ApplicationPlayer",
+                "Portal.WallpaperSettingPage.ApplicationPlayer.Description"
+            ),
+            "the legacy title and description keys"
+        );
+    }
+
+    #[test]
+    fn wallpaper_the_application_row_lists_the_application_embedder_as_its_only_choice() {
+        // E1 zero-one-many: a type with a single choice still renders its select.
+        let without_report = shown(&engine_choices(EngineRow::Application, None, EngineType::AuroraLive));
+        assert_eq!(
+            without_report,
+            [(EngineType::AuroraLive, "Application embedder".to_owned(), false)]
+        );
+        let mut report = round_b();
+        report.engines.push(state(EngineType::AuroraLive, ready()));
+        report.offered.push(OfferedView {
+            kind: WallpaperType::Application,
+            engines: vec![EngineType::AuroraLive],
+        });
+        let choices = engine_choices(EngineRow::Application, Some(&report), EngineType::AuroraLive);
+        assert_eq!(
+            shown(&choices),
+            [(EngineType::AuroraLive, "Application embedder".to_owned(), false)],
+            "one choice, installed, no suffix"
+        );
     }
 
     #[test]

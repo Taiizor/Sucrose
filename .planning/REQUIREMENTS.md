@@ -30,7 +30,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per screen in every mode and real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
+- [ ] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
 
 ### Engines
 
