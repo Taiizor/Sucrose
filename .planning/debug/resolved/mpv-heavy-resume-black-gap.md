@@ -229,3 +229,4 @@ open_blind_spot: a new Heavy pause that lands during the 2-4 s reload now takes 
   from 0 instead of the saved position; the pause rules need several polls, so this is unlikely and was not reproduced
 commit: db946390 fix(04-65): a Heavy resume on mpv keeps the held frame until mpv's first frame
 files_changed: [apps/sucrose/src/render/heavy.rs, apps/sucrose/tests/portal.rs, docs/DECISIONS.md, docs/FEATURES.md]
+perf01_note: this check re-proves 04-71 step H1 on the fixed build; together with H3 (cef-heavy-resume-stays-black) it let the maintainer mark PERF-01 Complete in the 04-71 SUMMARY addendum (2026-11-30)

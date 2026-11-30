@@ -416,3 +416,4 @@ files_changed: [crates/sucrose-engine-cef/src/browser.rs, apps/sucrose/tests/por
   crates/sucrose-platform/src/os_windows/surface.rs, crates/sucrose-platform/src/unsupported.rs,
   crates/sucrose-engine/src/engine.rs, crates/sucrose-engine-cef/src/engine.rs, crates/sucrose-engine-cef/src/browser.rs,
   apps/sucrose/src/render/heavy.rs, apps/sucrose/tests/portal.rs, docs/FEATURES.md, docs/DECISIONS.md (part 2)]
+perf01_note: these checks re-prove 04-71 step H3 on the fixed builds; together with H1 (mpv-heavy-resume-black-gap) they let the maintainer mark PERF-01 Complete in the 04-71 SUMMARY addendum (2026-11-30)

@@ -2,13 +2,13 @@
 phase: 04-m3-engines-and-the-wallpaper-api
 plan: 71
 subsystem: performance-rules-and-sound
-tags: [maintainer-checkpoint, round-d, performance-governor, heavy-pause, sound-rules, measurements, perf-04, perf-06, perf-07, perf-08, perf-09, wapi-03]
+tags: [maintainer-checkpoint, round-d, performance-governor, heavy-pause, sound-rules, measurements, perf-01, perf-04, perf-06, perf-07, perf-08, perf-09, wapi-03]
 requires:
   - phase: 04-m3-engines-and-the-wallpaper-api
     provides: "Round D plans 04-57..04-70 (the governor, session and process rules, processor, graphics and network thresholds, the data groups, Heavy pause, per-page mute, Engine Volume and the two sound rules, the Performance page)"
 provides:
   - "The final Round D check: Task 1 machine proofs U0..U6 on HEAD fa9c96c3, the maintainer's Parts P, H, V and S on HEAD 2be13437 (with the two volume fixes), the log checks L1..L7 and the unattended measurement of 15 runs"
-  - "Six requirements marked Complete by the Complete rule: PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, and PERF-08 via the 2026-11-30 addendum after the debug fix 7c9018ed"
+  - "Seven requirements marked Complete by the Complete rule: PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08 via the 2026-11-30 addendum after the debug fix 7c9018ed, and PERF-01 via the 2026-11-30 addendum after the debug fixes db946390, 518d0a9d and 7ccd28b5"
   - "Four pause-level rows and a governor row with a reading paragraph in docs/MEASUREMENTS.md; the FEATURES statuses of the performance and sound rows"
   - "Five defects for /gsd-debug (Heavy resume black gap on mpv, CEF page black after a Heavy resume, first-start volume level, loop switched back on after the end, battery saver never fires) and the findings for /gsd-verify-work"
 affects: [gsd-debug, verify-work, round-e]
@@ -34,9 +34,10 @@ key-decisions:
   - "Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery (both passed) and chose to mark PERF-08 Complete on those checks (rule case 1)"
   - "Addendum (2026-11-30): after the debug fix 98d0495f the maintainer re-checked V5 on the fixed build (passed); PLAY-01 stays partial and is not listed (Round E)"
   - "Addendum (2026-11-30): a follow-up check of V5 on CEF and WebView2 found the web Video defect (loop on after the end stays on the last frame); after the debug fix dc133c6a the maintainer re-checked it on the fixed build on both engines (passed); PLAY-01 stays partial and is not listed (Round E)"
+  - "Addendum (2026-11-30): after the debug fixes db946390 (H1, mpv) and 518d0a9d plus 7ccd28b5 (H3, CEF) the maintainer re-checked H1 and H3 on the fixed release builds (both passed) and chose to mark PERF-01 Complete on those checks (rule case 1)"
   - "PLAY-01..05 stay partial and are never listed (Round E)"
   - "CEF Heavy private bytes (534 MB) above its Light ones (514 MB) are recorded as found and flagged, nothing is tuned here"
-requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08]
+requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08, PERF-01]
 duration: "Task 1 about 15 min (HEAD fa9c96c3); maintainer run T0 21:57:16 local to about 22:47, unattended measurement 22:48:46 to about 23:14 local"
 completed: 2026-11-29
 status: complete
@@ -64,6 +65,9 @@ coverage:
       - kind: manual_procedural
         ref: "H1 black gap after the resume, H3 black page after the resume; H2 and H4 ok; M light and heavy runs of all four engines"
         status: fail
+      - kind: manual_procedural
+        ref: "Addendum 2026-11-30: H1 re-checked on the fixed build db946390 (mpv, three Heavy cycles, held frame released 16-47 ms after mpv's first frame; target/round-d/Log-h1-check) and H3 on the fixed builds 518d0a9d and 7ccd28b5 (CEF, Voxel Heat: the page came back on every resume and every later Heavy pause captured frame 1.0, target/round-d/Log-h3-check-1; no black at the resume, target/round-d/Log)"
+        status: pass
     human_judgment: true
     rationale: "What stays on screen after a pause is a visual judgment; H1 and H3 failed"
   - id: D4
@@ -400,6 +404,37 @@ Each loop change is also logged as `loop changed` in the Renderer-0 log at the s
 
 **No requirement marked:** PLAY-01..05 stay partial and are never listed (Round E); `requirements-completed` is unchanged. The re-check plan no longer needs V5 on mpv, CEF or WebView2.
 
+## Addendum (2026-11-30, PERF-01 after the Heavy resume fixes)
+
+After this plan, H1 and H3 went through /gsd-debug and were fixed on develop-rust:
+
+- **H1 FAIL (mpv: a black gap after a Heavy resume): fix `db946390`**, session `.planning/debug/resolved/mpv-heavy-resume-black-gap.md`. Root cause: the Heavy step let go of the held frame a fixed 1 s after the resume, while mpv's resume is a reload (an exact seek from the previous keyframe) whose first frame came 2-4 s later for the 4K60 AV1 clip; the released surface showed its black background until then. The held frame now stays at least 1 s and then, for an engine with a clock (mpv), until the engine's first frame, at most 30 s. New desktop test `a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame` in `apps/sucrose/tests/portal.rs`.
+- **H3 FAIL (CEF: the page stays black after a Heavy resume): fixes `518d0a9d` and `7ccd28b5`**, session `.planning/debug/resolved/cef-heavy-resume-stays-black.md`. Root cause, part 1: the DevTools freeze (`Page.setWebLifecycleState` `frozen`) also hides the page in Chromium, and `active` only unfreezes it; showing the outer CEF browser window did not make Chromium show the page again, because Chromium follows its own widget window (`Chrome_WidgetWin_1`). The Heavy step now hides and shows that widget with the browser window. Part 2: on the first re-check the picture came back with a short black blink, because the held frame lay under CEF's opaque browser window, which is shown before Chromium's first frame after the freeze. On CEF only, the held frame is now shown in a layered child window above CEF's windows (no input, never activated) from the hold until the release: at least 1 s, then until the page answers a fixed DevTools promise that settles in its second animation frame, at most 30 s (D-044 amendment, approved by the maintainer on 2026-11-30). mpv, the built-in GIF renderer and WebView2 keep the frame below their windows. `a_heavy_pause_suspends_a_web_theme_on_cef` and `_on_webview2` now pause a second time after the resume and need a captured picture on every slot; on CEF the test also checks that the held frame is above the window before the freeze and the order of the release. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` passed on the committed tree (2346 passed, 0 failed, 65 ignored).
+
+**Maintainer re-checks on the fixed release builds** (`--no-portal`, scratch data `target/round-d`, Pause Rule Heavy with the Focus rule set to Pause, DISPLAY1; log times are UTC):
+
+| Step | Build | Maintainer's answer | Renderer log |
+|---|---|---|---|
+| H1, mpv (White Silk Samurai, 2026-11-30 02:30:26Z-02:32:24Z) | release build of the fix committed as `db946390` | "h1 ok" | three cycles: `heavy resume` at 02:30:53.500Z, 02:31:12.512Z and 02:32:03.509Z; mpv's first frame 2.2-3.1 s later; `held frame released` after_ms 2252, 3123 and 2870, 16-47 ms after the first frame (`target/round-d/Log-h1-check`) |
+| H3 part 1, CEF (Voxel Heat, 03:31:37Z-03:33:36Z) | release build of 03:23Z, the fix committed as `518d0a9d` | "Geri geliyor, kısa siyah" (translation: it comes back, a short black) | five cycles: `heavy resume engine="Cef" frozen=true`, `held frame released` after_ms 990-1015, every later pause `heavy pause engine="Cef" frame=1.0`, no `no frame captured` (`target/round-d/Log-h3-check-1`) |
+| H3 part 2, CEF (Voxel Heat, 04:33:15Z-04:34:24Z) | release build of 04:28:14Z, the source committed as `7ccd28b5` (only the test file portal.rs changed after the build) | Q1 "Hiç siyah yok" (translation: no black at all); Q2, the still second after each return: "Kabul" (accepted); Q3, the D-044 amendment: "Onaylıyorum" (I approve) | two full cycles and a third pause: `held frame above the engine`, `heavy pause engine="Cef" frame=1.0`, `frozen=true`; `heavy resume`, `the page produces frames again after the resume` 0.051 s and 0.016 s later, `held frame released` after_ms 997 and 1007 (`target/round-d/Log`) |
+
+No ERROR, WARN or panicked line in the Renderer and Service logs of these runs. The first H3 start (03:30Z) showed the mpv theme that the scratch settings assign to DISPLAY1 (`Engine.DisplayAssignments`); it was stopped before any step and its logs are in `target/round-d/Log-h3-wrong-theme-start`. The logs that were in `target/round-d/Log` before H3 (the V5 web re-check) moved to `target/round-d/Log-before-h3-check`. After each run `taskkill.exe` stopped the service, `tasklist.exe` showed no Sucrose process and `Sucrose.json` was restored byte for byte.
+
+`7ccd28b5` changed `apps/sucrose/src/render/heavy.rs` after the H1 eye check. For an engine that does not ask for the held frame above its windows the release rule is unchanged, and the H1 desktop test passed again on that code (mpv's first frame 3.500 s and 3.372 s, released 3.521 s and 3.396 s, gap 0); H1 was not checked by eye again on that build.
+
+**Maintainer decision (2026-11-30):** after an explanation of PERF-01 and its cells, the maintainer chose to mark it: "tamam yap o halde" (translation: okay, do it then).
+
+**Cells changed by this addendum:**
+
+| Cell | Before | After |
+|---|---|---|
+| PERF-01: Heavy pause, mpv | U3 passed, M passed, **H1 FAILED** (black gap after the resume) | U3 and M passed; H1 on the fixed build: pass |
+| PERF-01: Heavy pause, CEF | U3 passed, M recorded (private above Light), **H3 FAILED** (black page after the resume) | U3 passed, M recorded (private above Light, still flagged for /gsd-verify-work); H3 on the fixed builds: pass |
+| PLAY-05 (partial): engine-level pause | H1 failed (black gap), H2 ok, H3 failed, H4 ok | H1 and H3 pass on the fixed builds, H2 and H4 ok; stays partial (Round E) |
+
+**Complete rule re-applied (case 1):** every cell of PERF-01 (Close, Pause or Resume per condition; 5 polls to trigger and 3 to recover; Light pause; Heavy pause on mpv, the built-in GIF renderer, CEF and WebView2) has now passed, so **PERF-01 is listed in `requirements-completed`**. The CEF memory finding (Heavy private bytes above Light) was recorded, not failed, in this plan and stays for /gsd-verify-work. PERF-02 and PERF-03 stay open as recorded above; the re-check plan no longer needs H1 or H3.
+
 ## Self-Check: PASSED
 
 - docs/MEASUREMENTS.md and docs/FEATURES.md present with the rows, the paragraph and the statuses; target/measure/round-d-*.json (15 files) and target/round-d-logs (Service, Renderer, Portal and CefRenderer logs, none empty) present.
@@ -407,3 +442,4 @@ Each loop change is also logged as `loop changed` in the Renderer-0 log at the s
 - Addendum (2026-11-30) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `7c9018ed` is an ancestor of HEAD; both runs' logs exist in `target/saver-check/Log-ac` and `target/saver-check/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
 - Addendum (2026-11-30, V5) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `98d0495f` is an ancestor of HEAD; the run's logs exist in `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
 - Addendum (2026-11-30, V5 on the web engines) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `dc133c6a` is an ancestor of HEAD; the follow-up run's logs exist in `target/v5-web-check-logs` and the re-check's in `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the extension is docs-only.
+- Addendum (2026-11-30, PERF-01) checked: both debug sessions are in `.planning/debug/resolved/` with `status: resolved`; `db946390`, `518d0a9d` and `7ccd28b5` are ancestors of HEAD; the runs' logs exist in `target/round-d/Log-h1-check`, `target/round-d/Log-h3-check-1` and `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
