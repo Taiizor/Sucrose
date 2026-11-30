@@ -13,7 +13,7 @@
   status: open
 
 - 04-81 F1 (E4, DESK-05, Media Foundation): the built-in player places the picture wrongly in three stretch modes on the maintainer's screen (stretch-square, a 720x720 clip on DISPLAY1): None plays at the top-left instead of centred, Fill leaves black bars right and left instead of stretching, Uniform sits on the left with black only on the right instead of centred. Uniform to Fill is right, and libVLC's four modes are right. 04-77 only logged rectangles on a 480x480 clip and never looked at the picture. For /gsd-debug.
-  status: open
+  status: placement fixed (81c5f300, debug mf-stretch-placement-wrong, 2026-12-01): the media engine in HWND mode drops the destination's left and top and always keeps the aspect ratio, so the player now moves its own child window to the fit destination and gives the engine the whole window; the maintainer saw None, Uniform and Uniform to Fill right on the release build (2026-11-30 23:36-23:41Z), and the ignored test `each_stretch_mode_shows_the_video_where_the_fit_rectangles_put_it` checks them. Fill still open: letterboxed like Uniform because HWND mode cannot stretch; moved to plan 04-82 (frame-server mode, the maintainer's decision of 2026-12-01, D-048 amendment). DESK-05 stays open until 04-82.
 
 - 04-81 F2 (E6, PLAY-01, libVLC): Loop Mode off makes the video jump back to its start and then stay frozen on screen; Loop Mode on again after the end shows about one second of black before the video plays. The built-in player is right (the last frame stays, Loop on plays). For /gsd-debug.
   status: open
