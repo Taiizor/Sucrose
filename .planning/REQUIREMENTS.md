@@ -37,15 +37,15 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **ENG-01**: The libmpv engine ships inside the Sucrose package, is loaded at runtime, embeds into the desktop surface, and supports hardware decoding, loop, pause and volume (D-013, D-028)
 - [x] **ENG-02**: The WebView2 engine hosts Web, URL and YouTube wallpapers with the C#-compatible JavaScript API
 - [x] **ENG-03**: The CEF engine hosts the same wallpapers with the same JavaScript API
-- [ ] **ENG-04**: The libVLC engine plays video when libVLC is installed
-- [ ] **ENG-05**: The built-in OS video engine (Media Foundation on Windows) plays video with no engine installed (D-006)
+- [x] **ENG-04**: The libVLC engine plays video when libVLC is installed
+- [x] **ENG-05**: The built-in OS video engine (Media Foundation on Windows) plays video with no engine installed (D-006)
 - [x] **ENG-06**: Sucrose detects the engines and prerequisites it needs (bundled engine binaries present and loadable, WebView2 Runtime version, VC++ Redist for CEF) and shows install or repair hints; the WebView2 Runtime and VC++ Redist are user-side downloads (D-028)
 - [x] **ENG-07**: User can choose, per wallpaper type, which installed engine plays it (legacy `Engine.json` keys Gif/Url/Web/Video/YouTube/Application). If the chosen engine is not installed, Sucrose falls back to the built-in engine or another installed one and tells the user (D-006, D-028)
 
 ### Desktop and display
 
 - [x] **DESK-01**: The wallpaper renders on a surface behind the desktop icons; on Windows through Progman/WorkerW including the 24H2 hierarchy (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
@@ -61,7 +61,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 - [ ] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [ ] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
 - [ ] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
 
@@ -85,7 +85,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **WAPI-04**: Web wallpapers receive BIOS and motherboard data (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [x] **WAPI-05**: Web wallpapers receive the audio spectrum: 128 logarithmic bands, left/right/mono (`services.md` §1.2) (Win ✅ · mac ⚠️ permission · Linux ✅)
 - [x] **WAPI-06**: Web wallpapers receive now-playing data (media session with thumbnail) (Win ✅ · mac ❌/⚠️ · Linux ✅ MPRIS)
-- [ ] **WAPI-07**: Mouse and keyboard input is forwarded to Web, URL and Application wallpapers (Win ✅ · mac ⚠️ · Linux ⚠️ X11 / ❌ most Wayland)
+- [x] **WAPI-07**: Mouse and keyboard input is forwarded to Web, URL and Application wallpapers (Win ✅ · mac ⚠️ · Linux ⚠️ X11 / ❌ most Wayland)
 - [x] **WAPI-08**: GIF, Video and YouTube themes can run as generated pages in web engines, with their property keys (Win ✅ · mac ✅ · Linux ✅)
 - [x] **WAPI-09**: User can turn on developer mode with a remote debugging port (Win ✅ · mac ✅ · Linux ✅)
 - [x] **WAPI-10**: **New:** user can add, remove and reset web engine arguments (Chromium switches) in the UI; legacy switches stay the defaults (D-021) (Win ✅ · mac ✅ · Linux ✅)
@@ -96,7 +96,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
 - [x] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
 - [x] **PROP-04**: User can restore defaults, refresh, and delete the property copy
-- [ ] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
+- [x] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
 
 ### Library (`portal.md` §2)
 
@@ -243,12 +243,12 @@ Which phases cover which requirements. Filled during roadmap creation.
 | ENG-01 | Phase 2 | Complete |
 | ENG-02 | Phase 4 | Complete |
 | ENG-03 | Phase 4 | Complete |
-| ENG-04 | Phase 4 | Pending |
-| ENG-05 | Phase 4 | Pending |
+| ENG-04 | Phase 4 | Complete |
+| ENG-05 | Phase 4 | Complete |
 | ENG-06 | Phase 4 | Complete |
 | ENG-07 | Phase 4 | Complete |
 | DESK-01 | Phase 2 | Complete |
-| DESK-02 | Phase 4 | Pending |
+| DESK-02 | Phase 4 | Complete |
 | DESK-03 | Phase 4 | Complete |
 | DESK-04 | Phase 4 | Complete |
 | DESK-05 | Phase 4 | Pending |
@@ -261,7 +261,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-12 | Phase 2 | Complete |
 | PLAY-01 | Phase 4 | Pending |
 | PLAY-02 | Phase 4 | Pending |
-| PLAY-03 | Phase 4 | Pending |
+| PLAY-03 | Phase 4 | Complete |
 | PLAY-04 | Phase 4 | Pending |
 | PLAY-05 | Phase 4 | Pending |
 | PERF-01 | Phase 4 | Complete |
@@ -279,7 +279,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | WAPI-04 | Phase 4 | Complete |
 | WAPI-05 | Phase 4 | Complete |
 | WAPI-06 | Phase 4 | Complete |
-| WAPI-07 | Phase 4 | Pending |
+| WAPI-07 | Phase 4 | Complete |
 | WAPI-08 | Phase 4 | Complete |
 | WAPI-09 | Phase 4 | Complete |
 | WAPI-10 | Phase 4 | Complete |
@@ -287,7 +287,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | PROP-02 | Phase 4 | Complete |
 | PROP-03 | Phase 4 | Complete |
 | PROP-04 | Phase 4 | Complete |
-| PROP-05 | Phase 4 | Pending |
+| PROP-05 | Phase 4 | Complete |
 | LIB-01 | Phase 3 | Complete |
 | LIB-02 | Phase 3 | Complete |
 | LIB-03 | Phase 3 | Complete |

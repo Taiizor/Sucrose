@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 4
 current_phase_name: M3 — Engines and the wallpaper API
-status: executing
-stopped_at: Completed 04-80-PLAN.md
-last_updated: "2026-11-30T19:37:14.046Z"
+status: verifying
+stopped_at: Completed 04-81-PLAN.md
+last_updated: "2026-11-30T22:14:18.306Z"
 last_activity: 2026-11-30
 last_activity_desc: Phase 4 execution started
-state_head: b839ec0fdc27cecf447cb38d8faae306baf9d1a9
+state_head: 7a5519ef9fef7d6242e240ac3410b7e625b61715
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 160
-  completed_plans: 159
+  completed_plans: 160
   percent: 38
 ---
 
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 Phase: 4 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 81 of 81
-Status: Ready to execute
+Status: All Round E plans executed — S7/S8 offline run, debug batch and verification pending
 Last activity: 2026-11-30 — Phase 4 execution started
-Next step: /gsd-execute-phase 4 runs Round E (04-72..04-81, planned 2026-11-30, plan checker passed in one pass): libVLC with the audio probe and the measure role for applications (04-72..04-75), Media Foundation (04-76, 04-77), Application wallpapers (04-78..04-80), and the final maintainer checkpoint 04-81 (S5 re-check through SC_SCREENSAVE, unattended measurement of the same video on mpv, libVLC and Media Foundation and of an Application wallpaper). After 04-81 the maintainer runs S7 (sleep) and S8 (user switch) offline, with no AI agent running, from the 04-81 runbook; a later session reads those logs and marks PERF-02 through a 04-81 SUMMARY addendum. Phase verification and the code review run after Round E. Round D results: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-08 and PERF-01 Complete via 04-71 addenda (2026-11-30); V1/V4 fixed by 3c2c9a5f (debug first-start-volume-quieter, closed on measurement); CEF Heavy private bytes above Light stays for /gsd-verify-work. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b), battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC and on battery, PERF-08 marked Complete in the 04-71 addendum), mpv-loop-reenable-stays-black (98d0495f: Loop Mode turned on after the end reloads the mpv source, which keep-open=no had unloaded; V5 re-proved by the maintainer on the fixed build, PLAY-01 stays partial for Round E) and web-video-loop-on-after-end (dc133c6a: the generated Video page read video.ended after it set the loop, so Loop Mode on after the end never played it on CEF and WebView2; V5 re-proved on both web engines by the maintainer, PLAY-01 stays partial for Round E), mpv-heavy-resume-black-gap (db946390: the held frame stays until mpv's first frame after a Heavy resume; H1 re-proved by the maintainer) and cef-heavy-resume-stays-black (518d0a9d: the Heavy step hides and shows Chromium's widget window too; 7ccd28b5: on CEF the held frame is shown above the browser window until the page paints again, D-044 amendment approved; H3 re-proved by the maintainer; PERF-01 marked Complete in the 04-71 addendum) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Next step: Round E is executed (04-72..04-81, 2026-11-30). 04-81 marked ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05 and WAPI-07 Complete; TYPE-06, DESK-05, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 stay open with the failed or unchecked step named in the 04-81 SUMMARY (findings F1 to F7 in deferred-items.md: F4 an Application started with Use from the Portal drops its SucroseInfo Arguments, F3 libVLC black after a Heavy resume, F2 libVLC loop off and on, F1 Media Foundation stretch placement, F5 a possible black after the screen saver on mpv, F6 the embed_application capability, F7 a test-setup defect). PERF-02 completes through a 04-81 SUMMARY addendum after the maintainer runs S7 (sleep) and S8 (user switch) offline from 04-81-S7-S8-RUNBOOK.md with no AI agent running. Then a /gsd-debug batch (F4 first), the phase code review and /gsd-verify-work 4. Round D results: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-08 and PERF-01 Complete via 04-71 addenda (2026-11-30); V1/V4 fixed by 3c2c9a5f (debug first-start-volume-quieter, closed on measurement); CEF Heavy private bytes above Light stays for /gsd-verify-work. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b), battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC and on battery, PERF-08 marked Complete in the 04-71 addendum), mpv-loop-reenable-stays-black (98d0495f: Loop Mode turned on after the end reloads the mpv source, which keep-open=no had unloaded; V5 re-proved by the maintainer on the fixed build, PLAY-01 stays partial for Round E) and web-video-loop-on-after-end (dc133c6a: the generated Video page read video.ended after it set the loop, so Loop Mode on after the end never played it on CEF and WebView2; V5 re-proved on both web engines by the maintainer, PLAY-01 stays partial for Round E), mpv-heavy-resume-black-gap (db946390: the held frame stays until mpv's first frame after a Heavy resume; H1 re-proved by the maintainer) and cef-heavy-resume-stays-black (518d0a9d: the Heavy step hides and shows Chromium's widget window too; 7ccd28b5: on CEF the held frame is shown above the browser window until the page paints again, D-044 amendment approved; H3 re-proved by the maintainer; PERF-01 marked Complete in the 04-71 addendum) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
 
 Progress: [████░░░░░░] 38%
 
@@ -214,6 +214,7 @@ Progress: [████░░░░░░] 38%
 | Phase 4 P78 | 24 min | 2 tasks | 18 files |
 | Phase 4 P79 | 41 min | 3 tasks | 14 files |
 | Phase 4 P80 | 17 min | 3 tasks | 9 files |
+| Phase 4 P81 | 2h 30m | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -471,6 +472,7 @@ Recent decisions affecting current work:
 - [Phase 4]: 04-78: argument_tail follows the legacy Processor.Parse quoting; choose takes the process tree and ignores foreign windows; pause and volume of an Application answer Unsupported until 04-80
 - [Phase 4]: D-049: Application wallpapers run in their renderer's job and embed the app's own main window; corrections capped at 20 in 10 s, failures after the start reach the renderer through Engine::runtime_failure
 - [Phase 4]: 04-80: an Application wallpaper's pause never touches its process: Light silences it (level 0 on its sessions), Heavy also hides its window behind the held picture; sound is a level on the process tree's sessions, never a mute (D-049 amended, maintainer confirmation pending)
+- [Phase 4]: 04-81: Round E requirements marked cell by cell: ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07 Complete; TYPE-06, DESK-05, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03 stay open with the failed or unchecked step named; PERF-02 completes through an addendum after the offline S7/S8 run
 
 ### Pending Todos
 
@@ -532,6 +534,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-30T19:37:06.029Z
-Stopped at: Completed 04-80-PLAN.md
+Last session: 2026-11-30T22:14:10.442Z
+Stopped at: Completed 04-81-PLAN.md
 Resume file: None
