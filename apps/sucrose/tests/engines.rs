@@ -1066,6 +1066,43 @@ fn arguments_reach_the_application_as_one_quoted_argument() {
     assert_eq!(embedded[0].class, "Engine", "the words selected the program's mode");
 }
 
+/// A Use from the Portal gives the program of an Application theme its `Arguments` too, not only a start with the theme
+/// already selected (debug app-arguments-dropped-on-use): a theme without Arguments plays first, then the Use (the
+/// service's Use request, as the Portal sends it) restarts the renderer on `app-engine`, whose program must start with
+/// `"engine-class"` and so make a window of class `Engine` (a silent mode: no tone on the desktop).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; run on purpose"]
+#[allow(clippy::print_stderr)]
+fn a_use_gives_the_program_of_an_application_theme_its_arguments() {
+    const NAME: &str = "a_use_gives_the_program_of_an_application_theme_its_arguments";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-use-arguments", "app-plain", &exe, None);
+    let before = wait_for_embedded(&service, 1, 40);
+    eprintln!("{NAME}: {}", before[0].line);
+    write_app_theme(&service, "app-engine", &exe, Some("engine-class"));
+
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "app-engine"), UseOutcome::Applied);
+
+    let log = wait_for_copy(&app_log_path(&service, "app-engine"), "started pid=", 40);
+    let command_line = log
+        .lines()
+        .find(|line| line.starts_with("started pid="))
+        .expect("the program logs its command line");
+    eprintln!("{NAME}: {command_line}");
+    assert!(
+        command_line.trim_end().ends_with("\"engine-class\""),
+        "the program of the used theme gets its Arguments: {command_line}"
+    );
+    let embedded = wait_for_embedded(&service, 2, 40);
+    let newest = embedded.last().expect("the used theme's window is embedded");
+    eprintln!("{NAME}: {}", newest.line);
+    assert_eq!(newest.class, "Engine", "the Arguments selected the program's mode");
+}
+
 /// A launcher that shows a `Play!` button is clicked and the window it opens is the one embedded (D-29, legacy
 /// compatibility): the renderer logs `application launcher clicked` and embeds the main window, never the launcher.
 #[test]

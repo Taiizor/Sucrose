@@ -4114,10 +4114,43 @@ impl Job {
         time_base: Option<u64>,
     ) -> Assignment {
         let area = monitor.rect;
+        self.assignment_at(
+            slot,
+            monitor.id.clone(),
+            [area.left, area.top, area.right, area.bottom],
+            web_profile,
+            time_base,
+        )
+    }
+
+    /// `kept`, the stored assignment of a renderer that already has a slot, made to play this job from its next start:
+    /// what follows the monitor and the group (slot, monitor, rectangle, web profile, time base) stays, and everything the
+    /// theme and the settings decide is this job's, exactly as a fresh start of the job reads it.
+    fn reassigned(&self, kept: &Assignment) -> Assignment {
+        self.assignment_at(
+            kept.slot,
+            kept.monitor.clone(),
+            kept.rect,
+            kept.web_profile,
+            kept.time_base,
+        )
+    }
+
+    /// Every field of an assignment, written out with no `..`: a field added to [`Assignment`] has to be decided here,
+    /// once for a start and a restart alike (debug app-arguments-dropped-on-use: the restart path once copied the fields
+    /// one by one and left the theme's Arguments behind).
+    fn assignment_at(
+        &self,
+        slot: u8,
+        monitor: String,
+        rect: [i32; 4],
+        web_profile: ProfileKind,
+        time_base: Option<u64>,
+    ) -> Assignment {
         Assignment {
             slot,
-            monitor: monitor.id.clone(),
-            rect: [area.left, area.top, area.right, area.bottom],
+            monitor,
+            rect,
             source: self.source.clone(),
             settings: self.settings,
             kind: self.kind,
@@ -6030,17 +6063,13 @@ impl Fleet {
                 .values_mut()
                 .filter(|assignment| slots.contains(&assignment.slot))
             {
-                assignment.source.clone_from(&job.source);
-                assignment.settings = settings;
-                assignment.kind = job.kind;
-                assignment.theme_dir.clone_from(&job.theme_dir);
-                // A restart reads the engine and the web options as saved now: the certificate switch, the switches and
-                // hardware acceleration apply when the renderer starts again (D-17, WAPI-10).
-                assignment.engine = job.engine;
-                assignment.web.clone_from(&job.web);
-                // The copy a change in the editor made since the renderer first started (D-20).
-                assignment.properties = job.working_copy();
-                assignment.properties_kind = job.properties_kind.map(|kind| kind.suffix().to_owned());
+                // The renderer comes back reading what a fresh start of the job reads: the theme's source, type and
+                // Arguments (D-30), the engine, the web options and the input settings as saved now (the certificate
+                // switch, the switches and hardware acceleration apply when the renderer starts again, D-17, WAPI-10)
+                // and the copy a change in the editor made since the renderer first started (D-20).
+                let mut next = job.reassigned(assignment);
+                next.settings = settings;
+                *assignment = next;
             }
         }
         for slot in &slots {
@@ -9651,6 +9680,22 @@ mod tests {
         }
     }
 
+    /// The job `job_for` makes for the Application theme `app-sound` whose SucroseInfo.json has `arguments`, with input
+    /// settings other than the defaults the video job of [`fleet_with_a_job`] has.
+    fn app_job(arguments: Option<&str>) -> Job {
+        Job {
+            kind: WallpaperType::Application,
+            engine: EngineType::AuroraLive,
+            theme_dir: "C:/themes/app-sound".to_owned(),
+            input: InputSettings {
+                input_type: InputType::OnlyMouse,
+                desktop_only: true,
+            },
+            arguments: arguments.map(str::to_owned),
+            ..use_job("C:/themes/app-sound/app_wallpaper.exe")
+        }
+    }
+
     /// A Use of "new" while "old" is selected, whose theme passed the gate.
     fn use_input() -> UseInput<'static> {
         UseInput {
@@ -10303,6 +10348,80 @@ mod tests {
             fleet.job().map(|job| job.source.as_str()),
             Some("C:/themes/new/video.mp4")
         );
+    }
+
+    /// A Use with the Restart transition (Span, Duplicate, a single wallpaper; also the engine change and the Restart
+    /// prompt, which restart through the same call) closes a renderer that comes back reading its stored assignment: it
+    /// must be what a fresh start of the new job reads, the theme's Arguments and the input settings included (debug
+    /// app-arguments-dropped-on-use: the program of an Application theme started without its Arguments after a Use).
+    #[test]
+    fn a_restart_onto_an_application_theme_gives_the_next_start_its_arguments() {
+        let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
+        let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        assert_eq!(
+            lock_assignments(&fleet.assignments)[&slot].arguments,
+            None,
+            "the renderer was started for a video theme"
+        );
+        let job = app_job(Some("sound"));
+
+        fleet.put_everywhere(&job.folder(), &renderers);
+        let closed = fleet.restart_with(job.clone(), &renderers);
+
+        assert_eq!(closed, [slot], "the renderer is closed to come back");
+        let stored = lock_assignments(&fleet.assignments)[&slot].clone();
+        assert_eq!(stored.arguments.as_deref(), Some("sound"));
+        let mut fresh = job.assignment(slot, &monitors[0], stored.web_profile, stored.time_base);
+        fresh.settings = fleet.playback_for(&job);
+        assert_eq!(
+            stored, fresh,
+            "the restarted renderer reads what a fresh start of the job reads"
+        );
+
+        // Back to a theme without Arguments: the program's words do not stay behind.
+        let video = use_job("C:/themes/new/video.mp4");
+        fleet.put_everywhere(&video.folder(), &renderers);
+        fleet.restart_with(video, &renderers);
+        let stored = lock_assignments(&fleet.assignments)[&slot].clone();
+        assert_eq!(stored.arguments, None, "a video theme gets no Arguments");
+        assert_eq!(stored.input, InputSettings::default(), "the video job's input settings");
+    }
+
+    /// A Per display Use (and a display mode change that moves a theme onto a surface, which retargets the same way)
+    /// gives the restarted renderer of the target monitor the new theme's Arguments; the other monitor keeps its own.
+    #[test]
+    fn a_per_display_use_onto_an_application_theme_gives_the_next_start_its_arguments() {
+        let monitors = [
+            monitor_at("D1", true, [0, 0, 100, 100]),
+            monitor_at("D2", false, [100, 0, 200, 100]),
+        ];
+        let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
+        let other = fleet.slots.slot_of("D1").expect("a slot");
+        let job = app_job(Some("launcher"));
+
+        let slot = fleet
+            .retarget("D2", job.clone(), &renderers)
+            .expect("D2 has a renderer");
+        assert!(
+            fleet.restart_slot(slot, &renderers),
+            "the renderer is closed to come back"
+        );
+
+        let stored = lock_assignments(&fleet.assignments)[&slot].clone();
+        assert_eq!(stored.arguments.as_deref(), Some("launcher"));
+        let mut fresh = job.assignment(slot, &monitors[1], stored.web_profile, stored.time_base);
+        fresh.settings = fleet.playback_for(&job);
+        assert_eq!(
+            stored, fresh,
+            "the restarted renderer reads what a fresh start of the job reads"
+        );
+        let untouched = lock_assignments(&fleet.assignments)[&other].clone();
+        assert_eq!(
+            untouched.arguments, None,
+            "the other monitor still plays the video theme"
+        );
+        assert_eq!(untouched.source, "C:/wallpaper.mp4");
     }
 
     #[test]
