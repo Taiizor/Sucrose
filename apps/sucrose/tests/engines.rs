@@ -1178,3 +1178,28 @@ fn a_recreated_main_window_is_embedded_again() {
         service_log(&service)
     );
 }
+
+/// A renderer whose app exits ends as a failed start so the restart budget applies (D-22): the Service log holds
+/// `Application: app_wallpaper.exe has ended.` and the program is gone.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn an_application_that_exits_ends_its_renderer_as_a_failed_start() {
+    const NAME: &str = "an_application_that_exits_ends_its_renderer_as_a_failed_start";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-exits", "app-exits", &exe, Some("exits"));
+    let pid = first_app_pid(&service, "app-exits");
+    let log = wait_for_service_log(&service, "Application: app_wallpaper.exe has ended.", 40);
+    for line in log.lines().filter(|line| line.contains("has ended")) {
+        eprintln!("{NAME}: {line}");
+    }
+    assert!(wait_until_gone(pid, 3.0).is_some(), "the program that exited is gone");
+    assert!(
+        renderer_logs(&service).contains("the engine cannot go on, the renderer exits as a failed start"),
+        "the renderer ends as a failed start: {}",
+        renderer_logs(&service)
+    );
+}

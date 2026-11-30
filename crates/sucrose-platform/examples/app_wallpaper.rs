@@ -1,8 +1,8 @@
 //! A small Win32 program that Sucrose can run as an Application wallpaper in tests (04-78): `cargo xtask synth-library
 //! --app-fixtures` copies it into Application themes. It is not part of the product. Its modes are the words of its command
 //! line: `engine-class` (the window has class `Engine`), `launcher` (a dialog with a `Play!` button first), `nowindow`
-//! (shows nothing), `sound` (a quiet 440 Hz tone), `mover` (moves its own window) and `recreate` (destroys its window after
-//! 3 s and makes a new one). It writes `app-wallpaper.log` next to its executable.
+//! (shows nothing), `sound` (a quiet 440 Hz tone), `mover` (moves its own window), `recreate` (destroys its window after
+//! 3 s and makes a new one) and `exits` (ends the program 3 s after its window shows). It writes `app-wallpaper.log` next to its executable.
 
 #![allow(unsafe_code)]
 #![allow(clippy::print_stdout)]
@@ -54,6 +54,7 @@ mod imp {
     const REDRAW_TIMER: usize = 1;
     const MOVE_TIMER: usize = 2;
     const RECREATE_TIMER: usize = 3;
+    const EXIT_TIMER: usize = 4;
     const PLAY_BUTTON_ID: usize = 100;
 
     static START: OnceLock<Instant> = OnceLock::new();
@@ -152,6 +153,9 @@ mod imp {
                     if has_mode("recreate") && !RECREATING.load(Ordering::SeqCst) {
                         SetTimer(Some(hwnd), RECREATE_TIMER, 3000, None);
                     }
+                    if has_mode("exits") {
+                        SetTimer(Some(hwnd), EXIT_TIMER, 3000, None);
+                    }
                 }
             }
             Err(error) => log(&format!("window failed {error}")),
@@ -186,6 +190,11 @@ mod imp {
                             * 4;
                         // SAFETY: moves the window this procedure belongs to.
                         let _ = unsafe { SetWindowPos(hwnd, None, offset, offset, 0, 0, SWP_NOSIZE | SWP_NOZORDER) };
+                    }
+                    EXIT_TIMER => {
+                        log("exits now");
+                        // SAFETY: ends this thread's message loop, so the program ends.
+                        unsafe { PostQuitMessage(0) };
                     }
                     RECREATE_TIMER => {
                         // SAFETY: ends the timer and the window of this procedure, then makes a new one.
