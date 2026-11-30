@@ -7,8 +7,8 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_NOT_FOUND, RPC_E_CHANGED_MODE, S_OK},
         Media::Audio::{
-            AudioSessionStateActive, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
-            IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
+            AudioSessionStateActive, Endpoints::IAudioMeterInformation, IAudioSessionControl2, IAudioSessionEnumerator,
+            IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
         },
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
@@ -23,7 +23,7 @@ use windows::{
 use super::os_error;
 use crate::{
     PlatformError, audio,
-    audio::{SessionReading, plays_for_another},
+    audio::{SessionLevel, SessionReading, plays_for_another},
 };
 
 /// COM on the calling thread for the length of one call. A thread that is a single-threaded apartment already (a window
@@ -183,6 +183,69 @@ fn read_sessions() -> Result<Vec<SessionReading>, PlatformError> {
     Ok(readings)
 }
 
+/// The volume, mute, state and stream peak of every session of the default render device whose process is in `processes`.
+/// Nothing is changed and no name is read; a session that ends between the listing and the reading is skipped.
+fn read_levels(processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
+    let Some(sessions) = session_enumerator()? else {
+        return Ok(Vec::new());
+    };
+    // SAFETY: `sessions` is a live COM interface.
+    let count = unsafe { sessions.GetCount() }.map_err(|error| os_error("counting the audio sessions", &error))?;
+    let mut levels = Vec::new();
+    for index in 0..count {
+        // SAFETY: `sessions` is live and `index` is below its count; a session that ended since is an error, skipped.
+        let Ok(control) = (unsafe { sessions.GetSession(index) }) else {
+            continue;
+        };
+        let Ok(control) = control.cast::<IAudioSessionControl2>() else {
+            continue;
+        };
+        // SAFETY: `control` is a live COM interface.
+        let Ok(process) = (unsafe { control.GetProcessId() }) else {
+            continue;
+        };
+        // A process outside the list is skipped by its id before anything else about it is looked at.
+        if process == 0 || !processes.contains(&process) {
+            continue;
+        }
+        let (Ok(volume), Ok(meter)) = (
+            control.cast::<ISimpleAudioVolume>(),
+            control.cast::<IAudioMeterInformation>(),
+        ) else {
+            continue;
+        };
+        // SAFETY: `meter` is a live COM interface; GetPeakValue only reads the meter.
+        let Ok(peak) = (unsafe { meter.GetPeakValue() }) else {
+            continue;
+        };
+        // SAFETY: `control` is a live COM interface.
+        let Ok(state) = (unsafe { control.GetState() }) else {
+            continue;
+        };
+        // SAFETY: `volume` is a live COM interface; both calls only read.
+        let (Ok(level), Ok(muted)) = (unsafe { volume.GetMasterVolume() }, unsafe { volume.GetMute() }) else {
+            continue;
+        };
+        levels.push(SessionLevel {
+            process,
+            active: state == AudioSessionStateActive,
+            muted: muted.as_bool(),
+            level,
+            peak,
+        });
+    }
+    Ok(levels)
+}
+
+/// See [`crate::audio_session_levels`].
+pub(crate) fn audio_session_levels(processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
+    if processes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _com = Com::enter()?;
+    read_levels(processes)
+}
+
 /// See [`crate::Platform::other_audio_playing`].
 pub(super) fn other_audio_playing(own_root: u32) -> Result<bool, PlatformError> {
     if own_root == 0 {
@@ -305,6 +368,40 @@ mod tests {
             "with this process as the root its session is not counted"
         );
         assert!(other_audio_playing(own).is_ok());
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn the_levels_of_a_listed_process_are_read_and_those_of_an_unlisted_one_are_not() {
+        let _serial = SESSION_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(_stream) = SilentStream::open() else {
+            eprintln!("no render device, the audio level test is not run");
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let own = std::process::id();
+
+        let levels = audio_session_levels(&[own]).expect("the levels are read");
+        assert!(!levels.is_empty(), "this process has a session");
+        for session in &levels {
+            assert_eq!(session.process, own, "only the listed process is read");
+            assert!((0.0..=1.0).contains(&session.level), "level {}", session.level);
+            assert!((0.0..=1.0).contains(&session.peak), "peak {}", session.peak);
+        }
+        // The stream plays a buffer of silence: the peak is 0, so nothing is audible.
+        assert!(
+            levels
+                .iter()
+                .all(|session| session.peak == 0.0 && session.audible() == 0.0)
+        );
+        assert!(
+            audio_session_levels(&[own.wrapping_add(1_000_003)])
+                .expect("the levels are read")
+                .iter()
+                .all(|session| session.process != own),
+            "a process outside the list is never read"
+        );
+        assert!(audio_session_levels(&[]).expect("an empty list is read").is_empty());
     }
 
     #[test]

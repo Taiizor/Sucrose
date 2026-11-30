@@ -67,6 +67,42 @@ pub fn clamp_level(level: f32) -> f32 {
     if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) }
 }
 
+/// What reaches the speakers of a session: the session volume times the peak of its stream, each held to 0.0 to 1.0. A volume
+/// of 0.0 or a peak of 0.0 is silence, a volume of 1.0 with any peak above 0.0 is not, and a value that is not a number is
+/// silence (never full volume).
+#[must_use]
+pub fn audible(level: f32, peak: f32) -> f32 {
+    clamp_level(level) * clamp_level(peak)
+}
+
+/// One audio session of the default render device as a measurement reads it, without changing it (never judge a loudness
+/// by ear): who owns it, whether it runs, its volume and mute, and the peak of its stream at the moment of the reading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionLevel {
+    /// The process that owns the session.
+    pub process: u32,
+    /// Whether the session is active: it has a stream that runs now.
+    pub active: bool,
+    /// Whether the session is muted.
+    pub muted: bool,
+    /// The session volume, 0.0 to 1.0.
+    pub level: f32,
+    /// The peak sample value of the session's stream, 0.0 to 1.0.
+    pub peak: f32,
+}
+
+impl SessionLevel {
+    /// What reaches the speakers: 0.0 for a muted session, else [`audible`] of its volume and peak.
+    #[must_use]
+    pub fn audible(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            audible(self.level, self.peak)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +243,41 @@ mod tests {
         assert!(plays_for_another(&[muted, other, own], &[10]));
         assert!(!plays_for_another(&[own, muted], &[10]));
         assert!(!plays_for_another(&[muted, own], &[10]));
+    }
+
+    fn level_of(level: f32, peak: f32, muted: bool) -> SessionLevel {
+        SessionLevel {
+            process: 10,
+            active: true,
+            muted,
+            level,
+            peak,
+        }
+    }
+
+    #[test]
+    fn a_session_at_level_zero_or_with_peak_zero_is_silent_and_one_with_both_above_zero_is_not() {
+        assert_eq!(audible(0.0, 0.8), 0.0, "level 0 is silence whatever the peak");
+        assert_eq!(audible(1.0, 0.0), 0.0, "peak 0 is silence whatever the level");
+        assert_eq!(audible(0.0, 0.0), 0.0);
+        assert!(audible(1.0, 0.05) > 0.0, "level 1.0 with any peak above 0 is audible");
+        assert_eq!(audible(1.0, 1.0), 1.0);
+        assert!((audible(0.5, 0.5) - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_or_out_of_range_never_makes_a_session_louder() {
+        assert_eq!(audible(f32::NAN, 1.0), 0.0);
+        assert_eq!(audible(1.0, f32::NAN), 0.0);
+        assert_eq!(audible(2.0, 3.0), 1.0, "values above 1.0 are held to full scale");
+        assert_eq!(audible(-1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_muted_session_is_silent_whatever_its_level_and_peak() {
+        assert_eq!(level_of(1.0, 1.0, true).audible(), 0.0);
+        assert_eq!(level_of(1.0, 1.0, false).audible(), 1.0);
+        assert_eq!(level_of(0.0, 1.0, false).audible(), 0.0);
     }
 
     #[test]

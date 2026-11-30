@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod audio_probe;
 mod bindgen_mpv;
 mod bindgen_vlc;
 mod fetch_engines;
@@ -16,6 +17,7 @@ mod synth_library;
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
+  audio-probe    read the audio sessions of the Sucrose process tree: level, peak, audible (read-only; --label, --duration-ms, --interval-ms, --out)
   bindgen-mpv    regenerate the libmpv bindings from client.h (needs --features bindgen)
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   ci             run the checks CI runs: fmt, clippy, test
@@ -29,6 +31,7 @@ tasks:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("audio-probe") => audio_probe::run(&args[2..]),
         Some("bindgen-mpv") => bindgen_mpv::run(&args[2..]),
         Some("bindgen-vlc") => bindgen_vlc::run(&args[2..]),
         Some("ci") => ci(),

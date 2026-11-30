@@ -420,6 +420,21 @@ pub fn memory_detail() -> MemoryDetail {
     }
 }
 
+/// Reads the volume, mute and stream peak of every audio session of the default render device whose process is in
+/// `processes`, without changing anything (a measurement aid: sound is checked by number, not by ear). A session of any
+/// other process is skipped by its process id; no name is ever read. Empty where the machine has no render device; an error
+/// on an OS that cannot read sessions.
+pub fn audio_session_levels(processes: &[u32]) -> Result<Vec<audio::SessionLevel>, PlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        imp::audio_session_levels(processes)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unsupported::audio_session_levels(processes)
+    }
+}
+
 /// The build number of this Windows (22631 for Windows 11 23H2, 26100 for 24H2), or 0 where the OS does not answer or
 /// this is not Windows. Engine switches that differ from Windows 11 24H2 on read it.
 #[must_use]

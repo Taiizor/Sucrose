@@ -55,6 +55,7 @@ use crate::{
     PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
 };
 
+pub(crate) use audio_session::audio_session_levels;
 pub(crate) use autostart::{autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub(crate) use display::init_dpi_awareness;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};

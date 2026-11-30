@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     DpiAwareness, Flow, LoopEnd, LoopEvent, Placement, PlatformError, RectPx, TrayAction, TrayLabels,
+    audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
 };
 
@@ -253,6 +254,11 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
 /// The C# app has no start entry on these OSes.
 pub(crate) fn legacy_entry() -> bool {
     false
+}
+
+/// Always fails on this OS: the audio sessions cannot be read.
+pub fn audio_session_levels(_processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
+    Err(PlatformError::Unsupported("reading audio session levels"))
 }
 
 /// Nothing is painted on this OS, so there is nothing to refresh.
