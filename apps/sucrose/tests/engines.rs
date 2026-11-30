@@ -7,9 +7,10 @@ mod common;
 use common::{
     PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
     field_number, h264_video_file, kill_process, log_instant, log_span, monitor_rect, monitor_slots, monitors_union,
-    open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts,
-    tone_video_file, use_theme, wait_for_copy, wait_for_embedded, wait_for_engine_starts_on_every_slot,
-    wait_for_engines, wait_for_renderer_log, wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
+    open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log, service_runs, skipped,
+    starts, tone_video_file, use_theme, wait_for_copy, wait_for_embedded, wait_for_engine_starts_on_every_slot,
+    wait_for_engines, wait_for_renderer_log, wait_for_service_log, wait_for_window_rect, wait_until_gone,
+    write_app_theme, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -47,7 +48,45 @@ fn assignment(monitor: &sucrose_platform::MonitorInfo, theme: &str) -> serde_jso
     json!({ "MonitorId": monitor.stable_id(), "DeviceName": monitor.id, "Theme": theme })
 }
 
+/// A service that plays the Application theme `theme` (a copy of the test app run with `arguments`) on the first monitor
+/// only, so that one program writes its log in the theme folder. The service is started again after the theme was written,
+/// as a restart of Sucrose would, and the program starts at once.
+fn single_app_service(name: &str, theme: &str, exe: &std::path::Path, arguments: Option<&str>) -> TestService {
+    let mut monitors = sucrose_platform::current().monitors();
+    monitors.sort_by(|a, b| a.id.cmp(&b.id));
+    let first = monitors.first().expect("a monitor is connected").clone();
+    let service = TestService::start(
+        name,
+        &json!({
+            "Library": { "Selected": theme },
+            "Engine": {
+                "DisplayScreenType": "PerDisplay",
+                "ScreenDevice": "",
+                "DisplayAssignments": [assignment(&first, theme)],
+            },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, theme, exe, arguments);
+    service.restart()
+}
+
+/// The process id the test app logged on its first line in the theme folder `theme`.
+fn first_app_pid(service: &TestService, theme: &str) -> u32 {
+    let log = wait_for_copy(&app_log_path(service, theme), "started pid=", 10);
+    log.lines()
+        .find_map(|line| {
+            line.strip_prefix("started pid=")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .expect("the program logs its process id")
+}
+
 /// Whether the window of `found` fills its monitor (or `want`) on the real desktop, as the window itself reports.
+#[allow(clippy::print_stderr)]
 fn assert_embedded_fills(test: &str, found: &common::Embedded, want: [i32; 4]) {
     assert_eq!(
         found.rect, want,
@@ -996,4 +1035,146 @@ fn arguments_reach_the_application_as_one_quoted_argument() {
         "the arguments are one quoted argument: {command_line}"
     );
     assert_eq!(embedded[0].class, "Engine", "the words selected the program's mode");
+}
+
+/// A launcher that shows a `Play!` button is clicked and the window it opens is the one embedded (D-29, legacy
+/// compatibility): the renderer logs `application launcher clicked` and embeds the main window, never the launcher.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn the_play_button_of_a_launcher_is_clicked_and_its_window_embeds() {
+    const NAME: &str = "the_play_button_of_a_launcher_is_clicked_and_its_window_embeds";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-launcher", "app-launcher", &exe, Some("launcher"));
+    wait_for_renderer_log(&service, "application launcher clicked", 40);
+    let embedded = wait_for_embedded(&service, 1, 40);
+    eprintln!("{NAME}: {}", embedded[0].line);
+    assert_eq!(
+        embedded[0].class, "SucroseAppFixture",
+        "the window the launcher opened is embedded, not the launcher"
+    );
+    let log = wait_for_copy(&app_log_path(&service, "app-launcher"), "launcher play clicked", 10);
+    assert!(log.contains("launcher shown"), "the launcher was shown first: {log}");
+    let monitor = monitor_rect(&embedded[0].monitor).expect("the monitor is connected");
+    assert_embedded_fills(NAME, &embedded[0], monitor);
+}
+
+/// An app that shows no window within the timeout is closed and its renderer ends as a failed start: the Service log (and
+/// so the tray tooltip) holds `Application: app_wallpaper.exe didn't show a window in time.` within the timeout plus 5 s,
+/// and the program that never showed a window is gone (D-29, UI-SPEC tray copy).
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn an_application_without_a_window_is_closed_and_reported() {
+    const NAME: &str = "an_application_without_a_window_is_closed_and_reported";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-nowindow", "app-nowindow", &exe, Some("nowindow"));
+    let started = std::time::Instant::now();
+    let pid = first_app_pid(&service, "app-nowindow");
+    assert!(
+        common::process_alive(pid),
+        "the program runs while the renderer waits for its window"
+    );
+    let log = wait_for_service_log(
+        &service,
+        "Application: app_wallpaper.exe didn't show a window in time.",
+        30,
+    );
+    let took = started.elapsed().as_secs_f64();
+    for line in log.lines().filter(|line| line.contains("didn't show a window in time")) {
+        eprintln!("{NAME}: {line}");
+    }
+    eprintln!("{NAME}: reported {took:.1} s after the start");
+    assert!(
+        took <= sucrose_platform::app::APP_WINDOW_TIMEOUT.as_secs_f64() + 5.0,
+        "reported within the timeout plus 5 s: {took}"
+    );
+    let gone = wait_until_gone(pid, 3.0);
+    eprintln!("{NAME}: the program {pid} was gone after {gone:?}");
+    assert!(gone.is_some(), "the program that showed no window is closed");
+    assert!(
+        renderer_logs(&service).contains("the application showed no window in time"),
+        "the renderer logs why: {}",
+        renderer_logs(&service)
+    );
+}
+
+/// A window that keeps moving itself out of place is put back up to the cap and then reported as a failed start (Pitfall 13,
+/// restart budget): the renderer logs `application window put back` between 1 and 20 times, then the Service log holds
+/// `Application: app_wallpaper.exe keeps moving its window.` and the program is gone.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_window_that_keeps_moving_is_put_back_until_the_cap() {
+    const NAME: &str = "a_window_that_keeps_moving_is_put_back_until_the_cap";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-mover", "app-mover", &exe, Some("mover"));
+    let pid = first_app_pid(&service, "app-mover");
+    wait_for_service_log(&service, "Application: app_wallpaper.exe keeps moving its window.", 40);
+    let logs = renderer_logs(&service);
+    let first_run = logs
+        .split("the application keeps moving its window")
+        .next()
+        .expect("a split has a first part");
+    let corrections = first_run
+        .lines()
+        .filter(|line| line.contains("application window put back"))
+        .count();
+    eprintln!("{NAME}: {corrections} corrections before the cap");
+    assert!(
+        (1..=sucrose_platform::app::MAX_CORRECTIONS).contains(&corrections),
+        "the window is put back, but never more than the cap: {corrections}"
+    );
+    assert!(
+        wait_until_gone(pid, 3.0).is_some(),
+        "the program that fights the embed is closed"
+    );
+    assert!(
+        logs.contains("the renderer exits as a failed start") || logs.contains("the engine cannot go on"),
+        "the renderer ends as a failed start: {logs}"
+    );
+}
+
+/// A main window the app destroys and makes anew is found and embedded again (D-29): the renderer logs
+/// `application window embedded again` for a window with another handle of the same program, filling the monitor, and
+/// reports no failure.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 79 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_recreated_main_window_is_embedded_again() {
+    const NAME: &str = "a_recreated_main_window_is_embedded_again";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-recreate", "app-recreate", &exe, Some("recreate"));
+    wait_for_renderer_log(&service, "application window embedded again", 40);
+    let embedded = wait_for_embedded(&service, 2, 10);
+    let (first, again) = (&embedded[0], &embedded[1]);
+    eprintln!("{NAME}: {}", first.line);
+    eprintln!("{NAME}: {}", again.line);
+    assert!(!first.again && again.again);
+    assert_ne!(first.hwnd, again.hwnd, "a new window, not the old one");
+    assert_eq!(first.app_pid, again.app_pid, "the same program made it");
+    assert_eq!(
+        sucrose_platform::AppProcess::screen_rect(first.hwnd),
+        None,
+        "the old window is gone"
+    );
+    let monitor = monitor_rect(&again.monitor).expect("the monitor is connected");
+    assert_embedded_fills(NAME, again, monitor);
+    assert!(
+        !service_log(&service).contains("no wallpaper:"),
+        "no failure is reported: {}",
+        service_log(&service)
+    );
 }

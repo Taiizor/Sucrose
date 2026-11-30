@@ -11,24 +11,34 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     ffi::c_void,
-    os::windows::process::CommandExt,
+    os::windows::{
+        io::{AsHandle, AsRawHandle},
+        process::CommandExt,
+    },
     path::Path,
     process::{Child, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Gdi::ClientToScreen,
+        System::Threading::{INFINITE, WaitForSingleObject},
         UI::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             WindowsAndMessaging::{
-                BM_CLICK, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, EnumWindows, FindWindowExW, GA_PARENT, GW_OWNER,
-                GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetDesktopWindow, GetWindow,
-                GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW,
-                SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetParent, SetWindowLongPtrW,
-                SetWindowPos, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_NULL,
+                BM_CLICK, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
+                EnumWindows, FindWindowExW, GA_PARENT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+                GetClientRect, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+                IsWindow, IsWindowVisible, OBJID_WINDOW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
+                WINEVENT_SKIPOWNPROCESS, WM_NULL,
             },
         },
     },
@@ -38,7 +48,10 @@ use windows::{
 use super::{RendererJob, audio_session::process_parents, event_loop::wait_pumping, os_error};
 use crate::{
     PlatformError,
-    app::{AppWindow, AppWindowError, Choice, WindowCandidate, choose, embedded_ex_style, embedded_style},
+    app::{
+        AppWindow, AppWindowError, Choice, CorrectionBudget, WatchEvent, WindowCandidate, choose, embedded_ex_style,
+        embedded_style,
+    },
     audio::descendants,
 };
 
@@ -52,6 +65,27 @@ const MAX_NOTED: usize = 4096;
 thread_local! {
     /// The windows the hook heard of, oldest first, by handle.
     static NOTED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// What the location watch of this thread's embedded window needs inside its WinEvent callback. One renderer embeds
+    /// one program's window, so there is one.
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+}
+
+/// The state the location watch shares with its callback.
+struct Watch {
+    /// The embedded window, 0 while there is none (it was destroyed and the next one is awaited).
+    window: isize,
+    /// The surface the window is embedded in.
+    surface: isize,
+    /// The surface's rectangle on the virtual screen, for its size when the client area cannot be read.
+    rect: [i32; 4],
+    /// How often the window was put back lately; it outlives a window the program made anew.
+    budget: CorrectionBudget,
+    /// The corrections are used up: the window keeps moving and is left alone from now on.
+    fighting: bool,
+    /// The embedded window was destroyed since the last [`AppProcess::take_watch_event`].
+    destroyed: bool,
+    /// Wakes the renderer's message loop when something needs its attention.
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// A program started as an Application wallpaper, with the job that ends it.
@@ -62,6 +96,10 @@ pub struct AppProcess {
     child: Child,
     /// The window event hook that hears of new windows while one is awaited.
     hook: Option<HWINEVENTHOOK>,
+    /// The hooks that watch the embedded window's location and destruction.
+    watch_hooks: Vec<HWINEVENTHOOK>,
+    /// Set once the started process has ended, by the thread that waits for it.
+    exited: Option<Arc<AtomicBool>>,
 }
 
 impl AppProcess {
@@ -75,26 +113,7 @@ impl AppProcess {
     pub fn start(exe: &Path, tail: Option<&str>, working_dir: &Path) -> Result<Self, PlatformError> {
         let job = RendererJob::new()?;
         NOTED.with(|noted| noted.borrow_mut().clear());
-        // SAFETY: the callback is a plain function that lives for the whole process and only touches this thread's
-        // state; out-of-context hooks run it on this thread, inside the message pumping of the wait. The hook is
-        // removed in `finish_waiting` or in `Drop`.
-        let hook = unsafe {
-            SetWinEventHook(
-                EVENT_OBJECT_CREATE,
-                EVENT_OBJECT_SHOW,
-                None,
-                Some(note_window),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            )
-        };
-        let hook = if hook.is_invalid() {
-            tracing::warn!("cannot install the window hook, the application's window is looked for by scanning only");
-            None
-        } else {
-            Some(hook)
-        };
+        let hook = note_hook();
         let mut command = Command::new(exe);
         command.current_dir(working_dir);
         if let Some(tail) = tail {
@@ -113,7 +132,13 @@ impl AppProcess {
                 });
             }
         };
-        Ok(Self { job, child, hook })
+        Ok(Self {
+            job,
+            child,
+            hook,
+            watch_hooks: Vec::new(),
+            exited: None,
+        })
     }
 
     /// The process id the program was started as.
@@ -130,6 +155,11 @@ impl AppProcess {
     /// [`AppWindowError::Timeout`] when no window shows in time, [`AppWindowError::Exited`] when the program and every
     /// process it started ended first.
     pub fn wait_for_window(&mut self, timeout: Duration) -> Result<AppWindow, AppWindowError> {
+        // The hook of `start` is gone after the first wait; a later wait (the program made its window anew) hears again.
+        if self.hook.is_none() {
+            NOTED.with(|noted| noted.borrow_mut().clear());
+            self.hook = note_hook();
+        }
         let result = self.look_for_window(timeout);
         self.finish_waiting();
         result
@@ -179,10 +209,7 @@ impl AppProcess {
                         // A launcher is clicked once and is never the wallpaper itself.
                         clicked.insert(launcher.hwnd as isize);
                         order.retain(|handle| *handle as u64 != launcher.hwnd);
-                        tracing::info!(
-                            pid = launcher.pid,
-                            "clicked the Play! button of the application's launcher"
-                        );
+                        tracing::info!(pid = launcher.pid, "application launcher clicked");
                     }
                 }
                 Choice::Wait => {}
@@ -279,22 +306,127 @@ impl AppProcess {
     /// Fits `window` to the surface after the surface moved or changed its size (`rect` is its new rectangle on the
     /// virtual screen); the position is queued and never waited for.
     pub fn move_to(&self, window: &AppWindow, surface: u64, rect: [i32; 4]) {
-        let hwnd = handle_of(window.hwnd as isize);
-        let (width, height) = client_size(handle_of(surface as isize), rect);
-        // SAFETY: plain window handle and integers; queued for the window's own thread.
-        let moved = unsafe {
-            SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            )
-        };
-        if let Err(error) = moved {
+        WATCH.with(|watch| {
+            if let Ok(mut watch) = watch.try_borrow_mut()
+                && let Some(state) = watch.as_mut()
+            {
+                state.rect = rect;
+            }
+        });
+        if let Err(error) = fit(handle_of(window.hwnd as isize), handle_of(surface as isize), rect) {
             tracing::debug!(%error, "cannot fit the application's window to the surface");
+        }
+    }
+
+    /// Watches the embedded `window` (its process, nothing else): a program that moves or resizes it out of the surface
+    /// has it put back at once, at most [`crate::app::MAX_CORRECTIONS`] times within [`crate::app::CORRECTION_WINDOW`], and
+    /// `wake` is called (from this thread, inside its message loop) when the corrections are used up, the window is
+    /// destroyed or the program ends. Call it again for a window the program made anew; the corrections already used
+    /// stay counted. The hooks only react to the window's own process, so the shell's busy threads never wake the
+    /// renderer (D-11: no polling).
+    pub fn watch_location(
+        &mut self,
+        window: &AppWindow,
+        surface: u64,
+        rect: [i32; 4],
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.stop_watching();
+        WATCH.with(|watch| {
+            let mut watch = watch.borrow_mut();
+            let budget = watch.take().map(|old| old.budget).unwrap_or_default();
+            *watch = Some(Watch {
+                window: window.hwnd as isize,
+                surface: surface as isize,
+                rect,
+                budget,
+                fighting: false,
+                destroyed: false,
+                wake: Arc::clone(&wake),
+            });
+        });
+        for event in [EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_DESTROY] {
+            // SAFETY: the callback is a plain function that lives for the whole process and only touches this thread's
+            // state; out-of-context hooks run it on this thread, inside its message loop. The hooks are removed in
+            // `stop_watching`, which `Drop` also runs.
+            let hook = unsafe {
+                SetWinEventHook(
+                    event,
+                    event,
+                    None,
+                    Some(watch_window),
+                    window.pid,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if hook.is_invalid() {
+                tracing::warn!(event, "cannot install the hook that watches the application's window");
+            } else {
+                self.watch_hooks.push(hook);
+            }
+        }
+        self.watch_exit(wake);
+    }
+
+    /// What the watch noticed since it was last asked, the most important first: a window that keeps moving, a program
+    /// that has ended, a window that was destroyed. Never reports one thing twice.
+    pub fn take_watch_event(&mut self) -> WatchEvent {
+        let (fighting, destroyed) = WATCH.with(|watch| {
+            watch.try_borrow_mut().ok().map_or((false, false), |mut watch| {
+                watch.as_mut().map_or((false, false), |state| {
+                    (state.fighting, std::mem::take(&mut state.destroyed))
+                })
+            })
+        });
+        if fighting {
+            return WatchEvent::Fighting;
+        }
+        // The program's process ended; the program is over only when nothing it started runs either.
+        if self
+            .exited
+            .as_ref()
+            .is_some_and(|flag| flag.swap(false, Ordering::SeqCst))
+            && process_tree(self.child.id()).is_ok_and(|tree| tree.len() == 1)
+        {
+            return WatchEvent::Exited;
+        }
+        if destroyed {
+            return WatchEvent::Destroyed;
+        }
+        WatchEvent::Quiet
+    }
+
+    /// Waits for the started process on a thread of its own (a handle wait, not polling) and wakes the renderer when it ends.
+    fn watch_exit(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if self.exited.is_some() {
+            return;
+        }
+        let handle = match self.child.as_handle().try_clone_to_owned() {
+            Ok(handle) => handle,
+            Err(error) => {
+                tracing::warn!(%error, "cannot watch for the application's end");
+                return;
+            }
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let thread_flag = Arc::clone(&flag);
+        let spawned = std::thread::Builder::new().name("app-exit".to_owned()).spawn(move || {
+            // SAFETY: `handle` is this thread's own duplicate of the process handle and stays open until the thread ends.
+            let _ = unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), INFINITE) };
+            thread_flag.store(true, Ordering::SeqCst);
+            wake();
+        });
+        match spawned {
+            Ok(_) => self.exited = Some(flag),
+            Err(error) => tracing::warn!(%error, "cannot start the thread that watches for the application's end"),
+        }
+    }
+
+    fn stop_watching(&mut self) {
+        for hook in self.watch_hooks.drain(..) {
+            // SAFETY: `hook` came from a successful SetWinEventHook and is removed once, here.
+            let _ = unsafe { UnhookWinEvent(hook) };
         }
     }
 }
@@ -302,11 +434,127 @@ impl AppProcess {
 impl Drop for AppProcess {
     fn drop(&mut self) {
         self.finish_waiting();
+        self.stop_watching();
+        WATCH.with(|watch| {
+            if let Ok(mut watch) = watch.try_borrow_mut() {
+                *watch = None;
+            }
+        });
         // The whole tree ends now, not when the handle closes a moment later, so that nothing outlives the surface.
         if let Err(error) = self.job.terminate_all() {
             tracing::warn!(%error, "cannot end the application's processes");
         }
         let _ = self.child.wait();
+    }
+}
+
+/// Installs the hook that hears of new windows while one is awaited.
+fn note_hook() -> Option<HWINEVENTHOOK> {
+    // SAFETY: the callback is a plain function that lives for the whole process and only touches this thread's
+    // state; out-of-context hooks run it on this thread, inside the message pumping of the wait. The hook is
+    // removed in `finish_waiting` or in `Drop`.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(note_window),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    if hook.is_invalid() {
+        tracing::warn!("cannot install the window hook, the application's window is looked for by scanning only");
+        None
+    } else {
+        Some(hook)
+    }
+}
+
+/// Queues the window's position and size to fill the surface's client area; never waits for the program.
+fn fit(hwnd: HWND, surface: HWND, rect: [i32; 4]) -> windows::core::Result<()> {
+    let (width, height) = client_size(surface, rect);
+    // SAFETY: plain window handle and integers; queued for the window's own thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    }
+}
+
+/// Whether the window is anywhere but filling the surface's client area: its rectangle on the screen against the
+/// surface's client origin and size.
+fn misplaced(hwnd: HWND, surface: HWND, rect: [i32; 4]) -> bool {
+    let mut actual = RECT::default();
+    // SAFETY: `actual` is a valid out pointer; a window that is gone only makes the call fail.
+    if unsafe { GetWindowRect(hwnd, &mut actual) }.is_err() {
+        return false;
+    }
+    let mut origin = POINT::default();
+    // SAFETY: `origin` is a valid out pointer.
+    if !unsafe { ClientToScreen(surface, &mut origin) }.as_bool() {
+        return false;
+    }
+    let (width, height) = client_size(surface, rect);
+    [actual.left, actual.top, actual.right, actual.bottom] != [origin.x, origin.y, origin.x + width, origin.y + height]
+}
+
+/// The location watch: the embedded window moved or changed its size, or was destroyed. A window out of place is put
+/// back while the budget allows; past it the renderer is told once and the window is left alone.
+unsafe extern "system" fn watch_window(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if hwnd.is_invalid() || id_object != OBJID_WINDOW.0 || id_child != 0 {
+        return;
+    }
+    // A short borrow: the wake runs after it ends.
+    let wake = WATCH.with(|watch| {
+        let mut watch = watch.try_borrow_mut().ok()?;
+        let state = watch.as_mut()?;
+        if state.window == 0 || hwnd.0 as isize != state.window {
+            return None;
+        }
+        match event {
+            EVENT_OBJECT_DESTROY => {
+                state.window = 0;
+                state.destroyed = true;
+                Some(Arc::clone(&state.wake))
+            }
+            EVENT_OBJECT_LOCATIONCHANGE if !state.fighting => {
+                let surface = handle_of(state.surface);
+                if !misplaced(hwnd, surface, state.rect) {
+                    return None;
+                }
+                if state.budget.allow(Instant::now()) {
+                    match fit(hwnd, surface, state.rect) {
+                        Ok(()) => tracing::info!("application window put back"),
+                        Err(error) => tracing::debug!(%error, "cannot put the application's window back"),
+                    }
+                    None
+                } else {
+                    state.fighting = true;
+                    tracing::warn!("the application keeps moving its window, it is not put back any more");
+                    Some(Arc::clone(&state.wake))
+                }
+            }
+            _ => None,
+        }
+    });
+    if let Some(wake) = wake {
+        wake();
     }
 }
 

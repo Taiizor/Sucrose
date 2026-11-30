@@ -122,7 +122,18 @@ pub struct CorrectionBudget {
 
 impl CorrectionBudget {
     /// Whether the window may be put back at `now`; an allowed correction is counted, a refused one is not.
-    pub fn allow(&mut self, _now: Instant) -> bool {
+    pub fn allow(&mut self, now: Instant) -> bool {
+        while self
+            .corrections
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) > CORRECTION_WINDOW)
+        {
+            self.corrections.pop_front();
+        }
+        if self.corrections.len() >= MAX_CORRECTIONS {
+            return false;
+        }
+        self.corrections.push_back(now);
         true
     }
 }

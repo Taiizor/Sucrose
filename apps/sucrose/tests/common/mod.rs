@@ -735,8 +735,7 @@ pub fn embedded_windows(service: &TestService) -> Vec<Embedded> {
     for (slot, log) in renderer_logs_by_slot(service) {
         let monitor = log
             .lines()
-            .filter(|line| line.contains("assignment received"))
-            .last()
+            .rfind(|line| line.contains("assignment received"))
             .and_then(|line| line.split("monitor=").nth(1))
             .and_then(|rest| rest.split(" rect=").next())
             .unwrap_or_default()

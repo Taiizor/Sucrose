@@ -166,6 +166,12 @@ pub trait Engine: Send + Sync {
     /// a web engine has a page to give it to; every other engine ignores it. It never blocks and never logs the event
     /// (T-04-45).
     fn forward_input(&self, _event: &InputEvent) {}
+    /// Why this engine can no longer show its wallpaper after it started, once it knows (an Application program that
+    /// ended or keeps moving its window). The renderer then ends as a failed start, so the restart budget applies and the
+    /// service shows the reason (D-22). Engines that cannot fail this way return `None`.
+    fn runtime_failure(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The part of an engine that must run on the thread that owns the desktop surface (for CEF the thread that pumps its

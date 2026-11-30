@@ -237,6 +237,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     drop(playing_writer);
     let mut pump = pump;
+    // The reader thread takes the connection; an engine that fails while it runs reports through this handle after the loop.
+    let failure_writer = connection.try_clone().ok();
     // A web engine's page mute, volume and audio sessions are the audio controller's; a generated page (Gif, Video,
     // YouTube) applies the volume in the page, so its sessions are only kept at full volume. libVLC's and Media Foundation's
     // volume is their session's level, so the controller carries it (below). mpv applies the volume in its
@@ -464,6 +466,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         }
     });
     let surface_lost = surface.destroyed_externally();
+    // Read before the engine is dropped: why a running engine can no longer show its wallpaper, when it knows.
+    let runtime_failure = engine.runtime_failure();
     // The sessions get their full volume back while the engine's processes still own them.
     if let Some(audio) = &audio {
         audio.stop();
@@ -480,6 +484,15 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     drop(engine);
     drop(surface);
+    if let Some(reason) = runtime_failure {
+        // The program of an Application wallpaper ended or keeps fighting its window: a failed start, so that the service
+        // shows the reason and the restart budget applies (D-22).
+        tracing::error!(%reason, "the engine cannot go on, the renderer exits as a failed start");
+        if let Some(mut writer) = failure_writer {
+            report_failure(&mut writer, reason, CHECK_THE_LOG);
+        }
+        return Ok(ExitCode::from(EXIT_START_FAILURE));
+    }
     if sync.start_failed.load(Ordering::SeqCst) {
         tracing::error!("the video could not be played, the renderer exits as a failed start");
         return Ok(ExitCode::from(EXIT_START_FAILURE));

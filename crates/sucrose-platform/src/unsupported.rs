@@ -202,6 +202,21 @@ impl AppProcess {
     }
 
     /// Does nothing: no window is embedded on this OS.
+    pub fn watch_location(
+        &mut self,
+        _window: &AppWindow,
+        _surface: u64,
+        _rect: [i32; 4],
+        _wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) {
+    }
+
+    /// Always quiet: no window is embedded on this OS.
+    pub fn take_watch_event(&mut self) -> crate::app::WatchEvent {
+        crate::app::WatchEvent::Quiet
+    }
+
+    /// Does nothing: no window is embedded on this OS.
     pub fn move_to(&self, _window: &AppWindow, _surface: u64, _rect: [i32; 4]) {}
 }
 
