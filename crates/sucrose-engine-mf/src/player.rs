@@ -692,7 +692,10 @@ mod imp {
         /// When Media Foundation refuses the restart.
         pub fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
             self.wanted.lock().unwrap_or_else(PoisonError::into_inner).looping = looping;
-            if looping { self.replay_after_end() } else { Ok(()) }
+            if looping && self.replay_after_end()? {
+                tracing::info!("loop turned on after the end, playing the video from its start");
+            }
+            Ok(())
         }
 
         /// Plays the file again from its start when it ended and Loop Mode is on. An end that came while Loop Mode was off
@@ -700,13 +703,13 @@ mod imp {
         /// before the last frames were shown (measured: about a third of a second with the audio stream deselected, none
         /// with sound), so a replay waits for what the last position reading says is left, and renderers of one group wrap
         /// together (D-030).
-        fn replay_after_end(&self) -> Result<(), EngineError> {
+        fn replay_after_end(&self) -> Result<bool, EngineError> {
             let ended = self.events.ended();
             if self.handled_ends.load(Ordering::SeqCst) == ended {
-                return Ok(());
+                return Ok(false);
             }
             if !self.wanted.lock().unwrap_or_else(PoisonError::into_inner).looping {
-                return Ok(());
+                return Ok(false);
             }
             let wait = self.time_left();
             if wait > Duration::ZERO {
@@ -722,7 +725,8 @@ mod imp {
             self.with("replay", |media| unsafe {
                 media.SetCurrentTime(0.0)?;
                 media.Play()
-            })
+            })?;
+            Ok(true)
         }
 
         /// How long the last position reading says the media still had to play when it ended (see [`replay_wait`]).

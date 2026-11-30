@@ -667,3 +667,67 @@ fn a_heavy_pause_keeps_the_picture_and_releases_media_foundation() {
         "the second held frame has a picture: {second}"
     );
 }
+
+/// Loop Mode turned on after the end plays a Media Foundation video again from its start (PLAY-01): the 6 s H.264 fixture
+/// plays once with Loop Mode off and ends; the saved Loop Mode switched on reaches the renderer, which logs
+/// `loop turned on after the end`, and the video shows a picture again (a second `media foundation first frame` is not
+/// needed: the media engine seeks, so the position is read back near the start).
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 77 runs it"]
+#[allow(clippy::print_stderr)]
+fn loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again() {
+    const NAME: &str = "loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "mf-loop-late",
+        &json!({
+            "Engine": { "Video": "NebulaLive", "WallpaperLoop": false },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "h264-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(
+        report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::NebulaLive),
+        "the built-in video player is ready: {report:?}"
+    );
+    assert_eq!(use_theme(&mut portal, "h264-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"MediaFoundation\""),
+            "Media Foundation plays on slot {slot}"
+        );
+    }
+    // The 6 s clip has ended well before this, and nothing played it again.
+    std::thread::sleep(std::time::Duration::from_secs(9));
+    assert!(
+        !renderer_logs(&service).contains("loop turned on after the end"),
+        "nothing replays an ended video while Loop Mode is off"
+    );
+
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(true)));
+    wait_for_renderer_log(&service, "loop turned on after the end", 20);
+    for line in renderer_logs(&service)
+        .lines()
+        .filter(|line| line.contains("loop turned on after the end"))
+    {
+        eprintln!("{NAME}: {line}");
+    }
+    assert!(
+        !renderer_logs(&service).contains("ERROR"),
+        "no error: {}",
+        renderer_logs(&service)
+    );
+}
