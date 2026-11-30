@@ -804,6 +804,49 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_video_player_is_offered_for_video_only_and_alone_makes_video_playable() {
+        let report = EngineReport::from_fn(|engine| {
+            if engine == EngineId::BuiltInVideo {
+                Availability::Installed { version: None }
+            } else {
+                Availability::Missing {
+                    hint: Hint::FilesMissing,
+                }
+            }
+        });
+
+        let view = report.view(
+            &[WallpaperType::Gif, WallpaperType::Video, WallpaperType::Web],
+            &Fallbacks::default(),
+            &Warehouse::default(),
+            NOW,
+        );
+
+        let offered = |kind: WallpaperType| {
+            view.offered
+                .iter()
+                .find(|offered| offered.kind == kind)
+                .map(|offered| offered.engines.clone())
+                .unwrap_or_default()
+        };
+        assert!(offered(WallpaperType::Video).contains(&EngineType::NebulaLive), "Video");
+        assert!(!offered(WallpaperType::Gif).contains(&EngineType::NebulaLive), "Gif");
+        assert!(!offered(WallpaperType::Web).contains(&EngineType::NebulaLive), "Web");
+        assert_eq!(
+            view.playable,
+            vec![WallpaperType::Video],
+            "only Video plays with only this engine"
+        );
+        assert!(
+            view.engines
+                .iter()
+                .any(|entry| entry.engine == EngineType::NebulaLive && matches!(entry.state, EngineState::Ready { .. })),
+            "{:?}",
+            view.engines
+        );
+    }
+
+    #[test]
     fn a_missing_mpv_library_is_reported_with_the_repair_hint() {
         let folder = Folder::with(&[]);
 

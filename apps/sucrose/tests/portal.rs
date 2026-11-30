@@ -87,13 +87,18 @@ fn the_engine_report_follows_the_welcome_and_comes_again_on_request() {
                 && matches!(engine.state, EngineState::Ready { .. } | EngineState::Missing { .. })),
         "libVLC is in this build: {report:?}"
     );
+    // The built-in video player is part of the executable where Media Foundation is (plan 04-76, Windows only, D-002).
+    let video_player = if sucrose_engine_mf::BUILT {
+        EngineState::Ready { version: None }
+    } else {
+        EngineState::Unsupported { architecture: false }
+    };
     assert!(
         report
             .engines
             .iter()
-            .any(|engine| engine.engine == EngineType::NebulaLive
-                && engine.state == EngineState::Unsupported { architecture: false }),
-        "the built-in video player is not in this build: {report:?}"
+            .any(|engine| engine.engine == EngineType::NebulaLive && engine.state == video_player),
+        "the built-in video player is Ready where it is built: {report:?}"
     );
     assert!(report.fallbacks.is_empty(), "nothing plays, so no fallback: {report:?}");
 

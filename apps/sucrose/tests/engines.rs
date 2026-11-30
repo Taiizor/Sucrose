@@ -409,4 +409,17 @@ fn a_video_plays_on_media_foundation() {
         .find(|line| line.contains("media foundation first frame"))
         .expect("the first frame line");
     eprintln!("{NAME}: {first}");
+
+    // Another theme on the same engine ends the renderer through its normal close (the player loads no other file in
+    // place, 04-77), and the next one plays: neither may crash on the way.
+    write_video_theme(&service, "h264-video-2", &video);
+    assert_eq!(use_theme(&mut portal, "h264-video-2"), UseOutcome::Applied);
+    let restarted = wait_for_engine_starts_on_every_slot(&service, 2);
+    for (slot, log) in &restarted {
+        assert!(
+            log.contains("the renderer stopped"),
+            "the first renderer of slot {slot} closed cleanly: {log}"
+        );
+        assert!(!log.contains("ERROR"), "no error on slot {slot}: {log}");
+    }
 }

@@ -552,6 +552,9 @@ mod imp {
         /// Shuts the media engine down and ends its worker thread; the window may be destroyed after this. Asking twice
         /// does nothing.
         pub fn shutdown(&self) {
+            // This handle goes first, while the worker still keeps the apartment and Media Foundation alive: a COM object is
+            // released where its apartment is, never after the apartment is gone.
+            self.media.write().unwrap_or_else(PoisonError::into_inner).take();
             let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(worker) = worker {
                 drop(worker.stop);
@@ -559,8 +562,6 @@ mod imp {
                     tracing::warn!("the media engine thread panicked");
                 }
             }
-            // The worker shut the engine down; this handle is the last one.
-            self.media.write().unwrap_or_else(PoisonError::into_inner).take();
         }
     }
 
@@ -647,7 +648,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_format_windows_has_no_decoder_for_gets_the_store_or_mpv_hint() {
+    fn a_codec_windows_has_no_decoder_for_gets_the_store_or_mpv_hint() {
         for (code, hresult) in [
             (ERR_SRC_NOT_SUPPORTED, 0),
             (3, 0xC00D_5212),
@@ -662,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn another_error_keeps_the_code_and_the_hresult() {
+    fn another_codec_error_keeps_the_code_and_the_hresult() {
         let reason = codec_failure(3, 0x8000_4005);
 
         assert!(reason.contains("error 3"), "{reason}");
@@ -671,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn an_error_before_the_first_frame_is_a_start_failure_and_one_after_it_is_not() {
+    fn a_codec_error_before_the_first_frame_is_a_start_failure_and_one_after_it_is_not() {
         let events = Events::default();
         events.notify(EVENT_ERROR, 4, 0);
         assert_eq!(
