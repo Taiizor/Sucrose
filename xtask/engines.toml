@@ -7,6 +7,12 @@
 # When the pinned client.h changes, regenerate crates/sucrose-engine-mpv/src/sys.rs with cargo xtask bindgen-mpv.
 # CEF rows: the CEF index publishes only SHA1 (upstream_sha1, compared by hand once when pinning); sha256 comes from
 # `cargo xtask fetch-engines --engine cef --arch <arch> --print-sha256`.
+# libvlc rows (7z, layout = "vlc"): the archive holds one top folder `vlc-<version>/`. Only libvlc.dll, libvlccore.dll,
+# plugins/, sdk/include/vlc/*.h and COPYING.txt are extracted, to target/engines/vlc/<arch>/dist/, and the DLLs and
+# plugins/ are copied into a `vlc` folder next to the executables (target/debug/vlc/): libvlccore.dll is found next to
+# libvlc.dll and the plugins folder next to both. The sha256 and size come from the VideoLAN .sha256 files and the
+# download. COPYING.txt in the archive is the GPL v2 text: libvlc and libvlccore are LGPL-2.1-or-later, the plugins of the
+# package are GPL-2.0-or-later, so the pin records the license of the package as shipped. When the pinned headers change, regenerate crates/sucrose-engine-vlc/src/sys.rs with cargo xtask bindgen-vlc.
 
 [[engine]]
 name = "libmpv"
@@ -85,3 +91,33 @@ version = "156.0.31+ge603d97+chromium-156.0.8078.100"
 upstream_sha1 = "0d1a346ac91fef15ad32e81db68a19a0c547e2b0"
 layout = "tree"
 license = "BSD-3-Clause"
+
+[[engine]]
+name = "libvlc"
+arch = "x86_64"
+url = "https://download.videolan.org/vlc/3.0.24/win64/vlc-3.0.24-win64.7z"
+sha256 = "1ed59c09152e78aff84663fa76efab26057716576db74332858810e5ef54ae1f"
+size = 39384682
+version = "3.0.24"
+layout = "vlc"
+license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libvlc"
+arch = "i686"
+url = "https://download.videolan.org/vlc/3.0.24/win32/vlc-3.0.24-win32.7z"
+sha256 = "80b61c03a5c7c4d4b44a79a2db34eda244ad6b09f1e0f44fcf6183f4c10e9966"
+size = 38188211
+version = "3.0.24"
+layout = "vlc"
+license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libvlc"
+arch = "aarch64"
+url = "https://download.videolan.org/vlc/3.0.24/winarm64/vlc-3.0.24-winarm64.7z"
+sha256 = "4c448ca4995bafc4954a4c929bc7dad756eb0a234afc9d58946ad05b8fe51389"
+size = 35567426
+version = "3.0.24"
+layout = "vlc"
+license = "GPL-2.0-or-later"

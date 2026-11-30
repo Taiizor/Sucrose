@@ -7062,6 +7062,7 @@ dependencies = [
  "sucrose-engine-cef",
  "sucrose-engine-gif",
  "sucrose-engine-mpv",
+ "sucrose-engine-vlc",
  "sucrose-engine-web",
  "sucrose-engine-webview2",
  "sucrose-ipc",
@@ -7145,6 +7146,18 @@ dependencies = [
  "sucrose-core",
  "sucrose-engine",
  "sucrose-engine-mpv",
+ "sucrose-ipc",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "sucrose-engine-vlc"
+version = "26.11.22+1"
+dependencies = [
+ "libloading 0.9.1",
+ "sucrose-core",
+ "sucrose-engine",
  "sucrose-ipc",
  "thiserror 2.0.21",
  "tracing",

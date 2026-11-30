@@ -381,6 +381,7 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     );
     tracing::info!(
         mpv = ?report.availability(EngineId::Mpv),
+        vlc = ?report.availability(EngineId::Vlc),
         cef = ?report.availability(EngineId::Cef),
         webview2 = ?report.availability(EngineId::WebView2),
         "engines detected"
@@ -424,6 +425,14 @@ fn detect_with(
 ) -> EngineReport {
     EngineReport::from_fn(|engine| match engine {
         EngineId::Mpv => match sucrose_engine_mpv::loader::locate(exe_dir, path_var) {
+            Some(_) => Availability::Installed { version: None },
+            None => Availability::Missing {
+                hint: Hint::FilesMissing,
+            },
+        },
+        // libVLC: its library, core library and plugins in the `vlc` folder next to the executable, found by files only
+        // and never loaded here (D-028, D-008).
+        EngineId::Vlc => match sucrose_engine_vlc::loader::locate(exe_dir, path_var) {
             Some(_) => Availability::Installed { version: None },
             None => Availability::Missing {
                 hint: Hint::FilesMissing,
@@ -699,6 +708,92 @@ mod tests {
             report.availability(EngineId::Mpv),
             Availability::Installed { version: None }
         );
+    }
+
+    /// A scratch folder holding a libVLC package the way `fetch-engines` places it, removed when dropped.
+    struct VlcFolder(PathBuf);
+
+    impl VlcFolder {
+        fn new(name: &str, core: bool, plugins: bool) -> Self {
+            let root = std::env::temp_dir().join(format!("sucrose-engines-vlc-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let bundle = root.join("vlc");
+            std::fs::create_dir_all(&bundle).expect("create the vlc folder");
+            std::fs::write(bundle.join(sucrose_engine_vlc::loader::LIBRARY_NAMES[0]), b"x").expect("write the library");
+            if core {
+                std::fs::write(bundle.join(sucrose_engine_vlc::loader::CORE_NAME), b"x")
+                    .expect("write the core library");
+            }
+            if plugins {
+                let codec = bundle.join(sucrose_engine_vlc::loader::PLUGINS_FOLDER).join("codec");
+                std::fs::create_dir_all(&codec).expect("create the plugins folder");
+                std::fs::write(codec.join("plugin.dll"), b"x").expect("write a plugin");
+            }
+            Self(root)
+        }
+    }
+
+    impl Drop for VlcFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn libvlc_is_installed_when_its_library_core_and_plugins_are_in_the_vlc_folder() {
+        let whole = VlcFolder::new("whole", true, true);
+        let no_core = VlcFolder::new("no-core", false, true);
+        let no_plugins = VlcFolder::new("no-plugins", true, false);
+
+        let found = detect_with(&whole.0, Some(OsStr::new("")), &nothing_there, None, None);
+        let torn_core = detect_with(&no_core.0, Some(OsStr::new("")), &nothing_there, None, None);
+        let torn_plugins = detect_with(&no_plugins.0, Some(OsStr::new("")), &nothing_there, None, None);
+
+        assert_eq!(
+            found.availability(EngineId::Vlc),
+            Availability::Installed { version: None }
+        );
+        for report in [torn_core, torn_plugins] {
+            assert_eq!(
+                report.availability(EngineId::Vlc),
+                Availability::Missing {
+                    hint: Hint::FilesMissing
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn libvlc_is_offered_for_gif_and_video_installed_or_missing() {
+        let offered = |vlc: Availability| {
+            let report = EngineReport::from_fn(|engine| match engine {
+                EngineId::Vlc => vlc.clone(),
+                _ => Availability::Unsupported {
+                    why: Unsupported::NotInThisBuild,
+                },
+            });
+            report
+                .view(
+                    &[WallpaperType::Gif, WallpaperType::Video, WallpaperType::Web],
+                    &Fallbacks::default(),
+                    &Warehouse::default(),
+                    NOW,
+                )
+                .offered
+        };
+        let listed = |engines: Vec<EngineType>| engines.contains(&EngineType::VlcPlayerLive);
+
+        for state in [
+            Availability::Installed { version: None },
+            Availability::Missing {
+                hint: Hint::FilesMissing,
+            },
+        ] {
+            let views = offered(state);
+            assert!(listed(views[0].engines.clone()), "Gif");
+            assert!(listed(views[1].engines.clone()), "Video");
+            assert!(!listed(views[2].engines.clone()), "Web");
+        }
     }
 
     #[test]
@@ -1014,7 +1109,7 @@ mod tests {
     fn engines_that_are_not_built_report_not_in_this_build() {
         let report = detect_with(Path::new("."), None, &everything_there, None, None);
 
-        for engine in [EngineId::Vlc, EngineId::BuiltInVideo, EngineId::AppEmbedder] {
+        for engine in [EngineId::BuiltInVideo, EngineId::AppEmbedder] {
             assert_eq!(
                 report.availability(engine),
                 Availability::Unsupported {

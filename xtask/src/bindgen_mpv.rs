@@ -78,7 +78,7 @@ fn generate(args: &[String]) -> Result<(), String> {
             header.display()
         ));
     }
-    let provenance = crate::fetch_engines::pin_summary("x86_64")?;
+    let provenance = crate::fetch_engines::pin_summary("libmpv", "x86_64")?;
 
     let mut builder = bindgen::Builder::default()
         .header(header.to_string_lossy())

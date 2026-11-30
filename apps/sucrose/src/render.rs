@@ -251,7 +251,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             start_levels,
             GeneratedPage::for_kind(assignment.kind).is_some(),
         )))
-    } else if matches!(id, EngineId::Mpv) {
+    } else if matches!(id, EngineId::Mpv | EngineId::Vlc) {
         Some(Arc::new(AudioController::for_player(
             Arc::from(sucrose_platform::current()),
             std::process::id(),
@@ -575,6 +575,7 @@ fn start_engine(
 ) -> Result<Started, EngineError> {
     match id {
         EngineId::Mpv => sucrose_engine_mpv::engine::start(wid, assignment),
+        EngineId::Vlc => sucrose_engine_vlc::engine::start(wid, assignment),
         EngineId::Cef => sucrose_engine_cef::engine::start(wid, assignment, hooks()),
         EngineId::WebView2 => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
@@ -1229,11 +1230,11 @@ mod tests {
     #[test]
     fn an_engine_the_build_does_not_contain_is_refused_with_a_hint_to_the_settings() {
         let (reason, hint, code) = engine_failure(&EngineError::Unsupported {
-            what: "The Vlc engine".to_owned(),
+            what: "The BuiltInVideo engine".to_owned(),
         });
 
         assert_eq!(code, EXIT_START_FAILURE);
-        assert!(reason.contains("Vlc"), "{reason}");
+        assert!(reason.contains("BuiltInVideo"), "{reason}");
         assert!(hint.contains("Wallpaper settings"), "{hint}");
     }
 
@@ -1246,7 +1247,7 @@ mod tests {
             source: "C:/a.mp4".to_owned(),
             settings: PlaybackSettings::default(),
             kind: WallpaperType::Video,
-            engine: sucrose_core::settings::EngineType::VlcPlayerLive,
+            engine: sucrose_core::settings::EngineType::NebulaLive,
             theme_dir: "C:/".to_owned(),
             web: WebOptions::default(),
             input: InputSettings::default(),
@@ -1256,10 +1257,10 @@ mod tests {
             properties_kind: None,
         };
 
-        let error = start_engine(EngineId::Vlc, 0, &assignment, || {
+        let error = start_engine(EngineId::BuiltInVideo, 0, &assignment, || {
             unreachable!("only the web engines take the surface hooks")
         })
-        .expect_err("libVLC is not in this build");
+        .expect_err("the built-in video player is not in this build");
 
         assert!(matches!(error, EngineError::Unsupported { .. }), "{error:?}");
     }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod bindgen_mpv;
+mod bindgen_vlc;
 mod fetch_engines;
 mod localize;
 mod measure;
@@ -16,8 +17,9 @@ const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
   bindgen-mpv    regenerate the libmpv bindings from client.h (needs --features bindgen)
+  bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   ci             run the checks CI runs: fmt, clippy, test
-  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|all, --arch, --from, --print-sha256)
+  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --arch, --from, --print-sha256)
   localize       convert the legacy XAML strings to the Portal's rust-i18n YAML (--lang EN, --check)
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("bindgen-mpv") => bindgen_mpv::run(&args[2..]),
+        Some("bindgen-vlc") => bindgen_vlc::run(&args[2..]),
         Some("ci") => ci(),
         Some("fetch-engines") => fetch_engines::run(&args[2..]),
         Some("localize") => localize::run(&args[2..]),

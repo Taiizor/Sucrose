@@ -3,7 +3,9 @@
 //!
 //! libmpv: extract the DLL and header, and place the DLL next to the development executables. CEF: extract the
 //! whole dist as a tree under `target/engines/cef/<cef_version>/<os_arch>/`, the folder `cef-dll-sys` reads through
-//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF.
+//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF. libVLC: extract only the two DLLs, the
+//! plugins, the headers and the license of the one top folder under `target/engines/vlc/<arch>/dist/`, and copy the DLLs
+//! and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047).
 //!
 //! The pins live in `xtask/engines.toml`. Nothing is written outside `target/`, and nothing from an archive is
 //! trusted before its hash matches: a mismatch deletes the file and fails.
@@ -24,7 +26,9 @@ const MANIFEST: &str = include_str!("../engines.toml");
 /// Architectures the manifest may pin (Windows targets, D-027).
 const ARCHES: [&str; 3] = ["x86_64", "i686", "aarch64"];
 /// Engines the manifest may pin.
-const ENGINES: [&str; 2] = ["libmpv", "cef"];
+const ENGINES: [&str; 3] = ["libmpv", "cef", "libvlc"];
+/// The files whose absence means an extracted libVLC dist (or a placed `vlc` folder) is not usable.
+const VLC_REQUIRED_FILES: [&str; 2] = ["libvlc.dll", "libvlccore.dll"];
 /// Written into the cache folder once the archive is verified and extracted.
 const MARKER: &str = ".verified";
 /// The CEF files whose absence means the extracted tree is not a usable dist.
@@ -96,6 +100,15 @@ impl Pin {
         self.name == "cef"
     }
 
+    fn is_libvlc(&self) -> bool {
+        self.name == "libvlc"
+    }
+
+    /// The single folder every entry of the libVLC archive lives in: `vlc-<version>`.
+    fn vlc_top_folder(&self) -> String {
+        format!("vlc-{}", text(&self.version))
+    }
+
     /// The libmpv DLL name inside the archive.
     fn file(&self) -> &str {
         text(&self.file)
@@ -114,6 +127,9 @@ impl Pin {
                 text(&self.upstream_sha1),
                 self.license
             );
+        }
+        if self.is_libvlc() {
+            return format!("libvlc {} ({})", text(&self.version), self.license);
         }
         format!(
             "{} {} (client API {}, {} {} @ {}, {})",
@@ -202,6 +218,18 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
             }
             continue;
         }
+        if name == "libvlc" {
+            if text(&pin.version).is_empty() {
+                return Err(format!("engines.toml: libvlc {arch}: version is required"));
+            }
+            if pin.layout.as_deref() != Some("vlc") {
+                return Err(format!("engines.toml: libvlc {arch}: layout must be \"vlc\""));
+            }
+            if !pin.asset().ends_with(".7z") {
+                return Err(format!("engines.toml: libvlc {arch}: url must name a .7z archive"));
+            }
+            continue;
+        }
         for (field, value) in [
             ("file", &pin.file),
             ("header", &pin.header),
@@ -231,14 +259,14 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// One line naming the pinned build of an architecture, for provenance comments in generated files.
+/// One line naming the pinned build of an engine for an architecture, for provenance comments in generated files.
 #[cfg(feature = "bindgen")]
-pub fn pin_summary(arch: &str) -> Result<String, String> {
+pub fn pin_summary(engine: &str, arch: &str) -> Result<String, String> {
     let pins = parse_manifest(MANIFEST)?;
     pins.iter()
-        .find(|p| p.name == "libmpv" && p.arch == arch)
+        .find(|p| p.name == engine && p.arch == arch)
         .map(Pin::describe)
-        .ok_or_else(|| format!("no pin for arch '{arch}'"))
+        .ok_or_else(|| format!("no {engine} pin for arch '{arch}'"))
 }
 
 /// Hashes the whole file and compares it with the expected lowercase hex SHA256.
@@ -341,7 +369,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--engine" => {
                 let engine = value("--engine")?;
                 if engine != "all" && !ENGINES.contains(&engine.as_str()) {
-                    return Err(format!("unknown engine '{engine}'; use libmpv, cef or all"));
+                    return Err(format!("unknown engine '{engine}'; use libmpv, cef, libvlc or all"));
                 }
                 options.engine = (engine != "all").then_some(engine);
             }
@@ -353,7 +381,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// `cargo xtask fetch-engines [--engine libmpv|cef|all] [--arch x86_64|i686|aarch64|all] [--from <archive>] [--print-sha256]`.
+/// `cargo xtask fetch-engines [--engine libmpv|cef|libvlc|all] [--arch x86_64|i686|aarch64|all] [--from <archive>] [--print-sha256]`.
 pub fn run(args: &[String]) -> ExitCode {
     match fetch(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -402,6 +430,8 @@ fn fetch(args: &[String]) -> Result<(), String> {
             print_sha256(pin, options.from.as_deref(), &target_dir)?;
         } else if pin.is_cef() {
             fetch_cef(pin, options.from.as_deref(), &target_dir)?;
+        } else if pin.is_libvlc() {
+            fetch_libvlc(pin, options.from.as_deref(), &target_dir, host)?;
         } else {
             fetch_libmpv(pin, options.from.as_deref(), &target_dir, host)?;
         }
@@ -410,7 +440,7 @@ fn fetch(args: &[String]) -> Result<(), String> {
 }
 
 /// Where the archive of a pin is cached: libmpv next to its extracted files, CEF in `target/engines/cef/downloads`
-/// (outside every version folder, so `cef-dll-sys` never sees it).
+/// (outside every version folder, so `cef-dll-sys` never sees it), libVLC in its own `target/engines/vlc/<arch>`.
 fn archive_path(pin: &Pin, target_dir: &Path) -> PathBuf {
     if pin.is_cef() {
         target_dir
@@ -418,6 +448,8 @@ fn archive_path(pin: &Pin, target_dir: &Path) -> PathBuf {
             .join("cef")
             .join("downloads")
             .join(pin.cef_archive_name())
+    } else if pin.is_libvlc() {
+        vlc_cache_dir(pin, target_dir).join(pin.asset())
     } else {
         target_dir.join("engines").join(&pin.arch).join(pin.asset())
     }
@@ -486,6 +518,213 @@ fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
         println!("{}: placed {}", pin.arch, placed.display());
     }
     Ok(())
+}
+
+/// Where the files of a libVLC pin live: the archive, the extracted `dist` and the `.verified` marker.
+fn vlc_cache_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
+    target_dir.join("engines").join("vlc").join(&pin.arch)
+}
+
+/// Whether `folder` holds a usable libVLC: both DLLs and a `plugins` folder with something in it.
+fn vlc_folder_complete(folder: &Path) -> bool {
+    VLC_REQUIRED_FILES.iter().all(|name| folder.join(name).is_file())
+        && fs::read_dir(folder.join("plugins")).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Fetches, verifies and extracts the pinned libVLC, then places `vlc/` (the two DLLs and `plugins/`) next to every
+/// development executable folder (D-028). The service finds it by those files and never loads it.
+fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&str>) -> Result<(), String> {
+    println!("{}: {}", pin.arch, pin.describe());
+    let cache = vlc_cache_dir(pin, target_dir);
+    fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let dist = cache.join("dist");
+    let marker = cache.join(MARKER);
+
+    let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
+    if current && vlc_folder_complete(&dist) {
+        println!("{}: up to date ({})", pin.arch, pin.sha256);
+    } else {
+        // A failed run must not leave a marker that vouches for a half-extracted dist.
+        let _ = fs::remove_file(&marker);
+        let archive = archive_path(pin, target_dir);
+        obtain_archive(pin, from, &archive)?;
+        extract_vlc(&archive, pin, &dist)?;
+        fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    }
+
+    for folder in destinations(target_dir, &pin.arch, host) {
+        place_vlc(&dist, &folder, pin)?;
+    }
+    Ok(())
+}
+
+/// Copies the DLLs and `plugins/` of `dist` into `<folder>/vlc`, replacing what was there. The folder is built beside
+/// the old one and swapped in only when complete; a folder that already holds this pin is left alone, so a running
+/// Sucrose does not block a second fetch.
+fn place_vlc(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
+    let target = folder.join("vlc");
+    let stamp = target.join(MARKER);
+    if fs::read_to_string(&stamp).is_ok_and(|text| text.trim() == pin.sha256) && vlc_folder_complete(&target) {
+        println!("{}: {} is up to date", pin.arch, target.display());
+        return Ok(());
+    }
+    fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let staging = folder.join("vlc.new");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    let built = (|| -> io::Result<()> {
+        fs::create_dir_all(&staging)?;
+        for name in VLC_REQUIRED_FILES {
+            fs::copy(dist.join(name), staging.join(name))?;
+        }
+        copy_tree(&dist.join("plugins"), &staging.join("plugins"))?;
+        fs::write(staging.join(MARKER), &pin.sha256)
+    })();
+    if let Err(e) = built {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("cannot build {}: {e}", staging.display()));
+    }
+    if target.exists() {
+        fs::remove_dir_all(&target).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging);
+            format!(
+                "cannot replace {} (is a Sucrose process still running?): {e}",
+                target.display()
+            )
+        })?;
+    }
+    fs::rename(&staging, &target).map_err(|e| format!("cannot move {} into place: {e}", staging.display()))?;
+    println!("{}: placed {}", pin.arch, target.display());
+    Ok(())
+}
+
+/// Copies a folder tree: files and folders only.
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let destination = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where an entry of the libVLC archive goes inside the dist, as plain name parts, or `None` for an entry that is
+/// dropped (`vlc.exe`, documentation, translations, `lua/`...). The name must live in the archive's single top folder
+/// `top`; an absolute, `..`, `:` or backslash name is an error (T-04-155). The kept entries are the two DLLs,
+/// everything under `plugins/`, the headers under `sdk/include/vlc/` and `COPYING.txt`.
+fn vlc_destination(name: &str, top: &str) -> Result<Option<Vec<String>>, String> {
+    let parts = safe_parts(Path::new(name))?;
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(None);
+    };
+    if first != top {
+        return Err(format!("entry '{name}' is outside the archive's top folder '{top}'"));
+    }
+    let kept = match rest {
+        [file] => matches!(file.as_str(), "libvlc.dll" | "libvlccore.dll" | "COPYING.txt"),
+        [folder, _, ..] if folder == "plugins" => true,
+        [sdk, include, vlc, .., header] if sdk == "sdk" && include == "include" && vlc == "vlc" => Path::new(header)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("h")),
+        _ => false,
+    };
+    Ok(kept.then(|| rest.to_vec()))
+}
+
+/// Extracts the verified libVLC archive into `dist`. Entries go to a staging folder that is renamed to `dist` only
+/// when the whole archive is acceptable and holds a usable libVLC; an unsafe name, an entry outside the top folder or
+/// two entries on one place refuses the archive and leaves nothing behind (T-04-155).
+fn extract_vlc(archive: &Path, pin: &Pin, dist: &Path) -> Result<(), String> {
+    let staging = dist.with_file_name("dist.extracting");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+
+    let checked = extract_vlc_entries(archive, &pin.vlc_top_folder(), &staging).and_then(|count| {
+        if vlc_folder_complete(&staging) {
+            Ok(count)
+        } else {
+            Err(format!(
+                "{} has no complete libVLC (libvlc.dll, libvlccore.dll and plugins/)",
+                archive.display()
+            ))
+        }
+    });
+    let count = match checked {
+        Ok(count) => count,
+        Err(message) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(message);
+        }
+    };
+    if dist.exists() {
+        fs::remove_dir_all(dist).map_err(|e| format!("cannot replace {}: {e}", dist.display()))?;
+    }
+    fs::rename(&staging, dist).map_err(|e| format!("cannot move {} into place: {e}", staging.display()))?;
+    println!("{}: extracted {count} libVLC files into {}", pin.arch, dist.display());
+    Ok(())
+}
+
+/// Writes the kept entries of the archive under `staging` and returns how many files that was.
+fn extract_vlc_entries(archive: &Path, top: &str, staging: &Path) -> Result<usize, String> {
+    let source = File::open(archive).map_err(|e| format!("cannot open {}: {e}", archive.display()))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(source, sevenz_rust2::Password::empty())
+        .map_err(|e| format!("cannot read {}: {e}", archive.display()))?;
+    let mut written: HashSet<PathBuf> = HashSet::new();
+    let mut problem: Option<String> = None;
+
+    let walked = reader.for_each_entries(|entry, data| {
+        // Every name is judged, directories and dropped entries included: a refused name refuses the archive.
+        let destination = match vlc_destination(entry.name(), top) {
+            Ok(destination) => destination,
+            Err(message) => {
+                problem = Some(format!("{}: {message}", archive.display()));
+                return Ok(false);
+            }
+        };
+        let Some(parts) = destination else {
+            return Ok(true);
+        };
+        if entry.is_directory() || !entry.has_stream() {
+            return Ok(true);
+        }
+        let path = parts.iter().fold(staging.to_path_buf(), |path, part| path.join(part));
+        if !written.insert(path.clone()) {
+            problem = Some(format!(
+                "{} holds two entries that land on {}",
+                archive.display(),
+                path.display()
+            ));
+            return Ok(false);
+        }
+        let stored = (|| -> io::Result<()> {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = File::create(&path)?;
+            io::copy(data, &mut file)?;
+            file.flush()
+        })();
+        match stored {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                problem = Some(format!("cannot write {}: {e}", path.display()));
+                Ok(false)
+            }
+        }
+    });
+    walked.map_err(|e| format!("cannot extract {}: {e}", archive.display()))?;
+    match problem {
+        Some(message) => Err(message),
+        None => Ok(written.len()),
+    }
 }
 
 /// The folder `cef-dll-sys` reads for a pin: `<CEF_PATH>/<cef_version>/<os_arch>`.
@@ -1009,7 +1248,8 @@ mod tests {
             names(&[], Some("x86_64")),
             [
                 ("libmpv".to_owned(), "x86_64".to_owned()),
-                ("cef".to_owned(), "x86_64".to_owned())
+                ("cef".to_owned(), "x86_64".to_owned()),
+                ("libvlc".to_owned(), "x86_64".to_owned())
             ]
         );
         assert_eq!(
@@ -1017,7 +1257,7 @@ mod tests {
             [("cef".to_owned(), "aarch64".to_owned())]
         );
         assert_eq!(names(&["--engine", "libmpv", "--arch", "all"], None).len(), 3);
-        assert_eq!(names(&["--arch", "all"], None).len(), 6);
+        assert_eq!(names(&["--arch", "all"], None).len(), 9);
         let nothing = parse_args(&strings(&["--arch", "riscv"])).expect("valid");
         assert!(select(&pins, &nothing, Some("x86_64")).is_err());
         let no_host = parse_args(&strings(&[])).expect("valid");
