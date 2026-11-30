@@ -276,7 +276,7 @@ Plans:
   3. User can show a wallpaper per display, spanned or duplicated, put a different wallpaper on each monitor, and choose the working area or the full display bounds and a stretch mode, with every engine.
   4. Changing a value in the properties editor (all ten control types, texts in the user's language) changes the running wallpaper immediately; the user can restore defaults, turn on developer mode with a remote debugging port, and add, remove or reset web engine arguments.
   5. Each performance condition (lock, sleep, user switch, screen saver, focus, fullscreen, CPU/memory/GPU, network, battery, remote desktop/VM) runs its configured Close, Pause or Resume with the legacy timings; pausing goes through the engine and never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine.
-**Plans**: 71/71 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E is planned after Round D has executed, 04-CONTEXT D-31 "Planning rounds")
+**Plans**: 71/81 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E = D-31 slices 7 and 8, libVLC, Media Foundation and Application wallpapers, 04-72..04-81, planned 2026-11-30, 04-CONTEXT D-31 "Planning rounds")
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — D-32 CEF delay-load spike, part 1: pinned CEF via fetch-engines and CEF_PATH, delay-loaded libcef.dll, CEF subprocess routing, fixture Web library
@@ -488,6 +488,36 @@ Plans:
 
 **Wave 70** *(blocked on Wave 69 completion)*
 - [x] 04-71-PLAN.md — Final Round D maintainer checkpoint and the unattended pause-level and governor measurement; marks PERF-01..04, PERF-06..09, WAPI-03
+
+**Wave 71** *(blocked on Wave 70 completion)*
+- [ ] 04-72-PLAN.md — Slice-7 tracer: libVLC 3.0.24 pinned, fetched and bound (bindgen-vlc), sucrose-engine-vlc; a Video theme plays on libVLC on DISPLAY1 (ENG-04)
+
+**Wave 72** *(blocked on Wave 71 completion)*
+- [ ] 04-73-PLAN.md — cargo xtask audio-probe (read-only session level and peak) and the application role in cargo xtask measure
+
+**Wave 73** *(blocked on Wave 72 completion)*
+- [ ] 04-74-PLAN.md — libVLC in step on two monitors with one sound, loop, stretch, volume owner, Light and Heavy pause, Use in place; D-047
+
+**Wave 74** *(blocked on Wave 73 completion)*
+- [ ] 04-75-PLAN.md — The VLC property set with the D-06 volume, VlcPlayer working copies, Customize on libVLC cards (PROP-05)
+
+**Wave 75** *(blocked on Wave 74 completion)*
+- [ ] 04-76-PLAN.md — Slice-7 tracer: sucrose-engine-mf; an H.264 theme plays on Media Foundation with no engine installed; codec hint; D-048 (ENG-05)
+
+**Wave 76** *(blocked on Wave 75 completion)*
+- [ ] 04-77-PLAN.md — Media Foundation in step on two monitors, shared stretch rectangles, loop, volume, Light and Heavy pause, Use in place; docs of both engines
+
+**Wave 77** *(blocked on Wave 76 completion)*
+- [ ] 04-78-PLAN.md — Slice-8 tracer: the test app embeds on DISPLAY1 (AppEngine, kill-on-close job, window events, Assignment.arguments, synth --app-fixtures) (TYPE-06)
+
+**Wave 78** *(blocked on Wave 77 completion)*
+- [ ] 04-79-PLAN.md — Application wallpapers per display, Duplicate and Span, Play! launcher, timeout, fighting windows; Application Engine row; D-28 wording, D-049
+
+**Wave 79** *(blocked on Wave 78 completion)*
+- [ ] 04-80-PLAN.md — Application wallpapers: input forwarding (WAPI-07), global volume and sound rules, pause without suspension
+
+**Wave 80** *(blocked on Wave 79 completion)*
+- [ ] 04-81-PLAN.md — Final Round E maintainer checkpoint, S5 re-check, the S7/S8 offline runbook, the unattended engine measurement; marks the Round E requirements (PERF-02 by addendum)
 
 **UI hint**: yes
 **Notes**: Engine binaries ship inside the package (D-028); own `bindgen` bindings loaded with `libloading` (D-013). Legacy bugs are fixed, not ported: CEF path traversal (SEC-02), ping checked first even at threshold 0 (PERF-07), Application wallpapers with fake handles or one process for all screens (TYPE-06), debugger-attach and `NtSuspendProcess` pausing (PLAY-05). Record per-engine RAM/CPU from release builds in `docs/MEASUREMENTS.md`.

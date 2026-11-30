@@ -113,8 +113,8 @@
 |---|---|---|
 | wts: WTSRegisterSessionNotification and WM_WTSSESSION_CHANGE (04-59) | INTEGRATE | lock, unlock, console and remote connect and disconnect, logon and logoff |
 | wts: WTSGetActiveConsoleSessionId and SM_REMOTESESSION (04-59) | INTEGRATE | the state at start |
-| power: RegisterSuspendResumeNotification and WM_POWERBROADCAST suspend and resume (04-59) | INTEGRATE | also reports on Modern Standby machines |
-| power: RegisterPowerSettingNotification power settings (battery saver, power source) | OPT-OUT | not needed: the legacy 1 s polls of GetSystemPowerStatus keep the legacy debounce |
+| power: RegisterSuspendResumeNotification, WM_POWERBROADCAST (04-59) | INTEGRATE | also reports on Modern Standby machines |
+| power: RegisterPowerSettingNotification (battery saver, power source) | OPT-OUT | not needed: the legacy 1 s polls of GetSystemPowerStatus keep the legacy debounce |
 | user32: SystemParametersInfo SPI_GETSCREENSAVERRUNNING (04-59) | INTEGRATE | |
 | wmi: Win32_ProcessStartTrace (04-60) | INTEGRATE | the D-36 spike; when a non-elevated subscription is refused the ToolHelp snapshot row applies instead; decides the Round A row |
 | toolhelp: process snapshot with executable names (04-60) | INTEGRATE | Remote and Virtual every 2 s only while armed (D-36) |
@@ -138,4 +138,44 @@
 | cef and webview2: per-browser volume level | OPT-OUT | the 0..100 level stays on the renderer's audio sessions (maintainer, D-045) |
 | core audio: other applications' session state and volume (04-68) | INTEGRATE | the others-silent rule, read only |
 | core audio: IAudioSessionNotification and session events | OPT-OUT | not needed: the legacy poll at VolumeSilentSensitivity seconds |
-| legacy js api: SystemGraphic, SystemNetwork, SystemStorage, SystemBattery (04-61..04-64) | INTEGRATE | decides the Round A rows |
+| legacy js api: Graphic, Network, Storage, Battery groups (04-61..04-64) | INTEGRATE | decides the Round A rows |
+## Round E (D-31 slices 7 and 8: libVLC, Media Foundation's media engine, Win32 window embedding for Application wallpapers, the core audio peak meter)
+
+> Same rule: full coverage by default, every opt-out reasoned. The rows above stay as written; where a Round E row decides a capability an earlier round marked "not needed yet", the Round E row is the decision.
+
+| capability | decision | reason |
+|---|---|---|
+| libvlc: libvlc_new, release, get_version, errmsg (04-72) | INTEGRATE | the legacy options plus --ignore-config, --no-video-title-show and --quiet; a library whose major version is not 3 is refused |
+| libvlc: media from a path, add_option, tracks_get (04-72, 04-74) | INTEGRATE | :input-repeat=65535 for loop, :avcodec-hw from hardware acceleration, the video frame rate for the clock |
+| libvlc: media player set_hwnd, play, stop, set_pause, get_state (04-72, 04-74) | INTEGRATE | embedded in the desktop surface; stop, then play and set_time, for Heavy pause |
+| libvlc: get_time, set_time, get_length, set_rate, get_rate (04-74) | INTEGRATE | the master clock and the follower correction (D-030) |
+| libvlc: event manager, Vout, Playing, EndReached, Error, TimeChanged (04-72) | INTEGRATE | events only forwarded to a channel; no libVLC call inside a callback |
+| libvlc: audio volume and audio track selection (04-74) | INTEGRATE | the global volume and the per-wallpaper volume; a follower's audio track off (D-02) |
+| libvlc: audio output selection (04-72 binding) | INTEGRATE | bound; used only if the 04-74 measurement shows libVLC's volume moves the Windows session level |
+| libvlc: audio mute | OPT-OUT | explicitly out of scope: a session mute is remembered per executable (D-045); silence is a volume or a track |
+| libvlc: aspect ratio, crop geometry, scale (04-74) | INTEGRATE | the legacy stretch mapping (DESK-05) |
+| libvlc: adjust filter int and float (04-75) | INTEGRATE | the legacy VLC property set (PROP-05); decides the Round C row |
+| libvlc: key and mouse input off (04-72) | INTEGRATE | the legacy player settings |
+| libvlc: media lists, discoverers, renderers, VLM, dialogs | OPT-OUT | not needed: one local file per wallpaper; no playlists, network discovery, casting or streaming |
+| libvlc: log callback (libvlc_log_set) | OPT-OUT | not needed: --quiet and the error events give the reasons; va_list formatting would add unsafe code without a use |
+| libvlc: snapshots, video callbacks, equalizer | OPT-OUT | not needed: the surface captures the held frame (D-044); the legacy had no audio processing |
+| media foundation: MFStartup, IMFMediaEngineClassFactory (04-76) | INTEGRATE | the built-in video player (D-006) |
+| media foundation: playback HWND or DXGI frame server (04-76) | INTEGRATE | the mode that shows a picture in the layered surface, recorded in D-048 |
+| media foundation: IMFMediaEngineNotify events (04-76) | INTEGRATE | first frame, error with the codec hint, ended, seeked, loaded metadata |
+| media foundation: SetSource, Play, Pause, SetLoop, SetVolume (04-76, 04-77) | INTEGRATE | |
+| media foundation: GetCurrentTime, SetCurrentTime, SetPlaybackRate (04-77) | INTEGRATE | the clock (D-030), with GetDuration |
+| media foundation: UpdateVideoStream, GetNativeVideoSize (04-77) | INTEGRATE | the stretch rectangles shared with the built-in GIF renderer (DESK-05) |
+| media foundation: SetStreamSelection for the audio stream (04-77) | INTEGRATE | a follower opens no audio (D-02) |
+| media foundation: Shutdown and re-create for Heavy pause (04-77) | INTEGRATE | the decoder and output are released, the position kept (D-044) |
+| media foundation: SetMuted | OPT-OUT | explicitly out of scope: silence is a level or a deselected stream (D-045) |
+| media foundation: protected content (OPM, EME, PMP) | OPT-OUT | not needed: wallpaper files are local unprotected media |
+| win32: CreateProcess into a kill-on-close job for Application themes (04-78) | INTEGRATE | no shell, no elevation, Arguments as one quoted argument (D-30) |
+| win32: SetWinEventHook show, create, destroy, location change (04-78, 04-79) | INTEGRATE | window discovery and the correction cap (D-29, Pitfall 13) |
+| win32: SetParent, window styles, SetWindowPos, ShowWindow (04-78) | INTEGRATE | the embed without activation |
+| win32: BM_CLICK on the app's own "Play!" button (04-79) | INTEGRATE | legacy compatibility (D-29) |
+| win32: PostMessage of the legacy input messages to the app (04-80) | INTEGRATE | WAPI-07 |
+| win32: ITaskbarList DeleteTab | OPT-OUT | not needed: an embedded child window has no taskbar button |
+| win32: UserGpuPreferences for the app's executable | OPT-OUT | explicitly out of scope: the legacy wrote it for its own engine exe only; Sucrose does not change a user app's settings |
+| core audio: IAudioMeterInformation peak, read-only (04-73) | INTEGRATE | cargo xtask audio-probe, measurement only |
+| user32: WM_SYSCOMMAND SC_SCREENSAVE (04-81 probe) | INTEGRATE | a test probe of the S5 re-check only, never called by Sucrose |
+| winmm: PlaySound in the test app (04-78) | INTEGRATE | the app-sound fixture only |
