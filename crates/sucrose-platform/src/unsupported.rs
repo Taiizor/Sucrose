@@ -13,6 +13,7 @@ use crate::{
     TrayLabels,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
+    input::InputEvent,
 };
 
 /// A surface behind the desktop icons. Not available on this OS.
@@ -218,6 +219,21 @@ impl AppProcess {
 
     /// Does nothing: no window is embedded on this OS.
     pub fn move_to(&self, _window: &AppWindow, _surface: u64, _rect: [i32; 4]) {}
+
+    /// Does nothing: no window is embedded on this OS.
+    pub fn post_input(_hwnd: u64, _event: &InputEvent, _rect: [i32; 4]) {}
+
+    /// Does nothing: no window is embedded on this OS.
+    pub fn hide(_hwnd: u64) {}
+
+    /// Does nothing: no window is embedded on this OS.
+    pub fn show(_hwnd: u64) {}
+
+    /// Always `false`: no window is embedded on this OS.
+    #[must_use]
+    pub fn is_shown(_hwnd: u64) -> bool {
+        false
+    }
 }
 
 /// Renderer processes started by the service. No wallpaper renderer exists on this OS yet, so this only spawns.

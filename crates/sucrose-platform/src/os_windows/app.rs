@@ -33,12 +33,12 @@ use windows::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             WindowsAndMessaging::{
                 BM_CLICK, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
-                EnumWindows, FindWindowExW, GA_PARENT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-                GetClientRect, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-                IsWindow, IsWindowVisible, OBJID_WINDOW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
-                WINEVENT_SKIPOWNPROCESS, WM_NULL,
+                EnumWindows, FindWindowExW, GA_PARENT, GW_CHILD, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+                GetClassNameW, GetClientRect, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, SMTO_ABORTIFHUNG,
+                SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos,
+                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_NULL,
             },
         },
     },
@@ -50,9 +50,10 @@ use crate::{
     PlatformError,
     app::{
         AppWindow, AppWindowError, Choice, CorrectionBudget, WatchEvent, WindowCandidate, choose, embedded_ex_style,
-        embedded_style,
+        embedded_style, input_messages, input_targets,
     },
     audio::descendants,
+    input::InputEvent,
 };
 
 /// How often the wait for a window looks again between messages.
@@ -303,6 +304,56 @@ impl AppProcess {
         Some([rect.left, rect.top, rect.right, rect.bottom])
     }
 
+    /// Posts the legacy messages of `event` to the embedded window `hwnd` and to its first child (`rect` is the surface's
+    /// rectangle on the virtual screen). The messages are posted, never sent: the program's thread is not waited for, and a
+    /// window that is gone only makes the post fail. Only the program's own embedded window and its child are targets: no
+    /// process handle and no other program's window. Nothing about the event is logged (T-04-45, T-04-171).
+    pub fn post_input(hwnd: u64, event: &InputEvent, rect: [i32; 4]) {
+        if hwnd == 0 {
+            return;
+        }
+        let messages = input_messages(event, rect);
+        if messages.is_empty() {
+            return;
+        }
+        // SAFETY: a read-only query on a window handle; a window that is gone only makes it fail.
+        let child = unsafe { GetWindow(handle_of(hwnd as isize), GW_CHILD) }
+            .ok()
+            .map(|child| child.0 as isize as u64);
+        for target in input_targets(hwnd, child) {
+            for &(message, wparam, lparam) in &messages {
+                // SAFETY: plain integers and a window handle of the program; PostMessageW validates the handle and fails for
+                // a window that is gone, which needs no handling: the location watch reports a destroyed window.
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(handle_of(target as isize)),
+                        message,
+                        WPARAM(wparam),
+                        LPARAM(lparam),
+                    )
+                };
+            }
+        }
+    }
+
+    /// Hides the embedded window `hwnd` without activating anything and without touching the program: the surface shows
+    /// what it holds behind it. The change is queued for the window's own thread and never waited for.
+    pub fn hide(hwnd: u64) {
+        show_window(hwnd, false);
+    }
+
+    /// Shows the embedded window `hwnd` again, without activating it; queued like [`AppProcess::hide`].
+    pub fn show(hwnd: u64) {
+        show_window(hwnd, true);
+    }
+
+    /// Whether the window `hwnd` is visible, itself and every window above it: a read-only query.
+    #[must_use]
+    pub fn is_shown(hwnd: u64) -> bool {
+        // SAFETY: a read-only query on a window handle; a handle that names no window answers false.
+        hwnd != 0 && unsafe { IsWindowVisible(handle_of(hwnd as isize)) }.as_bool()
+    }
+
     /// Fits `window` to the surface after the surface moved or changed its size (`rect` is its new rectangle on the
     /// virtual screen); the position is queued and never waited for.
     pub fn move_to(&self, window: &AppWindow, surface: u64, rect: [i32; 4]) {
@@ -469,6 +520,28 @@ fn note_hook() -> Option<HWINEVENTHOOK> {
         None
     } else {
         Some(hook)
+    }
+}
+
+/// Queues the hiding or showing of the window `hwnd`; never activates it and never waits for its program.
+fn show_window(hwnd: u64, shown: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    let visibility = if shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+    // SAFETY: plain window handle and flags; the change is queued for the window's own thread, never waited for.
+    if let Err(error) = unsafe {
+        SetWindowPos(
+            handle_of(hwnd as isize),
+            None,
+            0,
+            0,
+            0,
+            0,
+            visibility | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    } {
+        tracing::debug!(%error, shown, "cannot change the visibility of the application's window");
     }
 }
 

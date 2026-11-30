@@ -116,7 +116,7 @@ pub const WM_MOUSEWHEEL: u32 = 0x020A;
 /// in Span it is the union of the monitors. A point inside the rectangle is never negative.
 #[must_use]
 pub fn client_point(point: (i32, i32), rect: [i32; 4]) -> (i32, i32) {
-    todo!("{point:?} {rect:?}")
+    (point.0.saturating_sub(rect[0]), point.1.saturating_sub(rect[1]))
 }
 
 /// The windows an Application wallpaper's input is posted to, in this order: the embedded window, then its first child
@@ -125,7 +125,14 @@ pub fn client_point(point: (i32, i32), rect: [i32; 4]) -> (i32, i32) {
 /// which took them from the embedded window, not from a process.
 #[must_use]
 pub fn input_targets(embedded: u64, first_child: Option<u64>) -> Vec<u64> {
-    todo!("{embedded} {first_child:?}")
+    if embedded == 0 {
+        return Vec::new();
+    }
+    let mut targets = vec![embedded];
+    if let Some(child) = first_child.filter(|child| *child != 0 && *child != embedded) {
+        targets.push(child);
+    }
+    targets
 }
 
 /// The legacy messages of one input event for a program embedded in the surface whose rectangle on the virtual screen is
@@ -134,7 +141,24 @@ pub fn input_targets(embedded: u64, first_child: Option<u64>) -> Vec<u64> {
 /// keyboard-only focus click as its two button messages. Nothing about the event is kept or logged.
 #[must_use]
 pub fn input_messages(event: &InputEvent, rect: [i32; 4]) -> Vec<(u32, usize, isize)> {
-    todo!("{event:?} {rect:?}")
+    match *event {
+        InputEvent::Wheel { delta, x, y } => vec![(WM_MOUSEWHEEL, wheel_wparam(delta), mouse_lparam(x, y))],
+        InputEvent::FocusClick => focus_click_messages().to_vec(),
+        _ => mouse_message(event, client_origin(rect))
+            .or_else(|| key_message(event))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The wParam of a wheel message: the amount as a signed 16-bit value in the high word, no key flags in the low word.
+fn wheel_wparam(delta: i32) -> usize {
+    usize::from(delta as i16 as u16) << 16
+}
+
+/// The origin of the surface on the virtual screen.
+fn client_origin(rect: [i32; 4]) -> (i32, i32) {
+    client_point((rect[0], rect[1]), [0, 0, 0, 0])
 }
 
 /// How many times a window that keeps moving itself is put back within [`CORRECTION_WINDOW`] before the renderer gives up on
@@ -425,10 +449,26 @@ mod tests {
 
     #[test]
     fn a_position_is_the_virtual_screen_position_minus_the_surface_origin() {
-        assert_eq!(client_point((2000, 50), [1920, 0, 3840, 1080]), (80, 50), "a second monitor");
-        assert_eq!(client_point((1920, 0), [1920, 0, 3840, 1080]), (0, 0), "the corner is the origin");
-        assert_eq!(client_point((-1900, 10), [-1920, 0, 1920, 1080]), (20, 10), "a union that starts left of 0");
-        assert_eq!(client_point((5, 7), [0, 0, 1920, 1080]), (5, 7), "the primary monitor is the identity");
+        assert_eq!(
+            client_point((2000, 50), [1920, 0, 3840, 1080]),
+            (80, 50),
+            "a second monitor"
+        );
+        assert_eq!(
+            client_point((1920, 0), [1920, 0, 3840, 1080]),
+            (0, 0),
+            "the corner is the origin"
+        );
+        assert_eq!(
+            client_point((-1900, 10), [-1920, 0, 1920, 1080]),
+            (20, 10),
+            "a union that starts left of 0"
+        );
+        assert_eq!(
+            client_point((5, 7), [0, 0, 1920, 1080]),
+            (5, 7),
+            "the primary monitor is the identity"
+        );
         for (x, y) in [(1920, 0), (1921, 1), (3839, 1079)] {
             let (cx, cy) = client_point((x, y), [1920, 0, 3840, 1080]);
             assert!(cx >= 0 && cy >= 0, "inside the rectangle is never negative: {cx} {cy}");
@@ -439,9 +479,16 @@ mod tests {
     fn the_targets_are_the_embedded_window_then_its_first_child_without_duplicates_or_null_handles() {
         assert_eq!(input_targets(10, Some(11)), [10, 11]);
         assert_eq!(input_targets(10, None), [10]);
-        assert_eq!(input_targets(10, Some(10)), [10], "a child that is the window itself is posted to once");
+        assert_eq!(
+            input_targets(10, Some(10)),
+            [10],
+            "a child that is the window itself is posted to once"
+        );
         assert_eq!(input_targets(10, Some(0)), [10], "no child is a null handle");
-        assert!(input_targets(0, Some(11)).is_empty(), "no embedded window, no target at all");
+        assert!(
+            input_targets(0, Some(11)).is_empty(),
+            "no embedded window, no target at all"
+        );
         assert!(input_targets(0, None).is_empty());
     }
 
@@ -464,7 +511,15 @@ mod tests {
             (MouseButton::Middle, false, 0x0208, 0x10),
         ] {
             assert_eq!(
-                input_messages(&InputEvent::Button { button, down, x: 2000, y: 150 }, rect),
+                input_messages(
+                    &InputEvent::Button {
+                        button,
+                        down,
+                        x: 2000,
+                        y: 150
+                    },
+                    rect
+                ),
                 [(message, wparam, at)]
             );
         }
@@ -476,11 +531,25 @@ mod tests {
         let screen = mouse_lparam(2000, 50);
 
         assert_eq!(
-            input_messages(&InputEvent::Wheel { delta: 120, x: 2000, y: 50 }, rect),
+            input_messages(
+                &InputEvent::Wheel {
+                    delta: 120,
+                    x: 2000,
+                    y: 50
+                },
+                rect
+            ),
             [(WM_MOUSEWHEEL, 0x0078_0000, screen)]
         );
         assert_eq!(
-            input_messages(&InputEvent::Wheel { delta: -120, x: 2000, y: 50 }, rect),
+            input_messages(
+                &InputEvent::Wheel {
+                    delta: -120,
+                    x: 2000,
+                    y: 50
+                },
+                rect
+            ),
             [(WM_MOUSEWHEEL, 0xFF88_0000, screen)],
             "a turn toward the user is a negative 16-bit amount"
         );
@@ -488,8 +557,18 @@ mod tests {
 
     #[test]
     fn keys_are_the_legacy_messages_dead_keys_never_become_events_and_the_focus_click_is_two_buttons() {
-        let down = InputEvent::Key { vk: 0x41, scan: 0x1E, down: true, extended: false };
-        let up = InputEvent::Key { vk: 0x41, scan: 0x1E, down: false, extended: false };
+        let down = InputEvent::Key {
+            vk: 0x41,
+            scan: 0x1E,
+            down: true,
+            extended: false,
+        };
+        let up = InputEvent::Key {
+            vk: 0x41,
+            scan: 0x1E,
+            down: false,
+            extended: false,
+        };
 
         assert_eq!(
             input_messages(&down, [0, 0, 100, 100]),
@@ -497,11 +576,18 @@ mod tests {
         );
         assert_eq!(
             input_messages(&up, [0, 0, 100, 100]),
-            [(0x0101, 0x41, ((1_u32 | (0x1E << 16) | (1 << 24) | (3 << 30)) as usize) as isize)]
+            [(
+                0x0101,
+                0x41,
+                ((1_u32 | (0x1E << 16) | (1 << 24) | (3 << 30)) as usize) as isize
+            )]
         );
         let click = input_messages(&InputEvent::FocusClick, [0, 0, 100, 100]);
         assert_eq!(click.iter().map(|m| m.0).collect::<Vec<_>>(), [0x0201, 0x0202]);
-        assert!(crate::input::key_event(0x41, 0x1E, 0, 0x8000_0041).is_none(), "a dead key is skipped before it gets here");
+        assert!(
+            crate::input::key_event(0x41, 0x1E, 0, 0x8000_0041).is_none(),
+            "a dead key is skipped before it gets here"
+        );
     }
 
     #[test]

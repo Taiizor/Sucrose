@@ -1378,3 +1378,71 @@ fn a_silenced_application_is_set_to_level_zero_and_comes_back() {
         "no session is ever muted"
     );
 }
+
+/// Input posted the way the renderer posts it reaches the embedded program (WAPI-07): the test posts a move, a click, the
+/// wheel and a key to the program's embedded window with [`sucrose_platform::AppProcess::post_input`] (the renderer's own
+/// call; no real mouse or keyboard input is made) and the test app logs what it received, with the position inside its
+/// surface. It plays on the desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays an application on the desktop from a scratch data folder; plan 80 runs it"]
+#[allow(clippy::print_stderr)]
+fn input_posted_to_an_application_reaches_its_window() {
+    use sucrose_platform::{
+        AppProcess,
+        input::{InputEvent, MouseButton},
+    };
+    const NAME: &str = "input_posted_to_an_application_reaches_its_window";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service("app-input", "app-plain", &exe, None);
+    let embedded = wait_for_embedded(&service, 1, 40);
+    let found = &embedded[0];
+    eprintln!("{NAME}: {}", found.line);
+    let rect = found.rect;
+    let (x, y) = (rect[0] + 80, rect[1] + 50);
+    for event in [
+        InputEvent::MouseMove { x, y },
+        InputEvent::Button {
+            button: MouseButton::Left,
+            down: true,
+            x,
+            y,
+        },
+        InputEvent::Button {
+            button: MouseButton::Left,
+            down: false,
+            x,
+            y,
+        },
+        InputEvent::Wheel { delta: 120, x, y },
+        InputEvent::Key {
+            vk: 0x41,
+            scan: 0x1E,
+            down: true,
+            extended: false,
+        },
+        InputEvent::Key {
+            vk: 0x41,
+            scan: 0x1E,
+            down: false,
+            extended: false,
+        },
+    ] {
+        AppProcess::post_input(found.hwnd, &event, rect);
+    }
+    let log = wait_for_copy(&app_log_path(&service, "app-plain"), "input key vk=65 up=true", 10);
+    for line in log.lines().filter(|line| line.starts_with("input ")) {
+        eprintln!("{NAME}: the program received: {line}");
+    }
+    for needle in [
+        "input mousemove x=80 y=50",
+        "input lbuttondown x=80 y=50",
+        "input lbuttonup x=80 y=50",
+        "input key vk=65 up=false",
+        "input key vk=65 up=true",
+    ] {
+        assert!(log.contains(needle), "the program received {needle:?}: {log}");
+    }
+}
