@@ -332,7 +332,7 @@ impl EngineChoices {
 
 /// Whether a theme of `kind` has properties to edit, so Customize is offered (D-19: the legacy enable rule, extended by D-06):
 /// every Web and Url theme (a theme's own set, or the Sucrose mute and volume set), every YouTube theme, and a Gif or Video
-/// theme whose engine in effect has a property set (mpv, WebView2 or CEF). The engine in effect is the fallback the service
+/// theme whose engine in effect has a property set (mpv, libVLC, WebView2 or CEF). The engine in effect is the fallback the service
 /// runs now, else the configured engine; a Gif on the built-in renderer and every Application theme have none. The service
 /// still decides which set applies when the editor opens (it answers a theme without one with the empty state).
 pub fn customizable(kind: WallpaperType, choices: &EngineChoices, engines: Option<&EngineReportView>) -> bool {
@@ -347,7 +347,10 @@ pub fn customizable(kind: WallpaperType, choices: &EngineChoices, engines: Optio
                 .map(|fallback| fallback.playing);
             matches!(
                 running.unwrap_or(configured),
-                EngineType::MpvPlayerLive | EngineType::WebViewLive | EngineType::CefSharpLive
+                EngineType::MpvPlayerLive
+                    | EngineType::VlcPlayerLive
+                    | EngineType::WebViewLive
+                    | EngineType::CefSharpLive
             )
         }
         WallpaperType::Application => false,

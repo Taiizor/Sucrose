@@ -2101,11 +2101,24 @@ mod tests {
         );
         display.update(window, |display, cx| display.set_choices(mpv_and_cef(), cx));
         display.update(window, |display, cx| {
+            display.on_setting(&SettingChange::VideoEngine(EngineType::NebulaLive), cx);
+        });
+        window.run_until_parked();
+        click(window, "display-customize-0");
+        assert!(
+            sent(&requests).is_empty(),
+            "the OS video engine has no property set in this build"
+        );
+        display.update(window, |display, cx| {
             display.on_setting(&SettingChange::VideoEngine(EngineType::VlcPlayerLive), cx);
         });
         window.run_until_parked();
         click(window, "display-customize-0");
-        assert!(sent(&requests).is_empty(), "libVLC has no property set in this build");
+        assert_eq!(
+            sent(&requests),
+            vec![PortalRequest::OpenProperties { folder: "a".to_owned() }],
+            "libVLC has the VLC set (PROP-05)"
+        );
         display.update(window, |display, cx| {
             display.on_setting(&SettingChange::VideoEngine(EngineType::CefSharpLive), cx);
         });
@@ -2113,7 +2126,11 @@ mod tests {
         click(window, "display-customize-0");
         assert_eq!(
             sent(&requests),
-            vec![PortalRequest::OpenProperties { folder: "a".to_owned() }]
+            vec![
+                // The editor opened for libVLC is closed before the CEF set opens.
+                PortalRequest::CloseProperties { folder: "a".to_owned() },
+                PortalRequest::OpenProperties { folder: "a".to_owned() },
+            ]
         );
     }
 
