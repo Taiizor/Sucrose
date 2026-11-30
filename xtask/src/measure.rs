@@ -615,6 +615,13 @@ fn scan(system: &mut System, side: Side) -> Vec<Found> {
     found
 }
 
+/// The pids of the applications that Sucrose renderers started (Application wallpapers, 04-81): the processes whose parent is a
+/// renderer and whose image is neither `sucrose.exe` nor `msedgewebview2.exe` (the renderer's own helpers), and everything
+/// those start. `processes` is (pid, parent pid, image name). The answer is in ascending order and never holds a renderer.
+pub fn application_pids(_processes: &[(u32, u32, &str)], _renderers: &[u32]) -> Vec<u32> {
+    Vec::new()
+}
+
 /// One per-second reading of one process: MB, percent of the machine and the GPU numbers once attached.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Point {
@@ -2738,6 +2745,70 @@ mod tests {
         );
         assert_eq!(classify(Side::Csharp, "Sucrose.Launcher.exe", &[]), Some("launcher"));
         assert_eq!(classify(Side::Csharp, "Sucrose.Portal.exe", &[]), None);
+    }
+
+    #[test]
+    fn an_app_a_renderer_started_and_its_children_are_application_and_nothing_else_is() {
+        let processes = [
+            (10, 1, "sucrose.exe"),
+            (11, 10, "sucrose.exe"),
+            (12, 11, "App_Wallpaper.exe"),
+            (13, 12, "child.exe"),
+            (14, 13, "grandchild.exe"),
+            (20, 10, "tool.exe"),
+            (30, 1, "other.exe"),
+        ];
+
+        assert_eq!(application_pids(&processes, &[11]), vec![12, 13, 14]);
+    }
+
+    #[test]
+    fn the_renderers_own_helpers_and_their_children_are_never_application() {
+        let processes = [
+            (11, 10, "sucrose.exe"),
+            (14, 11, "Sucrose.EXE"),
+            (15, 11, "msedgewebview2.exe"),
+            (16, 15, "crashpad_handler.exe"),
+            (17, 14, "utility.exe"),
+            (12, 11, "app.exe"),
+        ];
+
+        assert_eq!(application_pids(&processes, &[11]), vec![12]);
+    }
+
+    #[test]
+    fn a_process_of_another_parent_or_without_a_renderer_is_never_application() {
+        let processes = [
+            (10, 1, "sucrose.exe"),
+            (20, 10, "tool.exe"),
+            (21, 20, "tool-child.exe"),
+            (30, 1, "other.exe"),
+        ];
+
+        assert!(application_pids(&processes, &[11]).is_empty(), "no such renderer");
+        assert!(application_pids(&processes, &[]).is_empty(), "no renderer at all");
+        assert_eq!(
+            application_pids(&processes, &[10]),
+            vec![20, 21],
+            "the same snapshot with 10 given as the renderer"
+        );
+        assert!(!application_pids(&processes, &[11]).contains(&20));
+        // A cycle in the snapshot ends and never lists a renderer.
+        let cycle = [(11, 12, "sucrose.exe"), (12, 11, "app.exe")];
+        assert_eq!(application_pids(&cycle, &[11]), vec![12]);
+    }
+
+    #[test]
+    fn the_rust_cell_names_application_processes_and_a_row_without_them_is_unchanged() {
+        let with = report("rust", &["service", "renderer", "application", "application"], false);
+        let cell = rust_cell(&with);
+        assert!(
+            cell.contains("service + 1 renderer + 2 application processes: RAM 400 MB"),
+            "{cell}"
+        );
+        assert!(cell.contains("application x2: RAM 200 MB, CPU 2.00%"), "{cell}");
+        let plain = rust_cell(&report("rust", &["service", "renderer"], false));
+        assert_eq!(plain, "service + 1 renderer: RAM 200 MB, CPU 2.00%, GPU 10.00%");
     }
 
     #[test]
