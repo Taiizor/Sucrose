@@ -1,7 +1,8 @@
 //! The two-step Heavy pause (D-044): the engine pauses like Light first, the desktop surface then holds a copy of the
 //! picture, and only then does the engine let go of its resources (mpv its decoder and video output, the built-in GIF
 //! renderer its decoder thread). When no picture can be captured the engine stays at Light, so the desktop never turns
-//! black.
+//! black. After a resume the held frame stays until the engine shows its own picture again: at least a second, and for
+//! an engine with a clock (mpv, which loads the file again) until its first frame after the resume.
 //!
 //! Two threads take part. The IPC reader carries out the service's pause commands through [`Heavy::set_paused`]; the
 //! thread that owns the surface (the only one that may capture it) runs [`Step`] from its message loop and arms its
@@ -14,6 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use sucrose_engine::{Engine, EngineError, PauseLevel};
@@ -25,8 +27,12 @@ pub const HOLD_TIMER: u32 = 100;
 pub const RELEASE_TIMER: u32 = 101;
 /// How long the surface waits after the Light step before it captures the picture.
 const HOLD_DELAY_MS: u32 = 300;
-/// How long the held frame stays after a resume: the engine has restored its own picture by then.
+/// How long the held frame stays at least after a resume: an engine without a clock has restored its own picture by then.
 const RELEASE_DELAY_MS: u32 = 1000;
+/// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether an engine with a clock shows its first frame.
+const RELEASE_POLL_MS: u32 = 50;
+/// How long the held frame waits at most for the engine's picture after a resume; then it goes anyway.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the IPC thread asks of the surface thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +117,8 @@ enum Phase {
 pub struct Step {
     phase: Phase,
     epoch: u64,
+    /// When the latest resume of a held frame came in.
+    resumed: Instant,
 }
 
 impl Default for Step {
@@ -118,6 +126,7 @@ impl Default for Step {
         Self {
             phase: Phase::Idle,
             epoch: 0,
+            resumed: Instant::now(),
         }
     }
 }
@@ -145,6 +154,7 @@ impl Step {
             Some(Request::Resumed) => match self.phase {
                 Phase::Held | Phase::Releasing => {
                     self.phase = Phase::Releasing;
+                    self.resumed = Instant::now();
                     timers.set(RELEASE_TIMER, RELEASE_DELAY_MS);
                 }
                 Phase::Idle | Phase::WaitingFrame | Phase::Armed => {
@@ -198,15 +208,62 @@ impl Step {
             }
             RELEASE_TIMER => {
                 timers.kill(RELEASE_TIMER);
-                if self.phase == Phase::Releasing {
-                    surface.release_frame();
-                    self.phase = Phase::Idle;
+                if self.phase != Phase::Releasing {
+                    return true;
                 }
+                let waited = self.resumed.elapsed();
+                match release_step(shows_picture(engine.as_ref()), waited) {
+                    Release::Wait => {
+                        timers.set(RELEASE_TIMER, RELEASE_POLL_MS);
+                        return true;
+                    }
+                    Release::Now => {}
+                    Release::GiveUp => tracing::warn!(
+                        engine = engine.name(),
+                        "the engine shows no picture after the resume, the held frame goes anyway"
+                    ),
+                }
+                surface.release_frame();
+                tracing::info!(
+                    engine = engine.name(),
+                    after_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                    "held frame released"
+                );
+                self.phase = Phase::Idle;
                 true
             }
             _ => false,
         }
     }
+}
+
+/// What a check after a resume does with the held frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Release {
+    /// The engine shows its own picture again: the frame goes.
+    Now,
+    /// The engine shows no picture yet: the frame stays until the next check.
+    Wait,
+    /// The engine showed no picture within [`RELEASE_TIMEOUT`]: the frame goes anyway.
+    GiveUp,
+}
+
+/// The check `waited` after a resume, with `picture` saying whether the engine shows its own picture again.
+fn release_step(picture: bool, waited: Duration) -> Release {
+    if picture {
+        Release::Now
+    } else if waited >= RELEASE_TIMEOUT {
+        Release::GiveUp
+    } else {
+        Release::Wait
+    }
+}
+
+/// Whether `engine` shows its own picture. An engine with a clock does once the first frame of what it plays is shown:
+/// mpv loads the file a Heavy pause released again, and its clock starts with that file's first frame. An engine without
+/// a clock restores its picture in place, by the first check.
+fn shows_picture(engine: &dyn Engine) -> bool {
+    engine.clock().is_none_or(|clock| clock.has_started())
 }
 
 /// Asks the engine for the Heavy step of the pause `epoch`, on a thread of its own. A resume that came in between
@@ -231,5 +288,147 @@ fn release_engine(heavy: &Arc<Heavy>, engine: &Arc<dyn Engine>, epoch: u64, frac
     });
     if let Err(error) = spawned {
         tracing::warn!(%error, "cannot start the Heavy pause thread, the engine stays at Light");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sucrose_core::settings::Stretch;
+    use sucrose_engine::EngineClock;
+    use sucrose_ipc::protocol::PlaybackSettings;
+
+    use super::*;
+
+    /// An engine for the release checks: with a clock whose first frame is shown or not (`started`), or without one.
+    struct Fake {
+        clock: bool,
+        started: AtomicBool,
+    }
+
+    impl Fake {
+        fn with_clock(started: bool) -> Self {
+            Self {
+                clock: true,
+                started: AtomicBool::new(started),
+            }
+        }
+
+        fn without_clock() -> Self {
+            Self {
+                clock: false,
+                started: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Engine for Fake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn set_paused(&self, _paused: bool, _level: PauseLevel) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn set_volume(&self, _volume: u8) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn set_loop(&self, _looping: bool) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn set_stretch(&self, _stretch: Stretch) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn load_source(&self, _source: &std::path::Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn clock(&self) -> Option<&dyn EngineClock> {
+            if self.clock { Some(self) } else { None }
+        }
+    }
+
+    impl EngineClock for Fake {
+        fn position_s(&self) -> Option<f64> {
+            None
+        }
+
+        fn duration_s(&self) -> Option<f64> {
+            None
+        }
+
+        fn frame_period(&self) -> (f64, bool) {
+            (0.04, false)
+        }
+
+        fn speed(&self) -> f64 {
+            1.0
+        }
+
+        fn set_speed(&self, _speed: f64) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn seek_exact(&self, _position_s: f64) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn is_paused(&self) -> bool {
+            false
+        }
+
+        fn has_started(&self) -> bool {
+            self.started.load(Ordering::SeqCst)
+        }
+
+        fn start_failure(&self) -> Option<String> {
+            None
+        }
+
+        fn loop_gen(&self) -> u32 {
+            0
+        }
+
+        fn wait_event(&self, _timeout: Duration) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_engine_with_a_clock_shows_its_picture_only_once_its_first_frame_is_shown() {
+        // mpv while its Heavy resume reloads the file, then once the reload's first frame is shown.
+        let engine = Fake::with_clock(false);
+        assert!(!shows_picture(&engine));
+        engine.started.store(true, Ordering::SeqCst);
+        assert!(shows_picture(&engine));
+    }
+
+    #[test]
+    fn an_engine_without_a_clock_shows_its_picture_at_once() {
+        // The built-in GIF renderer, CEF and WebView2 restore their picture in place.
+        assert!(shows_picture(&Fake::without_clock()));
+    }
+
+    #[test]
+    fn the_held_frame_waits_for_the_picture_and_goes_with_it() {
+        let ms = Duration::from_millis;
+        assert_eq!(release_step(false, ms(0)), Release::Wait);
+        assert_eq!(release_step(false, ms(u64::from(RELEASE_DELAY_MS))), Release::Wait);
+        // A reload of 2-4 s (04-71 H1: 2.1-2.9 s, a 4K clip on two monitors 4.0 s) keeps the frame.
+        assert_eq!(release_step(false, ms(4_000)), Release::Wait);
+        assert_eq!(release_step(true, ms(u64::from(RELEASE_DELAY_MS))), Release::Now);
+        assert_eq!(release_step(true, ms(4_050)), Release::Now);
+    }
+
+    #[test]
+    fn the_held_frame_goes_anyway_after_the_timeout() {
+        let one = Duration::from_millis(1);
+        assert_eq!(release_step(false, RELEASE_TIMEOUT - one), Release::Wait);
+        assert_eq!(release_step(false, RELEASE_TIMEOUT), Release::GiveUp);
+        assert_eq!(release_step(false, RELEASE_TIMEOUT + one), Release::GiveUp);
+        assert_eq!(release_step(true, RELEASE_TIMEOUT + one), Release::Now);
     }
 }

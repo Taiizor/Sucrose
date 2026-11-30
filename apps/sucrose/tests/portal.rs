@@ -3973,6 +3973,171 @@ fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
     );
 }
 
+/// The instant of a log line, from its leading timestamp (`2026-11-29T19:09:47.198356Z`), in seconds since the start of
+/// its day (UTC).
+fn log_instant(line: &str) -> Option<f64> {
+    let time = line.split_whitespace().next()?.split('T').nth(1)?.strip_suffix('Z')?;
+    let mut parts = time.split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+/// Seconds from `from` to `to`, two [`log_instant`]s of one run that may straddle midnight.
+fn log_span(from: f64, to: f64) -> f64 {
+    let span = to - from;
+    if span < -43_200.0 { span + 86_400.0 } else { span }
+}
+
+#[test]
+fn a_log_instant_is_read_from_a_line_and_a_span_crosses_midnight() {
+    let line = "2026-11-29T19:09:47.198356Z  INFO sucrose_engine_mpv::engine: heavy resume position=16.9";
+    let instant = log_instant(line).expect("the timestamp");
+    assert!(
+        (instant - (19.0 * 3600.0 + 9.0 * 60.0 + 47.198_356)).abs() < 1e-6,
+        "{instant}"
+    );
+    assert_eq!(log_instant("no timestamp here"), None);
+    assert!((log_span(86_399.5, 0.5) - 1.0).abs() < 1e-9);
+    assert!((log_span(10.0, 12.5) - 2.5).abs() < 1e-9);
+}
+
+/// A Heavy resume on mpv keeps the held frame until mpv shows its first frame again (D-044, 04-71 H1). With
+/// PausePerformanceType Heavy and the Memory rule pausing, the surface holds the picture and mpv stops its file; on
+/// `PerformanceAction` Memory Resume mpv loads the file again, which lasts as long as decoding from the keyframe before
+/// the saved position. Per slot, the held frame must go (`held frame released`) no earlier than mpv's first frame after
+/// the resume (`playback started on the new source`): letting it go before shows the surface's black. The clip comes from
+/// `SUCROSE_TEST_VIDEO` and is copied into a scratch data folder; the test only tells the fix apart with a clip whose
+/// reload takes longer than a second (a 4K clip with keyframes 10 s apart reloads in 2-3 s). It plays on the desktop,
+/// so it runs on purpose.
+#[test]
+#[ignore = "plays a video on mpv from a scratch data folder; the mpv Heavy resume debug session runs it"]
+#[allow(clippy::print_stderr)]
+fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
+    const NAME: &str = "a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = std::env::var_os("SUCROSE_TEST_VIDEO")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    else {
+        skipped(NAME, "SUCROSE_TEST_VIDEO names no video");
+        return;
+    };
+    // The Memory rule starts at Resume: it is turned to Pause once the clip has played a while, so the pause lands deep
+    // in a group of pictures and the reload has to decode its way back to the position.
+    let service = TestService::start(
+        "heavy-resume-mpv",
+        &json!({
+            "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[
+                ("MemoryUsage", json!(1)),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+    );
+    write_video_theme(&service, "heavy-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    let mpv_ready = report
+        .engines
+        .iter()
+        .any(|engine| engine.engine == EngineType::MpvPlayerLive && matches!(engine.state, EngineState::Ready { .. }));
+    if !report.playable.contains(&WallpaperType::Video) || !mpv_ready {
+        skipped(NAME, "libmpv is not installed next to the executable");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "heavy-video"), UseOutcome::Applied);
+    let slots = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &slots {
+        assert!(
+            starts(log)[0].contains("engine=\"Mpv\""),
+            "mpv plays on slot {slot}: {log}"
+        );
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| log.contains("playback started"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every slot shows its first frame: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Pause,
+    }));
+
+    // The rule acts after 5 polls; every slot holds its picture and releases mpv.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| log.contains("heavy pause engine=\"Mpv\" frame="))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every slot holds its picture: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(
+        !renderer_logs(&service).contains("no frame captured"),
+        "mpv must keep a held frame, not stay at Light: {}",
+        renderer_logs(&service)
+    );
+
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    let needles = [
+        "heavy resume",
+        "playback started on the new source",
+        "held frame released",
+    ];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| needles.iter().all(|needle| log.contains(needle)))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every slot resumes, shows a frame and lets go of the held one: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        let instant = |needle: &str| {
+            log.lines()
+                .find(|line| line.contains(needle))
+                .and_then(log_instant)
+                .unwrap_or_else(|| panic!("slot {slot} logs {needle} with a timestamp: {log}"))
+        };
+        let resumed = instant("heavy resume");
+        let shown = log_span(resumed, instant("playback started on the new source"));
+        let released = log_span(resumed, instant("held frame released"));
+        eprintln!(
+            "{NAME}: slot {slot}: first frame {shown:.3} s after the resume, held frame released at {released:.3} s, gap {:.3} s",
+            (shown - released).max(0.0)
+        );
+        assert!(
+            released >= shown,
+            "slot {slot}: the held frame went {released:.3} s after the resume, mpv's first frame only came at {shown:.3} s, so the \
+             desktop was black for {:.3} s",
+            shown - released
+        );
+    }
+}
+
 /// The page of the system-data fixture keeps each group it receives in `window.__data`; this Bun script reads it through the
 /// developer port (CDP `Runtime.evaluate`) and prints, per key, the State and the length of every list. It is written
 /// into the scratch folder by the test, never kept in the repository.
