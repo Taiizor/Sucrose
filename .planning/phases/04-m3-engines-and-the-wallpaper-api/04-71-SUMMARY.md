@@ -33,6 +33,7 @@ key-decisions:
   - "Complete rule case 2 for PERF-01 (H1 and H3 failed), PERF-02 (S7 and S8 not checked), PERF-03 (S5 not checked) and PERF-08 (S4 failed): left out of requirements-completed, failures and unchecked steps recorded verbatim below"
   - "Addendum (2026-11-30): after the debug fix 7c9018ed the maintainer re-checked S4 on the fixed build on AC and on battery (both passed) and chose to mark PERF-08 Complete on those checks (rule case 1)"
   - "Addendum (2026-11-30): after the debug fix 98d0495f the maintainer re-checked V5 on the fixed build (passed); PLAY-01 stays partial and is not listed (Round E)"
+  - "Addendum (2026-11-30): a follow-up check of V5 on CEF and WebView2 found the web Video defect (loop on after the end stays on the last frame); after the debug fix dc133c6a the maintainer re-checked it on the fixed build on both engines (passed); PLAY-01 stays partial and is not listed (Round E)"
   - "PLAY-01..05 stay partial and are never listed (Round E)"
   - "CEF Heavy private bytes (534 MB) above its Light ones (514 MB) are recorded as found and flagged, nothing is tuned here"
 requirements-completed: [PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08]
@@ -91,6 +92,9 @@ coverage:
         status: unknown
       - kind: manual_procedural
         ref: "Addendum 2026-11-30: V5 re-checked on the fixed build 98d0495f, loop on after the end played again from position 0.0 1.47 s and 1.26 s later, two cycles (target/round-d/Log)"
+        status: pass
+      - kind: manual_procedural
+        ref: "Addendum 2026-11-30: V5 on CEF and WebView2: the follow-up check on the build with 98d0495f found the Video staying on its last frame after loop on (GIF players passed; target/v5-web-check-logs); re-checked on the fixed build dc133c6a, the video played again from its start and kept looping, CEF two cycles, WebView2 one (target/round-d/Log)"
         status: pass
     human_judgment: true
     rationale: "Partial in Round D; sound and loop behavior is judged by ear and eye and nothing is claimed here"
@@ -360,9 +364,46 @@ Asked whether the video started again from its start and kept looping when Loop 
 
 **No requirement marked:** PLAY-01..05 stay partial and are never listed (Round E); `requirements-completed` is unchanged. The re-check plan no longer needs V5.
 
+### V5 on the web engines (CEF, WebView2)
+
+V5 itself ran on mpv only, so its CEF and WebView2 cells were "not checked". Right after `98d0495f` the maintainer ran a follow-up check of Loop Mode off, end, Loop Mode on on the Video and GIF players (release build with `98d0495f`, Portal with focus, scratch data `target/round-d`, run started 2026-11-29T23:41:43Z; the session copy of its logs is in `target/v5-web-check-logs`; log times are UTC):
+
+| Player | Logs | Seen |
+|---|---|---|
+| GIF on CEF | `GifEngine(CefSharpLive)` 23:43:34.966Z; `WallpaperLoop(false)` 23:43:45.956Z, `WallpaperLoop(true)` 23:43:54.601Z | the GIF kept its last frame at the end and looped again on loop on |
+| GIF on WebView2 | `GifEngine(WebViewLive)` 23:43:58.653Z; `WallpaperLoop(false)` 23:44:14.302Z, `WallpaperLoop(true)` 23:44:20.539Z | the same |
+| GIF on mpv | `GifEngine(MpvPlayerLive)` 23:44:23.311Z; `WallpaperLoop(false)` 23:44:44.838Z, `WallpaperLoop(true)` with `the file had played to its end, it starts again for the loop` 23:44:51.784Z | black at the end, started again on loop on |
+| Video on WebView2 (White Silk Samurai) | `VideoEngine(WebViewLive)` 23:45:36.096Z; `WallpaperLoop(false)` 23:45:50.717Z, `WallpaperLoop(true)` 23:46:05.612Z | **stayed on its last frame and never started again (defect)** |
+| Video on CEF (White Silk Samurai) | `VideoEngine(CefSharpLive)` 23:46:37.282Z; `WallpaperLoop(false)` 23:47:33.061Z, `WallpaperLoop(true)` 23:47:49.131Z | **stayed on its last frame and never started again (defect)** |
+| Video on mpv (White Silk Samurai) | `VideoEngine(MpvPlayerLive)` 23:48:13.661Z; `WallpaperLoop(false)` 23:48:32.396Z, `WallpaperLoop(true)` with the reload line 23:48:43.319Z | black at the end, started again on loop on |
+
+A cycle on the built-in GIF renderer (`XavierLive`, 23:45:04Z and 23:45:11Z) is in the logs too. The maintainer named only the web Video defect: "video için webview ve cef loop kapatılıp açıldıktan sonra tekrar başlamadı" (translation: for video, on WebView2 and CEF, after the loop was turned off and on again it did not start again). No ERROR or panicked line in that run's Service, Renderer and CEF logs.
+
+- **V5 web DEFECT (loop on after the end stays on the last frame on CEF and WebView2): fix `dc133c6a`**, session `.planning/debug/resolved/web-video-loop-on-after-end.md`. Root cause: `SucroseLoopMode` in the generated `VideoContent.html` (04-33) set `video.loop = true` and only then read `video.ended`, and HTML reads `ended` as false while the loop attribute is set, so the page never played the ended clip; the legacy SetLoop compared `currentTime` with `duration` and called `play()`. `ended` is now read before the loop changes and an ended clip plays again (Chromium's `play()` starts it from its start); while the engine's Light pause holds the page its resume plays it. Two new ignored real-engine tests in `apps/sucrose/tests/portal.rs` (CEF, WebView2; the pages read through the developer port) fail on the old page and pass on the fixed one; `cargo xtask ci` passed.
+
+**Maintainer re-check of V5 on the web engines on the fixed release build** (target/release/sucrose.exe rebuilt on 2026-11-30 03:14:59 +03:00 after the last source edit, Portal with focus started at 00:17:32Z, scratch data `target/round-d`, White Silk Samurai; the earlier logs moved to `target/round-d/Log-v5-web-check`; log times are UTC):
+
+| Engine and cycle | Logs |
+|---|---|
+| CEF, 1 | `VideoEngine(CefSharpLive)` 00:18:13.753Z, `playing White Silk Samurai` 00:18:20.143Z; `WallpaperLoop(false)` 00:18:32.140Z; `WallpaperLoop(true)` 00:18:53.091Z |
+| CEF, 2 | `WallpaperLoop(false)` 00:19:05.565Z; `WallpaperLoop(true)` 00:19:16.407Z |
+| WebView2, 1 | `VideoEngine(WebViewLive)` 00:19:21.578Z, `playing White Silk Samurai` 00:19:34.087Z; `WallpaperLoop(false)` 00:19:50.740Z; `WallpaperLoop(true)` 00:20:07.633Z |
+
+Each loop change is also logged as `loop changed` in the Renderer-0 log at the same time; the page itself writes no log, so the restart is the maintainer's observation. Asked whether on both engines the video started again from its start within about a second of Loop Mode on and kept looping, the maintainer answered "İkisinde de düzeldi" (translation: fixed on both). No ERROR or panicked line in the CefRenderer-0, Portal, Renderer-0 and Service logs (`target/round-d/Log`); `taskkill.exe` stopped the Portal and the service and `tasklist.exe` showed no Sucrose process.
+
+**Cells changed by this extension:**
+
+| Cell | Before | After |
+|---|---|---|
+| PLAY-01 (partial): loop through pauses, CEF | not checked (shuffle is YouTube only) | follow-up on the build with 98d0495f: GIF loop on, off and on again pass, Video loop on again after the end stays on the last frame (defect); on the fixed build `dc133c6a`: Video loop on, off and on again after the end pass |
+| PLAY-01 (partial): loop through pauses, WebView2 | not checked | the same |
+
+**No requirement marked:** PLAY-01..05 stay partial and are never listed (Round E); `requirements-completed` is unchanged. The re-check plan no longer needs V5 on mpv, CEF or WebView2.
+
 ## Self-Check: PASSED
 
 - docs/MEASUREMENTS.md and docs/FEATURES.md present with the rows, the paragraph and the statuses; target/measure/round-d-*.json (15 files) and target/round-d-logs (Service, Renderer, Portal and CefRenderer logs, none empty) present.
 - Commit 45b8ed2a is an ancestor of HEAD (measured: 1 commit since plan_head_before 2be13437); no Rust Sucrose process runs (tasklist.exe shows none).
 - Addendum (2026-11-30) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `7c9018ed` is an ancestor of HEAD; both runs' logs exist in `target/saver-check/Log-ac` and `target/saver-check/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
 - Addendum (2026-11-30, V5) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `98d0495f` is an ancestor of HEAD; the run's logs exist in `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the addendum is docs-only.
+- Addendum (2026-11-30, V5 on the web engines) checked: the debug session is in `.planning/debug/resolved/` with `status: resolved`; `dc133c6a` is an ancestor of HEAD; the follow-up run's logs exist in `target/v5-web-check-logs` and the re-check's in `target/round-d/Log`; `tasklist.exe` shows no Rust Sucrose process; the extension is docs-only.
