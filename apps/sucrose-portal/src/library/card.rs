@@ -785,6 +785,7 @@ mod tests {
         for kind in [WallpaperType::Gif, WallpaperType::Video] {
             for engine in [
                 EngineType::MpvPlayerLive,
+                EngineType::VlcPlayerLive,
                 EngineType::WebViewLive,
                 EngineType::CefSharpLive,
             ] {
@@ -806,16 +807,36 @@ mod tests {
                 "a Gif on the built-in renderer has no properties ({engine:?})"
             );
         }
-        for engine in [EngineType::NebulaLive, EngineType::VlcPlayerLive] {
-            let chosen = EngineChoices {
-                video: engine,
-                ..choices()
-            };
-            assert!(
-                !customizable(WallpaperType::Video, &chosen, Some(&ready())),
-                "a Video on {engine:?} has no property set in this build"
-            );
-        }
+        let chosen = EngineChoices {
+            video: EngineType::NebulaLive,
+            ..choices()
+        };
+        assert!(
+            !customizable(WallpaperType::Video, &chosen, Some(&ready())),
+            "a Video on the OS video engine has no property set in this build"
+        );
+    }
+
+    #[test]
+    fn customize_follows_a_fallback_that_plays_libvlc_instead_of_the_configured_engine() {
+        let report = fallback(WallpaperType::Video, EngineType::NebulaLive, EngineType::VlcPlayerLive);
+        let chosen = EngineChoices {
+            video: EngineType::NebulaLive,
+            ..choices()
+        };
+        assert!(
+            customizable(WallpaperType::Video, &chosen, Some(&report)),
+            "libVLC plays now, so its set is edited"
+        );
+        let away = fallback(WallpaperType::Video, EngineType::VlcPlayerLive, EngineType::NebulaLive);
+        let vlc = EngineChoices {
+            video: EngineType::VlcPlayerLive,
+            ..choices()
+        };
+        assert!(
+            !customizable(WallpaperType::Video, &vlc, Some(&away)),
+            "libVLC is configured but the OS video engine plays: no set"
+        );
     }
 
     #[test]
