@@ -276,7 +276,7 @@ Plans:
   3. User can show a wallpaper per display, spanned or duplicated, put a different wallpaper on each monitor, and choose the working area or the full display bounds and a stretch mode, with every engine.
   4. Changing a value in the properties editor (all ten control types, texts in the user's language) changes the running wallpaper immediately; the user can restore defaults, turn on developer mode with a remote debugging port, and add, remove or reset web engine arguments.
   5. Each performance condition (lock, sleep, user switch, screen saver, focus, fullscreen, CPU/memory/GPU, network, battery, remote desktop/VM) runs its configured Close, Pause or Resume with the legacy timings; pausing goes through the engine and never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine.
-**Plans**: 73/81 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E = D-31 slices 7 and 8, libVLC, Media Foundation and Application wallpapers, 04-72..04-81, planned 2026-11-30, 04-CONTEXT D-31 "Planning rounds")
+**Plans**: 74/81 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E = D-31 slices 7 and 8, libVLC, Media Foundation and Application wallpapers, 04-72..04-81, planned 2026-11-30, 04-CONTEXT D-31 "Planning rounds")
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — D-32 CEF delay-load spike, part 1: pinned CEF via fetch-engines and CEF_PATH, delay-loaded libcef.dll, CEF subprocess routing, fixture Web library
@@ -496,7 +496,7 @@ Plans:
 - [x] 04-73-PLAN.md — cargo xtask audio-probe (read-only session level and peak) and the application role in cargo xtask measure
 
 **Wave 73** *(blocked on Wave 72 completion)*
-- [ ] 04-74-PLAN.md — libVLC in step on two monitors with one sound, loop, stretch, volume owner, Light and Heavy pause, Use in place; D-047
+- [x] 04-74-PLAN.md — libVLC in step on two monitors with one sound, loop, stretch, volume owner, Light and Heavy pause, Use in place; D-047
 
 **Wave 74** *(blocked on Wave 73 completion)*
 - [ ] 04-75-PLAN.md — The VLC property set with the D-06 volume, VlcPlayer working copies, Customize on libVLC cards (PROP-05)
@@ -589,7 +589,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 1. M0 — Foundation | 0/0 | Complete    | 2026-11-22 |
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
-| 4. M3 — Engines and the wallpaper API | 73/81 | In Progress | - |
+| 4. M3 — Engines and the wallpaper API | 74/81 | In Progress | - |
 | 5. M4 — Product features | 0/TBD | Not started | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
