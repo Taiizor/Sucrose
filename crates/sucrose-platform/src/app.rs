@@ -2,7 +2,10 @@
 //! exe, which window of the started program is embedded, and how that window is restyled. They live here, apart from the
 //! Windows code that starts the exe and moves the window, so they run and are tested on every OS.
 
-use std::time::Duration;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use crate::PlatformError;
 
@@ -100,6 +103,41 @@ pub fn choose(candidates: &[WindowCandidate], tree: &[u32], since_first: Duratio
         Some(first) if since_first >= ENGINE_GRACE => Choice::Embed(first.hwnd),
         _ => Choice::Wait,
     }
+}
+
+/// How many times a window that keeps moving itself is put back within [`CORRECTION_WINDOW`] before the renderer gives up on
+/// it (04-RESEARCH Pitfall 13): a program that fights the embed forever is reported, never fought forever (T-04-169).
+pub const MAX_CORRECTIONS: usize = 20;
+
+/// The span of time [`MAX_CORRECTIONS`] is counted over.
+pub const CORRECTION_WINDOW: Duration = Duration::from_secs(10);
+
+/// How many times the embedded window was put back lately: it allows [`MAX_CORRECTIONS`] within [`CORRECTION_WINDOW`] and
+/// refuses the next one, and it opens again as the oldest corrections leave the window.
+#[derive(Debug, Default)]
+pub struct CorrectionBudget {
+    /// When the window was last put back, oldest first, only those within [`CORRECTION_WINDOW`].
+    corrections: VecDeque<Instant>,
+}
+
+impl CorrectionBudget {
+    /// Whether the window may be put back at `now`; an allowed correction is counted, a refused one is not.
+    pub fn allow(&mut self, _now: Instant) -> bool {
+        true
+    }
+}
+
+/// What the watch over an embedded window noticed since it was last asked (it never reports the same thing twice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// Nothing that needs the renderer's attention.
+    Quiet,
+    /// The window keeps moving itself out of place and the corrections are used up.
+    Fighting,
+    /// The program and everything it started have ended.
+    Exited,
+    /// The embedded window was destroyed (the program may make a new main window).
+    Destroyed,
 }
 
 const WS_POPUP: u32 = 0x8000_0000;
@@ -292,6 +330,54 @@ mod tests {
         let kept = 0x0000_0008;
         let extended = WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_APPWINDOW | kept;
         assert_eq!(embedded_ex_style(extended), kept);
+    }
+
+    #[test]
+    fn the_budget_allows_the_cap_within_the_window_and_refuses_the_next_correction() {
+        let start = Instant::now();
+        let mut budget = CorrectionBudget::default();
+
+        for turn in 0..MAX_CORRECTIONS {
+            let at = start + Duration::from_millis(100 * turn as u64);
+            assert!(budget.allow(at), "correction {turn} is within the cap");
+        }
+
+        assert!(
+            !budget.allow(start + Duration::from_secs(3)),
+            "the next one within the window is refused"
+        );
+        assert!(
+            !budget.allow(start + Duration::from_secs(4)),
+            "and so is every one after it while the window holds them"
+        );
+    }
+
+    #[test]
+    fn corrections_spread_over_more_than_the_window_never_run_out() {
+        let start = Instant::now();
+        let mut budget = CorrectionBudget::default();
+
+        for turn in 0..200_u64 {
+            let at = start + Duration::from_millis(600 * turn);
+            assert!(budget.allow(at), "one every 0.6 s stays below the cap (turn {turn})");
+        }
+    }
+
+    #[test]
+    fn a_refused_correction_is_not_counted_and_the_budget_opens_when_the_oldest_leave_the_window() {
+        let start = Instant::now();
+        let mut budget = CorrectionBudget::default();
+        for turn in 0..MAX_CORRECTIONS {
+            assert!(budget.allow(start + Duration::from_millis(turn as u64)));
+        }
+        for refused in 0..50_u64 {
+            assert!(!budget.allow(start + Duration::from_millis(100 + refused)));
+        }
+
+        assert!(
+            budget.allow(start + CORRECTION_WINDOW + Duration::from_millis(MAX_CORRECTIONS as u64)),
+            "the window has passed, the refusals did not extend it"
+        );
     }
 
     #[test]
