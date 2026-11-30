@@ -3,7 +3,11 @@
 //! volume reaches the page of a Web theme or a URL and how the Sucrose set of a theme without its own file is applied, and
 //! the per-page mute of the web engine, which is how a follower of a Duplicate group, a muted set and a volume of 0 stay
 //! silent whatever page is shown. A session is never muted (Windows keeps a session's mute per executable and a killed
-//! renderer would leave it behind, D-045); a mute lives in the page, which ends with the renderer.
+//! renderer would leave it behind, D-045); a mute lives in the page, which ends with the renderer. Full volume is a level
+//! the sessions are given too: Windows starts a new session at the level it last kept for the executable, and a renderer
+//! killed with its service (the job ends the whole tree, nothing restores) leaves a lower level there, which every later
+//! `sucrose.exe` session inherits, mpv's included (debug first-start-volume-quieter). An engine that plays through its own
+//! player (mpv) gets a controller that only keeps its sessions at full volume while it plays the sound.
 
 use std::{
     sync::{
@@ -22,8 +26,8 @@ use sucrose_platform::{Platform, PlatformError};
 /// What the controller asks of the audio sessions and of the page for one state of the settings, the set and the role.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioState {
-    /// The level the sessions of this renderer should have, above 0.0 and below 1.0, or `None` to leave them alone (they
-    /// start at full volume): at full volume, while the page is muted, and for a page that applies the volume itself.
+    /// The level the sessions of this renderer should have, above 0.0 and up to 1.0 (full volume, also for a page that
+    /// applies the volume itself), or `None` to leave them alone while the page is muted.
     pub session: Option<f32>,
     /// Whether the page is muted with the web engine's own per-page mute (D-045).
     pub muted: bool,
@@ -42,17 +46,22 @@ fn set_volume_of(set: Option<SucroseLevels>) -> f64 {
 ///
 /// `global` is the wallpaper volume of the settings (0 to 100), `set` the values of the Sucrose set when the theme has one,
 /// `follower` whether another renderer of the group plays the sound, `page_applies` whether the page applies the volume
-/// itself (a generated Gif, Video or YouTube page does, so the sessions are not touched twice). The page is muted for a
+/// itself (a generated Gif, Video or YouTube page does, so the volume is not applied twice). The page is muted for a
 /// follower, a global volume of 0, a muted set and a set volume of 0; a muted page gets no session level. Otherwise the
-/// sessions get the global volume times the set's volume while that is below full volume; full volume is the state the
-/// sessions start in, so nothing is set (and no timer runs) for it.
+/// sessions get the global volume times the set's volume, full volume included: a session does not start at full volume
+/// but at the level Windows kept for the executable. A page that applies the volume itself has its sessions at full
+/// volume.
 #[must_use]
 pub fn audio_state(global: u8, set: Option<SucroseLevels>, follower: bool, page_applies: bool) -> AudioState {
     let global = global.min(100);
     let volume = set_volume_of(set);
     let muted = follower || global == 0 || set.is_some_and(|set| set.muted) || volume <= 0.0;
-    let level = f64::from(global) / 100.0 * volume / 100.0;
-    let session = (!muted && !page_applies && level < 1.0).then_some(level as f32);
+    let level = if page_applies {
+        1.0
+    } else {
+        f64::from(global) / 100.0 * volume / 100.0
+    };
+    let session = (!muted).then_some(level as f32);
     AudioState { session, muted }
 }
 
@@ -72,9 +81,35 @@ fn engine_volume(global: u8, set: Option<SucroseLevels>, state: AudioState, page
         .clamp(0.0, 100.0) as u8
 }
 
-/// How often the sessions are set again while a level is wanted: a page can open a new audio session at any time, and
-/// Chromium sets the volume of a stream it creates itself.
+/// How often the sessions are set again while a level below full volume is wanted and they have it: a page can open a new
+/// audio session at any time, and Chromium sets the volume of a stream it creates itself.
 pub const REAPPLY: Duration = Duration::from_secs(2);
+
+/// While no session has the wanted level yet, the first try after a change waits the period over this (0.25 s for
+/// [`REAPPLY`]), and each further try twice as long: a session opens a moment after the page or the player starts its
+/// sound, and the level Windows kept would play until it is set.
+const FIRST_RETRY_DIVISOR: u32 = 8;
+
+/// How many times the wait for a session that should get full volume doubles past the period: up to the period times
+/// 2^FULL_RETRY_DOUBLINGS (64 s for [`REAPPLY`]). A renderer whose page or video plays no sound has no session to set, so
+/// it looks less and less often; a level below full volume is tried again every period at most.
+const FULL_RETRY_DOUBLINGS: u32 = 5;
+
+/// The level of full volume.
+const FULL: f32 = 1.0;
+
+/// The wait before the next try to set sessions that do not have the level yet: after a change (`waited` is `None`) a
+/// fraction of the period, then twice the last wait, up to the period for a level below full volume and up to the full
+/// volume cap otherwise.
+fn retry_wait(waited: Option<Duration>, period: Duration, full: bool) -> Duration {
+    let first = period / FIRST_RETRY_DIVISOR;
+    let cap = if full {
+        period * 2_u32.pow(FULL_RETRY_DOUBLINGS)
+    } else {
+        period
+    };
+    waited.map_or(first, |waited| waited * 2).clamp(first, cap)
+}
 
 /// What the controller knows and the level follows from.
 #[derive(Debug, Clone, Copy)]
@@ -89,7 +124,8 @@ struct Wanted {
 
 /// What the worker thread is told.
 enum Message {
-    /// The level the sessions should have now; `None` gives them back their full volume and stops the re-applying.
+    /// The level the sessions should have now; `None` leaves them alone (a level below full volume this worker set is
+    /// given back first) and stops the re-applying.
     Level(Option<f32>),
     /// The renderer ends: give the sessions their full volume back and leave.
     Stop,
@@ -111,8 +147,9 @@ struct Applied {
 
 /// Mutes the page with the engine's own per-page mute and tells it the volume it plays at, and sets the volume of the audio
 /// sessions of this renderer's process tree to the level the set, the role and the wallpaper volume ask for (PLAY-02, D-06,
-/// D-02, D-045). The sessions are changed by one worker thread that exists only while a level is wanted: a renderer at full
-/// volume that plays the sound has no thread and no timer (low resource use).
+/// D-02, D-045). The sessions are changed by one worker thread, started the first time a level is wanted. A level below
+/// full volume is set again every period; full volume is set until a session has it and then left (a renderer that plays
+/// no sound tries less and less often), so a renderer at full volume runs no timer once its sessions have it.
 pub struct AudioController {
     platform: Arc<dyn Platform>,
     /// The engine whose page is muted; given up by [`AudioController::stop`].
@@ -120,9 +157,11 @@ pub struct AudioController {
     /// The process whose tree is changed: this renderer, never a value that came over IPC (T-04-112).
     root: u32,
     period: Duration,
-    /// Whether the page applies the volume itself (a generated page): the sessions are left alone and the engine gets
-    /// the global volume.
+    /// Whether the page applies the volume itself (a generated page, or a player): the sessions are kept at full volume and
+    /// the engine gets the global volume.
     page_applies: bool,
+    /// Whether the engine's mute and volume are this controller's (a web engine); `false` for a player's controller.
+    drives_engine: bool,
     wanted: Mutex<Wanted>,
     /// What the engine was last told; held for a whole update, so quick changes apply in the order they arrived.
     applied: Mutex<Applied>,
@@ -152,6 +191,7 @@ impl AudioController {
             root,
             period,
             page_applies,
+            drives_engine: true,
             wanted: Mutex::new(Wanted {
                 global,
                 set,
@@ -167,6 +207,40 @@ impl AudioController {
         };
         controller.update();
         controller
+    }
+
+    /// A controller for a renderer whose engine plays through its own player and applies the volume there (mpv): it only
+    /// keeps the audio sessions of the process `root` at full volume while this renderer plays the sound, so a level Windows
+    /// kept for the executable does not lower the wallpaper. It tells no engine anything, and it starts as a follower: the
+    /// renderer plays the sound once the service names it the master.
+    #[must_use]
+    pub fn for_player(platform: Arc<dyn Platform>, root: u32, period: Duration) -> Self {
+        Self {
+            platform,
+            engine: Mutex::new(None),
+            root,
+            period,
+            page_applies: true,
+            drives_engine: false,
+            wanted: Mutex::new(Wanted {
+                global: 100,
+                set: None,
+                follower: true,
+            }),
+            applied: Mutex::new(Applied {
+                muted: true,
+                volume: 100,
+            }),
+            worker: Mutex::new(None),
+            unsupported: Arc::new(AtomicBool::new(false)),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the controller tells the engine its mute and volume (a web engine), or only keeps the sessions (a player).
+    #[must_use]
+    pub fn controls_engine(&self) -> bool {
+        self.drives_engine
     }
 
     /// Whether this renderer has a Sucrose set (its property changes are the controller's, not the page's).
@@ -245,8 +319,8 @@ impl AudioController {
         self.set_session(state.session);
     }
 
-    /// Hands the session level to the worker (`None` gives the sessions their full volume back), starting the worker when
-    /// a level is wanted.
+    /// Hands the session level to the worker (`None` leaves the sessions alone once a lower level this worker set is given
+    /// back), starting the worker when a level is wanted.
     fn set_session(&self, level: Option<f32>) {
         if self.unsupported.load(Ordering::SeqCst) {
             return;
@@ -277,7 +351,8 @@ impl AudioController {
     }
 }
 
-/// One call of the platform and what is logged about it; `false` when the OS cannot set a session volume at all.
+/// One call of the platform and what is logged about it: how many sessions it set (0 when it failed for now), `None` when
+/// the OS cannot set a session volume at all.
 fn apply_level(
     platform: &dyn Platform,
     root: u32,
@@ -285,7 +360,7 @@ fn apply_level(
     logged: &mut Option<(usize, i32)>,
     level: f32,
     restoring: bool,
-) -> bool {
+) -> Option<usize> {
     // A session is never muted (D-045); the call clears a mute a former run left.
     match platform.set_process_tree_volume(root, level, false) {
         Ok(sessions) => {
@@ -300,7 +375,7 @@ fn apply_level(
             } else if sessions == 0 {
                 tracing::debug!(level = %format!("{level:.2}"), "no audio session to set yet");
             }
-            true
+            Some(sessions)
         }
         Err(PlatformError::Unsupported(what)) => {
             tracing::info!(
@@ -308,17 +383,19 @@ fn apply_level(
                 "the per-wallpaper volume of web pages is not available on this OS"
             );
             unsupported.store(true, Ordering::SeqCst);
-            false
+            None
         }
         Err(error) => {
             tracing::debug!(%error, "the audio sessions could not be set, trying again");
-            true
+            Some(0)
         }
     }
 }
 
-/// The worker: applies the level it is told, again every `period` while one is wanted, and gives the full volume back when
-/// none is wanted any more or the renderer ends.
+/// The worker: applies the level it is told and gives a level below full volume back when none is wanted any more or the
+/// renderer ends. A level below full volume is applied again every `period` once a session has it; full volume is applied
+/// until a session has it and then left; while no session has it, the tries come quickly at first and then less often
+/// (see [`retry_wait`]).
 fn work(
     platform: &dyn Platform,
     root: u32,
@@ -327,55 +404,61 @@ fn work(
     unsupported: &AtomicBool,
 ) {
     let mut wanted: Option<f32> = None;
-    // Whether the sessions of this renderer hold a level this worker set.
+    // Whether the sessions of this renderer hold a level below full volume that this worker set.
     let mut changed = false;
+    // When the wanted level is to be applied again: `None` waits for the next message only.
+    let mut next: Option<Duration> = None;
     // The last (session count, level in hundredths) that was logged, so a steady level logs once.
     let mut logged: Option<(usize, i32)> = None;
     let apply = |logged: &mut Option<(usize, i32)>, level: f32, restoring: bool| {
         apply_level(platform, root, unsupported, logged, level, restoring)
     };
     loop {
-        let message = if wanted.is_some() {
-            match receiver.recv_timeout(period) {
+        let message = match next {
+            Some(wait) => match receiver.recv_timeout(wait) {
                 Ok(message) => Some(message),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => Some(Message::Stop),
-            }
-        } else {
-            Some(receiver.recv().unwrap_or(Message::Stop))
+            },
+            None => Some(receiver.recv().unwrap_or(Message::Stop)),
         };
-        match message {
+        // The wait before this try: `None` for a new level, the wait that ran out for a try after a timeout.
+        let waited = match message {
             Some(Message::Level(level)) => {
                 wanted = level;
-                match level {
-                    Some(level) => {
-                        changed = true;
-                        if !apply(&mut logged, level, false) {
-                            return;
-                        }
-                    }
-                    None if changed => {
+                if level.is_none() {
+                    next = None;
+                    if changed {
                         changed = false;
                         logged = None;
-                        let _ = apply(&mut logged, 1.0, true);
+                        let _ = apply(&mut logged, FULL, true);
                     }
-                    None => {}
+                    continue;
                 }
+                None
             }
             Some(Message::Stop) => {
                 if changed {
-                    let _ = apply(&mut logged, 1.0, true);
+                    let _ = apply(&mut logged, FULL, true);
                 }
                 return;
             }
-            None => {
-                if let Some(level) = wanted
-                    && !apply(&mut logged, level, false)
-                {
-                    return;
-                }
-            }
-        }
+            None => next,
+        };
+        let Some(level) = wanted else {
+            next = None;
+            continue;
+        };
+        let Some(sessions) = apply(&mut logged, level, false) else {
+            return;
+        };
+        changed = level < FULL;
+        next = match (level < FULL, sessions > 0) {
+            (true, true) => Some(period),
+            // Windows keeps the level of a session; a new stream of the same process joins it.
+            (false, true) => None,
+            (below, false) => Some(retry_wait(waited, period, !below)),
+        };
     }
 }
 
@@ -425,25 +508,34 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_page_gets_no_session_level_and_the_same_mute_rules() {
-        assert_eq!(audio_state(50, None, false, true), state(None, false));
+    fn a_generated_page_gets_full_volume_on_its_sessions_and_the_same_mute_rules() {
+        // The page applies the volume itself; its sessions only have to be at full volume, whatever Windows kept.
+        assert_eq!(audio_state(50, None, false, true), state(Some(1.0), false));
+        assert_eq!(audio_state(100, None, false, true), state(Some(1.0), false));
         assert_eq!(audio_state(0, None, false, true), state(None, true));
         assert_eq!(audio_state(100, None, true, true), state(None, true));
     }
 
     #[test]
-    fn full_volume_that_is_not_silenced_changes_nothing() {
-        assert_eq!(audio_state(100, levels(100.0, false), false, false), state(None, false));
+    fn full_volume_that_is_not_silenced_is_a_session_level_too() {
+        // Windows starts a session at the level it kept for the executable, which a killed renderer can have left low.
+        assert_eq!(
+            audio_state(100, levels(100.0, false), false, false),
+            state(Some(1.0), false)
+        );
         assert_eq!(
             audio_state(100, Some(SucroseLevels::default()), false, false),
-            state(None, false)
+            state(Some(1.0), false)
         );
-        assert_eq!(audio_state(100, None, false, false), state(None, false));
+        assert_eq!(audio_state(100, None, false, false), state(Some(1.0), false));
     }
 
     #[test]
     fn a_volume_outside_the_range_is_held_to_it_and_a_global_above_100_counts_as_100() {
-        assert_eq!(audio_state(100, levels(250.0, false), false, false), state(None, false));
+        assert_eq!(
+            audio_state(100, levels(250.0, false), false, false),
+            state(Some(1.0), false)
+        );
         assert_eq!(audio_state(100, levels(-5.0, false), false, false), state(None, true));
         assert_eq!(
             audio_state(200, levels(50.0, false), false, false),
@@ -623,31 +715,44 @@ mod tests {
     }
 
     #[test]
-    fn a_renderer_at_full_volume_that_plays_the_sound_has_no_thread_makes_no_call_and_tells_the_page_nothing() {
+    fn a_renderer_at_full_volume_gives_its_sessions_full_volume_once_and_tells_the_page_nothing() {
         let recorder = Recorder::new(1, false);
         let page = Arc::new(Page::default());
         let audio = controller(&recorder, &page, 100, levels(100.0, false));
-        audio.set_global(100);
-        audio.set_global(100);
+        wait_for(&recorder, |calls| !calls.is_empty());
         settle();
 
-        assert!(recorder.calls().is_empty());
+        // A level Windows kept for the executable from a killed renderer would play otherwise (debug
+        // first-start-volume-quieter); once a session has full volume nothing is set again.
+        assert_eq!(recorder.calls(), [(4242, 1.0, false)]);
         assert!(page.mutes().is_empty() && page.volumes().is_empty());
-        assert!(
-            audio.worker.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "no worker, no timer"
+        audio.stop();
+        assert_eq!(
+            recorder.calls(),
+            [(4242, 1.0, false)],
+            "nothing to restore at full volume"
         );
+
+        let recorder = Recorder::new(1, false);
         let without_set = controller(&recorder, &page, 100, None);
+        wait_for(&recorder, |calls| !calls.is_empty());
         settle();
-        assert!(recorder.calls().is_empty());
+        assert_eq!(recorder.calls(), [(4242, 1.0, false)]);
         assert!(page.mutes().is_empty() && page.volumes().is_empty());
-        assert!(
-            without_set
-                .worker
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_none()
-        );
+        without_set.stop();
+    }
+
+    #[test]
+    fn full_volume_is_tried_again_while_no_session_has_it() {
+        let recorder = Recorder::new(0, false);
+        let page = Arc::new(Page::default());
+        let audio = controller(&recorder, &page, 100, None);
+
+        let calls = wait_for(&recorder, |calls| calls.len() >= 3);
+
+        assert!(calls.len() >= 3, "the controller keeps trying: {calls:?}");
+        assert!(calls.iter().all(|call| *call == (4242, 1.0, false)), "{calls:?}");
+        audio.stop();
     }
 
     #[test]
@@ -658,9 +763,15 @@ mod tests {
 
         audio.set_global(50);
         audio.set_global(50);
-        let calls = wait_for(&recorder, |calls| !calls.is_empty());
+        let calls = wait_for(&recorder, |calls| calls.contains(&(4242, 0.5, false)));
 
-        assert_eq!(calls.first(), Some(&(4242, 0.5, false)), "{calls:?}");
+        assert!(calls.contains(&(4242, 0.5, false)), "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|call| [(4242, 1.0, false), (4242, 0.5, false)].contains(call)),
+            "{calls:?}"
+        );
         assert_eq!(page.volumes(), [50], "a repeated equal volume changes nothing");
         assert!(page.mutes().is_empty());
         audio.stop();
@@ -677,7 +788,11 @@ mod tests {
 
         assert_eq!(page.mutes(), [true]);
         assert_eq!(page.volumes(), [0]);
-        assert!(recorder.calls().is_empty(), "no session was ever set");
+        assert!(
+            recorder.calls().iter().all(|call| *call == (4242, 1.0, false)),
+            "the sessions only ever got the full volume of the start: {:?}",
+            recorder.calls()
+        );
         audio.set_global(100);
         assert_eq!(page.mutes(), [true, false]);
         assert_eq!(page.volumes(), [0, 100]);
@@ -691,10 +806,19 @@ mod tests {
         let audio = controller(&recorder, &page, 100, Some(SucroseLevels::default()));
         assert!(audio.apply_change("volume", r#"{"type":"slider","value":50}"#));
 
-        let calls = wait_for(&recorder, |calls| calls.len() >= 4);
+        let halves = |calls: &[(u32, f32, bool)]| calls.iter().filter(|call| **call == (4242, 0.5, false)).count();
+        let calls = wait_for(&recorder, |calls| halves(calls) >= 4);
 
-        assert!(calls.len() >= 4, "set at once and again every period: {calls:?}");
-        assert!(calls.iter().all(|call| *call == (4242, 0.5, false)), "{calls:?}");
+        assert!(halves(&calls) >= 4, "set at once and again every period: {calls:?}");
+        let first = calls.iter().position(|call| *call == (4242, 0.5, false)).unwrap_or(0);
+        assert!(
+            calls[..first].iter().all(|call| *call == (4242, 1.0, false)),
+            "before the change only the full volume of the start: {calls:?}"
+        );
+        assert!(
+            calls[first..].iter().all(|call| *call == (4242, 0.5, false)),
+            "{calls:?}"
+        );
         assert_eq!(page.volumes(), [50], "the page reads the volume the user hears");
         audio.stop();
     }
@@ -758,11 +882,20 @@ mod tests {
         assert_eq!(page.mutes(), [true]);
         assert_eq!(page.volumes(), [0]);
         settle();
-        assert!(recorder.calls().is_empty(), "a follower's sessions are not touched");
+        let before = recorder.calls();
+        assert!(before.iter().all(|call| *call == (4242, 1.0, false)), "{before:?}");
+        settle();
+        assert_eq!(recorder.calls(), before, "a follower's sessions are not touched");
 
         audio.set_follower(false);
         assert_eq!(page.mutes(), [true, false]);
         assert_eq!(page.volumes(), [0, 100]);
+        let calls = wait_for(&recorder, |calls| calls.len() > before.len());
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 1.0, false)),
+            "the promoted master's sessions get full volume"
+        );
         audio.stop();
     }
 
@@ -778,9 +911,10 @@ mod tests {
         audio.set_global(0);
         settle();
 
+        let calls = recorder.calls();
         assert!(
-            recorder.calls().is_empty(),
-            "the page applies the volume, the sessions are left alone"
+            !calls.is_empty() && calls.iter().all(|call| *call == (4242, 1.0, false)),
+            "the page applies the volume, the sessions are only kept at full volume: {calls:?}"
         );
         assert_eq!(page.volumes(), [60, 0], "the engine gets the global volume, as before");
         assert_eq!(page.mutes(), [true, false, true]);
@@ -862,6 +996,85 @@ mod tests {
         assert!(!without_set.apply_change("volume", r#"{"type":"slider","value":20}"#));
         assert!(with_set.has_set() && !without_set.has_set());
         settle();
-        assert!(recorder.calls().is_empty());
+        assert!(recorder.calls().iter().all(|call| *call == (4242, 1.0, false)));
+    }
+
+    #[test]
+    fn the_wait_for_a_session_starts_short_and_doubles_up_to_the_period_or_the_full_volume_cap() {
+        let period = Duration::from_secs(2);
+        let waits = |full: bool| {
+            let mut wait = None;
+            let mut waits = Vec::new();
+            for _ in 0..12 {
+                let next = retry_wait(wait, period, full);
+                waits.push(next.as_millis());
+                wait = Some(next);
+            }
+            waits
+        };
+        assert_eq!(
+            waits(true),
+            [
+                250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 64000, 64000, 64000
+            ]
+        );
+        assert_eq!(
+            waits(false),
+            [250, 500, 1000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000]
+        );
+        assert_eq!(
+            retry_wait(Some(Duration::ZERO), period, true),
+            Duration::from_millis(250),
+            "never shorter than the first wait"
+        );
+    }
+
+    #[test]
+    fn a_players_controller_keeps_its_sessions_at_full_volume_only_while_it_plays_the_sound() {
+        let recorder = Recorder::new(1, false);
+        let audio = AudioController::for_player(Arc::clone(&recorder) as Arc<dyn Platform>, 4242, PERIOD);
+        assert!(!audio.controls_engine() && !audio.has_set());
+        settle();
+        assert!(
+            recorder.calls().is_empty(),
+            "a renderer starts as a follower and plays no sound"
+        );
+
+        audio.set_follower(false);
+        wait_for(&recorder, |calls| !calls.is_empty());
+        settle();
+        assert_eq!(
+            recorder.calls(),
+            [(4242, 1.0, false)],
+            "the master's session gets full volume once, whatever Windows kept for the executable"
+        );
+
+        audio.set_follower(true);
+        audio.set_follower(false);
+        let calls = wait_for(&recorder, |calls| calls.len() >= 2);
+        assert_eq!(
+            calls,
+            [(4242, 1.0, false), (4242, 1.0, false)],
+            "a promotion sets it again"
+        );
+        audio.stop();
+        assert_eq!(recorder.calls(), calls, "nothing to give back at full volume");
+    }
+
+    #[test]
+    fn a_players_controller_without_a_session_keeps_trying_and_a_web_controller_drives_its_engine() {
+        let recorder = Recorder::new(0, false);
+        let audio = AudioController::for_player(Arc::clone(&recorder) as Arc<dyn Platform>, 4242, PERIOD);
+        audio.set_follower(false);
+
+        let calls = wait_for(&recorder, |calls| calls.len() >= 3);
+
+        assert!(
+            calls.len() >= 3,
+            "a video whose sound has not started yet is tried again: {calls:?}"
+        );
+        audio.stop();
+        let page = Arc::new(Page::default());
+        assert!(controller(&Recorder::new(1, false), &page, 100, None).controls_engine());
     }
 }

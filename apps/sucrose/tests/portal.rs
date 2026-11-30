@@ -4833,3 +4833,82 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2() {
         9370,
     );
 }
+
+/// A level a killed web renderer left does not lower the next start (PLAY-02, debug first-start-volume-quieter): Windows
+/// keeps one audio session level per executable, and a killed service ends its renderers and their CEF processes (the job)
+/// before they give their sessions full volume back. A first run plays the `tone` fixture on CEF at a WallpaperVolume of 60
+/// (`audio level applied sessions=1 level=0.60`) and is killed; the next run plays `tone-video` on mpv at 100, a third
+/// `tone` on CEF at 60 again and a last one `tone` on CEF at 100, and both runs at 100 log `audio level applied sessions=1
+/// level=1.00` for their master, so the level the first run left does not play. The last run leaves full volume. It plays
+/// quiet tones on the desktop, so it runs on purpose and skips where CEF, libmpv or the tone video are missing.
+#[test]
+#[ignore = "plays quiet tones on CEF and mpv from scratch data folders; debug first-start-volume-quieter runs it"]
+fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
+    const NAME: &str = "a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start";
+    if !service_runs(NAME) {
+        return;
+    }
+    // Plays `tone` on CEF at `volume` until a renderer logs `needle`, then kills the service; `false` when CEF cannot play.
+    let cef_tone = |scratch: &str, volume: u8, needle: &str| -> bool {
+        let service = TestService::start(
+            scratch,
+            &json!({ "Engine": { "Web": "CefSharpLive", "WallpaperVolume": volume } }),
+        );
+        copy_web_fixture(&service, "tone");
+        let (mut portal, _) = PortalClient::hello(&service, None);
+        if !wait_for_engines(&portal).playable.contains(&WallpaperType::Web) {
+            skipped(NAME, "CEF is not installed next to the executable");
+            return false;
+        }
+        assert_eq!(use_theme(&mut portal, "tone"), UseOutcome::Applied);
+        if wait_for_engine_starts_on_every_slot(&service, 1)
+            .values()
+            .filter_map(|log| starts(log).first().copied())
+            .any(|line| !line.contains("engine=\"Cef"))
+        {
+            skipped(NAME, "another engine than CEF played the wallpaper here");
+            return false;
+        }
+        wait_for_renderer_log(&service, needle, 30);
+        // Dropping the service kills it, and its job ends the renderers with it: nothing gives their level back.
+        true
+    };
+    if !cef_tone("killed-level-cef-60", 60, "audio level applied sessions=1 level=0.60") {
+        return;
+    }
+    match tone_video_file() {
+        Some(video) => {
+            let service = TestService::start(
+                "killed-level-mpv",
+                &json!({ "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true, "WallpaperVolume": 100 } }),
+            );
+            write_video_theme(&service, "tone-video", &video);
+            let (mut portal, _) = PortalClient::hello(&service, None);
+            let report = wait_for_engines(&portal);
+            if report.engines.iter().any(|engine| {
+                engine.engine == EngineType::MpvPlayerLive && matches!(engine.state, EngineState::Ready { .. })
+            }) {
+                assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+                // mpv applies the volume in its player; its own session gets full volume, not the level CEF left.
+                wait_for_renderer_log(&service, "audio level applied sessions=1 level=1.00", 20);
+            } else {
+                skipped(
+                    NAME,
+                    "libmpv is not installed next to the executable, mpv is not checked",
+                );
+            }
+        }
+        None => skipped(
+            NAME,
+            "no tone video (cargo xtask synth-library --out target/tone-video --media-fixtures), mpv is not checked",
+        ),
+    }
+    if !cef_tone(
+        "killed-level-cef-60-again",
+        60,
+        "audio level applied sessions=1 level=0.60",
+    ) {
+        return;
+    }
+    cef_tone("killed-level-cef-100", 100, "audio level applied sessions=1 level=1.00");
+}

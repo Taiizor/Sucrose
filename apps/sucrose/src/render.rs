@@ -236,10 +236,13 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     drop(playing_writer);
     let mut pump = pump;
-    // Only the web engines have audio sessions and a page mute of their own to set; every other engine plays through its
-    // own player. A generated page (Gif, Video, YouTube) applies the volume in the page, so its sessions are left alone.
-    let audio = is_web.then(|| {
-        Arc::new(AudioController::new(
+    // A web engine's page mute, volume and audio sessions are the audio controller's; a generated page (Gif, Video,
+    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. mpv applies the volume in its
+    // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
+    // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
+    // built-in GIF renderer plays no sound.
+    let audio = if is_web {
+        Some(Arc::new(AudioController::new(
             Arc::from(sucrose_platform::current()),
             Arc::clone(&engine),
             std::process::id(),
@@ -247,8 +250,16 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             assignment.settings.volume,
             start_levels,
             GeneratedPage::for_kind(assignment.kind).is_some(),
-        ))
-    });
+        )))
+    } else if matches!(id, EngineId::Mpv) {
+        Some(Arc::new(AudioController::for_player(
+            Arc::from(sucrose_platform::current()),
+            std::process::id(),
+            REAPPLY,
+        )))
+    } else {
+        None
+    };
     let sync = Arc::new(SyncState {
         master: AtomicBool::new(false),
         volume: AtomicU8::new(assignment.settings.volume),
@@ -715,7 +726,7 @@ fn wait_for_close(
             Ok(ToRenderer::SetVolume(volume)) => {
                 sync.volume.store(volume, Ordering::SeqCst);
                 // A web engine's volume is the audio controller's: it tells the engine what the user hears (D-045).
-                if let Some(audio) = audio {
+                if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
                     audio.set_global(volume);
                 } else {
                     match engine.set_volume(volume) {
@@ -756,8 +767,9 @@ fn wait_for_close(
             Ok(ToRenderer::Data(data)) => engine.push_data(art.merge(data)),
             Ok(ToRenderer::Blob { id, seq, total, bytes }) => art.blob(id, seq, total, &bytes),
             Ok(ToRenderer::SetRole(role)) => {
-                apply_role(role, engine, sync, audio.is_some());
-                // A follower of a group plays no sound, whatever page it shows (Phase 2 D-02).
+                apply_role(role, engine, sync, audio.is_some_and(AudioController::controls_engine));
+                // A follower of a group plays no sound, whatever page it shows (Phase 2 D-02); only the master's sessions
+                // are set.
                 if let Some(audio) = audio {
                     audio.set_follower(role == Role::Follower);
                 }
