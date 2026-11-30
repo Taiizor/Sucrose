@@ -47,6 +47,8 @@ pub enum PropertiesKind {
     CefSharp,
     /// The set of a Gif or Video theme on mpv: the theme's own file, else the built-in mpv set (raw mpv property names).
     MpvPlayer,
+    /// The set of a Gif or Video theme on libVLC: the theme's own file, else the built-in VLC set (PROP-05, D-06).
+    VlcPlayer,
     /// Sucrose's own mute and volume (D-06) for a URL wallpaper and a Web theme without its own file: the renderer applies it
     /// to its audio sessions, the page is never told.
     Sucrose,
@@ -61,6 +63,7 @@ impl PropertiesKind {
             Self::WebView => "WebView",
             Self::CefSharp => "CefSharp",
             Self::MpvPlayer => "MpvPlayer",
+            Self::VlcPlayer => "VlcPlayer",
             Self::Sucrose => "Sucrose",
         }
     }
@@ -69,7 +72,7 @@ impl PropertiesKind {
 /// Which working copy a wallpaper of `wallpaper` on `engine` has (engines.md §7, services.md §6): a Web theme with its own
 /// file uses `Base` on either web engine; a Gif, Video or YouTube theme uses `WebView` on WebView2 and `CefSharp` on CEF,
 /// from that engine's built-in set (the theme's own file is ignored for them, as in the legacy app); a Gif or Video theme on
-/// mpv uses `MpvPlayer`. A Web theme without its file and a URL wallpaper on a web engine have Sucrose's own mute and
+/// mpv uses `MpvPlayer` and one on libVLC `VlcPlayer`. A Web theme without its file and a URL wallpaper on a web engine have Sucrose's own mute and
 /// volume (`Sucrose`, D-06); the built-in GIF renderer and every other engine have none here.
 #[must_use]
 pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) -> Option<PropertiesKind> {
@@ -83,6 +86,7 @@ pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) ->
         }
         (WallpaperType::Url, EngineId::Cef | EngineId::WebView2) => Some(PropertiesKind::Sucrose),
         (WallpaperType::Gif | WallpaperType::Video, EngineId::Mpv) => Some(PropertiesKind::MpvPlayer),
+        (WallpaperType::Gif | WallpaperType::Video, EngineId::Vlc) => Some(PropertiesKind::VlcPlayer),
         (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::Cef) => {
             Some(PropertiesKind::CefSharp)
         }
@@ -94,7 +98,8 @@ pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) ->
 }
 
 /// The set a working copy of `kind` starts from: the theme's own file for `Base`, the engine's built-in set for the web
-/// engines, and for mpv the theme's own file when it has one (it overrides the built-in set, D-06) else the built-in set.
+/// engines, and for mpv and libVLC the theme's own file when it has one (it overrides the built-in set, D-06) else the
+/// engine's built-in set.
 ///
 /// # Errors
 /// The read error of a `Base` theme's file.
@@ -106,6 +111,10 @@ pub fn source_for(kind: PropertiesKind, theme_dir: &Path) -> Result<SucrosePrope
         PropertiesKind::Sucrose => Ok(pages::sucrose_set().clone()),
         PropertiesKind::MpvPlayer => match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
             Err(PropertiesError::Missing(_)) => Ok(sucrose_engine_mpv::properties::builtin_set().clone()),
+            other => other,
+        },
+        PropertiesKind::VlcPlayer => match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
+            Err(PropertiesError::Missing(_)) => Ok(sucrose_engine_vlc::properties::builtin_set().clone()),
             other => other,
         },
     }
@@ -121,7 +130,7 @@ fn source_bytes(kind: PropertiesKind, theme_dir: &Path) -> Result<Vec<u8>, OpenE
     };
     let from_file = match kind {
         PropertiesKind::Base => Some(own_file()),
-        PropertiesKind::MpvPlayer => match own_file() {
+        PropertiesKind::MpvPlayer | PropertiesKind::VlcPlayer => match own_file() {
             Err(PropertiesError::Missing(_)) => None,
             other => Some(other),
         },
@@ -1540,6 +1549,25 @@ mod tests {
         assert_eq!(PropertiesKind::WebView.suffix(), "WebView");
         assert_eq!(PropertiesKind::CefSharp.suffix(), "CefSharp");
         assert_eq!(PropertiesKind::MpvPlayer.suffix(), "MpvPlayer");
+        assert_eq!(PropertiesKind::VlcPlayer.suffix(), "VlcPlayer");
+        for wallpaper in [WallpaperType::Gif, WallpaperType::Video] {
+            assert_eq!(kind(wallpaper, EngineId::Vlc, &theme), Some(PropertiesKind::VlcPlayer));
+            assert_eq!(
+                kind(wallpaper, EngineId::Vlc, &bare),
+                Some(PropertiesKind::VlcPlayer),
+                "the built-in set serves a theme without a file"
+            );
+        }
+        assert_eq!(
+            kind(WallpaperType::Url, EngineId::Vlc, &theme),
+            None,
+            "libVLC plays no page"
+        );
+        assert_eq!(
+            kind(WallpaperType::YouTube, EngineId::Vlc, &theme),
+            None,
+            "libVLC plays no YouTube"
+        );
         assert_eq!(PropertiesKind::Sucrose.suffix(), "Sucrose");
     }
 
@@ -1586,6 +1614,32 @@ mod tests {
         let mute = keys.iter().position(|key| *key == "mute").expect("mute");
         assert_eq!(keys.get(mute + 1), Some(&"volume"), "{keys:?}");
         assert_eq!(keys.first(), Some(&"onlyMpv"));
+    }
+
+    #[test]
+    fn the_vlc_set_is_the_themes_own_file_else_the_built_in_set_with_the_volume_after_mute() {
+        let (_scratch, _host, theme) = setup("vlc-source");
+        let bare = theme.parent().expect("library").join("bare-vlc");
+        fs::create_dir_all(&bare).expect("theme without a file");
+
+        let own = source_for(PropertiesKind::VlcPlayer, &theme).expect("the theme's file");
+        let built_in = source_for(PropertiesKind::VlcPlayer, &bare).expect("the built-in set");
+
+        assert_eq!(
+            own,
+            read_properties(&theme.join(PROPERTIES_FILE)).expect("the fixture's file")
+        );
+        let keys: Vec<&str> = built_in.list.iter().map(|(key, _)| key.as_str()).collect();
+        let mute = keys.iter().position(|key| *key == "mute").expect("mute");
+        assert_eq!(keys.get(mute + 1), Some(&"volume"), "{keys:?}");
+        assert_eq!(keys.first(), Some(&"onlyVlc"));
+        assert_eq!(
+            source_bytes(PropertiesKind::VlcPlayer, &theme).expect("bytes"),
+            fs::read(theme.join(PROPERTIES_FILE)).expect("file")
+        );
+        let text =
+            String::from_utf8(source_bytes(PropertiesKind::VlcPlayer, &bare).expect("built-in bytes")).expect("utf8");
+        assert!(text.contains("\"onlyVlc\""), "{text}");
     }
 
     #[test]

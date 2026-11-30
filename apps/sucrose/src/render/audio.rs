@@ -162,6 +162,9 @@ pub struct AudioController {
     page_applies: bool,
     /// Whether the engine's mute and volume are this controller's (a web engine); `false` for a player's controller.
     drives_engine: bool,
+    /// Whether the engine takes the changes of the set's other controls (libVLC's picture and speed): the controller only
+    /// carries `volume` and `mute`, which are the audio sessions', and the engine gets the rest.
+    engine_set: bool,
     wanted: Mutex<Wanted>,
     /// What the engine was last told; held for a whole update, so quick changes apply in the order they arrived.
     applied: Mutex<Applied>,
@@ -192,6 +195,7 @@ impl AudioController {
             period,
             page_applies,
             drives_engine: true,
+            engine_set: false,
             wanted: Mutex::new(Wanted {
                 global,
                 set,
@@ -222,6 +226,7 @@ impl AudioController {
             period,
             page_applies: true,
             drives_engine: false,
+            engine_set: false,
             wanted: Mutex::new(Wanted {
                 global: 100,
                 set: None,
@@ -235,6 +240,20 @@ impl AudioController {
             unsupported: Arc::new(AtomicBool::new(false)),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    /// Marks the set as the player's own (libVLC): the controller carries its `volume` and `mute` on the sessions and the
+    /// engine takes every other control (PROP-05, D-06).
+    #[must_use]
+    pub fn with_engine_set(mut self) -> Self {
+        self.engine_set = true;
+        self
+    }
+
+    /// Whether the engine takes the changes of the set's other controls, the controller only carrying `volume` and `mute`.
+    #[must_use]
+    pub fn engine_set(&self) -> bool {
+        self.engine_set
     }
 
     /// Whether the controller tells the engine its mute and volume (a web engine), or only keeps the sessions (a player).
@@ -263,6 +282,8 @@ impl AudioController {
 
     /// A property change of the editor (`ToRenderer::ApplyProperty`). Returns whether it was one of the Sucrose set.
     pub fn apply_change(&self, key: &str, control_json: &str) -> bool {
+        // The players' sets (mpv, libVLC) call the checkbox `mute`, the Sucrose set `muted`.
+        let key = if self.engine_set && key == "mute" { "muted" } else { key };
         let taken = {
             let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
             match wanted.set.as_mut() {
@@ -983,6 +1004,28 @@ mod tests {
 
         assert_eq!(recorder.calls(), calls);
         assert_eq!((page.mutes(), page.volumes()), (mutes, volumes));
+    }
+
+    #[test]
+    fn a_players_set_calls_its_mute_mute_and_hands_everything_else_to_the_engine() {
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller_for(&recorder, &page, 100, Some(SucroseLevels::default()), false).with_engine_set();
+        let web = controller(&recorder, &page, 100, Some(SucroseLevels::default()));
+
+        assert!(audio.engine_set() && !web.engine_set());
+        assert!(audio.apply_change("mute", r#"{"type":"checkbox","value":true}"#));
+        assert!(
+            !web.apply_change("mute", r#"{"type":"checkbox","value":true}"#),
+            "the Sucrose set says muted"
+        );
+        assert!(!audio.apply_change("brightness", r#"{"type":"slider","value":20}"#));
+        assert_eq!(page.mutes(), [true], "mute silences the page, never a session");
+        assert!(audio.apply_change("volume", r#"{"type":"slider","value":30}"#));
+        settle();
+        assert!(recorder.calls().iter().all(|call| !call.2), "a session is never muted");
+        audio.stop();
+        web.stop();
     }
 
     #[test]

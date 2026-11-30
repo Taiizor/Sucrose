@@ -5,9 +5,9 @@
 mod common;
 
 use common::{
-    PortalClient, TestService, engine_ready, field_number, log_instant, log_span, renderer_logs, renderer_logs_by_slot,
-    rules_resume_except, service_runs, skipped, starts, tone_video_file, use_theme,
-    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, write_video_theme,
+    PortalClient, TestService, engine_ready, field_number, log_instant, log_span, open_properties, renderer_logs,
+    renderer_logs_by_slot, rules_resume_except, service_runs, skipped, starts, tone_video_file, use_theme,
+    wait_for_copy, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -254,5 +254,108 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
     assert!(
         field_number(&second, "frame").is_some_and(|fraction| fraction >= 0.01),
         "the second held frame has a picture: {second}"
+    );
+}
+
+/// A brightness change in the editor reaches a running libVLC video (PROP-05, PROP-02, D-06, D-20): the tone video plays on
+/// libVLC, the editor opens the theme as `VlcPlayer` (the built-in VLC set, `volume` right after `mute`), a change of
+/// `brightness` is saved in `Properties/tone-videoVlcPlayer` (the service is the only writer) and the renderer logs
+/// `property applied key=brightness`; a change of `volume` to 30 gives the audio sessions of the renderer the level 0.30
+/// (`audio level applied`). It plays a real, quiet sound on the desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 75 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_brightness_change_reaches_the_running_libvlc_video() {
+    const NAME: &str = "a_brightness_change_reaches_the_running_libvlc_video";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = tone_video_or_skip(NAME) else {
+        return;
+    };
+    let service = TestService::start(
+        "vlc-properties",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !libvlc_ready(&portal) {
+        skipped(
+            NAME,
+            "libVLC is not installed next to the executable (cargo xtask fetch-engines --engine libvlc)",
+        );
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+    wait_for_renderer_log(&service, "vlc properties applied", 10);
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "tone-video".to_owned(),
+    });
+    let (view, document) = open_properties(&portal, "tone-video");
+    assert_eq!(view.kind, "VlcPlayer");
+    assert_eq!(view.engine, Some(EngineType::VlcPlayerLive));
+    let mute = document.find("\"mute\"").expect("the built-in set holds mute");
+    let volume = document.find("\"volume\"").expect("the built-in set holds the volume");
+    assert!(mute < volume, "volume stays after mute (D-06): {document}");
+    assert!(document.contains("\"onlyVlc\""), "the legacy VLC set: {document}");
+    let copy = service.dir.join("Properties").join("tone-videoVlcPlayer");
+    assert!(!copy.exists(), "opening writes nothing");
+
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "tone-video".to_owned(),
+        key: "brightness".to_owned(),
+        control: json!({"type": "slider", "text": "Brightness", "min": -100, "max": 100, "step": 1, "value": 20})
+            .to_string(),
+    });
+    wait_for_renderer_log(&service, "property applied key=brightness", 10);
+    let saved = wait_for_copy(&copy, "\"value\": 20", 5);
+    assert!(saved.contains("\"volume\""), "the whole built-in set is kept");
+    assert!(
+        !service
+            .dir
+            .join("Library")
+            .join("tone-video")
+            .join("SucroseProperties.json")
+            .exists(),
+        "nothing is written into the theme folder (D-20)"
+    );
+
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "tone-video".to_owned(),
+        key: "volume".to_owned(),
+        control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
+    });
+    wait_for_renderer_log(&service, "property applied key=volume", 10);
+    wait_for_copy(&copy, "\"value\": 30", 5);
+    // The master's sessions get the wallpaper volume (100) times the set's volume over 100.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let applied = loop {
+        let logs = renderer_logs(&service);
+        if let Some(line) = logs
+            .lines()
+            .find(|line| line.contains("audio level applied") && line.contains("level=0.30"))
+        {
+            break line.to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no session was given the level 0.30: {logs}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    eprintln!("{NAME}: {applied}");
+    let logs = renderer_logs(&service);
+    assert!(
+        !logs.contains("property not applied") && !logs.contains("libVLC refused"),
+        "no property was refused: {logs}"
     );
 }

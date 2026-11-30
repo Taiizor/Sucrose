@@ -13,6 +13,7 @@ use sucrose_ipc::protocol::{Assignment, PlaybackSettings};
 use crate::{
     loader::{self, LoadError},
     player::Player,
+    properties::{Adjust, VlcApplier, VlcSink, control_from_json, start_set},
 };
 
 /// The engine's name in the log.
@@ -21,6 +22,7 @@ const NAME: &str = "Vlc";
 /// A libVLC player embedded in the desktop surface, playing a video.
 pub struct VlcEngine {
     player: Player,
+    applier: VlcApplier,
 }
 
 /// Loads the bundled libVLC (only the renderer does) and starts the player embedded in the window `wid`. libVLC follows
@@ -37,6 +39,20 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
         u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
     );
     let player = Player::open(vlc, Some(wid), &assignment.source, &assignment.settings, size, &[])?;
+    let applier = VlcApplier;
+    // The set's picture controls and speed go on once the player plays; volume and mute are the audio controller's (PROP-05).
+    let set = start_set(
+        assignment.properties.as_deref().map(Path::new),
+        Path::new(&assignment.theme_dir),
+    );
+    let applied = applier.apply_set(&player, &set);
+    tracing::info!(
+        controls = set.list.len(),
+        written = applied.written,
+        failed = applied.failed.len(),
+        not_applied = applied.not_applied.len(),
+        "vlc properties applied"
+    );
     tracing::info!(
         version = %player.version(),
         path = %player.library_path().display(),
@@ -44,7 +60,7 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
         looping = assignment.settings.looping,
         "vlc player started"
     );
-    let engine = Arc::new(VlcEngine { player });
+    let engine = Arc::new(VlcEngine { player, applier });
     Ok(Started {
         engine: Arc::clone(&engine) as Arc<dyn Engine>,
         pump: Some(Box::new(SizePump { engine })),
@@ -128,6 +144,36 @@ impl Engine for VlcEngine {
 
     fn clock(&self) -> Option<&dyn EngineClock> {
         Some(self)
+    }
+
+    fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {
+        // The text can hold a password: it is never logged and never quoted in an error.
+        let control = control_from_json(key, control_json).map_err(|_| EngineError::Start {
+            reason: format!("the change of {key} is not a valid control"),
+        })?;
+        let applied = self.applier.apply(&self.player, key, &control);
+        if let Some(key) = applied.not_applied.first() {
+            return Err(EngineError::Unsupported {
+                what: format!("The property {key}"),
+            });
+        }
+        if let Some((name, message)) = applied.failed.first() {
+            return Err(EngineError::Start {
+                reason: format!("libVLC refused {name}: {message}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The player takes the set's picture and speed writes; the reason is all that is passed on, never the value.
+impl VlcSink for Player {
+    fn set_adjust(&self, adjust: Adjust, value: f32) -> Result<(), String> {
+        Player::set_adjust(self, adjust, value).map_err(|error| error.to_string())
+    }
+
+    fn set_set_speed(&self, speed: f64) -> Result<(), String> {
+        Player::set_set_speed(self, speed).map_err(|error| error.to_string())
     }
 }
 

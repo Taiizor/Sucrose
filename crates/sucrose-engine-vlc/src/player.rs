@@ -26,6 +26,7 @@ use sucrose_ipc::protocol::PlaybackSettings;
 use crate::{
     loader::Vlc,
     options::{instance_args, media_options, stretch_args, wrapped},
+    properties::Adjust,
     sys,
 };
 
@@ -216,6 +217,11 @@ struct State {
     page_muted: bool,
     /// Where a Heavy pause stopped the file; `Some` while the decoder and the video output are released (D-044).
     released: Option<Released>,
+    /// Whether libVLC's adjust filter was switched on (the first picture control does it).
+    adjust_enabled: bool,
+    /// The playback speed of the property set (PROP-05), when it has set one: a new input starts at rate 1, so it is
+    /// put back after every rebuilt media and every Heavy resume.
+    set_speed: Option<f64>,
 }
 
 /// A libVLC player embedded in the desktop surface, playing a video.
@@ -283,6 +289,8 @@ impl Player {
                 audio_on: false,
                 page_muted: false,
                 released: None,
+                adjust_enabled: false,
+                set_speed: None,
             }),
             paused: AtomicBool::new(false),
         };
@@ -440,6 +448,7 @@ impl Player {
             )));
         }
         self.apply_sound(state);
+        self.apply_set_speed(state);
         if let Some(ms) = position_ms {
             self.seek_when_ready(ms);
         }
@@ -573,10 +582,21 @@ impl Player {
             )));
         }
         self.apply_sound(state);
+        self.apply_set_speed(state);
         if let Some(ms) = position_ms {
             self.seek_when_ready(ms);
         }
         Ok(())
+    }
+
+    /// Puts the property set's playback speed on the input that plays now (a new input starts at rate 1).
+    fn apply_set_speed(&self, state: &State) {
+        if let Some(speed) = state.set_speed {
+            // SAFETY: `player` is live for as long as `self`, and it has its media.
+            if unsafe { self.vlc.api.libvlc_media_player_set_rate(self.player, speed as f32) } != 0 {
+                tracing::warn!("libVLC refused the playback speed of the property set");
+            }
+        }
     }
 
     /// Seeks to `position_ms` once the input is playing: a seek asked for before that is lost, so the call waits (a few
@@ -826,6 +846,52 @@ impl Player {
         } else {
             Err(start_failure("libVLC refused the playback speed"))
         }
+    }
+
+    /// Sets one option of the adjust filter (the property set's picture controls, PROP-05); the first one switches the
+    /// filter on. libVLC keeps the values on the player, so a rebuilt media shows them again.
+    ///
+    /// # Errors
+    /// Never today; the result keeps the shape of the engine trait.
+    pub fn set_adjust(&self, adjust: Adjust, value: f32) -> Result<(), EngineError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: `player` is live for as long as `self`; the option is one of libVLC's adjust options.
+        unsafe {
+            if !state.adjust_enabled {
+                self.vlc.api.libvlc_video_set_adjust_int(
+                    self.player,
+                    sys::libvlc_video_adjust_option_t_libvlc_adjust_Enable as u32,
+                    1,
+                );
+                state.adjust_enabled = true;
+            }
+            self.vlc
+                .api
+                .libvlc_video_set_adjust_float(self.player, adjust.option(), value);
+        }
+        Ok(())
+    }
+
+    /// The value libVLC holds for one adjust option now.
+    #[must_use]
+    pub fn adjust(&self, adjust: Adjust) -> f32 {
+        // SAFETY: `player` is live for as long as `self`.
+        unsafe { self.vlc.api.libvlc_video_get_adjust_float(self.player, adjust.option()) }
+    }
+
+    /// Sets the playback speed of the property set (`speed`, PROP-05) and keeps it for a rebuilt media and a Heavy resume.
+    /// The follower's drift correction (`set_speed`) works around it, as it does around mpv's.
+    ///
+    /// # Errors
+    /// When libVLC refuses the speed.
+    pub fn set_set_speed(&self, speed: f64) -> Result<(), EngineError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.set_speed = Some(speed);
+        if state.released.is_some() {
+            // The resume puts it on the input.
+            return Ok(());
+        }
+        self.set_speed(speed)
     }
 
     /// Jumps to `position_s` seconds.

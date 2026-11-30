@@ -256,15 +256,24 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // libVLC's volume is the Windows audio session's level (measured in plan 04-74), so the controller carries the
         // wallpaper volume on the sessions and mutes the page with libVLC's audio track, never a session (D-045). The
         // renderer starts as a follower: it plays sound once the service names it the master.
-        let controller = Arc::new(AudioController::new(
-            Arc::from(sucrose_platform::current()),
-            Arc::clone(&engine),
-            std::process::id(),
-            REAPPLY,
-            assignment.settings.volume,
-            None,
-            false,
-        ));
+        // The set's volume and mute (D-06) are carried the same way; its picture controls and speed are the player's.
+        let set = sucrose_engine_vlc::properties::start_set(
+            assignment.properties.as_deref().map(Path::new),
+            Path::new(&assignment.theme_dir),
+        );
+        let (volume, muted) = sucrose_engine_vlc::properties::level_values(&set);
+        let controller = Arc::new(
+            AudioController::new(
+                Arc::from(sucrose_platform::current()),
+                Arc::clone(&engine),
+                std::process::id(),
+                REAPPLY,
+                assignment.settings.volume,
+                Some(SucroseLevels { volume, muted }),
+                false,
+            )
+            .with_engine_set(),
+        );
         controller.set_follower(true);
         Some(controller)
     } else if id == EngineId::Mpv {
@@ -842,10 +851,16 @@ fn wait_for_close(
             }
             // A property changed in the editor (PROP-02). The key is logged, the control never: a passwordbox holds a secret.
             Ok(ToRenderer::ApplyProperty { key, control }) => {
-                // The Sucrose set is the audio controller's: the page is never told (D-06).
-                if audio.is_some_and(|audio| audio.has_set()) {
-                    if audio.is_some_and(|audio| audio.apply_change(&key, &control)) {
+                // The Sucrose set is the audio controller's: the page is never told (D-06). libVLC's set is shared: the
+                // controller carries `volume` and `mute` on the sessions, the player takes the rest.
+                if let Some(audio) = audio.filter(|audio| audio.has_set()) {
+                    if audio.apply_change(&key, &control) {
                         tracing::info!(key = %key, "property applied");
+                    } else if audio.engine_set() {
+                        match engine.apply_property(&key, &control) {
+                            Ok(()) => tracing::info!(key = %key, "property applied"),
+                            Err(error) => tracing::info!(key = %key, %error, "property not applied"),
+                        }
                     } else {
                         tracing::info!(key = %key, "property not applied");
                     }

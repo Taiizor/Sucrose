@@ -7156,6 +7156,7 @@ name = "sucrose-engine-vlc"
 version = "26.11.22+1"
 dependencies = [
  "libloading 0.9.1",
+ "serde_json",
  "sucrose-core",
  "sucrose-engine",
  "sucrose-engine-vlc",

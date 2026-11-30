@@ -19,9 +19,12 @@ use std::{
 use serde_json::{Value, json};
 use sucrose_core::settings::EngineType;
 use sucrose_ipc::{
-    Connection, connect,
+    Connection,
+    blob::{Outcome, Reassembler},
+    connect,
     portal::{
-        EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, UseOutcome,
+        EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
+        UseOutcome,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -397,6 +400,51 @@ pub fn engine_ready(report: &EngineReportView, engine: EngineType) -> bool {
         .engines
         .iter()
         .any(|entry| entry.engine == engine && matches!(entry.state, EngineState::Ready { .. }))
+}
+
+/// Reads events until the properties document of `folder` has arrived (its view, then its chunks), skipping the others.
+pub fn open_properties(portal: &PortalClient, folder: &str) -> (PropertiesView, String) {
+    let mut view = None;
+    let mut reader = Reassembler::new();
+    loop {
+        match portal.next_event_any() {
+            Some(PortalEvent::Properties(found)) if found.folder == folder => view = Some(found),
+            Some(PortalEvent::PropertiesFailed { folder, reason }) => panic!("{folder} did not open: {reason:?}"),
+            Some(PortalEvent::PropertiesBlob { id, seq, total, bytes }) => {
+                let view = view.as_ref().expect("the view comes before its chunks");
+                assert_eq!(id, view.blob_id);
+                match reader.push(id, seq, total, &bytes) {
+                    Outcome::Done(_, document) => {
+                        let text = String::from_utf8(document).expect("the document is UTF-8");
+                        return (view.clone(), text);
+                    }
+                    Outcome::Pending => {}
+                    other => panic!("the document chunks were refused: {other:?}"),
+                }
+            }
+            Some(_) => {}
+            None => panic!("no properties document arrived"),
+        }
+    }
+}
+
+/// Waits until the file `copy` holds `needle`, up to `seconds`, and returns its text.
+pub fn wait_for_copy(copy: &Path, needle: &str, seconds: u64) -> String {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Ok(text) = fs::read_to_string(copy)
+            && text.contains(needle)
+        {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never held {needle} (it exists: {})",
+            copy.display(),
+            copy.exists()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Sends a Use and returns the service's answer to it, skipping the other events (Runtime and the like).

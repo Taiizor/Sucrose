@@ -10,7 +10,7 @@ use std::{
 };
 
 use sucrose_core::settings::Stretch;
-use sucrose_engine_vlc::{loader, player::Player};
+use sucrose_engine_vlc::{loader, player::Player, properties::Adjust};
 use sucrose_ipc::protocol::PlaybackSettings;
 
 fn workspace() -> PathBuf {
@@ -211,4 +211,58 @@ fn the_audio_track_follows_the_role_and_the_page_mute() {
 
     player.set_audio(false).expect("a follower again");
     assert_eq!(player.audio_track(), -1);
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn the_property_sets_picture_and_speed_survive_a_rebuilt_media_and_a_new_source() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    player.set_adjust(Adjust::Brightness, 1.5).expect("the brightness");
+    player.set_adjust(Adjust::Hue, -90.0).expect("the hue");
+    player.set_set_speed(2.0).expect("the speed");
+    assert!((player.adjust(Adjust::Brightness) - 1.5).abs() < 1e-3);
+    assert!((player.speed() - 2.0).abs() < 1e-3, "speed {}", player.speed());
+
+    // A loop change builds the media again.
+    player.set_loop(false).expect("the loop change");
+    wait_until(12, "first frame after the loop change", || player.has_started());
+    eprintln!(
+        "after the rebuild: brightness {} hue {} speed {}",
+        player.adjust(Adjust::Brightness),
+        player.adjust(Adjust::Hue),
+        player.speed()
+    );
+    assert!(
+        (player.adjust(Adjust::Brightness) - 1.5).abs() < 1e-3,
+        "brightness kept"
+    );
+    assert!((player.adjust(Adjust::Hue) + 90.0).abs() < 1e-3, "hue kept");
+    assert!((player.speed() - 2.0).abs() < 1e-3, "speed kept: {}", player.speed());
+
+    // A Heavy pause and its resume keep them too.
+    player.set_paused(true, true).expect("heavy pause");
+    player.set_set_speed(1.5).expect("a speed while released");
+    player.set_paused(false, true).expect("heavy resume");
+    wait_until(12, "first frame after the resume", || player.has_started());
+    assert!(
+        (player.adjust(Adjust::Brightness) - 1.5).abs() < 1e-3,
+        "brightness kept"
+    );
+    assert!(
+        (player.speed() - 1.5).abs() < 1e-3,
+        "the speed set while released: {}",
+        player.speed()
+    );
+
+    // A new source plays on with the same values.
+    player
+        .load_source(&tone_video(), &PlaybackSettings::default())
+        .expect("a new source");
+    wait_until(12, "first frame of the new source", || player.has_started());
+    assert!(
+        (player.adjust(Adjust::Brightness) - 1.5).abs() < 1e-3,
+        "brightness kept"
+    );
+    assert!((player.speed() - 1.5).abs() < 1e-3, "speed kept: {}", player.speed());
 }
