@@ -16,7 +16,7 @@ use sucrose_engine_web::{args::Switch, profile::ProfileKind};
 use crate::portal::{Launch, PortalPage};
 
 /// Version of this protocol, sent in [`ToService::Hello`] so the service can refuse a renderer it cannot talk to.
-pub const PROTOCOL_VERSION: u16 = 15;
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// Messages from a renderer to the service.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -64,6 +64,9 @@ pub enum ToService {
 }
 
 /// Messages from the service to a renderer.
+// The assignment is sent once per renderer; the other messages are small and frequent, but boxing the assignment would
+// touch every site that builds or reads one for no gain at run time.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToRenderer {
     /// Stop and exit.
@@ -301,6 +304,9 @@ pub struct Assignment {
     /// `CefSharp`, `MpvPlayer`, or `Sucrose`), when the theme has one. `Sucrose` tells a web renderer that the set is
     /// Sucrose's own mute and volume: the renderer applies it to its audio sessions and never tells the page.
     pub properties_kind: Option<String>,
+    /// The theme's `Arguments` (`SucroseInfo.json`), which only an Application renderer reads: the program gets it as one
+    /// quoted argument (D-30). `None` for every other type and for a theme without arguments.
+    pub arguments: Option<String>,
 }
 
 #[cfg(test)]
@@ -326,6 +332,7 @@ mod tests {
             time_base: None,
             properties: None,
             properties_kind: None,
+            arguments: None,
         }))
         .expect("encode Assign");
 
@@ -465,6 +472,7 @@ mod tests {
             time_base: None,
             properties: None,
             properties_kind: None,
+            arguments: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -489,6 +497,7 @@ mod tests {
             time_base: None,
             properties: None,
             properties_kind: None,
+            arguments: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -530,6 +539,7 @@ mod tests {
             time_base: None,
             properties: None,
             properties_kind: None,
+            arguments: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -676,6 +686,7 @@ mod tests {
                 time_base,
                 properties: None,
                 properties_kind: None,
+                arguments: None,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
 
@@ -701,6 +712,7 @@ mod tests {
                 web_profile: ProfileKind::Ephemeral,
                 time_base: None,
                 properties_kind: properties.as_ref().map(|_| "Sucrose".to_owned()),
+                arguments: None,
                 properties,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -711,10 +723,10 @@ mod tests {
     }
 
     #[test]
-    fn the_protocol_version_stays_when_messages_are_only_appended() {
+    fn the_protocol_version_is_16_because_assignment_gained_arguments() {
         assert_eq!(
-            PROTOCOL_VERSION, 15,
-            "Assignment.properties_kind is a new field, which appending a variant cannot express"
+            PROTOCOL_VERSION, 16,
+            "Assignment.arguments is a new field, which appending a variant cannot express"
         );
     }
 

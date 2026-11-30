@@ -4032,14 +4032,16 @@ struct Plan {
     gpu: GpuPreference,
 }
 
-/// The wallpaper types the service plays in this build (D-31 slices 1 to 3); later slices extend it. Gif plays on the
-/// built-in renderer or, as the migrated settings say, on mpv; Url and YouTube play on the web engines.
+/// The wallpaper types the service plays in this build (D-31 slices 1 to 8). Gif plays on the built-in renderer or, as the
+/// migrated settings say, on mpv; Url and YouTube play on the web engines; an Application theme starts its exe and embeds
+/// the program's window (D-28), where the embedder is built (Windows).
 const PLAYABLE: &[WallpaperType] = &[
     WallpaperType::Video,
     WallpaperType::Web,
     WallpaperType::Gif,
     WallpaperType::Url,
     WallpaperType::YouTube,
+    WallpaperType::Application,
 ];
 
 /// Whether a running renderer can load another wallpaper in place: only the video players (mpv, libVLC and the built-in
@@ -4083,6 +4085,8 @@ struct Job {
     /// Which property set the working copy is (its legacy name ends the file name), when the theme has one on this engine.
     /// The renderer is told, so it can tell the Sucrose set (applied to its audio sessions) from a page's own properties.
     properties_kind: Option<properties::PropertiesKind>,
+    /// The theme's `Arguments`, kept only for an Application theme (the program gets it as one quoted argument, D-30).
+    arguments: Option<String>,
 }
 
 impl Job {
@@ -4125,6 +4129,7 @@ impl Job {
             time_base,
             properties: self.working_copy(),
             properties_kind: self.properties_kind.map(|kind| kind.suffix().to_owned()),
+            arguments: self.arguments.clone(),
         }
     }
 
@@ -6573,6 +6578,9 @@ fn job_for(
         input: input_settings(engine),
         properties,
         properties_kind,
+        arguments: (kind == WallpaperType::Application)
+            .then(|| theme.info.arguments.clone())
+            .flatten(),
     })
 }
 
@@ -7931,6 +7939,7 @@ mod tests {
             input: InputSettings::default(),
             properties: None,
             properties_kind: None,
+            arguments: None,
         };
         Fleet::new(Some(job), 100, SharedAssignments::default(), installed_engines())
     }
@@ -9629,6 +9638,7 @@ mod tests {
             input: InputSettings::default(),
             properties: None,
             properties_kind: None,
+            arguments: None,
         }
     }
 

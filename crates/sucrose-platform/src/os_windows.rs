@@ -1,5 +1,6 @@
 //! Windows implementation: user identity, monitors, DPI awareness, the message loop and the desktop surface.
 
+mod app;
 mod audio_session;
 mod autostart;
 mod display;
@@ -55,6 +56,7 @@ use crate::{
     PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
 };
 
+pub use app::AppProcess;
 pub(crate) use audio_session::audio_session_levels;
 pub(crate) use autostart::{autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub(crate) use display::init_dpi_awareness;

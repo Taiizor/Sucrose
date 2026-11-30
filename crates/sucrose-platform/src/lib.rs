@@ -32,6 +32,7 @@ use os_windows as imp;
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 compile_error!("Sucrose supports Windows, macOS and Linux only");
 
+pub mod app;
 pub mod audio;
 pub mod autostart;
 pub mod geometry;
@@ -39,11 +40,12 @@ pub mod icon;
 pub mod input;
 pub mod layout;
 
+pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{AutostartState, autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
-pub use imp::{DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
+pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 

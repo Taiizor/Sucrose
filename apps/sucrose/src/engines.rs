@@ -442,10 +442,14 @@ fn detect_with(
         EngineId::WebView2 => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
         EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
-        _ => Availability::Unsupported {
-            why: Unsupported::NotInThisBuild,
-        },
+        EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
     })
+}
+
+/// The application embedder (TYPE-06): part of the executable like the GIF renderer, so it is installed wherever it is built
+/// (Windows, D-002); the program it embeds is the theme's own.
+fn app_embedder_state(built: bool) -> Availability {
+    built_in_gif_state(built)
 }
 
 /// The built-in GIF renderer: part of the executable, so it is installed wherever it is built (Windows); it has no files
@@ -1156,15 +1160,26 @@ mod tests {
     }
 
     #[test]
-    fn engines_that_are_not_built_report_not_in_this_build() {
-        let report = detect_with(Path::new("."), None, &everything_there, None, None);
-
+    fn the_application_embedder_is_installed_where_it_is_built_and_application_is_offered_with_aurora() {
+        assert_eq!(app_embedder_state(true), Availability::Installed { version: None });
         assert_eq!(
-            report.availability(EngineId::AppEmbedder),
+            app_embedder_state(false),
             Availability::Unsupported {
                 why: Unsupported::NotInThisBuild
             }
         );
+        let report = detect_with(Path::new("."), None, &everything_there, None, None);
+        assert_eq!(
+            report.availability(EngineId::AppEmbedder),
+            app_embedder_state(sucrose_platform::app::EMBED_BUILT)
+        );
+        assert!(EngineId::AppEmbedder.supports(WallpaperType::Application));
+        assert_eq!(EngineId::AppEmbedder.to_legacy(), EngineType::AuroraLive);
+        if cfg!(windows) {
+            let picked = pick(&report, WallpaperType::Application, EngineType::AuroraLive).expect("Application plays");
+            assert_eq!(picked.engine, EngineId::AppEmbedder);
+            assert!(picked.fallback.is_none());
+        }
     }
 
     #[test]

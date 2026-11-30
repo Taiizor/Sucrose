@@ -484,6 +484,12 @@ fn verified_source(theme_dir: &Path, source: &str) -> Result<PathBuf, &'static s
     std::path::absolute(&path).map_err(|_| "the Source path cannot be made absolute")
 }
 
+/// Whether `path` names an `.exe` file (the extension in any case): the only kind of file an Application theme starts.
+fn is_exe(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
 /// Decides whether the theme selected in the library may start: a folder that exists, a readable `SucroseInfo.json`, a
 /// type listed in `playable` and a `Source` that is a regular file inside the folder (a video file, or the page of a
 /// Web theme) or, for a Url or YouTube theme, an http or https address. Every failure is its own [`ThemeRejection`]; nothing is started or written.
@@ -535,6 +541,13 @@ pub fn check_selected(
         WallpaperType::YouTube => verified_address(&info.source).and_then(|address| {
             checked_youtube_ids(&address)?;
             Ok(ThemeSource::Address(address))
+        }),
+        WallpaperType::Application => verified_source(&dir, &info.source).and_then(|path| {
+            if is_exe(&path) {
+                Ok(ThemeSource::File(path))
+            } else {
+                Err("the Source of an Application theme must be an .exe file inside its folder")
+            }
         }),
         _ => verified_source(&dir, &info.source).map(ThemeSource::File),
     }

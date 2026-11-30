@@ -16,7 +16,9 @@
 //! tone that really plays), which `--select` can name too. `--video-file <path>` copies one real video into the Video theme
 //! `video-file` (its Source is the file's name), for the engines that need a codec the fixtures do not use. `--engine
 //! <Type>=<EngineType>` (repeatable, legacy names) sets the engine of a wallpaper type in those settings; an engine the
-//! type does not allow, or an unknown type, is refused before anything is written.
+//! type does not allow, or an unknown type, is refused before anything is written. `--app-fixtures` writes the Application
+//! themes `app-plain`, `app-engine`, `app-launcher`, `app-nowindow`, `app-sound`, `app-mover` and `app-recreate`, each a copy of the
+//! built test app (`cargo build -p sucrose-platform --example app_wallpaper`) with its own `Arguments`.
 
 use std::{
     collections::BTreeSet,
@@ -80,6 +82,8 @@ pub struct Plan {
     pub web_fixtures: bool,
     /// Also writes the media fixture themes (`gif-anim`, `apng-anim`, `webp-anim`, `video-clip`, `tone-video`) into the library.
     pub media_fixtures: bool,
+    /// Also writes the Application fixture themes (`app-plain`, `app-engine`, ...) around the test app into the library.
+    pub app_fixtures: bool,
     /// Folder name of a theme this run writes, selected in the prepared settings.
     pub select: Option<String>,
     /// The engine of a wallpaper type in the prepared settings (`--engine <Type>=<EngineType>`), in the order given.
@@ -168,7 +172,7 @@ fn set_engine(settings: &mut Settings, kind: WallpaperType, engine: EngineType) 
 }
 
 impl Plan {
-    /// Reads `--out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--video-file <path>]
+    /// Reads `--out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--app-fixtures] [--video-file <path>]
     /// [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
     /// [--assign <device name>=<folder>]...`.
     fn parse(args: &[String]) -> Outcome<Self> {
@@ -178,6 +182,7 @@ impl Plan {
         let mut force = false;
         let mut web_fixtures = false;
         let mut media_fixtures = false;
+        let mut app_fixtures = false;
         let mut select = None;
         let mut engines = Vec::new();
         let mut display_mode = None;
@@ -207,6 +212,7 @@ impl Plan {
                 "--force" => force = true,
                 "--web-fixtures" => web_fixtures = true,
                 "--media-fixtures" => media_fixtures = true,
+                "--app-fixtures" => app_fixtures = true,
                 "--select" => select = Some(value("--select")?.clone()),
                 "--video-file" => video_file = Some(PathBuf::from(value("--video-file")?)),
                 "--engine" => engines.push(parse_engine(value("--engine")?)?),
@@ -229,6 +235,7 @@ impl Plan {
             force,
             web_fixtures,
             media_fixtures,
+            app_fixtures,
             select,
             engines,
             display_mode,
@@ -239,7 +246,7 @@ impl Plan {
     }
 }
 
-/// `cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures]
+/// `cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--app-fixtures]
 /// [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
 /// [--assign <device name>=<folder>]...`
 pub fn run(args: &[String]) -> ExitCode {
@@ -250,7 +257,7 @@ pub fn run(args: &[String]) -> ExitCode {
             eprintln!("synth-library: {message}");
             eprintln!(
                 "usage: cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] \
-                 [--media-fixtures] [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] \
+                 [--media-fixtures] [--app-fixtures] [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] \
                  [--screen-device <device name>] [--assign <device name>=<folder>]..."
             );
             ExitCode::FAILURE
@@ -575,6 +582,9 @@ fn marker_for(plan: &Plan) -> String {
     if plan.media_fixtures {
         text.push_str("media-fixtures\n");
     }
+    if plan.app_fixtures {
+        text.push_str("app-fixtures\n");
+    }
     if let Some(video) = &plan.video_file {
         text.push_str(&format!("video-file={}\n", video.display()));
     }
@@ -609,6 +619,49 @@ const VIDEO_FIXTURE_SOURCE: &str = "clip.mp4";
 /// (04-65).
 const TONE_FIXTURE_FOLDER: &str = "tone-video";
 const TONE_FIXTURE_SOURCE: &str = "tone.avi";
+/// The Application themes `--app-fixtures` writes, by folder name, with the `Arguments` each one has: every one runs the test
+/// app (`crates/sucrose-platform/examples/app_wallpaper.rs`, copied into the theme as `app_wallpaper.exe`) in another mode.
+const APP_FIXTURES: [(&str, Option<&str>, &str); 7] = [
+    ("app-plain", None, "A window with a caption that the embed must strip."),
+    (
+        "app-engine",
+        Some("engine-class sound"),
+        "A window of class Engine that plays a quiet tone.",
+    ),
+    (
+        "app-launcher",
+        Some("launcher"),
+        "A launcher dialog with a Play! button that opens the window.",
+    ),
+    ("app-nowindow", Some("nowindow"), "A program that shows no window."),
+    ("app-sound", Some("sound"), "A window that plays a quiet 440 Hz tone."),
+    ("app-mover", Some("mover"), "A window that moves itself every 200 ms."),
+    (
+        "app-recreate",
+        Some("recreate"),
+        "A window that is destroyed after 3 s and made again.",
+    ),
+];
+/// The Source of every Application fixture: the test app.
+const APP_FIXTURE_SOURCE: &str = "app_wallpaper.exe";
+
+/// The built test app: the debug build, else the release build; an error naming the command that builds it.
+fn app_fixture_exe() -> Outcome<PathBuf> {
+    find_app_exe(&crate::workspace_root().join("target"))
+}
+
+/// The test app under `target`: `debug/examples` first, `release/examples` only when it is the only one.
+fn find_app_exe(target: &Path) -> Outcome<PathBuf> {
+    ["debug", "release"]
+        .iter()
+        .map(|profile| target.join(profile).join("examples").join(APP_FIXTURE_SOURCE))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            "--app-fixtures: the test app is not built; run cargo build -p sucrose-platform --example app_wallpaper"
+                .to_owned()
+        })
+}
+
 /// The Video theme `--video-file` writes: the maintainer's own file, copied as it is.
 const VIDEO_FILE_FOLDER: &str = "video-file";
 /// The themes `--media-fixtures` writes, by folder name.
@@ -763,6 +816,7 @@ fn is_up_to_date(out: &Path, plan: &Plan) -> bool {
     let placed = plan.display_mode.is_some() || plan.screen_device.is_some() || !plan.assigns.is_empty();
     // A run with a video file is never up to date either: the file may have changed since.
     let marked = !plan.web_fixtures
+        && !plan.app_fixtures
         && plan.video_file.is_none()
         && !placed
         && fs::read_to_string(out.join(MARKER)).is_ok_and(|text| marker_matches(&text, plan));
@@ -793,11 +847,22 @@ fn writes_theme(plan: &Plan, fixtures: &[String], name: &str) -> bool {
     let synthetic = (0..plan.count).any(|index| theme_name(plan.seed, index) == name);
     let media = plan.media_fixtures && MEDIA_FIXTURE_FOLDERS.contains(&name);
     let video = plan.video_file.is_some() && name == VIDEO_FILE_FOLDER;
-    synthetic || media || video || fixtures.iter().any(|fixture| fixture == name)
+    let app = plan.app_fixtures && APP_FIXTURES.iter().any(|(folder, _, _)| *folder == name);
+    synthetic || media || video || app || fixtures.iter().any(|fixture| fixture == name)
 }
 
 /// `generate_with` with the fixtures folder given, so tests can use their own.
 fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<Generated> {
+    generate_full_with(plan, pool, fixtures_dir, &app_fixture_exe)
+}
+
+/// `generate_full` with the way the test app is found given, so tests need no build of it.
+fn generate_full_with(
+    plan: &Plan,
+    pool: &PoolPlan,
+    fixtures_dir: &Path,
+    locate_app: &dyn Fn() -> Outcome<PathBuf>,
+) -> Outcome<Generated> {
     let started = Instant::now();
     let out = std::path::absolute(&plan.out).map_err(io_error("resolve", &plan.out))?;
     for (kind, folder) in guarded_folders() {
@@ -823,6 +888,8 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
         }
         None => None,
     };
+    // The test app is found before the first write, so a missing build writes nothing.
+    let app_exe = if plan.app_fixtures { Some(locate_app()?) } else { None };
     let fixtures = if plan.web_fixtures {
         fixture_folders(fixtures_dir)?
     } else {
@@ -1008,6 +1075,29 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
         }
     }
 
+    if let Some(exe) = &app_exe {
+        if let Some(clash) = fixtures
+            .iter()
+            .find(|fixture| APP_FIXTURES.iter().any(|(folder, _, _)| folder == fixture))
+        {
+            return Err(format!(
+                "the Web fixture folder '{clash}' has the name of an Application fixture"
+            ));
+        }
+        for (folder, arguments, description) in APP_FIXTURES {
+            let dir = library_dir.join(folder);
+            create_dir(&dir)?;
+            let mut info = theme_info(0, WallpaperType::Application, APP_FIXTURE_SOURCE, APP_VERSION)?;
+            info.title = format!("Application fixture ({folder})");
+            info.description = format!("{description} Made by cargo xtask synth-library --app-fixtures.");
+            info.arguments = arguments.map(str::to_owned);
+            write_file(&dir.join("SucroseInfo.json"), &info_bytes(&info)?)?;
+            write_file(&dir.join("Thumbnail.jpg"), &thumbnails[0])?;
+            write_file(&dir.join("Preview.gif"), &previews[0])?;
+            fs::copy(exe, dir.join(APP_FIXTURE_SOURCE)).map_err(io_error("copy the test app to", &dir))?;
+        }
+    }
+
     if let Some((name, bytes)) = &video {
         if fixtures.iter().any(|fixture| fixture == VIDEO_FILE_FOLDER) {
             return Err(format!(
@@ -1073,7 +1163,8 @@ fn generate_full(plan: &Plan, pool: &PoolPlan, fixtures_dir: &Path) -> Outcome<G
         } else {
             0
         }
-        + usize::from(video.is_some());
+        + usize::from(video.is_some())
+        + if app_exe.is_some() { APP_FIXTURES.len() } else { 0 };
     if scan.themes.len() != expected || scan.corrupt.len() != CORRUPT {
         return Err(format!(
             "the library scan found {} themes and {} corrupt folders, expected {expected} and {CORRUPT}",
@@ -1218,6 +1309,7 @@ mod tests {
             force: false,
             web_fixtures: false,
             media_fixtures: false,
+            app_fixtures: false,
             select: select.map(str::to_owned),
             engines: Vec::new(),
             display_mode: None,
@@ -1279,6 +1371,7 @@ mod tests {
             force: false,
             web_fixtures: false,
             media_fixtures: false,
+            app_fixtures: false,
             select: None,
             engines: Vec::new(),
             display_mode: None,
@@ -1428,6 +1521,7 @@ mod tests {
             force: true,
             web_fixtures: false,
             media_fixtures: false,
+            app_fixtures: false,
             select: None,
             engines: Vec::new(),
             display_mode: None,
@@ -1449,6 +1543,7 @@ mod tests {
                 out: real.join("synth-guard-test"),
                 web_fixtures: true,
                 media_fixtures: false,
+                app_fixtures: false,
                 select: Some("hello".to_owned()),
                 ..plan.clone()
             };
@@ -1500,6 +1595,7 @@ mod tests {
             force: false,
             web_fixtures,
             media_fixtures: false,
+            app_fixtures: false,
             select: select.map(str::to_owned),
             engines: Vec::new(),
             display_mode: None,
@@ -1582,6 +1678,97 @@ mod tests {
                 .unwrap()
                 .media_fixtures
         );
+    }
+
+    #[test]
+    fn synth_parse_reads_app_fixtures() {
+        let plan = Plan::parse(&strings(&[
+            "--out",
+            "x",
+            "--count",
+            "2",
+            "--app-fixtures",
+            "--select",
+            "app-plain",
+        ]))
+        .unwrap();
+        assert!(plan.app_fixtures);
+        assert_eq!(plan.select.as_deref(), Some("app-plain"));
+        assert!(
+            !Plan::parse(&strings(&["--out", "x", "--count", "2"]))
+                .unwrap()
+                .app_fixtures
+        );
+    }
+
+    #[test]
+    fn synth_the_test_app_is_the_debug_build_unless_only_the_release_build_exists_and_a_missing_one_names_the_build() {
+        let target = temp_folder("app-target");
+        let error = find_app_exe(&target).unwrap_err();
+        assert!(
+            error.contains("cargo build -p sucrose-platform --example app_wallpaper"),
+            "{error}"
+        );
+        let release = target.join("release").join("examples");
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join(APP_FIXTURE_SOURCE), b"release").unwrap();
+        assert_eq!(find_app_exe(&target).unwrap(), release.join(APP_FIXTURE_SOURCE));
+        let debug = target.join("debug").join("examples");
+        fs::create_dir_all(&debug).unwrap();
+        fs::write(debug.join(APP_FIXTURE_SOURCE), b"debug").unwrap();
+        assert_eq!(find_app_exe(&target).unwrap(), debug.join(APP_FIXTURE_SOURCE));
+    }
+
+    #[test]
+    fn synth_app_fixtures_write_application_themes_around_the_test_app_and_select_one() {
+        let fixtures = scratch_fixtures("app-fixtures");
+        let out = temp_folder("app-fixtures-out");
+        let app = temp_folder("app-fixtures-exe").join(APP_FIXTURE_SOURCE);
+        fs::write(&app, b"MZ test app").unwrap();
+        let mut plan = plan_for(&out, false, Some("app-engine"));
+        plan.app_fixtures = true;
+        plan.engines = vec![(WallpaperType::Application, EngineType::AuroraLive)];
+        let locate = || Ok(app.clone());
+        assert_eq!(
+            generate_full_with(&plan, &tiny_pool(), &fixtures, &locate).unwrap(),
+            Generated::Written
+        );
+
+        let scan = library::scan(&out.join("Library"), &app_version()).unwrap();
+        assert_eq!(
+            scan.themes.len(),
+            2 + APP_FIXTURES.len(),
+            "two synthetic themes and the Application fixtures"
+        );
+        for (folder, arguments, _) in APP_FIXTURES {
+            let theme = scan.themes.iter().find(|theme| theme.folder == folder).expect(folder);
+            assert_eq!(theme.info.kind, WallpaperType::Application, "{folder}");
+            assert_eq!(theme.info.source, APP_FIXTURE_SOURCE, "{folder}");
+            assert_eq!(theme.info.arguments.as_deref(), arguments, "{folder}");
+            assert_eq!(
+                fs::read(out.join("Library").join(folder).join(APP_FIXTURE_SOURCE)).unwrap(),
+                b"MZ test app"
+            );
+        }
+        let settings = fs::read_to_string(out.join("Setting").join(SETTINGS_FILE)).unwrap();
+        assert!(settings.contains("\"Selected\": \"app-engine\""), "{settings}");
+        assert!(settings.contains("AuroraLive"), "{settings}");
+        // The program may have been rebuilt since: a run with the fixtures is never up to date.
+        assert_eq!(
+            generate_full_with(&plan, &tiny_pool(), &fixtures, &locate).unwrap(),
+            Generated::Written
+        );
+    }
+
+    #[test]
+    fn synth_a_missing_test_app_is_refused_before_anything_is_written() {
+        let fixtures = scratch_fixtures("app-missing");
+        let out = temp_folder("app-missing-out");
+        let mut plan = plan_for(&out, false, None);
+        plan.app_fixtures = true;
+        let error = generate_full_with(&plan, &tiny_pool(), &fixtures, &|| Err("not built".to_owned())).unwrap_err();
+        assert_eq!(error, "not built");
+        assert!(!out.join("Library").exists());
     }
 
     #[test]

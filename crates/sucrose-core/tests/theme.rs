@@ -552,6 +552,13 @@ fn every_type_takes_the_source_its_kind_decides() {
                     "{kind:?}"
                 );
             }
+            WallpaperType::Application => {
+                assert!(
+                    with_file.is_err(),
+                    "an Application must not take a file that is not an .exe"
+                );
+                assert!(with_address.is_err(), "an Application must not take an address");
+            }
             _ => {
                 assert!(
                     matches!(with_file.expect("a file").source, ThemeSource::File(path) if path.is_absolute()),
@@ -561,6 +568,64 @@ fn every_type_takes_the_source_its_kind_decides() {
             }
         }
     }
+}
+
+/// A library with one Application theme `t` whose folder holds the files in `names` (each one byte long) and a copy of
+/// `outside.exe` next to the library.
+fn application_library(scratch: &Scratch, source: &str, names: &[&str]) -> PathBuf {
+    let library = scratch
+        .library_with(&typed(WallpaperType::Application, source))
+        .to_path_buf();
+    for name in names {
+        fs::write(library.join("t").join(name), b"x").expect("write a file of the theme");
+    }
+    fs::write(library.join("outside.exe"), b"x").expect("write a program outside the theme");
+    library
+}
+
+#[test]
+fn an_application_theme_plays_an_exe_inside_its_folder_in_any_case() {
+    for source in ["app.exe", "App.EXE", "sub/deep.exe"] {
+        let scratch = Scratch::new("app-ok");
+        let library = application_library(&scratch, source, &["app.exe", "App.EXE", "sub/deep.exe"]);
+
+        let selected = check_selected(&library, "t", &app(), EVERY_TYPE_PLAYABLE).expect(source);
+
+        assert!(
+            matches!(&selected.source, ThemeSource::File(path) if path.is_absolute() && path.ends_with(source)),
+            "{source}: {:?}",
+            selected.source
+        );
+    }
+}
+
+#[test]
+fn an_application_theme_refuses_a_source_that_is_not_an_exe_a_folder_a_path_outside_or_an_address() {
+    for source in [
+        "run.bat",
+        "app.exe.txt",
+        "video.mp4",
+        "sub",
+        "../outside.exe",
+        "https://example.com/app.exe",
+        "C:/Windows/notepad.exe",
+        "",
+    ] {
+        let scratch = Scratch::new("app-refused");
+        let library = application_library(&scratch, source, &["run.bat", "app.exe.txt"]);
+        let rejection = check_selected(&library, "t", &app(), EVERY_TYPE_PLAYABLE).unwrap_err();
+        assert!(
+            matches!(rejection, ThemeRejection::SourceInvalid { .. }),
+            "{source:?}: {rejection}"
+        );
+    }
+    let scratch = Scratch::new("app-bat-reason");
+    let library = application_library(&scratch, "run.bat", &["run.bat"]);
+    let rejection = check_selected(&library, "t", &app(), EVERY_TYPE_PLAYABLE).unwrap_err();
+    assert!(
+        rejection.to_string().contains("must be an .exe file inside its folder"),
+        "{rejection}"
+    );
 }
 
 #[test]

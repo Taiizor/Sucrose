@@ -5,10 +5,12 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command},
+    time::Duration,
 };
 
 use crate::{
-    DpiAwareness, Flow, LoopEnd, LoopEvent, Placement, PlatformError, RectPx, TrayAction, TrayLabels,
+    AppWindow, AppWindowError, DpiAwareness, Flow, LoopEnd, LoopEvent, Placement, PlatformError, RectPx, TrayAction,
+    TrayLabels,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
 };
@@ -169,6 +171,32 @@ impl Tray {
 
     /// Does nothing on this OS.
     pub fn set_exit_label(&self, _label: &str) {}
+}
+
+/// An Application wallpaper's program. Not available on this OS: nothing can start an exe and embed its window here.
+#[derive(Debug)]
+pub struct AppProcess;
+
+impl AppProcess {
+    /// Always fails on this OS.
+    pub fn start(_exe: &Path, _tail: Option<&str>, _working_dir: &Path) -> Result<Self, PlatformError> {
+        Err(PlatformError::Unsupported("application wallpapers"))
+    }
+
+    /// Always fails on this OS.
+    pub fn wait_for_window(&mut self, _timeout: Duration) -> Result<AppWindow, AppWindowError> {
+        Err(AppWindowError::Platform(PlatformError::Unsupported(
+            "application wallpapers",
+        )))
+    }
+
+    /// Always fails on this OS.
+    pub fn embed(&self, _window: &AppWindow, _surface: u64, _rect: [i32; 4]) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("application wallpapers"))
+    }
+
+    /// Does nothing: no window is embedded on this OS.
+    pub fn move_to(&self, _window: &AppWindow, _surface: u64, _rect: [i32; 4]) {}
 }
 
 /// Renderer processes started by the service. No wallpaper renderer exists on this OS yet, so this only spawns.

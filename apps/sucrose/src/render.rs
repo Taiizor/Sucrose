@@ -38,6 +38,7 @@ use sucrose_platform::{
 const CONNECT_ATTEMPTS: u32 = 20;
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
 
+mod app;
 mod audio;
 mod heavy;
 
@@ -606,8 +607,8 @@ fn log_video_adapter() {
     }
 }
 
-/// Starts the engine `id` on the surface window `wid`. An engine this build does not contain is refused, never
-/// replaced by another one (T-04-12).
+/// Starts the engine `id` on the surface window `wid`. An engine this build cannot run reports its own error, and no
+/// engine is ever replaced by another one (T-04-12).
 fn start_engine(
     id: EngineId,
     wid: u64,
@@ -621,9 +622,7 @@ fn start_engine(
         EngineId::WebView2 => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInVideo => sucrose_engine_mf::engine::start(wid, assignment),
-        other => Err(EngineError::Unsupported {
-            what: format!("The {other:?} engine"),
-        }),
+        EngineId::AppEmbedder => app::start(wid, assignment, hooks()),
     }
 }
 
@@ -1169,9 +1168,6 @@ fn connect_with_retry(endpoint: &str) -> Result<Connection, IpcError> {
 
 #[cfg(test)]
 mod tests {
-    use sucrose_core::theme::WallpaperType;
-    use sucrose_ipc::protocol::{InputSettings, WebOptions};
-
     use super::*;
 
     fn audio_text() -> String {
@@ -1282,39 +1278,12 @@ mod tests {
     #[test]
     fn an_engine_the_build_does_not_contain_is_refused_with_a_hint_to_the_settings() {
         let (reason, hint, code) = engine_failure(&EngineError::Unsupported {
-            what: "The AppEmbedder engine".to_owned(),
+            what: "The Example engine".to_owned(),
         });
 
         assert_eq!(code, EXIT_START_FAILURE);
-        assert!(reason.contains("AppEmbedder"), "{reason}");
+        assert!(reason.contains("Example"), "{reason}");
         assert!(hint.contains("Wallpaper settings"), "{hint}");
-    }
-
-    #[test]
-    fn the_factory_refuses_an_engine_it_does_not_start_instead_of_guessing() {
-        let assignment = Assignment {
-            slot: 0,
-            monitor: "M".to_owned(),
-            rect: [0, 0, 10, 10],
-            source: "C:/a.mp4".to_owned(),
-            settings: PlaybackSettings::default(),
-            kind: WallpaperType::Video,
-            engine: sucrose_core::settings::EngineType::NebulaLive,
-            theme_dir: "C:/".to_owned(),
-            web: WebOptions::default(),
-            input: InputSettings::default(),
-            web_profile: sucrose_engine_web::profile::ProfileKind::Ephemeral,
-            time_base: None,
-            properties: None,
-            properties_kind: None,
-        };
-
-        let error = start_engine(EngineId::AppEmbedder, 0, &assignment, || {
-            unreachable!("only the web engines take the surface hooks")
-        })
-        .expect_err("the application embedder is not in this build");
-
-        assert!(matches!(error, EngineError::Unsupported { .. }), "{error:?}");
     }
 
     #[test]

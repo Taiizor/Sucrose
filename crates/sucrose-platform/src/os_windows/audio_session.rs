@@ -61,7 +61,7 @@ impl Drop for Com {
 }
 
 /// Every process of the machine as (process id, parent process id), from one snapshot.
-fn process_parents() -> Result<Vec<(u32, u32)>, PlatformError> {
+pub(super) fn process_parents() -> Result<Vec<(u32, u32)>, PlatformError> {
     // SAFETY: no pointer is passed; the returned handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map_err(|error| os_error("taking a snapshot of the processes", &error))?;
