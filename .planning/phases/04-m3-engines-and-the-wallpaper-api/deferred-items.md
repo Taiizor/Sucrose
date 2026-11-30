@@ -11,3 +11,33 @@
 
 - A Use between two libVLC (or two mpv) themes loads the new file in the running renderer (D-26) and keeps the previous theme's property values: libVLC's adjust values and the speed stay on the player, and the audio controller keeps the previous set's volume and mute, while the new theme's own working copy is not applied (`ToRenderer::LoadSource` carries no properties). The same gap exists on mpv since 04-50. Found during 04-75. Fix options for 04-81 or /gsd-verify-work: restart the renderer on a Use when the new theme has a working copy, or add the working copy path to LoadSource (protocol change).
   status: open
+
+- 04-81 F1 (E4, DESK-05, Media Foundation): the built-in player places the picture wrongly in three stretch modes on the maintainer's screen (stretch-square, a 720x720 clip on DISPLAY1): None plays at the top-left instead of centred, Fill leaves black bars right and left instead of stretching, Uniform sits on the left with black only on the right instead of centred. Uniform to Fill is right, and libVLC's four modes are right. 04-77 only logged rectangles on a 480x480 clip and never looked at the picture. For /gsd-debug.
+  status: open
+
+- 04-81 F2 (E6, PLAY-01, libVLC): Loop Mode off makes the video jump back to its start and then stay frozen on screen; Loop Mode on again after the end shows about one second of black before the video plays. The built-in player is right (the last frame stays, Loop on plays). For /gsd-debug.
+  status: open
+
+- 04-81 F3 (E7, PLAY-05, libVLC): on a Heavy resume a black rectangle flashes at the top-left of the screen, then a black screen, then the video continues (the black gap before libVLC's first picture that 04-74 could not see from logs, now seen). The Heavy pause itself keeps the picture (frame fractions 1.0). Media Foundation is right. For /gsd-debug.
+  status: open
+
+- 04-81 F4 (A5, A6, TYPE-06): an Application theme started with Use from the Portal (Service: `theme used kind=Some(Application) transition=Restart`) is launched WITHOUT its SucroseInfo `Arguments`. Evidence in the test app's own logs: app-sound/app-wallpaper.log has `started pid=28312 cmdline="...app_wallpaper.exe" "sound"` followed by `sound on` for the start of the service with the theme already selected, and `started pid=10616 cmdline="...app_wallpaper.exe"` with no argument and no `sound on` for the Portal Use; app-launcher/app-wallpaper.log shows pids 8512, 24572, 35632 and 13324 started without `launcher`. Consequences: A5 never ran the launcher path (the maintainer saw the main window directly and pressed no Play! button; no `application launcher clicked` line exists), A6's sound part was not heard (the app opened no audio session; the A6 probe read sessions=0), and any real application that needs its Arguments would start wrong from a Use. The A6 picture part is proven (froze, not black, resumed). For /gsd-debug.
+  status: open
+
+- 04-81 F5 (S5a, PERF-03, mpv): the maintainer may have seen a very brief black after the screen saver ended on mpv; he could not tell whether it was a black frame or the 5 s clip wrapping with Loop on. The service and renderer lines are right (`rule active condition=ScreenSaver action=Pause`, `pause changed paused=true level=Light`, then `rule recovered` and `paused=false`). For /gsd-verify-work: repeat S5a with a long video.
+  status: open
+
+- 04-81 F6 (informational): the Service's startup line logs `capabilities=Capabilities { ... embed_application: false ... }` while Application embedding works on this machine (A1 to A3). Check whether the capability is stale or wrongly named: D-002 capabilities must not lie. For /gsd-verify-work.
+  status: open
+
+- 04-81 F7 (test setup, 04-79): the ignored test `a_recreated_main_window_is_embedded_again` fails at apps/sucrose/tests/engines.rs:1204 ("no failure is reported") in two runs. The behaviour is right in its own log (`application window embedded` then `application window embedded again`, the window fills [0, 0, 1920, 1080]); the failure comes from the test's setup: it starts a service before the theme folder app-recreate exists, and that first start logs `WARN ... no wallpaper ... The folder of the selected theme app-recreate does not exist`, which the assertion reads as a reported failure. A test fix, not a product defect.
+  status: open
+
+- 04-81 observation (E4): the Service logged `wallpaper placed ... theme="stretch-square" rect=[0, 0, 1920, 1032]` at 20:58:36Z and `rect=[0, 0, 1920, 1080]` 1.5 s later on the same monitor in one Use; the first height is 48 px short (the taskbar's height). Not explained and not seen by the maintainer. For /gsd-verify-work.
+  status: open
+
+- 04-81 (PLAY-04, Application): the silent rule on an Application wallpaper was not measured cleanly. U4d's first run was invalid because another application on the maintainer's PC was playing sound (the baseline was already muted in 4 of 4 control tries); the rerun on a quiet machine covered libVLC and Media Foundation only (muted 1.69 to 1.85 s after the outside source started, unmuted 1.78 to 2.30 s after it stopped). The Application part is the same governor path and was proven for the desktop rule (U4d level 0.000). Repeat U4d silent on the test app (app-sound) with nothing else playing.
+  status: open
+
+- 04-81 (screen saver during a run): the maintainer's own screen saver (Bubbles.scr, 60 s idle) started by itself at 21:29:00Z during the A6 repeat (`rule active condition=ScreenSaver` until 21:30:56Z) and the sound-probe run read sessions=0 there for the F4 reason. The maintainer turned it off for the measurement and re-enables it himself.
+  status: resolved (maintainer turned the screen saver off for the unattended measurement; nothing further to do in the repository)
