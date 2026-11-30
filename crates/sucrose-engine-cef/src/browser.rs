@@ -381,9 +381,7 @@ mod imp {
             return;
         };
         let window = HWND(host.window_handle().0.cast());
-        // SAFETY: `window` is this thread's browser window and the class is a valid NUL-terminated literal;
-        // FindWindowExW only reads the window tree and fails for a window that is gone.
-        let widget = unsafe { FindWindowExW(Some(window), None, w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.ok();
+        let widget = chromium_widget(window);
         if let Some(widget) = widget {
             drop_sizing_frame(widget);
         }
@@ -399,6 +397,53 @@ mod imp {
                 "the Chromium widget still has a window frame when its browser window is shown; it may show as a border \
                  until the page's first frame"
             ),
+        }
+    }
+
+    /// Chromium's widget window inside the browser window `window` (`Chrome_WidgetWin_1`). Only this browser's own window
+    /// is searched.
+    fn chromium_widget(window: HWND) -> Option<HWND> {
+        // SAFETY: `window` is this thread's browser window and the class is a valid NUL-terminated literal;
+        // FindWindowExW only reads the window tree and fails for a window that is gone.
+        unsafe { FindWindowExW(Some(window), None, w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.ok()
+    }
+
+    /// Hides or shows the browser window `window` together with Chromium's widget window `widget` inside it, without
+    /// activating either. The browser window alone is not enough after a lifecycle freeze: `Page.setWebLifecycleState`
+    /// `frozen` hides the page, `active` does not show it again, and Chromium shows it again only when its widget window
+    /// itself is shown; with the browser window alone the page stayed hidden and black after a Heavy resume (debug
+    /// session cef-heavy-resume-stays-black). The order is [`show_order`].
+    fn set_shown(window: HWND, widget: Option<HWND>, shown: bool) {
+        let command = if shown { SW_SHOWNOACTIVATE } else { SW_HIDE };
+        let order = show_order(shown).map(|part| match part {
+            Part::Window => Some(window),
+            Part::Widget => widget,
+        });
+        for hwnd in order.into_iter().flatten() {
+            // SAFETY: a window of this thread's browser; ShowWindow validates the handle. The return value is the
+            // previous visibility, which is not needed.
+            let _ = unsafe { ShowWindow(hwnd, command) };
+        }
+    }
+
+    /// One of the two windows [`set_shown`] hides or shows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Part {
+        /// The browser window CEF made as a child of the surface.
+        Window,
+        /// Chromium's widget window inside it.
+        Widget,
+    }
+
+    /// The order in which [`set_shown`] changes the two windows. A widget shown inside a browser window that is still
+    /// hidden does not count for Chromium: the thaw that showed the widget first left the page hidden and black in 3 of 3
+    /// runs. So the widget is shown once the browser window is visible again, and hidden while the browser window still
+    /// shows it.
+    fn show_order(shown: bool) -> [Part; 2] {
+        if shown {
+            [Part::Window, Part::Widget]
+        } else {
+            [Part::Widget, Part::Window]
         }
     }
 
@@ -1221,18 +1266,17 @@ mod imp {
             }
         }
 
-        /// The Heavy step of a pause (D-044): hides the browser window and freezes the page lifecycle over the in-process
-        /// DevTools protocol (`Page.setWebLifecycleState`); when CEF refuses that, the page's CPU is throttled instead
-        /// (`Emulation.setCPUThrottlingRate`). The surface holds the picture meanwhile. A page that is frozen already
-        /// stays as it is.
+        /// The Heavy step of a pause (D-044): hides the browser window with Chromium's widget in it ([`set_shown`]) and
+        /// freezes the page lifecycle over the in-process DevTools protocol (`Page.setWebLifecycleState`); when CEF
+        /// refuses that, the page's CPU is throttled instead (`Emulation.setCPUThrottlingRate`). The surface holds the
+        /// picture meanwhile. A page that is frozen already stays as it is.
         pub fn freeze(&self) -> Freeze {
             if let Some(done) = self.frozen.get() {
                 return done;
             }
             if let Some(host) = self.browser.host() {
-                // SAFETY: the window is this thread's browser window; ShowWindow validates the handle. The return value is
-                // the previous visibility, which is not needed.
-                let _ = unsafe { ShowWindow(HWND(host.window_handle().0.cast()), SW_HIDE) };
+                let window = HWND(host.window_handle().0.cast());
+                set_shown(window, chromium_widget(window), false);
             }
             let done = if call_dev_tools(
                 &self.browser,
@@ -1255,8 +1299,9 @@ mod imp {
             done
         }
 
-        /// Undoes [`CefHost::freeze`]: the lifecycle is active again (or the throttle off), then the window is shown
-        /// without activating it. Nothing happens for a page that is not frozen.
+        /// Undoes [`CefHost::freeze`]: the lifecycle is active again (or the throttle off), then the browser window and
+        /// Chromium's widget are shown without activating them, which makes the page visible again. Nothing happens for
+        /// a page that is not frozen.
         pub fn thaw(&self) -> Option<Freeze> {
             let done = self.frozen.take()?;
             match done {
@@ -1279,8 +1324,14 @@ mod imp {
                 Freeze::HiddenOnly => {}
             }
             if let Some(host) = self.browser.host() {
-                // SAFETY: as in `freeze`.
-                let _ = unsafe { ShowWindow(HWND(host.window_handle().0.cast()), SW_SHOWNOACTIVATE) };
+                let window = HWND(host.window_handle().0.cast());
+                let widget = chromium_widget(window);
+                if widget.is_none() {
+                    tracing::warn!(
+                        "the browser window has no Chromium widget; the page may stay hidden after the resume"
+                    );
+                }
+                set_shown(window, widget, true);
             }
             Some(done)
         }
@@ -1493,6 +1544,92 @@ mod imp {
             assert_eq!(after, (0, 0), "no non-client frame is left");
             assert_eq!(style & WS_THICKFRAME.0 as isize, 0);
             assert_ne!(style & WS_VISIBLE.0 as isize, 0, "nothing else of the style changes");
+        }
+
+        // Plain STATIC windows stand in for the browser window and Chromium's widget; the parent is never shown, so
+        // nothing appears on the desktop, and the style bit says what ShowWindow did.
+        #[test]
+        fn the_heavy_step_hides_and_shows_chromiums_widget_with_the_browser_window() {
+            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP};
+
+            // SAFETY: the system STATIC class with valid literals, no menu or creation data; the top window is never
+            // shown and is destroyed below.
+            let top = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("sucrose test surface"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    400,
+                    300,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("a hidden STATIC window can be created");
+            let child = |parent: HWND, name: PCWSTR| {
+                // SAFETY: as above, a visible child of a window this thread made.
+                unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("STATIC"),
+                        name,
+                        WS_CHILD | WS_VISIBLE,
+                        0,
+                        0,
+                        400,
+                        300,
+                        Some(parent),
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("a child STATIC window can be created")
+            };
+            let window = child(top, w!("sucrose test browser window"));
+            let widget = child(window, w!("sucrose test widget"));
+            // SAFETY: reads a style of a test window.
+            let visible = |hwnd: HWND| unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0;
+
+            set_shown(window, Some(widget), false);
+            let hidden = (visible(window), visible(widget));
+            set_shown(window, Some(widget), true);
+            let shown = (visible(window), visible(widget));
+            set_shown(window, None, false);
+            let without_widget = (visible(window), visible(widget));
+            // SAFETY: destroys the test windows this thread made; the children go with their parent.
+            unsafe { DestroyWindow(top) }.expect("the test window can be destroyed");
+
+            assert_eq!(
+                hidden,
+                (false, false),
+                "the freeze hides Chromium's widget, not only the browser window"
+            );
+            assert_eq!(shown, (true, true), "the thaw shows both again");
+            assert_eq!(
+                without_widget,
+                (false, true),
+                "a browser window without a widget is still hidden"
+            );
+        }
+
+        #[test]
+        fn chromiums_widget_changes_only_inside_a_visible_browser_window() {
+            assert_eq!(
+                show_order(false),
+                [Part::Widget, Part::Window],
+                "the widget is hidden while the browser window still shows it"
+            );
+            assert_eq!(
+                show_order(true),
+                [Part::Window, Part::Widget],
+                "the widget is shown once the browser window is visible again"
+            );
         }
     }
 }

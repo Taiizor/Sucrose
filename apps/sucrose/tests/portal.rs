@@ -4315,10 +4315,11 @@ fn system_data_reaches_a_web_theme_on_webview2() {
 }
 
 /// What a Heavy pause does to a Web wallpaper on `engine_name` (PERF-01, PLAY-05, D-044): with PausePerformanceType Heavy and a
-/// memory rule that pauses (MemoryUsage 1) the renderer pauses the page, the surface holds the picture (a share of lit pixels
+/// memory rule turned to Pause once the page has loaded (MemoryUsage 1) the renderer pauses the page, the surface holds the picture (a share of lit pixels
 /// above 0.01) and the engine lets go (CEF hides the window and freezes the page lifecycle, WebView2 sets the view invisible
-/// and suspends it); `PerformanceAction` Memory Resume thaws or shows it and plays on. It plays the `tone` fixture on the
-/// desktop from a scratch data folder, so it runs on purpose and skips where the engine is missing.
+/// and suspends it); `PerformanceAction` Memory Resume thaws or shows it and plays on, and once the held frame is gone a
+/// second Heavy pause captures a picture again on every slot (04-71 H3). It plays the `tone` fixture on the desktop from a
+/// scratch data folder, so it runs on purpose and skips where the engine is missing.
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_suspends_a_web_theme(
     test: &str,
@@ -4335,7 +4336,6 @@ fn a_heavy_pause_suspends_a_web_theme(
         &json!({
             "Engine": { "Web": engine_setting },
             "Backgroundog": rules_resume_except(&[
-                ("MemoryPerformance", json!("Pause")),
                 ("MemoryUsage", json!(1)),
                 ("PausePerformanceType", json!("Heavy")),
             ]),
@@ -4362,6 +4362,25 @@ fn a_heavy_pause_suspends_a_web_theme(
         skipped(test, "another engine played the wallpaper here");
         return;
     }
+    // The Memory rule is turned to Pause once every page has loaded and painted: a pause that lands before the first
+    // paint captures nothing and keeps the engine at Light (a CEF start on a new scratch profile took 6 s once).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| log.contains("page loaded"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every page loads: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Pause,
+    }));
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the engine's release after it.
     let frame_marker = format!("heavy pause engine=\"{engine_name}\" frame=");
@@ -4418,9 +4437,57 @@ fn a_heavy_pause_suspends_a_web_theme(
             .find(|line| line.contains(&resume_marker))
             .expect("the resume line")
     );
+
+    // The page shows its own picture again once the held frame is gone (04-71 H3: on CEF it stayed hidden and black), so
+    // the next Heavy pause captures a picture on every slot instead of keeping the engine at Light.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| log.contains("held frame released"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every slot lets go of the held frame: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Pause,
+    }));
+    let captures = |log: &str| -> Vec<String> {
+        log.lines()
+            .filter(|line| line.contains(&frame_marker) || line.contains("no frame captured"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| captures(log).len() >= 2)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "every slot pauses at Heavy a second time: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        let second = captures(log).swap_remove(1);
+        eprintln!("{test}: slot {slot}: {second}");
+        assert!(
+            !second.contains("no frame captured")
+                && field_number(&second, "frame").is_some_and(|fraction| fraction >= 0.01),
+            "slot {slot}: the page shows a picture again after the resume, so the next Heavy pause holds it: {second}"
+        );
+    }
 }
 
-/// A Heavy pause freezes a Web theme on CEF and keeps its picture (PERF-01, PLAY-05).
+/// A Heavy pause freezes a Web theme on CEF and keeps its picture, and the page shows again after the resume (PERF-01,
+/// PLAY-05, debug session cef-heavy-resume-stays-black).
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 66 runs it"]
 fn a_heavy_pause_suspends_a_web_theme_on_cef() {
