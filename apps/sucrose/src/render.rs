@@ -295,6 +295,16 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         ));
         controller.set_follower(true);
         Some(controller)
+    } else if id == EngineId::AppEmbedder {
+        // The sessions of the program the renderer started sit in its process tree: the controller gives them the global
+        // volume as the master and level 0 for a follower, a silence of the sound rules and a pause, never a mute (D-045).
+        // The renderer starts as a follower: the program is heard once the service names it the master.
+        Some(Arc::new(AudioController::for_application(
+            Arc::from(sucrose_platform::current()),
+            std::process::id(),
+            REAPPLY,
+            assignment.settings.volume,
+        )))
     } else if id == EngineId::Mpv {
         Some(Arc::new(AudioController::for_player(
             Arc::from(sucrose_platform::current()),
@@ -770,7 +780,13 @@ fn wait_for_close(
             }
             // A Heavy pause is two steps: the Light pause now, the held picture and the engine's release after it (D-044).
             Ok(ToRenderer::Pause(paused)) => match sync.heavy.set_paused(engine, paused, pause_level, proxy) {
-                Ok(()) => tracing::info!(paused, level = ?pause_level, "pause changed"),
+                Ok(()) => {
+                    tracing::info!(paused, level = ?pause_level, "pause changed");
+                    // A program cannot be paused from outside (PLAY-05): its controller silences its sessions instead.
+                    if let Some(audio) = audio {
+                        audio.set_paused(paused);
+                    }
+                }
                 Err(error) => tracing::warn!(%error, paused, "cannot change the pause state"),
             },
             Ok(ToRenderer::SetPauseLevel(kind)) => {

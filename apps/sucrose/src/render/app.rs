@@ -2,7 +2,8 @@
 //! starts the exe from the theme folder in a kill-on-close job of its own, waits for its real window and embeds it in the
 //! desktop surface and keeps watching it: a window the program moves is put back (a capped number of times), a main window
 //! it destroys and makes anew is embedded again, and a program that ends or keeps fighting ends the renderer as a failed
-//! start. The program has no timeline, so there is no clock; pause, volume and input arrive in a later plan.
+//! start. The program has no timeline, so there is no clock; its volume is the level of its audio sessions, which the renderer's
+//! audio controller carries; pause and input arrive in a later plan.
 
 use std::{
     path::Path,
@@ -150,11 +151,10 @@ impl Engine for AppEngine {
         })
     }
 
-    /// The volume of the program's audio sessions arrives in a later plan (PLAY-02).
+    /// A program has no volume of its own to set: its volume is the level of its audio sessions, which the renderer's audio
+    /// controller carries (PLAY-02, D-045), so there is nothing to do here.
     fn set_volume(&self, _volume: u8) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported {
-            what: "The volume of an Application wallpaper".to_owned(),
-        })
+        Ok(())
     }
 
     /// A program has no timeline to loop.
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_has_no_clock_loops_and_stretches_by_filling_and_refuses_what_it_cannot_do_yet() {
+    fn the_engine_has_no_clock_loops_and_stretches_by_filling_and_leaves_the_volume_to_the_sessions() {
         let engine = AppEngine {
             failure: Failure::default(),
         };
@@ -336,7 +336,10 @@ mod tests {
             engine.set_paused(true, PauseLevel::Light),
             Err(EngineError::Unsupported { .. })
         ));
-        assert!(matches!(engine.set_volume(10), Err(EngineError::Unsupported { .. })));
+        assert!(
+            engine.set_volume(10).is_ok(),
+            "the level of the sessions is the audio controller's"
+        );
         assert_eq!(engine.runtime_failure(), None, "a program that runs has not failed");
     }
 

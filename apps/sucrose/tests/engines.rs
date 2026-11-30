@@ -52,18 +52,35 @@ fn assignment(monitor: &sucrose_platform::MonitorInfo, theme: &str) -> serde_jso
 /// only, so that one program writes its log in the theme folder. The service is started again after the theme was written,
 /// as a restart of Sucrose would, and the program starts at once.
 fn single_app_service(name: &str, theme: &str, exe: &std::path::Path, arguments: Option<&str>) -> TestService {
+    single_app_service_with(name, theme, exe, arguments, &json!({}))
+}
+
+/// [`single_app_service`] with more keys in the Engine section of the settings (`engine` is an object whose keys are added).
+fn single_app_service_with(
+    name: &str,
+    theme: &str,
+    exe: &std::path::Path,
+    arguments: Option<&str>,
+    engine: &serde_json::Value,
+) -> TestService {
     let mut monitors = sucrose_platform::current().monitors();
     monitors.sort_by(|a, b| a.id.cmp(&b.id));
     let first = monitors.first().expect("a monitor is connected").clone();
+    let mut section = json!({
+        "DisplayScreenType": "PerDisplay",
+        "ScreenDevice": "",
+        "DisplayAssignments": [assignment(&first, theme)],
+    });
+    if let Some(extra) = engine.as_object() {
+        for (key, value) in extra {
+            section[key] = value.clone();
+        }
+    }
     let service = TestService::start(
         name,
         &json!({
             "Library": { "Selected": theme },
-            "Engine": {
-                "DisplayScreenType": "PerDisplay",
-                "ScreenDevice": "",
-                "DisplayAssignments": [assignment(&first, theme)],
-            },
+            "Engine": section,
             "Backgroundog": rules_resume_except(&[]),
         }),
     );
@@ -1201,5 +1218,163 @@ fn an_application_that_exits_ends_its_renderer_as_a_failed_start() {
         renderer_logs(&service).contains("the engine cannot go on, the renderer exits as a failed start"),
         "the renderer ends as a failed start: {}",
         renderer_logs(&service)
+    );
+}
+
+/// The levels of the `audio level applied` lines of a renderer log, in log order.
+fn applied_levels(log: &str) -> Vec<f64> {
+    log.lines()
+        .filter(|line| line.contains("audio level applied"))
+        .filter_map(|line| field_number(line, "level"))
+        .collect()
+}
+
+/// Whether `level` is the one `want` (two decimals, as the log prints it).
+fn level_is(level: Option<f64>, want: f64) -> bool {
+    level.is_some_and(|level| (level - want).abs() < 0.005)
+}
+
+/// Waits up to `seconds` until the last applied level of the renderer logs of every slot satisfies `done`, and returns the logs.
+fn wait_for_levels(
+    service: &TestService,
+    seconds: u64,
+    done: impl Fn(&std::collections::BTreeMap<u32, String>) -> bool,
+) -> std::collections::BTreeMap<u32, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        let by_slot = renderer_logs_by_slot(service);
+        if done(&by_slot) {
+            return by_slot;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the applied levels never matched: {:?}",
+            by_slot
+                .iter()
+                .map(|(slot, log)| (*slot, applied_levels(log)))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// An Application theme that plays a tone is heard once, at the global volume, in Duplicate (PLAY-02, D-02, D-045): at a
+/// WallpaperVolume of 40 the renderer that is the master gives its program's audio sessions the level 0.40 and the
+/// follower gives its program 0.00 (a level, never a mute). It needs the second monitor (DISPLAY9) and plays a real, quiet
+/// sound on the desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays an application's sound on two monitors from a scratch data folder; plan 80 runs it"]
+#[allow(clippy::print_stderr)]
+fn an_application_plays_at_the_global_volume_and_its_follower_is_silent() {
+    const NAME: &str = "an_application_plays_at_the_global_volume_and_its_follower_is_silent";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let slots = monitor_slots();
+    if slots < 2 {
+        skipped(NAME, "needs the second monitor (DISPLAY9)");
+        return;
+    }
+    let service = TestService::start(
+        "app-sound-duplicate",
+        &json!({
+            "Library": { "Selected": "app-sound" },
+            "Engine": { "DisplayScreenType": "SameDuplicate", "WallpaperVolume": 40 },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_app_theme(&service, "app-sound", &exe, Some("sound"));
+    let service = service.restart();
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"Application\""),
+            "an application plays on slot {slot}: {log}"
+        );
+    }
+    let by_slot = wait_for_levels(&service, 40, |by_slot| {
+        let last = |log: &String| applied_levels(log).last().copied();
+        by_slot.len() >= slots
+            && by_slot.values().filter(|log| level_is(last(log), 0.4)).count() == 1
+            && by_slot.values().filter(|log| level_is(last(log), 0.0)).count() == slots - 1
+    });
+    for (slot, log) in &by_slot {
+        let role = last_role(log);
+        eprintln!(
+            "{NAME}: slot {slot}: role {role:?}, applied levels {:?}",
+            applied_levels(log)
+        );
+        let last = applied_levels(log).last().copied();
+        match role {
+            Some("Master") => assert!(level_is(last, 0.4), "the master plays at 0.40: {log}"),
+            _ => assert!(level_is(last, 0.0), "a follower is at level 0: {log}"),
+        }
+        assert!(!log.contains("muted=true"), "nothing is muted by a session: {log}");
+    }
+}
+
+/// A silence of the sound rules is level 0 on the program's sessions and gives the sound back (PLAY-03, D-045): with
+/// VolumeDesktop on the unattended run never has the desktop in front, so the program is at level 0.00; with it off
+/// again the level comes back to 0.40. It plays a real, quiet sound on the desktop from a scratch data folder.
+#[test]
+#[ignore = "plays an application's sound on the desktop from a scratch data folder; plan 80 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_silenced_application_is_set_to_level_zero_and_comes_back() {
+    const NAME: &str = "a_silenced_application_is_set_to_level_zero_and_comes_back";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(exe) = app_exe_or_skip(NAME) else { return };
+    let service = single_app_service_with(
+        "app-sound-silenced",
+        "app-sound",
+        &exe,
+        Some("sound"),
+        &json!({ "WallpaperVolume": 40, "VolumeDesktop": true }),
+    );
+    // One renderer, on the first monitor only.
+    wait_for_renderer_log(&service, "engine started engine=\"Application\"", 40);
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        eprintln!(
+            "{NAME}: slot {slot}: {}",
+            starts(log).first().copied().unwrap_or("no start")
+        );
+    }
+    let last = |by_slot: &std::collections::BTreeMap<u32, String>| {
+        by_slot
+            .values()
+            .next()
+            .and_then(|log| applied_levels(log).last().copied())
+    };
+    let silent = wait_for_levels(&service, 40, |by_slot| {
+        level_is(last(by_slot), 0.0)
+            && by_slot
+                .values()
+                .any(|log| last_role(log) == Some("Master") && !applied_levels(log).is_empty())
+    });
+    // The rule is polled every second: the level stays 0 after the first poll.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let still = renderer_logs_by_slot(&service);
+    eprintln!(
+        "{NAME}: silenced, applied levels {:?}",
+        still.values().map(|log| applied_levels(log)).collect::<Vec<_>>()
+    );
+    assert!(
+        level_is(last(&still), 0.0),
+        "the desktop is not in front, the program is at level 0: {silent:?}"
+    );
+
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    portal.request(&PortalRequest::Change(SettingChange::VolumeDesktop(false)));
+    let back = wait_for_levels(&service, 20, |by_slot| level_is(last(by_slot), 0.4));
+    eprintln!(
+        "{NAME}: back, applied levels {:?}",
+        back.values().map(|log| applied_levels(log)).collect::<Vec<_>>()
+    );
+    assert!(
+        !renderer_logs(&service).contains("muted=true"),
+        "no session is ever muted"
     );
 }

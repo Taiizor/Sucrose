@@ -7,7 +7,10 @@
 //! the sessions are given too: Windows starts a new session at the level it last kept for the executable, and a renderer
 //! killed with its service (the job ends the whole tree, nothing restores) leaves a lower level there, which every later
 //! `sucrose.exe` session inherits, mpv's included (debug first-start-volume-quieter). An engine that plays through its own
-//! player (mpv) gets a controller that only keeps its sessions at full volume while it plays the sound.
+//! player (mpv) gets a controller that only keeps its sessions at full volume while it plays the sound. A program an
+//! Application wallpaper runs plays through its own audio sessions, which sit in this renderer's process tree: its
+//! controller gives them the global volume as the master, level 0 for a follower of a Duplicate group, for a global volume
+//! of 0 (which is how the two sound rules silence) and while the wallpaper is paused, and never mutes a session (PLAY-02..05).
 
 use std::{
     sync::{
@@ -98,6 +101,18 @@ const FULL_RETRY_DOUBLINGS: u32 = 5;
 /// The level of full volume.
 const FULL: f32 = 1.0;
 
+/// The level the audio sessions of an Application wallpaper's process tree get (PLAY-02..05, D-02, D-045): the global volume
+/// (0 to 100, a larger value counts as 100) for the master, and 0 for a follower of a Duplicate group, for a global volume
+/// of 0 (the sound rules silence through it) and while the wallpaper is paused. It is a level of the session, never a mute:
+/// Windows keeps a session's mute per executable, and a killed renderer would leave the program muted for good.
+#[must_use]
+pub fn application_level(global: u8, follower: bool, paused: bool) -> f32 {
+    if follower || paused || global == 0 {
+        return 0.0;
+    }
+    (f32::from(global.min(100)) / 100.0).clamp(0.0, FULL)
+}
+
 /// The wait before the next try to set sessions that do not have the level yet: after a change (`waited` is `None`) a
 /// fraction of the period, then twice the last wait, up to the period for a level below full volume and up to the full
 /// volume cap otherwise.
@@ -120,6 +135,8 @@ struct Wanted {
     set: Option<SucroseLevels>,
     /// Whether another renderer of the group plays the sound.
     follower: bool,
+    /// Whether the wallpaper is paused; only an Application controller silences its program for it.
+    paused: bool,
 }
 
 /// What the worker thread is told.
@@ -165,6 +182,9 @@ pub struct AudioController {
     /// Whether the engine takes the changes of the set's other controls (libVLC's picture and speed): the controller only
     /// carries `volume` and `mute`, which are the audio sessions', and the engine gets the rest.
     engine_set: bool,
+    /// Whether this controller belongs to an Application wallpaper: its program's sessions get a level in every state
+    /// (0 included), never a mute, and a pause silences them ([`application_level`]).
+    application: bool,
     wanted: Mutex<Wanted>,
     /// What the engine was last told; held for a whole update, so quick changes apply in the order they arrived.
     applied: Mutex<Applied>,
@@ -196,10 +216,12 @@ impl AudioController {
             page_applies,
             drives_engine: true,
             engine_set: false,
+            application: false,
             wanted: Mutex::new(Wanted {
                 global,
                 set,
                 follower: false,
+                paused: false,
             }),
             applied: Mutex::new(Applied {
                 muted: false,
@@ -227,10 +249,12 @@ impl AudioController {
             page_applies: true,
             drives_engine: false,
             engine_set: false,
+            application: false,
             wanted: Mutex::new(Wanted {
                 global: 100,
                 set: None,
                 follower: true,
+                paused: false,
             }),
             applied: Mutex::new(Applied {
                 muted: true,
@@ -240,6 +264,39 @@ impl AudioController {
             unsupported: Arc::new(AtomicBool::new(false)),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    /// A controller for the renderer of an Application wallpaper: the audio sessions of the process `root`'s tree (the
+    /// program included) get the level [`application_level`] says, and nothing is told to an engine, a program has no volume
+    /// of its own to set (PLAY-02..04, D-02, D-045). `global` is the wallpaper volume the renderer started with. It starts as a
+    /// follower, so the program is silent until the service names this renderer the master, and the level is applied at once.
+    #[must_use]
+    pub fn for_application(platform: Arc<dyn Platform>, root: u32, period: Duration, global: u8) -> Self {
+        let controller = Self {
+            platform,
+            engine: Mutex::new(None),
+            root,
+            period,
+            page_applies: true,
+            drives_engine: false,
+            engine_set: false,
+            application: true,
+            wanted: Mutex::new(Wanted {
+                global,
+                set: None,
+                follower: true,
+                paused: false,
+            }),
+            applied: Mutex::new(Applied {
+                muted: true,
+                volume: global.min(100),
+            }),
+            worker: Mutex::new(None),
+            unsupported: Arc::new(AtomicBool::new(false)),
+            stopped: AtomicBool::new(false),
+        };
+        controller.update();
+        controller
     }
 
     /// Marks the set as the player's own (libVLC): the controller carries its `volume` and `mute` on the sessions and the
@@ -256,10 +313,11 @@ impl AudioController {
         self.engine_set
     }
 
-    /// Whether the controller tells the engine its mute and volume (a web engine), or only keeps the sessions (a player).
+    /// Whether the volume and the role are this controller's and not the engine's: it tells a web engine its mute and
+    /// volume and carries an Application's volume on the program's sessions; for a player (mpv) it only keeps the sessions.
     #[must_use]
     pub fn controls_engine(&self) -> bool {
-        self.drives_engine
+        self.drives_engine || self.application
     }
 
     /// Whether this renderer has a Sucrose set (its property changes are the controller's, not the page's).
@@ -277,6 +335,17 @@ impl AudioController {
     /// The role of this renderer in its group changed: a follower plays no sound.
     pub fn set_follower(&self, follower: bool) {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner).follower = follower;
+        self.update();
+    }
+
+    /// The wallpaper was paused or resumed. Only an Application's controller acts on it: a program cannot be paused from
+    /// outside (PLAY-05), so its sound is silenced while it is paused and comes back with the resume; every other engine
+    /// pauses its own playback.
+    pub fn set_paused(&self, paused: bool) {
+        if !self.application {
+            return;
+        }
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner).paused = paused;
         self.update();
     }
 
@@ -315,6 +384,11 @@ impl AudioController {
     /// the worker, starting the worker when a level is wanted.
     fn update(&self) {
         if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.application {
+            let wanted = *self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            self.set_session(Some(application_level(wanted.global, wanted.follower, wanted.paused)));
             return;
         }
         let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1119,5 +1193,137 @@ mod tests {
         audio.stop();
         let page = Arc::new(Page::default());
         assert!(controller(&Recorder::new(1, false), &page, 100, None).controls_engine());
+    }
+    #[test]
+    fn an_applications_level_is_the_global_volume_for_the_master_and_zero_for_every_silence() {
+        assert!((application_level(40, false, false) - 0.4).abs() < f32::EPSILON);
+        assert!((application_level(100, false, false) - 1.0).abs() < f32::EPSILON);
+        assert!(
+            (application_level(250, false, false) - 1.0).abs() < f32::EPSILON,
+            "a volume above 100 counts as 100"
+        );
+        assert_eq!(
+            application_level(40, true, false),
+            0.0,
+            "a follower of a Duplicate group"
+        );
+        assert_eq!(
+            application_level(0, false, false),
+            0.0,
+            "the sound rules and a volume of 0"
+        );
+        assert_eq!(application_level(40, false, true), 0.0, "a paused wallpaper");
+        for level in [application_level(0, true, true), application_level(255, false, false)] {
+            assert!(!level.is_nan() && (0.0..=1.0).contains(&level), "{level}");
+        }
+    }
+
+    #[test]
+    fn an_applications_controller_sets_its_sessions_to_a_level_in_every_state_and_never_mutes() {
+        let recorder = Recorder::new(1, false);
+        let audio = AudioController::for_application(Arc::clone(&recorder) as Arc<dyn Platform>, 4242, PERIOD, 40);
+        assert!(audio.controls_engine() && !audio.has_set());
+        let calls = wait_for(&recorder, |calls| !calls.is_empty());
+        assert_eq!(
+            calls[0],
+            (4242, 0.0, false),
+            "it starts as a follower: level 0, never a mute"
+        );
+
+        audio.set_follower(false);
+        let calls = wait_for(&recorder, |calls| calls.last().is_some_and(|call| call.1 > 0.39));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 0.4, false)),
+            "the master plays at the global volume"
+        );
+
+        audio.set_global(0);
+        let calls = wait_for(&recorder, |calls| calls.last().is_some_and(|call| call.1 == 0.0));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 0.0, false)),
+            "a silence of the sound rules is level 0"
+        );
+        audio.set_global(40);
+        wait_for(&recorder, |calls| calls.last().is_some_and(|call| call.1 > 0.39));
+
+        audio.set_paused(true);
+        let calls = wait_for(&recorder, |calls| calls.last().is_some_and(|call| call.1 == 0.0));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 0.0, false)),
+            "a paused program is silent and keeps running"
+        );
+        audio.set_paused(false);
+        let calls = wait_for(&recorder, |calls| calls.last().is_some_and(|call| call.1 > 0.39));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 0.4, false)),
+            "the resume gives the sound back"
+        );
+
+        audio.stop();
+        let calls = recorder.calls();
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 1.0, false)),
+            "a normal stop restores full level"
+        );
+        assert!(calls.iter().all(|call| !call.2), "no session is ever muted: {calls:?}");
+    }
+
+    #[test]
+    fn an_applications_controller_without_a_session_is_left_alone_and_keeps_trying() {
+        let recorder = Recorder::new(0, false);
+        let audio = AudioController::for_application(Arc::clone(&recorder) as Arc<dyn Platform>, 4242, PERIOD, 100);
+        audio.set_follower(false);
+
+        let calls = wait_for(&recorder, |calls| calls.len() >= 3);
+
+        assert!(
+            calls.len() >= 3,
+            "a program that opens its sound later is tried again: {calls:?}"
+        );
+        audio.stop();
+    }
+
+    #[test]
+    fn only_an_applications_controller_acts_on_a_pause() {
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller(&recorder, &page, 100, None);
+        wait_for(&recorder, |calls| !calls.is_empty());
+        let before = recorder.calls();
+
+        audio.set_paused(true);
+        settle();
+
+        assert_eq!(recorder.calls(), before, "a web page pauses itself");
+        audio.stop();
+    }
+
+    #[test]
+    fn a_program_under_a_renderer_is_part_of_the_service_tree_and_never_another_applications_sound() {
+        use sucrose_platform::audio::{SessionReading, descendants, plays_for_another};
+        // The service 10 started the renderer 20, which started the program 30, which started a helper 31.
+        let tree = descendants(10, &[(20, 10), (30, 20), (31, 30), (99, 1)]);
+        assert_eq!(tree, [10, 20, 30, 31]);
+        let playing = |process| SessionReading {
+            process,
+            system_sounds: false,
+            active: true,
+            muted: false,
+            volume: 1.0,
+        };
+
+        assert!(
+            !plays_for_another(&[playing(30), playing(31)], &tree),
+            "its own sessions do not silence it"
+        );
+        assert!(
+            plays_for_another(&[playing(30), playing(99)], &tree),
+            "another program's sound still does"
+        );
     }
 }
