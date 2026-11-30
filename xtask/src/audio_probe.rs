@@ -18,7 +18,7 @@ use sucrose_platform::audio::{SessionLevel, descendants};
 use sucrose_platform::audio_session_levels;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::measure::{Side, classify};
+use crate::measure::{Side, application_pids, classify};
 
 const USAGE: &str = "usage:
   cargo xtask audio-probe [--label <text>] [--duration-ms <n>] [--interval-ms <n>] [--out <json>]
@@ -106,7 +106,8 @@ fn list_processes(system: &mut System) -> Vec<Proc> {
 }
 
 /// Every process of the Sucrose tree with its role: each `sucrose.exe` and everything below it. A process the measurement
-/// knows (service, renderer, cef, webview2) gets that role, any other member of the tree is a `child`.
+/// knows (service, renderer, cef, webview2) gets that role, an app a renderer started is an `application`, any other member
+/// of the tree is a `child`.
 fn sucrose_tree(processes: &[Proc]) -> BTreeMap<u32, String> {
     let pairs: Vec<(u32, u32)> = processes.iter().map(|p| (p.pid, p.parent)).collect();
     let is_sucrose = |name: &str| {
@@ -126,6 +127,16 @@ fn sucrose_tree(processes: &[Proc]) -> BTreeMap<u32, String> {
                 known.clone_into(role);
             }
         }
+    }
+    // An app a renderer started (an Application wallpaper) is labelled the way `cargo xtask measure` labels it.
+    let named: Vec<(u32, u32, &str)> = processes.iter().map(|p| (p.pid, p.parent, p.name.as_str())).collect();
+    let renderers: Vec<u32> = tree
+        .iter()
+        .filter(|(_, role)| *role == "renderer")
+        .map(|(pid, _)| *pid)
+        .collect();
+    for pid in application_pids(&named, &renderers) {
+        tree.insert(pid, "application".to_owned());
     }
     tree
 }
@@ -343,6 +354,7 @@ mod tests {
             proc(11, 10, "sucrose.exe", &["sucrose.exe", "--render", "0"]),
             proc(12, 11, "sucrose.exe", &["sucrose.exe", "--type=gpu-process"]),
             proc(13, 11, "helper.exe", &[]),
+            proc(14, 13, "helper-child.exe", &[]),
             proc(20, 1, "spotify.exe", &[]),
             proc(21, 20, "spotify.exe", &[]),
         ];
@@ -352,7 +364,8 @@ mod tests {
         assert_eq!(tree.get(&10).map(String::as_str), Some("service"));
         assert_eq!(tree.get(&11).map(String::as_str), Some("renderer"));
         assert_eq!(tree.get(&12).map(String::as_str), Some("cef"));
-        assert_eq!(tree.get(&13).map(String::as_str), Some("child"));
+        assert_eq!(tree.get(&13).map(String::as_str), Some("application"));
+        assert_eq!(tree.get(&14).map(String::as_str), Some("application"));
         for other in [1, 20, 21] {
             assert!(!tree.contains_key(&other), "{other} is outside the Sucrose tree");
         }

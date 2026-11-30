@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sucrose_platform::GpuAdapter;
+use sucrose_platform::audio::descendants;
 use sysinfo::{CpuRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const USAGE: &str = "usage:
@@ -40,7 +41,9 @@ const USAGE: &str = "usage:
   --side      rust: every sucrose.exe (roles service, renderer for --render, cef for a CEF subprocess with
               --type=) and the msedgewebview2.exe processes of a Sucrose WebView2 wallpaper (webview2: the
               command line names sucrose.exe as the host, or the user data folder is a Sucrose Web/WebView2 or
-              WebEphemeral/WebView2 folder; other applications' WebView2 is never counted); csharp:
+              WebEphemeral/WebView2 folder; other applications' WebView2 is never counted; application for a
+              process a renderer started that is neither sucrose.exe nor msedgewebview2.exe, with its children:
+              an Application wallpaper's app); csharp:
               Sucrose.Launcher, Sucrose.Live.MpvPlayer, Sucrose.Live.CefSharp (cefsharp), CefSharp.BrowserSubprocess
               (cefsharp-subprocess), Sucrose.Live.WebView (webview), its msedgewebview2.exe processes
               (webview-subprocess) and Sucrose.Backgroundog; portal: the sucrose-portal.exe process
@@ -120,6 +123,8 @@ const CSHARP_SUBTOTAL_ROLES: [&str; 6] = [
 ];
 /// Rust roles of a CEF wallpaper that sit next to the service and the renderer (CEF subprocesses, `--type=`).
 const RUST_CEF_ROLE: &str = "cef";
+/// Rust role of the processes an Application wallpaper's renderer started (the app and what it starts).
+const RUST_APPLICATION_ROLE: &str = "application";
 /// The two C# CefSharp roles.
 const CSHARP_CEF_ROLES: [&str; 2] = ["cefsharp", "cefsharp-subprocess"];
 /// Rust role of the `msedgewebview2.exe` processes that belong to a Sucrose WebView2 wallpaper.
@@ -611,6 +616,36 @@ fn scan(system: &mut System, side: Side) -> Vec<Found> {
             })
         })
         .collect();
+    if side == Side::Rust {
+        // An Application wallpaper's app is a process a renderer started that is no Sucrose helper; it is measured with its
+        // renderer. The app's image has no cargo profile folder, so it takes no part in the build check.
+        let triples: Vec<(u32, u32, String)> = system
+            .processes()
+            .values()
+            .map(|p| {
+                (
+                    p.pid().as_u32(),
+                    p.parent().map_or(0, sysinfo::Pid::as_u32),
+                    p.name().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let named: Vec<(u32, u32, &str)> = triples
+            .iter()
+            .map(|(pid, parent, name)| (*pid, *parent, name.as_str()))
+            .collect();
+        let renderers: Vec<u32> = found.iter().filter(|f| f.role == "renderer").map(|f| f.pid).collect();
+        for pid in application_pids(&named, &renderers) {
+            if let Some((_, _, name)) = named.iter().find(|(known, _, _)| *known == pid) {
+                found.push(Found {
+                    pid,
+                    name: (*name).to_owned(),
+                    role: RUST_APPLICATION_ROLE,
+                    exe_profile: None,
+                });
+            }
+        }
+    }
     found.sort_by_key(|f| f.pid);
     found
 }
@@ -618,8 +653,23 @@ fn scan(system: &mut System, side: Side) -> Vec<Found> {
 /// The pids of the applications that Sucrose renderers started (Application wallpapers, 04-81): the processes whose parent is a
 /// renderer and whose image is neither `sucrose.exe` nor `msedgewebview2.exe` (the renderer's own helpers), and everything
 /// those start. `processes` is (pid, parent pid, image name). The answer is in ascending order and never holds a renderer.
-pub fn application_pids(_processes: &[(u32, u32, &str)], _renderers: &[u32]) -> Vec<u32> {
-    Vec::new()
+pub fn application_pids(processes: &[(u32, u32, &str)], renderers: &[u32]) -> Vec<u32> {
+    let pairs: Vec<(u32, u32)> = processes.iter().map(|&(pid, parent, _)| (pid, parent)).collect();
+    let mut found = BTreeSet::new();
+    for &(pid, parent, name) in processes {
+        if renderers.contains(&parent) && !is_renderer_helper(name) {
+            found.extend(descendants(pid, &pairs));
+        }
+    }
+    found.retain(|pid| !renderers.contains(pid));
+    found.into_iter().collect()
+}
+
+/// Whether an image is one a Rust renderer starts for itself (a CEF subprocess, the WebView2 browser) and not an application.
+fn is_renderer_helper(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem == "sucrose" || stem == "msedgewebview2"
 }
 
 /// One per-second reading of one process: MB, percent of the machine and the GPU numbers once attached.
@@ -1423,8 +1473,9 @@ pub fn rust_cell(report: &Report) -> String {
     let renderers = count_role(report, "renderer");
     let cef = count_role(report, RUST_CEF_ROLE);
     let webview2 = count_role(report, RUST_WEBVIEW2_ROLE);
+    let application = count_role(report, RUST_APPLICATION_ROLE);
     let mut cell = format!(
-        "service + {renderers} renderer{}{}{}: {}",
+        "service + {renderers} renderer{}{}{}{}: {}",
         if renderers == 1 { "" } else { "s" },
         if cef == 0 {
             String::new()
@@ -1439,13 +1490,30 @@ pub fn rust_cell(report: &Report) -> String {
                 if webview2 == 1 { "" } else { "es" }
             )
         },
+        if application == 0 {
+            String::new()
+        } else {
+            format!(
+                " + {application} application process{}",
+                if application == 1 { "" } else { "es" }
+            )
+        },
         cell_metrics(&report.total)
     );
-    if cef > 0 || webview2 > 0 {
+    if cef > 0 || webview2 > 0 || application > 0 {
         let _ = write!(
             cell,
             "; by role (sum of averages): {}",
-            role_breakdown(report, &["service", "renderer", RUST_CEF_ROLE, RUST_WEBVIEW2_ROLE])
+            role_breakdown(
+                report,
+                &[
+                    "service",
+                    "renderer",
+                    RUST_CEF_ROLE,
+                    RUST_WEBVIEW2_ROLE,
+                    RUST_APPLICATION_ROLE
+                ]
+            )
         );
     }
     cell
@@ -2803,12 +2871,15 @@ mod tests {
         let with = report("rust", &["service", "renderer", "application", "application"], false);
         let cell = rust_cell(&with);
         assert!(
-            cell.contains("service + 1 renderer + 2 application processes: RAM 400 MB"),
+            cell.contains("service + 1 renderer + 2 application processes: RAM 100 MB"),
             "{cell}"
         );
         assert!(cell.contains("application x2: RAM 200 MB, CPU 2.00%"), "{cell}");
         let plain = rust_cell(&report("rust", &["service", "renderer"], false));
-        assert_eq!(plain, "service + 1 renderer: RAM 200 MB, CPU 2.00%, GPU 10.00%");
+        assert_eq!(
+            plain,
+            "service + 1 renderer: RAM 100 MB (peak 100), private 200 MB, CPU 1.00% (peak 1.0%), GPU 5.0%"
+        );
     }
 
     #[test]
