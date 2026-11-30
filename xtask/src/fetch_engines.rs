@@ -619,6 +619,11 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 /// `top`; an absolute, `..`, `:` or backslash name is an error (T-04-155). The kept entries are the two DLLs,
 /// everything under `plugins/`, the headers under `sdk/include/vlc/` and `COPYING.txt`.
 fn vlc_destination(name: &str, top: &str) -> Result<Option<Vec<String>>, String> {
+    // A backslash is a separator to Windows and a plain character elsewhere: refuse it on every host, so an archive means
+    // the same thing everywhere.
+    if name.contains('\\') {
+        return Err(format!("entry '{name}' has an unsafe name"));
+    }
     let parts = safe_parts(Path::new(name))?;
     let Some((first, rest)) = parts.split_first() else {
         return Ok(None);
@@ -1576,5 +1581,305 @@ mod tests {
         let error =
             extract_pinned(&archive, &test_pin("x86_64"), &scratch.0.join("out")).expect_err("no header inside");
         assert!(error.contains("include/mpv/client.h"), "{error}");
+    }
+
+    fn vlc_pin(arch: &str) -> Pin {
+        parse_manifest(MANIFEST)
+            .expect("manifest parses")
+            .into_iter()
+            .find(|p| p.is_libvlc() && p.arch == arch)
+            .expect("a libvlc pin")
+    }
+
+    /// The manifest with one key of the first libvlc row renamed away, so the row lacks it.
+    fn without_libvlc_key(key: &str) -> String {
+        let at = MANIFEST.find("name = \"libvlc\"").expect("libvlc rows exist");
+        let (head, tail) = MANIFEST.split_at(at);
+        let needle = format!("\n{key} = ");
+        assert!(tail.contains(&needle), "the libvlc row has {key}");
+        format!("{head}{}", tail.replacen(&needle, &format!("\nx_{key} = "), 1))
+    }
+
+    #[test]
+    fn the_committed_manifest_pins_libvlc_for_three_architectures() {
+        let all = parse_manifest(MANIFEST).expect("manifest parses");
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_libvlc()).collect();
+        let arches: Vec<&str> = pins.iter().map(|p| p.arch.as_str()).collect();
+        assert_eq!(arches, ["x86_64", "i686", "aarch64"]);
+        for pin in &pins {
+            assert!(
+                pin.url.starts_with("https://download.videolan.org/vlc/3.0.24/"),
+                "{}",
+                pin.url
+            );
+            assert!(pin.url.ends_with(".7z"));
+            assert_eq!(pin.version.as_deref(), Some("3.0.24"));
+            assert_eq!(pin.layout.as_deref(), Some("vlc"));
+            assert!(is_lower_hex(&pin.sha256, 64));
+            assert!(pin.size > 0);
+            assert_eq!(pin.vlc_top_folder(), "vlc-3.0.24");
+        }
+        assert_eq!(
+            pins[0].sha256,
+            "1ed59c09152e78aff84663fa76efab26057716576db74332858810e5ef54ae1f"
+        );
+        assert_eq!(all.iter().filter(|p| p.name == "libmpv").count(), 3);
+        assert_eq!(all.iter().filter(|p| p.is_cef()).count(), 3);
+    }
+
+    #[test]
+    fn a_libvlc_row_without_its_required_fields_is_refused() {
+        for key in ["sha256", "version", "layout", "size"] {
+            assert!(parse_manifest(&without_libvlc_key(key)).is_err(), "{key}");
+        }
+        assert!(parse_manifest(MANIFEST).is_ok());
+    }
+
+    #[test]
+    fn a_second_libvlc_row_for_one_architecture_a_plain_http_url_or_another_layout_is_refused() {
+        let at = MANIFEST.find("name = \"libvlc\"").expect("libvlc rows exist");
+        let (head, tail) = MANIFEST.split_at(at);
+        let duplicate = format!("{head}{}", tail.replacen("arch = \"i686\"", "arch = \"x86_64\"", 1));
+        assert!(parse_manifest(&duplicate).is_err());
+        let plain_http = format!("{head}{}", tail.replacen("https://", "http://", 1));
+        assert!(parse_manifest(&plain_http).is_err());
+        let bad_hash = format!("{head}{}", tail.replacen(&vlc_pin("x86_64").sha256, "abc", 1));
+        assert!(parse_manifest(&bad_hash).is_err());
+        let wrong_layout = format!("{head}{}", tail.replacen("layout = \"vlc\"", "layout = \"tree\"", 1));
+        assert!(parse_manifest(&wrong_layout).is_err());
+        let not_7z = format!("{head}{}", tail.replacen(".7z", ".zip", 1));
+        assert!(parse_manifest(&not_7z).is_err());
+        // One libmpv, one cef and one libvlc row for the same architecture are fine.
+        assert!(parse_manifest(MANIFEST).is_ok());
+    }
+
+    #[test]
+    fn the_libvlc_archive_and_dist_live_in_their_own_folder_per_architecture() {
+        let target = Path::new("target");
+        let pin = vlc_pin("i686");
+
+        assert_eq!(vlc_cache_dir(&pin, target), Path::new("target/engines/vlc/i686"));
+        assert_eq!(
+            archive_path(&pin, target),
+            Path::new("target/engines/vlc/i686/vlc-3.0.24-win32.7z")
+        );
+        assert_ne!(
+            archive_path(&pin, target).parent(),
+            archive_path(&test_pin("i686"), target).parent(),
+            "libmpv and libVLC never share a cache folder"
+        );
+    }
+
+    fn parts(list: &[&str]) -> Option<Vec<String>> {
+        Some(list.iter().map(|part| (*part).to_owned()).collect())
+    }
+
+    #[test]
+    fn the_libvlc_entry_filter_maps_the_kept_entries_to_fixed_places_and_drops_the_rest() {
+        let top = "vlc-3.0.24";
+        let kept = [
+            ("vlc-3.0.24/libvlc.dll", &["libvlc.dll"][..]),
+            ("vlc-3.0.24/libvlccore.dll", &["libvlccore.dll"]),
+            ("vlc-3.0.24/COPYING.txt", &["COPYING.txt"]),
+            ("vlc-3.0.24/plugins/codec/x.dll", &["plugins", "codec", "x.dll"]),
+            ("vlc-3.0.24/plugins/plugins.dat", &["plugins", "plugins.dat"]),
+            (
+                "vlc-3.0.24/sdk/include/vlc/libvlc.h",
+                &["sdk", "include", "vlc", "libvlc.h"],
+            ),
+            (
+                "vlc-3.0.24/sdk/include/vlc/plugins/vlc_common.h",
+                &["sdk", "include", "vlc", "plugins", "vlc_common.h"],
+            ),
+        ];
+        for (name, expected) in kept {
+            assert_eq!(vlc_destination(name, top), Ok(parts(expected)), "{name}");
+        }
+        for dropped in [
+            "vlc-3.0.24/vlc.exe",
+            "vlc-3.0.24/lua/playlist/youtube.luac",
+            "vlc-3.0.24/locale/de/LC_MESSAGES/vlc.mo",
+            "vlc-3.0.24/sdk/lib/libvlc.lib",
+            "vlc-3.0.24/sdk/include/vlc/readme.txt",
+            "vlc-3.0.24/plugins",
+            "vlc-3.0.24/sub/libvlc.dll",
+            "vlc-3.0.24",
+        ] {
+            assert_eq!(vlc_destination(dropped, top), Ok(None), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn an_unsafe_or_foreign_libvlc_entry_name_refuses_the_archive() {
+        let top = "vlc-3.0.24";
+        for name in [
+            "/vlc-3.0.24/libvlc.dll",
+            "vlc-3.0.24/../escape.dll",
+            "vlc-3.0.24/plugins/../../escape.dll",
+            "vlc-3.0.24/plugins/C:evil.dll",
+            "vlc-3.0.24\\plugins\\a.dll",
+            "C:/vlc-3.0.24/libvlc.dll",
+            "other/libvlc.dll",
+            "libvlc.dll",
+        ] {
+            assert!(vlc_destination(name, top).is_err(), "{name}");
+        }
+    }
+
+    /// A 7z named like the pin's archive that holds the given (name, bytes) files.
+    fn vlc_archive(folder: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+        let content = folder.join("content");
+        for (name, data) in files {
+            let path = content.join(name);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create");
+            fs::write(&path, data).expect("write");
+        }
+        let archive = folder.join("vlc.7z");
+        sevenz_rust2::compress_to_path(&content, &archive).expect("build fixture archive");
+        archive
+    }
+
+    fn good_vlc_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("vlc-3.0.24/libvlc.dll", b"lib"),
+            ("vlc-3.0.24/libvlccore.dll", b"core"),
+            ("vlc-3.0.24/vlc.exe", b"dropped"),
+            ("vlc-3.0.24/COPYING.txt", b"license"),
+            ("vlc-3.0.24/plugins/codec/libavcodec_plugin.dll", b"plugin"),
+            ("vlc-3.0.24/lua/extensions/x.luac", b"dropped"),
+            ("vlc-3.0.24/sdk/include/vlc/libvlc.h", b"header"),
+        ]
+    }
+
+    #[test]
+    fn libvlc_extraction_writes_only_the_kept_entries_to_fixed_paths() {
+        let scratch = Scratch::new("vlc-extract");
+        let archive = vlc_archive(&scratch.0, &good_vlc_files());
+        let dist = scratch.0.join("vlc").join("x86_64").join("dist");
+
+        extract_vlc(&archive, &vlc_pin("x86_64"), &dist).expect("extracts");
+
+        assert_eq!(fs::read(dist.join("libvlc.dll")).expect("dll"), b"lib");
+        assert_eq!(fs::read(dist.join("libvlccore.dll")).expect("core"), b"core");
+        assert_eq!(fs::read(dist.join("COPYING.txt")).expect("license"), b"license");
+        assert_eq!(
+            fs::read(dist.join("plugins").join("codec").join("libavcodec_plugin.dll")).expect("plugin"),
+            b"plugin"
+        );
+        assert_eq!(
+            fs::read(dist.join("sdk").join("include").join("vlc").join("libvlc.h")).expect("header"),
+            b"header"
+        );
+        assert!(!dist.join("vlc.exe").exists() && !dist.join("lua").exists());
+        assert!(!dist.join("vlc-3.0.24").exists(), "archive paths are never reproduced");
+        assert!(!dist.with_file_name("dist.extracting").exists());
+        assert!(vlc_folder_complete(&dist));
+    }
+
+    #[test]
+    fn libvlc_extraction_refuses_an_archive_outside_its_top_folder_and_writes_nothing() {
+        let scratch = Scratch::new("vlc-foreign");
+        let mut files = good_vlc_files();
+        files.push(("elsewhere/libvlc.dll", b"planted"));
+        let archive = vlc_archive(&scratch.0, &files);
+        let dist = scratch.0.join("vlc").join("x86_64").join("dist");
+
+        let error = extract_vlc(&archive, &vlc_pin("x86_64"), &dist).expect_err("a foreign top folder");
+
+        assert!(error.contains("outside the archive's top folder"), "{error}");
+        assert!(!dist.exists(), "the dist must not exist");
+        assert!(
+            !dist.with_file_name("dist.extracting").exists(),
+            "no staging folder is left"
+        );
+    }
+
+    #[test]
+    fn libvlc_extraction_refuses_an_archive_without_a_complete_libvlc() {
+        for (label, missing) in [
+            ("dll", "vlc-3.0.24/libvlc.dll"),
+            ("core", "vlc-3.0.24/libvlccore.dll"),
+            ("plugins", "vlc-3.0.24/plugins/codec/libavcodec_plugin.dll"),
+        ] {
+            let scratch = Scratch::new(&format!("vlc-incomplete-{label}"));
+            let files: Vec<_> = good_vlc_files()
+                .into_iter()
+                .filter(|(name, _)| *name != missing)
+                .collect();
+            let archive = vlc_archive(&scratch.0, &files);
+            let dist = scratch.0.join("vlc").join("x86_64").join("dist");
+
+            let error = extract_vlc(&archive, &vlc_pin("x86_64"), &dist).expect_err(label);
+
+            assert!(error.contains("no complete libVLC"), "{label}: {error}");
+            assert!(!dist.exists(), "{label}");
+            assert!(!dist.with_file_name("dist.extracting").exists(), "{label}");
+        }
+    }
+
+    #[test]
+    fn libvlc_extraction_replaces_a_stale_dist_only_when_the_new_one_is_complete() {
+        let scratch = Scratch::new("vlc-replace");
+        let dist = scratch.0.join("vlc").join("x86_64").join("dist");
+        fs::create_dir_all(&dist).expect("create");
+        fs::write(dist.join("stale.txt"), b"old").expect("write");
+
+        let incomplete = vlc_archive(&scratch.0, &[("vlc-3.0.24/libvlc.dll", b"lib")]);
+        assert!(extract_vlc(&incomplete, &vlc_pin("x86_64"), &dist).is_err());
+        assert!(
+            dist.join("stale.txt").is_file(),
+            "a refused archive leaves the old dist"
+        );
+
+        let _ = fs::remove_dir_all(scratch.0.join("content"));
+        let whole = vlc_archive(&scratch.0, &good_vlc_files());
+        extract_vlc(&whole, &vlc_pin("x86_64"), &dist).expect("extracts");
+        assert!(!dist.join("stale.txt").exists());
+        assert!(dist.join("libvlc.dll").is_file());
+    }
+
+    #[test]
+    fn the_vlc_folder_is_placed_whole_replaced_and_left_alone_when_current() {
+        let scratch = Scratch::new("vlc-place");
+        let pin = vlc_pin("x86_64");
+        let dist = scratch.0.join("dist");
+        fs::create_dir_all(dist.join("plugins").join("codec")).expect("create");
+        fs::write(dist.join("libvlc.dll"), b"lib").expect("write");
+        fs::write(dist.join("libvlccore.dll"), b"core").expect("write");
+        fs::write(dist.join("plugins").join("codec").join("p.dll"), b"plugin").expect("write");
+        fs::write(dist.join("COPYING.txt"), b"license").expect("write");
+        let folder = scratch.0.join("debug");
+
+        place_vlc(&dist, &folder, &pin).expect("places");
+        let placed = folder.join("vlc");
+        assert_eq!(fs::read(placed.join("libvlc.dll")).expect("dll"), b"lib");
+        assert_eq!(fs::read(placed.join("libvlccore.dll")).expect("core"), b"core");
+        assert_eq!(
+            fs::read(placed.join("plugins").join("codec").join("p.dll")).expect("plugin"),
+            b"plugin"
+        );
+        assert!(
+            !placed.join("COPYING.txt").exists(),
+            "only the DLLs and plugins are placed"
+        );
+        assert!(!folder.join("vlc.new").exists());
+        assert!(vlc_folder_complete(&placed));
+
+        // The same pin again changes nothing, even though the source is gone.
+        fs::remove_dir_all(&dist).expect("remove the dist");
+        place_vlc(&dist, &folder, &pin).expect("up to date");
+        assert!(placed.join("libvlc.dll").is_file());
+
+        // A folder of another pin, or a torn one, is replaced.
+        fs::write(placed.join(MARKER), b"another pin").expect("write");
+        fs::create_dir_all(dist.join("plugins")).expect("create");
+        fs::write(dist.join("libvlc.dll"), b"new lib").expect("write");
+        fs::write(dist.join("libvlccore.dll"), b"new core").expect("write");
+        fs::write(dist.join("plugins").join("q.dll"), b"new plugin").expect("write");
+        fs::write(placed.join("stale.txt"), b"old").expect("write");
+        place_vlc(&dist, &folder, &pin).expect("replaces");
+        assert_eq!(fs::read(placed.join("libvlc.dll")).expect("dll"), b"new lib");
+        assert!(!placed.join("stale.txt").exists());
+        assert!(!placed.join("plugins").join("codec").exists());
     }
 }
