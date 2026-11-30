@@ -82,7 +82,7 @@ mod imp {
         let path = local_file(&assignment.source)?;
         let (width, height) = surface_size(assignment.rect);
         let window = PlaybackWindow::create(wid, width, height)?;
-        let player = Player::open(&window, path, assignment.settings.volume, assignment.settings.looping)?;
+        let player = Player::open(&window, path, &assignment.settings)?;
         tracing::info!(
             volume = assignment.settings.volume,
             looping = assignment.settings.looping,
@@ -152,8 +152,18 @@ mod imp {
             self.player.set_paused(paused)
         }
 
-        fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
-            self.player.set_volume(volume)
+        /// The media engine's own volume is not what the user hears: with it at 30, 100 and 0 the renderer's audio session kept
+        /// its level 1.000 and the stream's peak did not change (plan 04-77), so the probe cannot show it works. The
+        /// renderer's audio controller carries the wallpaper volume on the session level, as for libVLC (PLAY-02, D-045);
+        /// the engine stays at 1.0.
+        fn set_volume(&self, _volume: u8) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        /// The media engine's own mute, the controller's page mute: a follower, a global volume of 0. The Windows audio
+        /// session is never muted (D-045).
+        fn set_page_mute(&self, muted: bool) -> Result<(), EngineError> {
+            self.player.set_muted(muted)
         }
 
         fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
@@ -166,8 +176,10 @@ mod imp {
             })
         }
 
+        /// The master selects the audio stream and a follower deselects it (D-02); the mute is the audio controller's.
         fn set_audio(&self, on: bool) -> Result<(), EngineError> {
-            self.player.set_muted(!on)
+            self.player.set_audio(on);
+            Ok(())
         }
 
         fn load_source(&self, _source: &Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
@@ -194,9 +206,9 @@ mod imp {
             self.player.duration_s()
         }
 
-        /// Media Foundation does not say, so the follower works with the common 30 frames a second, as an estimate.
+        /// The video stream's frame rate once Media Foundation reported it, else 30 frames a second as an estimate.
         fn frame_period(&self) -> (f64, bool) {
-            (1.0 / 30.0, false)
+            self.player.frame_period()
         }
 
         fn speed(&self) -> f64 {
@@ -223,13 +235,16 @@ mod imp {
             self.player.events().failure()
         }
 
-        /// How many times the media ended; with loop on Media Foundation wraps by itself, which plan 04-77 follows.
+        /// How many times the media ended or, looping, wrapped to its start: Media Foundation wraps by itself without an
+        /// event, so wraps are counted from the sampled position (D-030).
         fn loop_gen(&self) -> u32 {
-            self.player.events().ended()
+            self.player.events().ended().saturating_add(self.player.wraps())
         }
 
         fn wait_event(&self, timeout: Duration) -> bool {
-            self.player.events().wait(timeout)
+            let arrived = self.player.events().wait(timeout);
+            self.player.settle();
+            arrived
         }
     }
 }

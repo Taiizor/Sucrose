@@ -237,8 +237,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     drop(playing_writer);
     let mut pump = pump;
     // A web engine's page mute, volume and audio sessions are the audio controller's; a generated page (Gif, Video,
-    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. libVLC's volume is its session's
-    // level, so the controller carries it (below). mpv applies the volume in its
+    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. libVLC's and Media Foundation's
+    // volume is their session's level, so the controller carries it (below). mpv applies the volume in its
     // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
     // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
     // built-in GIF renderer plays no sound.
@@ -276,8 +276,23 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         );
         controller.set_follower(true);
         Some(controller)
-    } else if id == EngineId::Mpv || id == EngineId::BuiltInVideo {
-        // The built-in video player applies the volume in its own media engine like mpv does (plan 04-77 decides the rest).
+    } else if id == EngineId::BuiltInVideo {
+        // Media Foundation's own volume cannot be shown to work: with it at 30, 100 and 0 the session level stayed 1.000 and the
+        // stream's peak did not change (plan 04-77). The session level is what the audio probe measures, so the controller
+        // carries the wallpaper volume on the sessions like libVLC's and mutes the media engine's stream, never a session
+        // (D-045). The renderer starts as a follower: it plays sound once the service names it the master.
+        let controller = Arc::new(AudioController::new(
+            Arc::from(sucrose_platform::current()),
+            Arc::clone(&engine),
+            std::process::id(),
+            REAPPLY,
+            assignment.settings.volume,
+            None,
+            false,
+        ));
+        controller.set_follower(true);
+        Some(controller)
+    } else if id == EngineId::Mpv {
         Some(Arc::new(AudioController::for_player(
             Arc::from(sucrose_platform::current()),
             std::process::id(),

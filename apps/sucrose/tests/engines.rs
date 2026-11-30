@@ -423,3 +423,105 @@ fn a_video_plays_on_media_foundation() {
         assert!(!log.contains("ERROR"), "no error on slot {slot}: {log}");
     }
 }
+
+/// An H.264 Video theme plays on Media Foundation on every monitor in Duplicate, one renderer is the master and the others
+/// follow its clock in step (D-030, DESK-02): two `engine started engine="MediaFoundation"` lines, a master and a follower,
+/// at least two `follower drift summary` lines whose `max_drift_frames` stays below 10 after the first one, and no
+/// `drift beyond half a second, seeking` after the first 5 s. It needs the second monitor (DISPLAY9) and plays on the desktop.
+#[test]
+#[ignore = "plays a video on two monitors from a scratch data folder; plan 77 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_video_on_media_foundation_plays_in_step_on_two_monitors() {
+    const NAME: &str = "a_video_on_media_foundation_plays_in_step_on_two_monitors";
+    if !service_runs(NAME) {
+        return;
+    }
+    if common::monitor_slots() < 2 {
+        skipped(NAME, "only one monitor is attached (DISPLAY9 is needed)");
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "mf-duplicate",
+        &json!({
+            "Engine": { "Video": "NebulaLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "h264-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(
+        report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::NebulaLive),
+        "the built-in video player is ready: {report:?}"
+    );
+    assert_eq!(use_theme(&mut portal, "h264-video"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"MediaFoundation\""),
+            "Media Foundation plays on slot {slot}: {log}"
+        );
+    }
+    assert!(started.len() >= 2, "two renderers play: {started:?}");
+
+    // The follower logs a drift summary every 30 ticks: two of them take a little over a minute.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+    let follower_log = loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        let follower = by_slot.values().find(|log| {
+            last_role(log) == Some("Follower")
+                && log
+                    .lines()
+                    .filter(|line| line.contains("follower drift summary"))
+                    .count()
+                    >= 2
+        });
+        if let Some(log) = follower {
+            break log.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no follower logged two drift summaries: {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let by_slot = renderer_logs_by_slot(&service);
+    let masters = by_slot.values().filter(|log| last_role(log) == Some("Master")).count();
+    assert_eq!(masters, 1, "exactly one master: {by_slot:?}");
+
+    let summaries: Vec<&str> = follower_log
+        .lines()
+        .filter(|line| line.contains("follower drift summary"))
+        .collect();
+    for summary in &summaries {
+        eprintln!("{NAME}: {summary}");
+    }
+    for summary in summaries.iter().skip(1) {
+        let max = field_number(summary, "max_drift_frames").expect("a summary has max_drift_frames");
+        assert!(max < 10.0, "the follower stays within 10 frames: {summary}");
+    }
+    let first_start = follower_log
+        .lines()
+        .find(|line| line.contains("engine started"))
+        .and_then(log_instant)
+        .expect("the follower logs its start");
+    for line in follower_log
+        .lines()
+        .filter(|line| line.contains("drift beyond half a second, seeking"))
+    {
+        let at = log_instant(line).expect("a timestamp");
+        assert!(
+            log_span(first_start, at) <= 5.0,
+            "no seek for drift after the first 5 s: {line}"
+        );
+    }
+}

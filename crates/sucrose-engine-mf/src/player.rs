@@ -52,6 +52,8 @@ pub struct Events {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Whether the source's metadata (its streams and native size) is known.
+    metadata: bool,
     first_frame: bool,
     failure: Option<String>,
     /// How many notifications the clock cares about arrived so far.
@@ -87,7 +89,8 @@ impl Events {
                 }
             }
             EVENT_ENDED => state.ended = state.ended.saturating_add(1),
-            EVENT_SEEKED | EVENT_LOADED_METADATA | EVENT_PLAY | EVENT_PAUSE => {}
+            EVENT_LOADED_METADATA => state.metadata = true,
+            EVENT_SEEKED | EVENT_PLAY | EVENT_PAUSE => {}
             _ => return,
         }
         state.count += 1;
@@ -99,6 +102,42 @@ impl Events {
     #[must_use]
     pub fn has_started(&self) -> bool {
         self.lock().first_frame
+    }
+
+    /// Whether the metadata of the source (its streams and native size) is known.
+    #[must_use]
+    pub fn metadata(&self) -> bool {
+        self.lock().metadata
+    }
+
+    /// Forgets what the previous media left behind: a new source, or a media engine created again after a Heavy pause,
+    /// starts without metadata, first frame or failure (the count of ends goes on).
+    pub fn reset_media(&self) {
+        let mut state = self.lock();
+        state.metadata = false;
+        state.first_frame = false;
+        state.failure = None;
+    }
+
+    /// Records that the media engine could not be brought back (for example a Heavy resume that cannot create it), so
+    /// the clock thread reports a failed start.
+    pub fn fail(&self, reason: String) {
+        let mut state = self.lock();
+        state.failure = Some(reason);
+        state.count += 1;
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Waits up to `timeout` for the metadata of the source; `true` when it is known.
+    #[must_use]
+    pub fn wait_metadata(&self, timeout: Duration) -> bool {
+        let state = self.lock();
+        self.changed
+            .wait_timeout_while(state, timeout, |state| !state.metadata && state.failure.is_none())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .metadata
     }
 
     /// Why the source could not be played, once the engine gave up before its first frame.
@@ -130,6 +169,61 @@ impl Events {
     }
 }
 
+/// Counts the times a looping video wrapped from its end to its start: Media Foundation does not say, so the position is
+/// sampled and a jump back by more than half the duration is a wrap (D-030: the followers follow the master's wraps).
+#[derive(Debug, Default)]
+pub struct Wraps {
+    last: Option<f64>,
+    count: u32,
+}
+
+impl Wraps {
+    /// Takes one reading of the position and returns how many wraps were seen so far. Without a duration nothing counts.
+    pub fn sample(&mut self, position_s: f64, duration_s: Option<f64>) -> u32 {
+        if let (Some(last), Some(duration)) = (self.last, duration_s)
+            && last - position_s > duration / 2.0
+        {
+            self.count = self.count.saturating_add(1);
+        }
+        self.last = Some(position_s);
+        self.count
+    }
+
+    /// Forgets the last reading: a new source or a seek of our own is not a wrap.
+    pub fn rebase(&mut self) {
+        self.last = None;
+    }
+
+    /// The wraps counted so far.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+}
+
+/// How long a video that ended still had to play, from the last position reading (`position_s`, taken `age` ago, at
+/// `speed`) and its `duration_s`: nothing for a reading older than 0.4 s, at most half a second. Media Foundation reports
+/// the end of a video whose audio stream is deselected about a third of a second before its last frames were shown, and a
+/// loop that waits this long restarts together with the group's master (D-030).
+#[must_use]
+pub fn replay_wait(position_s: f64, age: Duration, speed: f64, duration_s: f64) -> Duration {
+    const FRESH: Duration = Duration::from_millis(400);
+    const LONGEST_S: f64 = 0.5;
+    if age > FRESH || !(speed.is_finite() && speed > 0.0) || !duration_s.is_finite() {
+        return Duration::ZERO;
+    }
+    let now_at = position_s + age.as_secs_f64() * speed;
+    Duration::from_secs_f64(((duration_s - now_at) / speed).clamp(0.0, LONGEST_S))
+}
+
+/// One frame in seconds from `MF_MT_FRAME_RATE` (its numerator in the high half and its denominator in the low half of a
+/// 64 bit value), or `None` for a rate that is not a positive ratio.
+#[must_use]
+pub fn frame_period_of(packed: u64) -> Option<f64> {
+    let (numerator, denominator) = (packed >> 32, packed & 0xFFFF_FFFF);
+    (numerator > 0 && denominator > 0).then(|| denominator as f64 / numerator as f64)
+}
+
 #[cfg(windows)]
 pub use imp::{PlaybackWindow, Player};
 
@@ -139,24 +233,30 @@ mod imp {
         ffi::c_void,
         path::Path,
         sync::{
-            Arc, PoisonError, RwLock,
-            atomic::{AtomicU32, Ordering, fence},
+            Arc, Mutex, PoisonError, RwLock,
+            atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence},
             mpsc,
         },
         thread::{self, JoinHandle},
+        time::{Duration, Instant},
     };
 
     use sucrose_engine::engine::EngineError;
+    use sucrose_ipc::protocol::PlaybackSettings;
     use windows::{
         Win32::{
             Foundation::{E_NOINTERFACE, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, S_OK, WPARAM},
             Media::MediaFoundation::{
-                CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineNotify,
-                IMFMediaEngineNotify_Vtbl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_PLAYBACK_HWND, MF_VERSION,
-                MFCreateAttributes, MFSTARTUP_FULL, MFShutdown, MFStartup,
+                CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineEx,
+                IMFMediaEngineNotify, IMFMediaEngineNotify_Vtbl, MF_MEDIA_ENGINE_CALLBACK,
+                MF_MEDIA_ENGINE_PLAYBACK_HWND, MF_MT_FRAME_RATE, MF_MT_MAJOR_TYPE, MF_VERSION, MFCreateAttributes,
+                MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
             },
             System::{
-                Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+                Com::{
+                    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                    StructuredStorage::{PropVariantToGUID, PropVariantToUInt64},
+                },
                 LibraryLoader::GetModuleHandleW,
             },
             UI::WindowsAndMessaging::{
@@ -168,7 +268,7 @@ mod imp {
         core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, w},
     };
 
-    use super::Events;
+    use super::{Events, Wraps, frame_period_of, replay_wait};
 
     /// `ERROR_CLASS_ALREADY_EXISTS`.
     const CLASS_EXISTS: u32 = 1410;
@@ -380,11 +480,35 @@ mod imp {
         thread: JoinHandle<()>,
     }
 
+    /// What the player changes after it started and must give again to a media engine it creates anew.
+    #[derive(Debug)]
+    struct Wanted {
+        /// Whether this renderer plays the sound (the master); a follower's audio stream is deselected (D-02).
+        audio_on: bool,
+        /// Whether the audio controller mutes the page (a follower, a volume of 0): the stream is deselected as well, which
+        /// is the only silence the audio probe can see (its stream peak does not follow the media engine's own mute).
+        page_muted: bool,
+        /// Whether the audio stream is deselected right now.
+        audio_deselected: bool,
+        /// Whether the video plays again from its start when it ends (Loop Mode).
+        looping: bool,
+    }
+
     /// The Media Foundation media engine playing one file in a [`PlaybackWindow`].
     pub struct Player {
         media: RwLock<Option<Media>>,
         events: Arc<Events>,
-        worker: std::sync::Mutex<Option<Worker>>,
+        worker: Mutex<Option<Worker>>,
+        wanted: Mutex<Wanted>,
+        /// Whether what the metadata decides (the audio stream, the frame rate) was applied to the current media.
+        settled: AtomicBool,
+        /// The frame period in seconds as `f64` bits, 0 until Media Foundation reported the video's frame rate.
+        frame_bits: AtomicU64,
+        wraps: Mutex<Wraps>,
+        /// How many ends of the media were dealt with by playing it again.
+        handled_ends: AtomicU32,
+        /// The latest position reading and when it was taken, to tell how far from its end the media was when it ended.
+        sample: Mutex<Option<(f64, Instant)>>,
     }
 
     impl Player {
@@ -393,13 +517,15 @@ mod imp {
         ///
         /// # Errors
         /// When Media Foundation or the media engine cannot be started, or refuses the source at once.
-        pub fn open(window: &PlaybackWindow, source: &Path, volume: u8, looping: bool) -> Result<Self, EngineError> {
+        pub fn open(window: &PlaybackWindow, source: &Path, settings: &PlaybackSettings) -> Result<Self, EngineError> {
             let events = Arc::new(Events::default());
             let request = Request {
                 window: window.handle(),
                 source: source.display().to_string(),
-                volume: f64::from(volume.min(100)) / 100.0,
-                looping,
+                // The media engine's own volume stays at 1.0: the renderer's audio sessions carry the volume (measured).
+                volume: 1.0,
+                // The media engine never loops by itself: the player plays the file again when it ends (see `Player::settle`).
+                looping: false,
             };
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Media, String>>(1);
             let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -426,7 +552,19 @@ mod imp {
             Ok(Self {
                 media: RwLock::new(Some(media)),
                 events,
-                worker: std::sync::Mutex::new(Some(Worker { stop: stop_tx, thread })),
+                worker: Mutex::new(Some(Worker { stop: stop_tx, thread })),
+                wanted: Mutex::new(Wanted {
+                    audio_on: false,
+                    // The engine starts muted, like a follower.
+                    page_muted: true,
+                    audio_deselected: false,
+                    looping: settings.looping,
+                }),
+                handled_ends: AtomicU32::new(0),
+                sample: Mutex::new(None),
+                settled: AtomicBool::new(false),
+                frame_bits: AtomicU64::new(0),
+                wraps: Mutex::new(Wraps::default()),
             })
         }
 
@@ -467,41 +605,200 @@ mod imp {
             }
         }
 
-        /// Sets the volume, 0..=100.
-        ///
-        /// # Errors
-        /// When Media Foundation refuses.
-        pub fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
-            let level = f64::from(volume.min(100)) / 100.0;
-            // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("volume", |media| unsafe { media.SetVolume(level) })
-        }
-
-        /// Mutes or unmutes the sound.
+        /// Mutes or unmutes the media engine's sound and, with it, deselects or selects its audio stream. Only this stream is
+        /// muted; no Windows audio session ever is (D-045).
         ///
         /// # Errors
         /// When Media Foundation refuses.
         pub fn set_muted(&self, muted: bool) -> Result<(), EngineError> {
+            self.wanted.lock().unwrap_or_else(PoisonError::into_inner).page_muted = muted;
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("mute", |media| unsafe { media.SetMuted(muted) })
+            let result = self.with("mute", |media| unsafe { media.SetMuted(muted) });
+            if self.events.metadata() {
+                self.select_audio_stream();
+            }
+            result
         }
 
-        /// Sets whether the video loops.
+        /// Sets whether the video plays again from its start when it ends. Turned on after the end it plays at once.
         ///
         /// # Errors
-        /// When Media Foundation refuses.
+        /// When Media Foundation refuses the restart.
         pub fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
+            self.wanted.lock().unwrap_or_else(PoisonError::into_inner).looping = looping;
+            if looping { self.replay_after_end() } else { Ok(()) }
+        }
+
+        /// Plays the file again from its start when it ended and Loop Mode is on. An end that came while Loop Mode was off
+        /// stays waiting: turning Loop Mode on plays it. Media Foundation reports the end of a video without sound
+        /// before the last frames were shown (measured: about a third of a second with the audio stream deselected, none
+        /// with sound), so a replay waits for what the last position reading says is left, and renderers of one group wrap
+        /// together (D-030).
+        fn replay_after_end(&self) -> Result<(), EngineError> {
+            let ended = self.events.ended();
+            if self.handled_ends.load(Ordering::SeqCst) == ended {
+                return Ok(());
+            }
+            if !self.wanted.lock().unwrap_or_else(PoisonError::into_inner).looping {
+                return Ok(());
+            }
+            let wait = self.time_left();
+            if wait > Duration::ZERO {
+                thread::sleep(wait);
+            }
+            self.handled_ends.store(ended, Ordering::SeqCst);
+            self.wraps.lock().unwrap_or_else(PoisonError::into_inner).rebase();
+            tracing::debug!(
+                wait_ms = wait.as_millis() as u64,
+                "playing the video again from its start"
+            );
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("loop", |media| unsafe { media.SetLoop(looping) })
+            self.with("replay", |media| unsafe {
+                media.SetCurrentTime(0.0)?;
+                media.Play()
+            })
+        }
+
+        /// How long the last position reading says the media still had to play when it ended (see [`replay_wait`]).
+        fn time_left(&self) -> Duration {
+            let Some((position, taken)) = *self.sample.lock().unwrap_or_else(PoisonError::into_inner) else {
+                return Duration::ZERO;
+            };
+            let Some(duration) = self.duration_s() else {
+                return Duration::ZERO;
+            };
+            replay_wait(position, taken.elapsed(), self.speed(), duration)
         }
 
         /// The playback position in seconds.
         #[must_use]
         pub fn position_s(&self) -> Option<f64> {
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("position", |media| Ok(unsafe { media.GetCurrentTime() }))
+            let position = self
+                .with("position", |media| Ok(unsafe { media.GetCurrentTime() }))
                 .ok()
-                .filter(|position| position.is_finite())
+                .filter(|position| position.is_finite())?;
+            let duration = self.duration_s();
+            *self.sample.lock().unwrap_or_else(PoisonError::into_inner) = Some((position, Instant::now()));
+            self.wraps
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sample(position, duration);
+            Some(position)
+        }
+
+        /// How many times the video wrapped from its end to its start (a loop), counted from the sampled position.
+        #[must_use]
+        pub fn wraps(&self) -> u32 {
+            self.wraps.lock().unwrap_or_else(PoisonError::into_inner).count()
+        }
+
+        /// One frame in seconds and whether the value is final: the video stream's frame rate once Media Foundation
+        /// reported it, else the common 30 frames a second as an estimate.
+        #[must_use]
+        pub fn frame_period(&self) -> (f64, bool) {
+            let known = f64::from_bits(self.frame_bits.load(Ordering::Acquire));
+            if known > 0.0 {
+                (known, true)
+            } else {
+                (1.0 / 30.0, false)
+            }
+        }
+
+        /// Applies what the metadata of the source decides, once per media: the audio stream the role wants and the video's
+        /// frame rate. The clock thread calls it on every turn, and it samples the position so a wrap is seen soon.
+        pub fn settle(&self) {
+            if self.events.metadata() && !self.settled.swap(true, Ordering::SeqCst) {
+                self.select_audio_stream();
+                self.read_frame_rate();
+            }
+            if let Err(error) = self.replay_after_end() {
+                tracing::warn!(%error, "cannot play the video again from its start");
+            }
+            let _ = self.position_s();
+        }
+
+        /// Takes on the role: the master selects the audio stream, a follower deselects it, so it opens no audio at all
+        /// (D-02). The mute is the audio controller's, not the role's, so a master at volume 0 stays silent: the stream is
+        /// selected only for a master that is not muted. It is selected as soon as the metadata names it; a failure is
+        /// logged and the mute alone keeps the follower silent.
+        pub fn set_audio(&self, on: bool) {
+            self.wanted.lock().unwrap_or_else(PoisonError::into_inner).audio_on = on;
+            if self.events.metadata() {
+                self.select_audio_stream();
+            }
+        }
+
+        /// Selects or deselects the audio stream as `audio_on` wants it; a failure is logged and the mute stays.
+        fn select_audio_stream(&self) {
+            let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            let deselect = !(wanted.audio_on && !wanted.page_muted);
+            if deselect == wanted.audio_deselected {
+                return;
+            }
+            let done = self.with("audio stream", |media| {
+                let engine: IMFMediaEngineEx = media.cast()?;
+                // SAFETY: the engine is alive while `with` runs the closure.
+                let streams = unsafe { engine.GetNumberOfStreams() }?;
+                for index in 0..streams {
+                    // SAFETY: as above; the value is cleared when it drops.
+                    let Ok(kind) = (unsafe { engine.GetStreamAttribute(index, &MF_MT_MAJOR_TYPE) }) else {
+                        continue;
+                    };
+                    // SAFETY: `kind` is a live value.
+                    if unsafe { PropVariantToGUID(&kind) }.ok() == Some(MFMediaType_Audio) {
+                        // SAFETY: as above.
+                        unsafe {
+                            engine.SetStreamSelection(index, !deselect)?;
+                            engine.ApplyStreamSelections()?;
+                        }
+                        tracing::info!(index, selected = !deselect, "audio stream selection");
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            });
+            match done {
+                Ok(true) => wanted.audio_deselected = deselect,
+                Ok(false) => {
+                    // A video without sound has nothing to select.
+                    wanted.audio_deselected = deselect;
+                }
+                Err(error) => tracing::warn!(%error, "cannot change the audio stream selection, the mute stays"),
+            }
+        }
+
+        /// Reads the video stream's frame rate, so the follower knows how long one frame is.
+        fn read_frame_rate(&self) {
+            let rate = self.with("frame rate", |media| {
+                let engine: IMFMediaEngineEx = media.cast()?;
+                // SAFETY: the engine is alive while `with` runs the closure.
+                let streams = unsafe { engine.GetNumberOfStreams() }?;
+                for index in 0..streams {
+                    // SAFETY: as above.
+                    let Ok(kind) = (unsafe { engine.GetStreamAttribute(index, &MF_MT_MAJOR_TYPE) }) else {
+                        continue;
+                    };
+                    // SAFETY: `kind` is a live value.
+                    if unsafe { PropVariantToGUID(&kind) }.ok() != Some(MFMediaType_Video) {
+                        continue;
+                    }
+                    // SAFETY: as above.
+                    let packed = unsafe { engine.GetStreamAttribute(index, &MF_MT_FRAME_RATE) }?;
+                    // SAFETY: `packed` is a live value.
+                    return unsafe { PropVariantToUInt64(&packed) };
+                }
+                Err(windows::core::Error::from(E_POINTER))
+            });
+            match rate.ok().and_then(frame_period_of) {
+                Some(period) => {
+                    self.frame_bits.store(period.to_bits(), Ordering::Release);
+                    tracing::info!(frame_ms = period * 1000.0, "video frame rate");
+                }
+                None => {
+                    tracing::info!("media foundation reports no frame rate, the follower assumes 30 frames a second")
+                }
+            }
         }
 
         /// The length of the file in seconds, when known.
@@ -728,6 +1025,95 @@ mod tests {
         );
         drop(notify);
         assert_eq!(Arc::strong_count(&events), 1, "the last release frees the sink");
+    }
+
+    #[test]
+    fn the_metadata_is_known_after_its_event_and_forgotten_for_a_new_media() {
+        let events = Events::default();
+        assert!(!events.metadata());
+        assert!(!events.wait_metadata(Duration::from_millis(1)));
+
+        events.notify(EVENT_LOADED_METADATA, 0, 0);
+        events.notify(EVENT_FIRST_FRAME_READY, 0, 0);
+        assert!(events.metadata());
+        assert!(events.wait_metadata(Duration::from_millis(1)));
+
+        events.notify(EVENT_ENDED, 0, 0);
+        events.reset_media();
+        assert!(!events.metadata() && !events.has_started());
+        assert_eq!(events.ended(), 1, "the count of ends goes on");
+    }
+
+    #[test]
+    fn a_media_engine_that_could_not_be_brought_back_is_a_start_failure() {
+        let events = Events::default();
+        events.fail("could not create".to_owned());
+
+        assert_eq!(events.failure().as_deref(), Some("could not create"));
+        assert!(events.wait(Duration::from_millis(1)), "the clock thread is woken");
+        assert!(!events.wait_metadata(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_jump_back_by_more_than_half_the_duration_is_a_wrap() {
+        let mut wraps = Wraps::default();
+        assert_eq!(wraps.sample(0.0, Some(6.0)), 0);
+        assert_eq!(wraps.sample(2.5, Some(6.0)), 0);
+        assert_eq!(wraps.sample(5.9, Some(6.0)), 0);
+        assert_eq!(wraps.sample(0.4, Some(6.0)), 1, "the video came round");
+        assert_eq!(wraps.sample(3.0, Some(6.0)), 1);
+        assert_eq!(
+            wraps.sample(2.0, Some(6.0)),
+            1,
+            "a small step back is a seek, not a wrap"
+        );
+        assert_eq!(wraps.sample(5.5, Some(6.0)), 1);
+        assert_eq!(wraps.sample(0.1, Some(6.0)), 2);
+        assert_eq!(wraps.count(), 2);
+    }
+
+    #[test]
+    fn a_new_source_or_our_own_seek_is_not_a_wrap_and_no_duration_counts_nothing() {
+        let mut wraps = Wraps::default();
+        wraps.sample(5.0, Some(6.0));
+        wraps.rebase();
+        assert_eq!(wraps.sample(0.0, Some(6.0)), 0);
+
+        assert_eq!(wraps.sample(5.0, None), 0);
+        assert_eq!(wraps.sample(0.0, None), 0);
+    }
+
+    #[test]
+    fn the_frame_rate_is_a_ratio_of_two_halves() {
+        let rate = |numerator: u64, denominator: u64| (numerator << 32) | denominator;
+
+        assert_eq!(frame_period_of(rate(30, 1)), Some(1.0 / 30.0));
+        let ntsc = frame_period_of(rate(30_000, 1001)).expect("29.97 fps");
+        assert!((ntsc - 1001.0 / 30_000.0).abs() < 1e-12, "{ntsc}");
+        assert_eq!(frame_period_of(rate(0, 1)), None);
+        assert_eq!(frame_period_of(rate(30, 0)), None);
+        assert_eq!(frame_period_of(0), None);
+    }
+
+    #[test]
+    fn a_replay_waits_for_what_the_last_reading_says_was_left_but_never_long() {
+        let ms = Duration::from_millis;
+
+        // 5.62 s read 52 ms ago at normal speed: 5.672 s now, 0.328 s of a 6 s video were left.
+        let wait = replay_wait(5.62, ms(52), 1.0, 6.0);
+        assert!((wait.as_secs_f64() - 0.328).abs() < 1e-9, "{wait:?}");
+        // Past the end already (the master with sound): nothing to wait for.
+        assert_eq!(replay_wait(6.0, ms(75), 1.0, 6.0), Duration::ZERO);
+        // At half speed the same media time takes twice as long.
+        let slow = replay_wait(5.62, ms(52), 0.5, 6.0);
+        assert!(
+            (slow.as_secs_f64() - 0.5).abs() < 1e-9,
+            "never more than half a second: {slow:?}"
+        );
+        // A reading too old to say anything, and values that make no sense.
+        assert_eq!(replay_wait(1.0, ms(900), 1.0, 6.0), Duration::ZERO);
+        assert_eq!(replay_wait(5.0, ms(10), 0.0, 6.0), Duration::ZERO);
+        assert_eq!(replay_wait(5.0, ms(10), 1.0, f64::NAN), Duration::ZERO);
     }
 
     #[test]
