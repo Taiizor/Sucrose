@@ -94,9 +94,17 @@ function SucrosePlay() {
 
 function SucrosePause() { video.pause(); }
 
+// HTML reads "ended" as false while the loop attribute is set, so whether the clip played to its end is read before the
+// loop changes (the legacy SetLoop compared currentTime with duration). An ended clip plays again (Chromium's play()
+// starts it from its start, the loop set or not), unless a pause of the engine holds the page (the Light pause keeps its
+// state in window.__sucroseLight): the resume plays it then.
 function SucroseLoopMode(on) {
+  var ended = video.ended;
   video.loop = Boolean(on);
-  if (video.loop && video.ended) { SucrosePlay(); }
+  if (!video.loop || !ended) { return; }
+  var light = window.__sucroseLight;
+  if (light && light.hidden) { return; }
+  SucrosePlay();
 }
 
 function SucroseStretchMode(name) {

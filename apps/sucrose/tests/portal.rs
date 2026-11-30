@@ -4539,3 +4539,297 @@ fn the_silent_rule_mutes_while_another_application_plays() {
     };
     eprintln!("{NAME}: {back_line}");
 }
+
+/// A Bun script that evaluates one expression in the generated page behind a developer port (CDP `Runtime.evaluate`,
+/// awaiting a promise) and prints the string the expression returns, or `null`. The test writes it into the scratch
+/// folder with the expression filled in; it is never kept in the repository.
+const PAGE_PROBE: &str = r#"const port = Number(Bun.argv[2]);
+const expression = __EXPRESSION__;
+const targets: any[] = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
+const page = targets.find((t) => t.type === "page" && String(t.url).startsWith("https://sucrose.wallpaper.engine/"));
+if (!page) {
+  console.log("null");
+  process.exit(0);
+}
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+socket.onopen = () =>
+  socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+socket.onmessage = (event) => {
+  const message = JSON.parse(String(event.data));
+  if (message.id === 1) {
+    console.log(message.result?.result?.value ?? "null");
+    process.exit(0);
+  }
+};
+setTimeout(() => {
+  console.log("null");
+  process.exit(0);
+}, 8000);
+"#;
+
+/// What the `<video>` of a generated Video page holds, as a JSON text: whether it loops, is paused or has ended, where it
+/// is and how long the clip is.
+const VIDEO_STATE: &str = "JSON.stringify((function(){var v=document.getElementById('video');\
+return v?{loop:v.loop,paused:v.paused,ended:v.ended,time:v.currentTime,duration:v.duration}:null;})())";
+
+/// A plain `play()` on the `<video>` of a generated Video page and where it is half a second later, as a JSON text; the
+/// failure message of a test that expected the page to play on its own uses it to tell a refused play from one never made.
+const PLAIN_PLAY: &str = "(async function(){var v=document.getElementById('video');var from=v.currentTime;\
+try{await v.play();}catch(e){return JSON.stringify({refused:String(e)});}\
+await new Promise(function(r){setTimeout(r,500);});\
+return JSON.stringify({from:from,paused:v.paused,time:v.currentTime});})()";
+
+/// Loop Mode turned off and on again while the clip plays mid-way, through the page's own function, and where the clip was
+/// before and after, as a JSON text. Both calls run in one task, so the group sync (D-043) cannot move the clip in between.
+const LOOP_WHILE_PLAYING: &str = "(async function(){var v=document.getElementById('video');\
+for(var i=0;i<60&&!(v.currentTime>0.5&&v.currentTime<v.duration-0.5);i++){await new Promise(function(r){setTimeout(r,50);});}\
+var before=v.currentTime;SucroseLoopMode(false);SucroseLoopMode(true);\
+return JSON.stringify({before:before,after:v.currentTime,paused:v.paused,loop:v.loop});})()";
+
+/// The clip sent to its end with the loop off, the engine's Light pause script, Loop Mode turned on, half a second, then the
+/// engine's resume script, as one expression whose JSON text says whether the clip had ended, stayed paused during the
+/// pause and played after the resume.
+fn loop_on_during_a_light_pause() -> String {
+    [
+        "(async function(){var v=document.getElementById('video');",
+        "var wait=function(ms){return new Promise(function(r){setTimeout(r,ms);});};",
+        "SucroseLoopMode(false);v.currentTime=v.duration;",
+        "for(var i=0;i<40&&!v.ended;i++){await wait(50);}",
+        "var ended=v.ended;",
+        sucrose_engine_web::js::pause_script(true),
+        "SucroseLoopMode(true);await wait(500);",
+        "var held={ended:ended,paused:v.paused,time:v.currentTime};",
+        sucrose_engine_web::js::pause_script(false),
+        "await wait(500);",
+        "return JSON.stringify({held:held,resumed:{paused:v.paused,loop:v.loop}});})()",
+    ]
+    .concat()
+}
+
+/// The value `expression` gives in the page behind the developer port `port`, parsed from the JSON text it returns;
+/// `None` when Bun cannot run or nothing answers yet.
+fn evaluate_in_page(service: &TestService, port: u16, expression: &str) -> Option<Value> {
+    let script = service.dir.join("page-probe.ts");
+    let literal = serde_json::to_string(expression).expect("a string encodes");
+    std::fs::write(&script, PAGE_PROBE.replace("__EXPRESSION__", &literal)).expect("the probe script can be written");
+    let output = std::process::Command::new("bun")
+        .arg(&script)
+        .arg(port.to_string())
+        .current_dir(&service.dir)
+        .output()
+        .ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Waits up to `seconds` until the video of the page behind every port in `ports` passes `done` and returns their
+/// states; the states last seen when the time is up.
+fn wait_for_videos(
+    service: &TestService,
+    ports: &[u16],
+    seconds: u64,
+    done: impl Fn(&Value) -> bool,
+) -> Result<BTreeMap<u16, Value>, BTreeMap<u16, Value>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut seen: BTreeMap<u16, Value> = BTreeMap::new();
+    loop {
+        for &port in ports {
+            if seen.get(&port).is_some_and(&done) {
+                continue;
+            }
+            if let Some(state) = evaluate_in_page(service, port, VIDEO_STATE) {
+                seen.insert(port, state);
+            }
+        }
+        if seen.len() == ports.len() && seen.values().all(&done) {
+            return Ok(seen);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(seen);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// A short clip the Chromium engines play (VP9, AV1 or H.264 in MP4 or WebM): `SUCROSE_TEST_WEB_VIDEO` when set, else
+/// `target/web-loop-video/clip.mp4` (for example
+/// `ffmpeg -f lavfi -i testsrc=size=640x360:rate=30 -t 3 -c:v libvpx-vp9 -pix_fmt yuv420p clip.mp4`). The `tone-video`
+/// fixture is an AVI, which Chromium does not play.
+fn web_video_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SUCROSE_TEST_WEB_VIDEO").map(PathBuf::from) {
+        return Some(path).filter(|path| path.is_file());
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = root
+        .ancestors()
+        .nth(2)?
+        .join("target")
+        .join("web-loop-video")
+        .join("clip.mp4");
+    file.is_file().then_some(file)
+}
+
+/// Loop Mode turned on after a Web Video ended plays it again (PLAY-06 parity with the legacy SetLoop, debug
+/// web-video-loop-on-after-end): a Video theme on `engine_name` with WallpaperLoop off plays its clip once and every
+/// page reports `ended`; after WallpaperLoop on, every page loops, is not paused and is back before the end of the clip.
+/// Then, on the same pages, a loop change while the clip plays leaves it where it is, and a loop turned on after the end
+/// during the engine's Light pause keeps the clip paused until the resume plays it. The pages are read through the
+/// developer port of every renderer (`port` plus its slot). It plays a real wallpaper on
+/// the desktop and needs Bun and a short clip, so it runs on purpose and skips where the engine, Bun or the clip is
+/// missing.
+#[allow(clippy::print_stderr)]
+fn a_loop_turned_on_after_the_end_plays_the_web_video_again(
+    test: &str,
+    scratch: &str,
+    engine_setting: &str,
+    engine_name: &str,
+    port: u16,
+) {
+    if !service_runs(test) {
+        return;
+    }
+    if std::process::Command::new("bun").arg("--version").output().is_err() {
+        skipped(test, "Bun is not on the PATH");
+        return;
+    }
+    let Some(video) = web_video_file() else {
+        skipped(
+            test,
+            "no clip: set SUCROSE_TEST_WEB_VIDEO or write target/web-loop-video/clip.mp4 (see web_video_file)",
+        );
+        return;
+    };
+    let service = TestService::start_logging(
+        scratch,
+        &json!({
+            "Engine": { "Video": engine_setting, "DeveloperPort": port, "WallpaperLoop": false },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+        "info,sucrose_engine_cef=debug,sucrose_engine_webview2=debug",
+    );
+    write_video_theme(&service, "web-video-loop", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Video) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "web-video-loop"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        eprintln!("{test}: slot {slot}: {}", starts(log)[0]);
+    }
+    if started
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return;
+    }
+    let ports: Vec<u16> = (0..monitor_slots())
+        .map(|offset| port + u16::try_from(offset).expect("a few slots"))
+        .collect();
+
+    // Loop Mode off: every page plays the clip once and stops on its last frame.
+    let ended = wait_for_videos(&service, &ports, 60, |state| {
+        state["loop"] == false && state["ended"] == true
+    })
+    .unwrap_or_else(|seen| {
+        panic!(
+            "every page had to end its clip with the loop off, seen {seen:?}: {}",
+            renderer_logs(&service)
+        )
+    });
+    for (port, state) in &ended {
+        eprintln!("{test}: developer port {port}, loop off: {state}");
+    }
+
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(true)));
+    wait_for_renderer_log(&service, "loop changed looping=true", 10);
+
+    // Loop Mode on: every page plays the clip again from its start and keeps looping.
+    let playing = |state: &Value| {
+        state["loop"] == true
+            && state["paused"] == false
+            && state["time"]
+                .as_f64()
+                .zip(state["duration"].as_f64())
+                .is_some_and(|(time, duration)| time < duration - 0.1)
+    };
+    match wait_for_videos(&service, &ports, 10, playing) {
+        Ok(again) => {
+            for (port, state) in &again {
+                eprintln!("{test}: developer port {port}, loop on: {state}");
+            }
+        }
+        Err(seen) => {
+            let plain: BTreeMap<u16, Option<Value>> = ports
+                .iter()
+                .map(|&port| (port, evaluate_in_page(&service, port, PLAIN_PLAY)))
+                .collect();
+            panic!(
+                "every page had to play its clip again after Loop Mode was turned on, seen {seen:?}; a plain play() \
+                 through the developer port then gave {plain:?}: {}",
+                renderer_logs(&service)
+            );
+        }
+    }
+
+    // The neighbours on the same pages: Loop Mode off and on again while the clip plays does not send it back to its
+    // start, and Loop Mode turned on after the end during a Light pause leaves the clip paused until the resume.
+    for &port in &ports {
+        let mid = evaluate_in_page(&service, port, LOOP_WHILE_PLAYING).expect("the page answers");
+        eprintln!("{test}: developer port {port}, loop off and on while playing: {mid}");
+        let before = mid["before"].as_f64().unwrap_or(0.0);
+        let after = mid["after"].as_f64().unwrap_or(0.0);
+        assert!(
+            before > 0.5 && after >= before - 0.05 && mid["paused"] == false && mid["loop"] == true,
+            "a loop change while the clip plays must not restart it on port {port}: {mid}"
+        );
+
+        let paused = evaluate_in_page(&service, port, &loop_on_during_a_light_pause()).expect("the page answers");
+        eprintln!("{test}: developer port {port}, loop on after the end during a Light pause: {paused}");
+        assert_eq!(
+            paused["held"]["ended"], true,
+            "the clip reached its end before the pause on port {port}: {paused}"
+        );
+        assert_eq!(
+            paused["held"]["paused"], true,
+            "a Light pause keeps the ended clip paused on port {port}: {paused}"
+        );
+        assert_eq!(
+            paused["resumed"]["paused"], false,
+            "the resume plays the clip on port {port}: {paused}"
+        );
+        assert_eq!(
+            paused["resumed"]["loop"], true,
+            "the loop stays on on port {port}: {paused}"
+        );
+    }
+}
+
+/// Loop Mode turned on after the end plays a Video theme again on CEF.
+#[test]
+#[ignore = "plays a video on CEF from a scratch data folder; debug web-video-loop-on-after-end runs it"]
+fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_cef() {
+    a_loop_turned_on_after_the_end_plays_the_web_video_again(
+        "a_loop_turned_on_after_the_end_plays_the_web_video_again_on_cef",
+        "web-video-loop-cef",
+        "CefSharpLive",
+        "Cef",
+        9360,
+    );
+}
+
+/// Loop Mode turned on after the end plays a Video theme again on WebView2.
+#[test]
+#[ignore = "plays a video on WebView2 from a scratch data folder; debug web-video-loop-on-after-end runs it"]
+fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2() {
+    a_loop_turned_on_after_the_end_plays_the_web_video_again(
+        "a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2",
+        "web-video-loop-webview2",
+        "WebViewLive",
+        "WebView2",
+        9370,
+    );
+}
