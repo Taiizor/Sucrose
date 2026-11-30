@@ -78,13 +78,22 @@ fn the_engine_report_follows_the_welcome_and_comes_again_on_request() {
     let report = wait_for_engines(&portal);
 
     assert_eq!(report.engines.len(), 7, "{report:?}");
+    // libVLC is in the build since plan 04-72: Ready when its vlc folder is next to the executable, Missing otherwise.
     assert!(
         report
             .engines
             .iter()
             .any(|engine| engine.engine == EngineType::VlcPlayerLive
+                && matches!(engine.state, EngineState::Ready { .. } | EngineState::Missing { .. })),
+        "libVLC is in this build: {report:?}"
+    );
+    assert!(
+        report
+            .engines
+            .iter()
+            .any(|engine| engine.engine == EngineType::NebulaLive
                 && engine.state == EngineState::Unsupported { architecture: false }),
-        "libVLC is not in this build: {report:?}"
+        "the built-in video player is not in this build: {report:?}"
     );
     assert!(report.fallbacks.is_empty(), "nothing plays, so no fallback: {report:?}");
 
