@@ -31,7 +31,7 @@ Sucrose is an open-source live wallpaper engine (GIF, URL, Web, Video, YouTube a
 
 ## Workspace (see `docs/ARCHITECTURE.md`)
 
-`crates/` (exists: sucrose-core, sucrose-log, sucrose-platform, -config, -ipc, -engine, -engine-web, -engine-cef, -engine-mpv, -sysinfo; planned: -engine-* for the other engines, -store, -update), `apps/` (sucrose service/renderer, sucrose-portal UI; planned: sucrose-setup), `xtask/` (automation), `docs/`, `src/` (legacy, excluded from the workspace), `exp/` (experiments, excluded).
+`crates/` (exists: sucrose-core, sucrose-log, sucrose-platform, -config, -ipc, -engine, -engine-web, -engine-cef, -engine-mpv, -engine-gif, -engine-webview2, -engine-vlc, -engine-mf, -sysinfo; planned: -engine-* for the other engines, -store, -update), `apps/` (sucrose service/renderer, sucrose-portal UI; planned: sucrose-setup), `xtask/` (automation), `docs/`, `src/` (legacy, excluded from the workspace), `exp/` (experiments, excluded).
 
 ## Commands
 
