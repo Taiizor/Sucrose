@@ -1,0 +1,214 @@
+//! Plays the `tone-video` fixture on the libVLC that `cargo xtask fetch-engines --engine libvlc` extracted under
+//! `target/engines/vlc`, on dummy outputs (no window, no sound). Ignored by default, so CI needs no libVLC:
+//! `cargo test -p sucrose-engine-vlc --test player -- --ignored --test-threads=1`.
+#![cfg(windows)]
+#![allow(clippy::print_stderr)]
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use sucrose_core::settings::Stretch;
+use sucrose_engine_vlc::{loader, player::Player};
+use sucrose_ipc::protocol::PlaybackSettings;
+
+fn workspace() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crate sits two folders below the workspace root")
+        .to_path_buf()
+}
+
+/// `<target>/engines/vlc/<arch>/dist/libvlc.dll`, where `fetch-engines` leaves the verified files.
+fn fetched_dll() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace().join("target"), PathBuf::from);
+    let arch = match std::env::consts::ARCH {
+        "x86" => "i686",
+        other => other,
+    };
+    target
+        .join("engines")
+        .join("vlc")
+        .join(arch)
+        .join("dist")
+        .join("libvlc.dll")
+}
+
+/// The 5 s AVI of the `tone-video` fixture (`cargo xtask synth-library --out target/tone-video --count 2
+/// --media-fixtures --select tone-video --force`).
+fn tone_video() -> PathBuf {
+    workspace()
+        .join("target")
+        .join("tone-video")
+        .join("Library")
+        .join("tone-video")
+        .join("tone.avi")
+}
+
+fn open(looping: bool) -> Player {
+    let vlc = loader::load(&fetched_dll()).unwrap_or_else(|error| panic!("{error} ({})", error.hint()));
+    let settings = PlaybackSettings {
+        looping,
+        volume: 100,
+        ..PlaybackSettings::default()
+    };
+    Player::open_for_tests(vlc, &tone_video(), &settings, (1920, 1080)).expect("the tone video plays")
+}
+
+fn wait_until(seconds: u64, what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while !condition() {
+        assert!(Instant::now() < deadline, "no {what} within {seconds} s");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_looping_video_wraps_and_raises_the_loop_count() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+
+    wait_until(12, "loop wrap", || player.loop_gen() >= 1);
+
+    assert!(!player.has_ended(), "a looping video never ends");
+    let duration = player.duration_s().expect("the length is known by now");
+    eprintln!(
+        "loop wrap seen, duration {duration:.2} s, loop_gen {}",
+        player.loop_gen()
+    );
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn without_the_loop_the_video_ends_and_the_loop_turned_on_plays_it_again_from_the_start() {
+    let player = open(false);
+    wait_until(12, "first frame", || player.has_started());
+    wait_until(12, "end", || player.has_ended());
+    assert_eq!(player.loop_gen(), 0, "an ending is no loop");
+
+    player.set_loop(true).expect("the loop can be turned on after the end");
+
+    assert!(!player.has_ended(), "the media starts again");
+    wait_until(12, "first frame after the loop was turned on", || player.has_started());
+    let position = player.position_s().expect("a position");
+    eprintln!("replayed from {position:.2} s");
+    assert!(position < 2.0, "playback restarted from the beginning: {position}");
+    wait_until(12, "loop wrap", || player.loop_gen() >= 1);
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_live_loop_change_plays_on_from_the_current_position() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    wait_until(12, "position past 2 s", || {
+        player.position_s().is_some_and(|p| p >= 2.0)
+    });
+
+    player.set_loop(false).expect("the loop can be turned off live");
+    wait_until(12, "first frame after the change", || player.has_started());
+    let position = player.position_s().expect("a position");
+    eprintln!("after the loop change at {position:.2} s");
+
+    assert!(
+        position >= 1.5,
+        "the video went on from where it was, not from 0: {position}"
+    );
+    wait_until(12, "end without the loop", || player.has_ended());
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_heavy_pause_stops_the_player_and_the_resume_goes_on_from_its_position() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    wait_until(12, "position past 1.5 s", || {
+        player.position_s().is_some_and(|p| p >= 1.5)
+    });
+
+    player.set_paused(true, false).expect("Light pause");
+    player.set_paused(true, true).expect("Heavy pause");
+    assert!(player.is_paused());
+    assert!(!player.has_started(), "the decoder and the video output are released");
+    std::thread::sleep(Duration::from_millis(500));
+
+    player.set_paused(false, true).expect("resume");
+    assert!(!player.is_paused());
+    wait_until(12, "first frame after the resume", || player.has_started());
+    let position = player.position_s().expect("a position");
+    eprintln!("resumed at {position:.2} s");
+    assert!(
+        (1.2..3.5).contains(&position),
+        "playback went on near 1.5 s: {position}"
+    );
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_light_pause_holds_the_position_and_the_stretch_modes_do_not_disturb_playback() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+
+    player.set_paused(true, false).expect("Light pause");
+    std::thread::sleep(Duration::from_millis(400));
+    let held = player.position_s().expect("a position");
+    std::thread::sleep(Duration::from_millis(600));
+    let still = player.position_s().expect("a position");
+    assert!((still - held).abs() < 0.1, "paused at {held}, now {still}");
+    player.set_paused(false, false).expect("resume");
+
+    for stretch in [Stretch::Fill, Stretch::UniformToFill, Stretch::Uniform, Stretch::None] {
+        player.set_stretch(stretch).expect("a stretch mode is accepted");
+    }
+    player.set_size((1280, 720));
+    wait_until(5, "playback going on", || {
+        player.position_s().is_some_and(|p| p > still + 0.2)
+    });
+    let (period, is_final) = player.frame_period();
+    eprintln!("frame period {period:.4} s, final {is_final}");
+    assert!(is_final, "the container's frame rate is read once playing");
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_new_source_plays_in_the_running_player() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    wait_until(12, "position past 1.5 s", || {
+        player.position_s().is_some_and(|p| p >= 1.5)
+    });
+
+    player
+        .load_source(&tone_video(), &PlaybackSettings::default())
+        .expect("the same file loads again");
+
+    wait_until(12, "first frame of the new source", || player.has_started());
+    let position = player.position_s().expect("a position");
+    assert!(position < 1.5, "the new source starts from the beginning: {position}");
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn the_audio_track_follows_the_role_and_the_page_mute() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    // Without a master role the player is silent: the clock thread's wait switches the track off once libVLC announced it.
+    wait_until(5, "the audio track off", || {
+        player.wait_event(Duration::from_millis(50));
+        player.audio_track() == -1
+    });
+
+    player.set_audio(true).expect("the master plays sound");
+    assert!(player.audio_track() >= 0, "the master has an audio track");
+
+    player.set_page_mute(true).expect("the page mute");
+    assert_eq!(player.audio_track(), -1, "a muted page opens no audio stream");
+    player.set_page_mute(false).expect("the page unmute");
+    assert!(player.audio_track() >= 0, "unmuted again");
+
+    player.set_audio(false).expect("a follower again");
+    assert_eq!(player.audio_track(), -1);
+}
