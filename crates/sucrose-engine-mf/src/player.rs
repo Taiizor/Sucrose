@@ -219,24 +219,36 @@ pub fn replay_wait(position_s: f64, age: Duration, speed: f64, duration_s: f64) 
     Duration::from_secs_f64(((duration_s - now_at) / speed).clamp(0.0, LONGEST_S))
 }
 
-/// The arguments of `UpdateVideoStream` for `stretch`: the part of the video as left, top, right, bottom in 0..1 of its
-/// `native` size, and the rectangle of the window it is drawn into as left, top, right, bottom in whole pixels of the
-/// `surface`. Both come from the shared `sucrose_engine::fit`, so Media Foundation draws what the built-in GIF renderer does
-/// (DESK-05).
+/// Where the media engine shows the video of one stretch mode: the part of the video as left, top, right, bottom in 0..1
+/// of its native size (`UpdateVideoStream`'s source) and the rectangle of the surface the player's window covers as x, y,
+/// width, height in whole pixels; the media engine draws the part over the whole window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoPlacement {
+    /// The part of the video, in 0..1 of its native size.
+    pub source: [f32; 4],
+    /// The player's window on the surface: x, y, width, height.
+    pub window: (i32, i32, i32, i32),
+}
+
+/// The placement of the `native` sized video on the `surface` for `stretch`, from the shared rectangles of
+/// `sucrose_engine::fit`, so Media Foundation shows what the built-in GIF renderer does (DESK-05). The window is the fit
+/// destination because the media engine in HWND mode ignores the left and top of the destination it is given and draws
+/// at the window's top-left (debug mf-stretch-placement-wrong). It also always keeps the part's aspect ratio, so Fill,
+/// whose destination has another one, shows the whole video letterboxed inside the surface, like Uniform, until the
+/// frame-server mode of plan 04-82.
 #[must_use]
-pub fn video_rects(stretch: Stretch, native: (u32, u32), surface: (u32, u32)) -> ([f32; 4], [i32; 4]) {
+pub fn video_placement(stretch: Stretch, native: (u32, u32), surface: (u32, u32)) -> VideoPlacement {
     let (destination, source) = fit(stretch, native, surface);
     let (width, height) = (native.0.max(1) as f32, native.1.max(1) as f32);
-    let (x, y, w, h) = pixels(destination);
-    (
-        [
+    VideoPlacement {
+        source: [
             source[0] / width,
             source[1] / height,
             source[2] / width,
             source[3] / height,
         ],
-        [x, y, x + w, y + h],
-    )
+        window: pixels(destination),
+    }
 }
 
 /// One frame in seconds from `MF_MT_FRAME_RATE` (its numerator in the high half and its denominator in the low half of a
@@ -285,15 +297,15 @@ mod imp {
                 LibraryLoader::GetModuleHandleW,
             },
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_NOACTIVATE, SWP_NOZORDER,
-                SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
-                WS_VISIBLE,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+                SWP_NOZORDER, SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+                WS_EX_NOACTIVATE, WS_VISIBLE,
             },
         },
         core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, w},
     };
 
-    use super::{Events, Wraps, frame_period_of, replay_wait, video_rects};
+    use super::{Events, Wraps, frame_period_of, replay_wait, video_placement};
 
     /// `ERROR_CLASS_ALREADY_EXISTS`.
     const CLASS_EXISTS: u32 = 1410;
@@ -368,7 +380,8 @@ mod imp {
             Ok(Self { window })
         }
 
-        /// Gives the window the surface's new size.
+        /// Gives the window the surface's new size; the player places it inside the surface again once it knows the video's
+        /// size.
         pub fn resize(&self, width: u32, height: u32) {
             let width = i32::try_from(width.max(1)).unwrap_or(i32::MAX);
             let height = i32::try_from(height.max(1)).unwrap_or(i32::MAX);
@@ -381,6 +394,25 @@ mod imp {
 
         fn handle(&self) -> u64 {
             self.window.0 as usize as u64
+        }
+    }
+
+    /// Moves the player's window (owned by the surface thread) to `rect` (x, y, width, height on the surface) without
+    /// waiting for that thread: the request is posted to it.
+    fn place_window(window: u64, rect: (i32, i32, i32, i32)) -> windows::core::Result<()> {
+        let (x, y, width, height) = rect;
+        // SAFETY: `window` is the player's child window, destroyed only after the media engine was shut down; an
+        // asynchronous request never blocks on the owning thread.
+        unsafe {
+            SetWindowPos(
+                HWND(window as usize as *mut c_void),
+                None,
+                x,
+                y,
+                width.max(1),
+                height.max(1),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
         }
     }
 
@@ -945,8 +977,9 @@ mod imp {
             self.apply_stretch()
         }
 
-        /// Gives the media engine the part of the video and the rectangle of the window the stretch mode draws it into: the
-        /// rectangles of the shared `sucrose_engine::fit`, the source normalized to the native size (`UpdateVideoStream`).
+        /// Puts the video where the stretch mode wants it (`video_placement`, from the shared `sucrose_engine::fit`): the
+        /// media engine gets the part of the video and draws it over its whole window (`UpdateVideoStream` from 0,0), and
+        /// the window is moved to the destination; the black surface shows around it.
         fn apply_stretch(&self) -> Result<(), EngineError> {
             let (stretch, surface) = {
                 let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
@@ -961,18 +994,19 @@ mod imp {
                     // Audio only, or the size is not known yet: nothing to fit.
                     return Ok(());
                 }
-                let (source, destination) = video_rects(stretch, (width, height), surface);
+                let placement = video_placement(stretch, (width, height), surface);
                 let source = MFVideoNormalizedRect {
-                    left: source[0],
-                    top: source[1],
-                    right: source[2],
-                    bottom: source[3],
+                    left: placement.source[0],
+                    top: placement.source[1],
+                    right: placement.source[2],
+                    bottom: placement.source[3],
                 };
+                let (x, y, window_w, window_h) = placement.window;
                 let destination = RECT {
-                    left: destination[0],
-                    top: destination[1],
-                    right: destination[2],
-                    bottom: destination[3],
+                    left: 0,
+                    top: 0,
+                    right: window_w.max(1),
+                    bottom: window_h.max(1),
                 };
                 let border = MFARGB {
                     rgbBlue: 0,
@@ -983,8 +1017,8 @@ mod imp {
                 tracing::info!(
                     ?stretch,
                     native = format_args!("{width}x{height}"),
-                    source = ?[source.left, source.top, source.right, source.bottom],
-                    destination = ?[destination.left, destination.top, destination.right, destination.bottom],
+                    source = ?placement.source,
+                    window = ?[x, y, window_w, window_h],
                     "video fitted"
                 );
                 // SAFETY: the three values live for the call.
@@ -994,7 +1028,8 @@ mod imp {
                         Some(&raw const destination),
                         Some(&raw const border),
                     )
-                }
+                }?;
+                place_window(self.window, placement.window)
             })
         }
 
@@ -1447,38 +1482,71 @@ mod tests {
     }
 
     #[test]
-    fn a_square_video_on_a_wide_surface_is_fitted_like_the_gif_renderer_does_in_all_four_modes() {
-        const NATIVE: (u32, u32) = (1000, 1000);
+    fn a_square_video_on_a_wide_surface_is_placed_like_the_gif_renderer_does() {
+        const NATIVE: (u32, u32) = (720, 720);
         const SURFACE: (u32, u32) = (1920, 1080);
+        let placed = |stretch| {
+            let placement = video_placement(stretch, NATIVE, SURFACE);
+            (placement.source, placement.window)
+        };
 
-        // None: the whole video at 1:1, centred.
-        assert_eq!(
-            video_rects(Stretch::None, NATIVE, SURFACE),
-            ([0.0, 0.0, 1.0, 1.0], [460, 40, 1460, 1040])
-        );
-        // Fill: the whole video on the whole surface.
-        assert_eq!(
-            video_rects(Stretch::Fill, NATIVE, SURFACE),
-            ([0.0, 0.0, 1.0, 1.0], [0, 0, 1920, 1080])
-        );
-        // Uniform: the whole video, letterboxed with bars left and right.
-        assert_eq!(
-            video_rects(Stretch::Uniform, NATIVE, SURFACE),
-            ([0.0, 0.0, 1.0, 1.0], [420, 0, 1500, 1080])
-        );
+        // None: the whole video at 1:1 in a window in the centre (it was drawn at the top-left of a full-surface window:
+        // the media engine drops the destination's offset).
+        assert_eq!(placed(Stretch::None), ([0.0, 0.0, 1.0, 1.0], (600, 180, 720, 720)));
+        // Uniform: the whole video in a centred window, bars left and right (it was drawn on the left).
+        assert_eq!(placed(Stretch::Uniform), ([0.0, 0.0, 1.0, 1.0], (420, 0, 1080, 1080)));
         // UniformToFill: the surface is covered, the video is cropped above and below.
         assert_eq!(
-            video_rects(Stretch::UniformToFill, NATIVE, SURFACE),
-            ([0.0, 0.21875, 1.0, 0.78125], [0, 0, 1920, 1080])
+            placed(Stretch::UniformToFill),
+            ([0.0, 0.21875, 1.0, 0.78125], (0, 0, 1920, 1080))
         );
+        // Fill: the whole video over the whole surface; the media engine keeps its aspect ratio there.
+        assert_eq!(placed(Stretch::Fill), ([0.0, 0.0, 1.0, 1.0], (0, 0, 1920, 1080)));
     }
 
     #[test]
     fn a_video_larger_than_the_surface_is_cropped_to_its_centre_for_none() {
-        let (source, destination) = video_rects(Stretch::None, (3840, 2160), (1920, 1080));
+        let placement = video_placement(Stretch::None, (3840, 2160), (1920, 1080));
 
-        assert_eq!(source, [0.25, 0.25, 0.75, 0.75]);
-        assert_eq!(destination, [0, 0, 1920, 1080]);
+        assert_eq!(placement.source, [0.25, 0.25, 0.75, 0.75]);
+        assert_eq!(placement.window, (0, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn the_window_is_the_fit_destination_and_has_the_aspect_ratio_of_the_part_shown_in_it() {
+        for stretch in Stretch::ALL {
+            for native in [
+                (1, 1),
+                (100, 30),
+                (30, 100),
+                (640, 360),
+                (720, 720),
+                (3840, 2160),
+                (1080, 1920),
+            ] {
+                for surface in [(1920, 1080), (1080, 1920), (3840, 1080), (1920, 1032)] {
+                    let placement = video_placement(*stretch, native, surface);
+                    assert_eq!(
+                        placement.window,
+                        pixels(fit(*stretch, native, surface).0),
+                        "{stretch:?} {native:?} {surface:?}"
+                    );
+                    if *stretch == Stretch::Fill {
+                        continue;
+                    }
+                    // The media engine keeps the part's aspect ratio: the window has it to within a pixel, so the part
+                    // covers the window and no bar is drawn inside it.
+                    let [left, top, right, bottom] = placement.source;
+                    let part = ((right - left) * native.0 as f32, (bottom - top) * native.1 as f32);
+                    let (_, _, width, height) = placement.window;
+                    let across = height as f32 * part.0 / part.1;
+                    assert!(
+                        (across - width as f32).abs() <= 1.0 + part.0 / part.1,
+                        "{stretch:?} {native:?} {surface:?}: {placement:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

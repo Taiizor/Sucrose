@@ -25,5 +25,9 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The stretch test reads its own window back with PrintWindow (tests/stretch.rs).
+windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
+
 [lints]
 workspace = true
