@@ -1,0 +1,258 @@
+//! Round E desktop tests (D-31 slices 7 and 8): each starts the real service binary on a scratch data folder and plays a
+//! wallpaper on the desktop, so every one is ignored and runs on purpose. They start with libVLC (plan 04-74). Run more
+//! than one with `-- --ignored --test-threads=1`.
+
+mod common;
+
+use common::{
+    PortalClient, TestService, engine_ready, field_number, log_instant, log_span, renderer_logs, renderer_logs_by_slot,
+    rules_resume_except, service_runs, skipped, starts, tone_video_file, use_theme,
+    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, write_video_theme,
+};
+use serde_json::json;
+use sucrose_core::{
+    settings::{EngineType, FullScreenAction, RuleCondition},
+    theme::WallpaperType,
+};
+use sucrose_ipc::portal::{PortalRequest, SettingChange, UseOutcome};
+
+/// The tone video, or a skip message when the fixture was not written.
+fn tone_video_or_skip(test: &str) -> Option<std::path::PathBuf> {
+    let video = tone_video_file();
+    if video.is_none() {
+        skipped(
+            test,
+            "no tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force first",
+        );
+    }
+    video
+}
+
+/// Whether the service reports libVLC ready and Video playable.
+fn libvlc_ready(portal: &PortalClient) -> bool {
+    let report = wait_for_engines(portal);
+    report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::VlcPlayerLive)
+}
+
+/// The role a renderer ended on: the last `role role=` line of its log.
+fn last_role(log: &str) -> Option<&str> {
+    log.lines()
+        .rev()
+        .find(|line| line.contains("role role="))
+        .and_then(|line| line.split("role role=").nth(1))
+        .map(str::trim)
+}
+
+/// A Video theme plays on libVLC on every monitor in Duplicate, one renderer is the master and the others follow its clock
+/// in step (D-030, DESK-02, Pattern 5): two `engine started engine="Vlc"` lines, a master and a follower, at least two
+/// `follower drift summary` lines whose `max_drift_frames` stays below 10 after the first one, and no
+/// `drift beyond half a second, seeking` after the first 5 s. It needs the second monitor (DISPLAY9) and plays on the desktop.
+#[test]
+#[ignore = "plays a video on two monitors from a scratch data folder; plan 74 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
+    const NAME: &str = "a_video_on_libvlc_plays_in_step_on_two_monitors";
+    if !service_runs(NAME) {
+        return;
+    }
+    if common::monitor_slots() < 2 {
+        skipped(NAME, "only one monitor is attached (DISPLAY9 is needed)");
+        return;
+    }
+    let Some(video) = tone_video_or_skip(NAME) else {
+        return;
+    };
+    let service = TestService::start(
+        "vlc-duplicate",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !libvlc_ready(&portal) {
+        skipped(
+            NAME,
+            "libVLC is not installed next to the executable (cargo xtask fetch-engines --engine libvlc)",
+        );
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+    assert!(started.len() >= 2, "two renderers play: {started:?}");
+
+    // The follower logs a drift summary every 30 ticks: two of them take a little over a minute.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+    let follower_log = loop {
+        let by_slot = renderer_logs_by_slot(&service);
+        let follower = by_slot.values().find(|log| {
+            last_role(log) == Some("Follower")
+                && log
+                    .lines()
+                    .filter(|line| line.contains("follower drift summary"))
+                    .count()
+                    >= 2
+        });
+        if let Some(log) = follower {
+            break log.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no follower logged two drift summaries: {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let by_slot = renderer_logs_by_slot(&service);
+    let masters = by_slot.values().filter(|log| last_role(log) == Some("Master")).count();
+    assert_eq!(masters, 1, "exactly one master: {by_slot:?}");
+
+    let summaries: Vec<&str> = follower_log
+        .lines()
+        .filter(|line| line.contains("follower drift summary"))
+        .collect();
+    for summary in &summaries {
+        eprintln!("{NAME}: {summary}");
+    }
+    for summary in summaries.iter().skip(1) {
+        let max = field_number(summary, "max_drift_frames").expect("a summary has max_drift_frames");
+        assert!(max < 10.0, "the follower stays within 10 frames: {summary}");
+    }
+    let first_start = follower_log
+        .lines()
+        .find(|line| line.contains("engine started"))
+        .and_then(log_instant)
+        .expect("the follower logs its start");
+    for line in follower_log
+        .lines()
+        .filter(|line| line.contains("drift beyond half a second, seeking"))
+    {
+        let at = log_instant(line).expect("a timestamp");
+        assert!(
+            log_span(first_start, at) <= 5.0,
+            "no seek for drift after the first 5 s: {line}"
+        );
+    }
+}
+
+/// A Heavy pause keeps the picture and releases libVLC (PERF-01, PLAY-05, D-044): with PausePerformanceType Heavy and a
+/// memory rule that pauses (MemoryUsage 1), the renderer pauses like Light, the surface holds the picture (a share of lit
+/// pixels above 0.01) and libVLC stops its player; `PerformanceAction` Memory Resume plays on from the saved position
+/// (within 0.3 s); a second pause after the resume captures a picture again. It plays the `tone-video` fixture on the
+/// desktop from a scratch data folder, so it runs on purpose.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 74 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
+    const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_libvlc";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = tone_video_or_skip(NAME) else {
+        return;
+    };
+    let service = TestService::start(
+        "heavy-pause-vlc",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[
+                ("MemoryPerformance", json!("Pause")),
+                ("MemoryUsage", json!(1)),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !libvlc_ready(&portal) {
+        skipped(
+            NAME,
+            "libVLC is not installed next to the executable (cargo xtask fetch-engines --engine libvlc)",
+        );
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+
+    // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
+    wait_for_renderer_log(&service, "heavy pause engine=\"Vlc\" frame=", 40);
+    let logs = renderer_logs(&service);
+    let held = logs
+        .lines()
+        .find(|line| line.contains("heavy pause") && line.contains("engine=\"Vlc\"") && line.contains("frame="))
+        .expect("the held-frame line");
+    eprintln!("{NAME}: {held}");
+    assert!(
+        field_number(held, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the held frame has a picture: {held}"
+    );
+    assert!(
+        !logs.contains("no frame captured"),
+        "libVLC must keep a held frame, not stay at Light: {logs}"
+    );
+    wait_for_renderer_log(&service, "heavy pause position=", 10);
+    let logs = renderer_logs(&service);
+    let paused_line = logs
+        .lines()
+        .find(|line| line.contains("heavy pause position="))
+        .expect("libVLC logs the position it stopped at");
+    eprintln!("{NAME}: {paused_line}");
+    let paused = field_number(paused_line, "position").expect("a position");
+
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Resume,
+    }));
+    wait_for_renderer_log(&service, "heavy resume position=", 20);
+    wait_for_renderer_log(&service, "vlc seek landed", 20);
+    wait_for_renderer_log(&service, "held frame released", 20);
+    let logs = renderer_logs(&service);
+    for line in logs.lines().filter(|line| {
+        line.contains("heavy resume") || line.contains("vlc seek landed") || line.contains("held frame released")
+    }) {
+        eprintln!("{NAME}: {line}");
+    }
+    let landed = logs
+        .lines()
+        .rev()
+        .find(|line| line.contains("vlc seek landed"))
+        .expect("the seek line");
+    let reached = field_number(landed, "reached").expect("a reached position");
+    assert!(
+        (reached - paused).abs() <= 0.3,
+        "playback goes on within 0.3 s of {paused}, it came back at {reached}"
+    );
+
+    // A second pause after the resume captures a picture again.
+    portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+        condition: RuleCondition::Memory,
+        action: FullScreenAction::Pause,
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let second = loop {
+        let logs = renderer_logs(&service);
+        let frames: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("heavy pause") && line.contains("engine=\"Vlc\"") && line.contains("frame="))
+            .collect();
+        if frames.len() >= 2 {
+            break frames[1].to_owned();
+        }
+        assert!(std::time::Instant::now() < deadline, "no second held frame: {logs}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    eprintln!("{NAME}: {second}");
+    assert!(
+        field_number(&second, "frame").is_some_and(|fraction| fraction >= 0.01),
+        "the second held frame has a picture: {second}"
+    );
+}

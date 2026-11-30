@@ -15,5 +15,12 @@ sucrose-ipc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+# Exposes Player::open_for_tests (dummy video and audio outputs, no window) to the crate's own tests only.
+test-support = []
+
+[dev-dependencies]
+sucrose-engine-vlc = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

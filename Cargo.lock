@@ -7158,6 +7158,7 @@ dependencies = [
  "libloading 0.9.1",
  "sucrose-core",
  "sucrose-engine",
+ "sucrose-engine-vlc",
  "sucrose-ipc",
  "thiserror 2.0.21",
  "tracing",

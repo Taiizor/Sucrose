@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -16,9 +17,12 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use sucrose_core::settings::EngineType;
 use sucrose_ipc::{
     Connection, connect,
-    portal::{PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest},
+    portal::{
+        EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, UseOutcome,
+    },
     protocol::ToService,
     service_endpoint_for,
 };
@@ -368,4 +372,255 @@ impl PortalClient {
     pub fn connection(&mut self) -> &mut Connection {
         &mut self.connection
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Helpers of the desktop tests that play a wallpaper (Round E: apps/sucrose/tests/engines.rs). portal.rs keeps its own.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Reads events until the engine report arrives, skipping the others (Memory and the like).
+pub fn wait_for_engines(portal: &PortalClient) -> EngineReportView {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match portal.next_event_any() {
+            Some(PortalEvent::Engines(report)) => return report,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    panic!("no engine report arrived");
+}
+
+/// Whether the engine report lists `engine` as ready to play.
+pub fn engine_ready(report: &EngineReportView, engine: EngineType) -> bool {
+    report
+        .engines
+        .iter()
+        .any(|entry| entry.engine == engine && matches!(entry.state, EngineState::Ready { .. }))
+}
+
+/// Sends a Use and returns the service's answer to it, skipping the other events (Runtime and the like).
+pub fn use_theme(portal: &mut PortalClient, folder: &str) -> UseOutcome {
+    portal.request(&PortalRequest::Use {
+        folder: folder.to_owned(),
+    });
+    loop {
+        match portal.next_event() {
+            Some(PortalEvent::UseResult {
+                folder: answered,
+                outcome,
+            }) => {
+                assert_eq!(answered, folder, "the answer names the folder it is for");
+                return outcome;
+            }
+            Some(_) => {}
+            None => panic!("no UseResult for {folder:?}"),
+        }
+    }
+}
+
+/// The slot of a renderer log file (`Renderer-<slot>.<date>.log`); `CefRenderer-` and `Service.` files are not renderer logs.
+fn slot_of(file_name: &str) -> Option<u32> {
+    let (slot, _) = file_name.strip_prefix("Renderer-")?.split_once('.')?;
+    slot.parse().ok()
+}
+
+/// The renderer logs of `service` (`<data>/Log/Renderer-<slot>.<date>.log`) by slot, the files of one slot joined in
+/// date order; empty while there are none yet.
+pub fn renderer_logs_by_slot(service: &TestService) -> BTreeMap<u32, String> {
+    let Ok(entries) = fs::read_dir(service.dir.join("Log")) else {
+        return BTreeMap::new();
+    };
+    let mut files: Vec<(String, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            slot_of(&name)?;
+            Some((name, fs::read_to_string(entry.path()).ok()?))
+        })
+        .collect();
+    files.sort();
+    let mut by_slot = BTreeMap::new();
+    for (name, text) in files {
+        let Some(slot) = slot_of(&name) else { continue };
+        let log: &mut String = by_slot.entry(slot).or_default();
+        log.push_str(&text);
+        if !text.ends_with('\n') {
+            log.push('\n');
+        }
+    }
+    by_slot
+}
+
+/// The text of the renderer logs of `service` joined over all slots.
+pub fn renderer_logs(service: &TestService) -> String {
+    renderer_logs_by_slot(service).into_values().collect()
+}
+
+/// The engine-start lines of one slot's log, in log order.
+pub fn starts(log: &str) -> Vec<&str> {
+    log.lines().filter(|line| line.contains("engine started")).collect()
+}
+
+/// How many renderer slots a Use starts: one per connected monitor. Never less than one.
+pub fn monitor_slots() -> usize {
+    sucrose_platform::current().monitors().len().max(1)
+}
+
+/// Waits until the renderer of every monitor slot logged at least `count` engine starts and returns the logs by slot.
+pub fn wait_for_engine_starts_on_every_slot(service: &TestService, count: usize) -> BTreeMap<u32, String> {
+    let slots = monitor_slots();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let by_slot = renderer_logs_by_slot(service);
+        if by_slot.values().filter(|log| starts(log).len() >= count).count() >= slots {
+            return by_slot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{slots} slot(s) had to log {count} start(s) each, seen {:?}: {by_slot:?}",
+            by_slot
+                .iter()
+                .map(|(slot, log)| (*slot, starts(log).len()))
+                .collect::<Vec<_>>()
+        );
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Waits until the renderer logs hold `needle`, up to `seconds`.
+pub fn wait_for_renderer_log(service: &TestService, needle: &str, seconds: u64) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while !renderer_logs(service).contains(needle) {
+        assert!(
+            Instant::now() < deadline,
+            "the renderer logs never held {needle}: {}",
+            renderer_logs(service)
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Writes a Video theme `name` into the scratch library of `service`: a `SucroseInfo.json` of Type 3 and the video at
+/// `from` (a real clip, copied) as its Source.
+pub fn write_video_theme(service: &TestService, name: &str, from: &Path) {
+    let dir = service.dir.join("Library").join(name);
+    fs::create_dir_all(&dir).expect("the theme folder can be created");
+    fs::copy(from, dir.join("clip.mp4")).expect("the clip can be copied");
+    let info = json!({
+        "AppVersion": "26.6.19.0",
+        "Version": "1.0.0.0",
+        "Title": format!("Sucrose fixture: {name}"),
+        "Thumbnail": "thumbnail.jpg",
+        "Preview": "preview.gif",
+        "Description": "A fixture Video theme for engine runs.",
+        "Author": "Sucrose",
+        "Contact": "https://example.com/video",
+        "Type": 3,
+        "Source": "clip.mp4",
+        "Tags": ["fixture"],
+        "Arguments": null,
+    });
+    fs::write(
+        dir.join("SucroseInfo.json"),
+        serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+    )
+    .expect("the theme info can be written");
+}
+
+/// The AVI of the `tone-video` fixture (a counter and a quiet 440 Hz tone, 5 s): `SUCROSE_TEST_TONE_VIDEO` when set, else the
+/// one `cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force` wrote.
+pub fn tone_video_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SUCROSE_TEST_TONE_VIDEO").map(PathBuf::from) {
+        return Some(path).filter(|path| path.is_file());
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = root
+        .ancestors()
+        .nth(2)?
+        .join("target")
+        .join("tone-video")
+        .join("Library")
+        .join("tone-video")
+        .join("tone.avi");
+    file.is_file().then_some(file)
+}
+
+/// The number after `name=` on `line` (a tracing field), when there is one.
+pub fn field_number(line: &str, name: &str) -> Option<f64> {
+    line.split(&format!("{name}="))
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The instant of a log line, from its leading timestamp (`2026-11-29T19:09:47.198356Z`), in seconds since the start of
+/// its day (UTC).
+pub fn log_instant(line: &str) -> Option<f64> {
+    let time = line.split_whitespace().next()?.split('T').nth(1)?.strip_suffix('Z')?;
+    let mut parts = time.split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+/// Seconds from `from` to `to`, two [`log_instant`]s of one run that may straddle midnight.
+pub fn log_span(from: f64, to: f64) -> f64 {
+    let span = to - from;
+    if span < -43_200.0 { span + 86_400.0 } else { span }
+}
+
+/// Every rule of the Backgroundog section at Resume except the ones in `except`, the base of the scratch settings of a test
+/// that checks one rule: a migrated file carries the maintainer's rules, and a rule that must not be disturbed is Resume.
+pub fn rules_resume_except(except: &[(&str, Value)]) -> Value {
+    let mut section = json!({
+        "PerformanceCounter": true,
+        "PausePerformanceType": "Light",
+        "FullScreenPerformance": "Resume",
+        "BatterySaverPerformance": "Resume",
+        "ScreenSaverPerformance": "Resume",
+        "ProcessorPerformance": "Resume",
+        "VirtualPerformance": "Resume",
+        "NetworkPerformance": "Resume",
+        "GraphicPerformance": "Resume",
+        "BatteryPerformance": "Resume",
+        "RemotePerformance": "Resume",
+        "FocusPerformance": "Resume",
+        "SessionPerformance": "Resume",
+        "ConsolePerformance": "Resume",
+        "MemoryPerformance": "Resume",
+        "SleepPerformance": "Resume",
+        "LockPerformance": "Resume",
+    });
+    for (key, value) in except {
+        section[*key] = value.clone();
+    }
+    section
+}
+
+#[test]
+fn a_field_number_is_read_from_a_log_line() {
+    let line = "INFO sucrose_engine_vlc::player: heavy pause position=2.5 other=1";
+    assert_eq!(field_number(line, "position"), Some(2.5));
+    assert_eq!(field_number(line, "frame"), None);
+    assert_eq!(
+        field_number("heavy pause engine=\"Vlc\" frame=0.43", "frame"),
+        Some(0.43)
+    );
+}
+
+#[test]
+fn a_log_instant_is_read_from_a_line_and_a_span_crosses_midnight() {
+    let line = "2026-11-29T19:09:47.198356Z  INFO sucrose_engine_vlc::player: heavy resume position=16.9";
+    let instant = log_instant(line).expect("the timestamp");
+    assert!(
+        (instant - (19.0 * 3600.0 + 9.0 * 60.0 + 47.198_356)).abs() < 1e-6,
+        "{instant}"
+    );
+    assert_eq!(log_instant("no timestamp here"), None);
+    assert!((log_span(86_399.5, 0.5) - 1.0).abs() < 1e-9);
+    assert!((log_span(10.0, 12.5) - 2.5).abs() < 1e-9);
 }

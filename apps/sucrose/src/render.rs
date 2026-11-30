@@ -237,7 +237,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     drop(playing_writer);
     let mut pump = pump;
     // A web engine's page mute, volume and audio sessions are the audio controller's; a generated page (Gif, Video,
-    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. mpv applies the volume in its
+    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. libVLC's volume is its session's
+    // level, so the controller carries it (below). mpv applies the volume in its
     // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
     // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
     // built-in GIF renderer plays no sound.
@@ -251,7 +252,22 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             start_levels,
             GeneratedPage::for_kind(assignment.kind).is_some(),
         )))
-    } else if matches!(id, EngineId::Mpv | EngineId::Vlc) {
+    } else if id == EngineId::Vlc {
+        // libVLC's volume is the Windows audio session's level (measured in plan 04-74), so the controller carries the
+        // wallpaper volume on the sessions and mutes the page with libVLC's audio track, never a session (D-045). The
+        // renderer starts as a follower: it plays sound once the service names it the master.
+        let controller = Arc::new(AudioController::new(
+            Arc::from(sucrose_platform::current()),
+            Arc::clone(&engine),
+            std::process::id(),
+            REAPPLY,
+            assignment.settings.volume,
+            None,
+            false,
+        ));
+        controller.set_follower(true);
+        Some(controller)
+    } else if id == EngineId::Mpv {
         Some(Arc::new(AudioController::for_player(
             Arc::from(sucrose_platform::current()),
             std::process::id(),
@@ -794,6 +810,10 @@ fn wait_for_close(
                     sync.start_failed.store(true, Ordering::SeqCst);
                     proxy.quit();
                     return;
+                }
+                // A controller that carries the volume (a web engine, libVLC) learns the new source's wallpaper volume.
+                if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
+                    audio.set_global(settings.volume);
                 }
             }
             // Loop Mode: the follower's wrap detection and the engine follow at once (PLAY-01).
