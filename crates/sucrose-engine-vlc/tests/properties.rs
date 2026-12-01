@@ -28,6 +28,8 @@ fn checkbox(key: &str, value: bool) -> Control {
 struct Stub {
     adjusts: Mutex<Vec<(Adjust, f32)>>,
     speeds: Mutex<Vec<f64>>,
+    /// Every write in the order it arrived: an adjust option or "speed".
+    order: Mutex<Vec<String>>,
     refuse: bool,
 }
 
@@ -37,6 +39,7 @@ impl VlcSink for Stub {
             return Err("refused".to_owned());
         }
         self.adjusts.lock().expect("lock").push((adjust, value));
+        self.order.lock().expect("lock").push(format!("{adjust:?}"));
         Ok(())
     }
 
@@ -45,6 +48,7 @@ impl VlcSink for Stub {
             return Err("refused".to_owned());
         }
         self.speeds.lock().expect("lock").push(speed);
+        self.order.lock().expect("lock").push("speed".to_owned());
         Ok(())
     }
 }
@@ -179,6 +183,64 @@ fn the_built_in_set_applies_the_picture_controls_and_the_speed_and_carries_the_v
             .all(|(adjust, value)| (*value - adjust.neutral()).abs() < 1e-6)
     );
     assert_eq!(*stub.speeds.lock().expect("lock"), [1.0]);
+}
+
+#[test]
+fn replacing_the_vlc_set_puts_the_picture_and_the_speed_back_before_the_new_set() {
+    let stub = Stub::default();
+    let set = control_set(
+        r#"{"PropertyList":{"saturation":{"type":"slider","text":"S","min":-100,"max":100,"step":1,"value":-100},"speed":{"type":"slider","text":"P","min":-100,"max":100,"step":1,"value":0}}}"#,
+    );
+
+    let applied = VlcApplier.replace_set(&stub, &set);
+
+    assert_eq!(applied.restored, 6, "five picture controls and the speed: {applied:?}");
+    assert_eq!(applied.written, 2, "the new set's own two writes: {applied:?}");
+    assert!(applied.failed.is_empty(), "{applied:?}");
+    let order = stub.order.lock().expect("lock").clone();
+    assert_eq!(
+        order,
+        [
+            "Contrast",
+            "Brightness",
+            "Hue",
+            "Saturation",
+            "Gamma",
+            "speed",
+            "Saturation",
+            "speed"
+        ],
+        "the neutral writes come first, then the set in its order"
+    );
+    let adjusts = stub.adjusts.lock().expect("lock");
+    assert!(
+        adjusts[..5]
+            .iter()
+            .all(|(adjust, value)| (*value - adjust.neutral()).abs() < 1e-6),
+        "{adjusts:?}"
+    );
+    assert_eq!(adjusts[5], (Adjust::Saturation, 0.0), "saturation -100 maps to 0");
+    assert_eq!(adjusts.len(), 6);
+    assert_eq!(stub.speeds.lock().expect("lock")[0], 1.0);
+}
+
+#[test]
+fn replacing_the_vlc_set_names_a_refused_write_by_key_and_still_applies_nothing_invented() {
+    let stub = Stub {
+        refuse: true,
+        ..Stub::default()
+    };
+
+    let applied = VlcApplier.replace_set(&stub, builtin_set());
+
+    assert_eq!(applied.restored, 0);
+    assert_eq!(applied.written, 0);
+    let keys: Vec<&str> = applied.failed.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        &keys[..6],
+        ["contrast", "brightness", "hue", "saturation", "gamma", "speed"]
+    );
+    assert!(stub.order.lock().expect("lock").is_empty());
 }
 
 #[test]

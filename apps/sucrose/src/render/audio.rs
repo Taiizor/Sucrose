@@ -326,6 +326,20 @@ impl AudioController {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner).set.is_some()
     }
 
+    /// A Use in place gave the renderer a new theme: its set's volume and mute replace the old ones at once (D-050). The
+    /// session level and the player's track mute follow, never a session mute (D-045). Nothing happens for a controller
+    /// without a set.
+    pub fn replace_set_levels(&self, levels: SucroseLevels) {
+        {
+            let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            if wanted.set.is_none() {
+                return;
+            }
+            wanted.set = Some(levels);
+        }
+        self.update();
+    }
+
     /// The wallpaper volume changed.
     pub fn set_global(&self, global: u8) {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner).global = global;
@@ -915,6 +929,65 @@ mod tests {
             "{calls:?}"
         );
         assert_eq!(page.volumes(), [50], "the page reads the volume the user hears");
+        audio.stop();
+    }
+
+    #[test]
+    fn replacing_the_set_levels_changes_the_session_level_and_the_mute_at_once() {
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller(&recorder, &page, 100, levels(80.0, false)).with_engine_set();
+        wait_for(&recorder, |calls| calls.last() == Some(&(4242, 0.8, false)));
+
+        audio.replace_set_levels(SucroseLevels {
+            volume: 30.0,
+            muted: false,
+        });
+        let calls = wait_for(&recorder, |calls| calls.last() == Some(&(4242, 0.3, false)));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 0.3, false)),
+            "the new theme's volume: {calls:?}"
+        );
+        assert_eq!(page.volumes(), [80, 30]);
+
+        audio.replace_set_levels(SucroseLevels {
+            volume: 30.0,
+            muted: true,
+        });
+        let calls = wait_for(&recorder, |calls| calls.last() == Some(&(4242, 1.0, false)));
+        assert_eq!(
+            calls.last(),
+            Some(&(4242, 1.0, false)),
+            "the sessions are given back: {calls:?}"
+        );
+        assert_eq!(page.mutes(), [true], "libVLC's track is muted by the new theme's mute");
+        assert!(calls.iter().all(|call| !call.2), "a session is never muted: {calls:?}");
+
+        audio.replace_set_levels(SucroseLevels::default());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while page.mutes().len() < 2 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(page.mutes(), [true, false]);
+        assert_eq!(page.volumes(), [80, 30, 0, 100]);
+        audio.stop();
+    }
+
+    #[test]
+    fn a_controller_without_a_set_takes_no_levels_from_a_new_theme() {
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller(&recorder, &page, 100, None);
+
+        audio.replace_set_levels(SucroseLevels {
+            volume: 30.0,
+            muted: true,
+        });
+        settle();
+
+        assert!(!audio.has_set());
+        assert!(page.mutes().is_empty(), "{:?}", page.mutes());
         audio.stop();
     }
 

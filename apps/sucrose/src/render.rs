@@ -874,6 +874,16 @@ fn wait_for_close(
                 if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
                     audio.set_global(settings.volume);
                 }
+                // libVLC's set carries the volume and mute on the audio sessions: the new theme's values replace the old ones
+                // before the engine takes the picture controls, so the level follows at once and no session is muted (D-045).
+                if let Some(audio) = audio.filter(|audio| audio.engine_set()) {
+                    let set = sucrose_engine_vlc::properties::start_set(
+                        properties.as_deref().map(Path::new),
+                        Path::new(&theme_dir),
+                    );
+                    let (volume, muted) = sucrose_engine_vlc::properties::level_values(&set);
+                    audio.replace_set_levels(SucroseLevels { volume, muted });
+                }
                 // The new theme's property set replaces the old one in the running engine, without a restart (D-31 gap 2).
                 // The paths are logged by the engine's own lines, never a value.
                 match engine.apply_theme_set(properties.as_deref().map(Path::new), Path::new(&theme_dir)) {

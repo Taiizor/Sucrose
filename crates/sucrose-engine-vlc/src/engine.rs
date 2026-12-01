@@ -15,7 +15,7 @@ use crate::window::VideoWindow;
 use crate::{
     loader::{self, LoadError},
     player::Player,
-    properties::{Adjust, VlcApplier, VlcSink, control_from_json, start_set},
+    properties::{Adjust, VlcApplier, VlcSink, control_from_json, start_set, start_set_reporting},
 };
 
 /// The engine's name in the log.
@@ -183,6 +183,23 @@ impl Engine for VlcEngine {
 
     fn shows_resumed_picture(&self) -> bool {
         self.player.has_started()
+    }
+
+    fn apply_theme_set(&self, working_copy: Option<&Path>, theme_dir: &Path) -> Result<(), EngineError> {
+        // The copy when it reads, else the theme's own file, else the built-in set: a theme without a copy gets defaults.
+        let (set, from_working_copy) = start_set_reporting(working_copy, theme_dir);
+        let applied = self.applier.replace_set(&self.player, &set);
+        // Volume and mute are the audio controller's; the values are never logged.
+        tracing::info!(
+            controls = set.list.len(),
+            written = applied.written,
+            restored = applied.restored,
+            failed = applied.failed.len(),
+            not_applied = applied.not_applied.len(),
+            from_working_copy,
+            "theme set applied"
+        );
+        Ok(())
     }
 
     fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {

@@ -199,25 +199,32 @@ pub fn control_from_json(key: &str, json: &str) -> Result<Control, String> {
 /// broken file never stops a wallpaper. A theme file with no control gives an empty set.
 #[must_use]
 pub fn start_set(working_copy: Option<&Path>, theme_dir: &Path) -> SucroseProperties {
+    start_set_reporting(working_copy, theme_dir).0
+}
+
+/// [`start_set`] and whether the set came from the working copy (not from the theme's file or the built-in set).
+#[must_use]
+pub fn start_set_reporting(working_copy: Option<&Path>, theme_dir: &Path) -> (SucroseProperties, bool) {
     if let Some(copy) = working_copy {
         match read_properties(copy) {
             Ok(properties) => {
                 tracing::info!("properties from working copy");
-                return properties;
+                return (properties, true);
             }
             Err(error) => {
                 tracing::warn!(%error, "the working copy of the libVLC properties cannot be read, its source is used");
             }
         }
     }
-    match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
+    let set = match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
         Ok(properties) => properties,
         Err(PropertiesError::Missing(_)) => builtin_set().clone(),
         Err(error) => {
             tracing::warn!(%error, "the theme's own property file cannot be read, the built-in libVLC set is used");
             builtin_set().clone()
         }
-    }
+    };
+    (set, false)
 }
 
 /// What an apply did.
@@ -231,11 +238,14 @@ pub struct Applied {
     pub not_applied: Vec<String>,
     /// The keys the audio controller carries (`volume`, `mute`).
     pub carried: Vec<String>,
+    /// How many writes of [`VlcApplier::replace_set`] put a picture control or the speed back to neutral before the new set.
+    pub restored: usize,
 }
 
 impl Applied {
     fn merge(&mut self, other: Self) {
         self.written += other.written;
+        self.restored += other.restored;
         self.failed.extend(other.failed);
         self.not_applied.extend(other.not_applied);
         self.carried.extend(other.carried);
@@ -255,6 +265,15 @@ pub trait VlcSink {
     /// The player's reason for refusing.
     fn set_set_speed(&self, speed: f64) -> Result<(), String>;
 }
+
+/// The picture controls [`VlcApplier::replace_set`] puts back to neutral, with the key each one is named by in a report.
+const NEUTRAL_ORDER: [(&str, Adjust); 5] = [
+    ("contrast", Adjust::Contrast),
+    ("brightness", Adjust::Brightness),
+    ("hue", Adjust::Hue),
+    ("saturation", Adjust::Saturation),
+    ("gamma", Adjust::Gamma),
+];
 
 /// Applies controls to a [`VlcSink`] by the legacy rules.
 #[derive(Debug, Default, Clone, Copy)]
@@ -295,6 +314,32 @@ impl VlcApplier {
         for (key, control) in &set.list {
             applied.merge(self.apply(sink, key, control));
         }
+        applied
+    }
+
+    /// Replaces the running set with `set` on a Use in place (D-050): every picture control goes back to neutral and the
+    /// set speed to 1.0 first, so a value only the previous set wrote does not stay, then `set` is applied in its order. A
+    /// refused write is named in [`Applied::failed`] by its key and never by value; the neutral writes count in
+    /// [`Applied::restored`], not in [`Applied::written`].
+    pub fn replace_set(&self, sink: &dyn VlcSink, set: &SucroseProperties) -> Applied {
+        let mut applied = Applied::default();
+        for (name, adjust) in NEUTRAL_ORDER {
+            match sink.set_adjust(adjust, adjust.neutral()) {
+                Ok(()) => applied.restored += 1,
+                Err(message) => {
+                    tracing::warn!(property = %name, %message, "libVLC refused a property");
+                    applied.failed.push((name.to_owned(), message));
+                }
+            }
+        }
+        match sink.set_set_speed(1.0) {
+            Ok(()) => applied.restored += 1,
+            Err(message) => {
+                tracing::warn!(property = "speed", %message, "libVLC refused a property");
+                applied.failed.push(("speed".to_owned(), message));
+            }
+        }
+        applied.merge(self.apply_set(sink, set));
         applied
     }
 }

@@ -10,7 +10,11 @@ use std::{
 };
 
 use sucrose_core::settings::Stretch;
-use sucrose_engine_vlc::{loader, player::Player, properties::Adjust};
+use sucrose_engine_vlc::{
+    loader,
+    player::Player,
+    properties::{Adjust, VlcApplier, builtin_set},
+};
 use sucrose_ipc::protocol::PlaybackSettings;
 
 fn workspace() -> PathBuf {
@@ -382,4 +386,52 @@ fn the_property_sets_picture_and_speed_survive_a_rebuilt_media_and_a_new_source(
         "brightness kept"
     );
     assert!((player.speed() - 1.5).abs() < 1e-3, "speed kept: {}", player.speed());
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_second_set_replaces_the_adjust_values_and_the_speed_of_the_first() {
+    let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    let first = sucrose_core::properties::parse_properties(
+        r#"{"PropertyList":{"saturation":{"type":"slider","text":"S","min":-100,"max":100,"step":1,"value":-100},"speed":{"type":"slider","text":"P","min":0.25,"max":5,"step":0.25,"value":2}}}"#,
+    )
+    .expect("a property file");
+    let applier = VlcApplier;
+    // Saturation -100 maps to 0.0; the speed control's value is the rate itself.
+    let applied = applier.apply_set(&player, &first);
+    assert!(applied.failed.is_empty(), "{applied:?}");
+    eprintln!(
+        "first set: saturation {} speed {}",
+        player.adjust(Adjust::Saturation),
+        player.speed()
+    );
+    assert!(
+        player.adjust(Adjust::Saturation).abs() < 1e-3,
+        "the first set's saturation"
+    );
+    assert!(
+        (player.speed() - 2.0).abs() < 1e-3,
+        "the first set's speed {}",
+        player.speed()
+    );
+
+    let replaced = applier.replace_set(&player, builtin_set());
+
+    eprintln!(
+        "after the second set: saturation {} speed {} ({replaced:?})",
+        player.adjust(Adjust::Saturation),
+        player.speed()
+    );
+    assert!(replaced.failed.is_empty(), "{replaced:?}");
+    assert!(
+        (player.adjust(Adjust::Saturation) - 1.0).abs() < 1e-3,
+        "saturation is neutral again: {}",
+        player.adjust(Adjust::Saturation)
+    );
+    assert!(
+        (player.speed() - 1.0).abs() < 1e-3,
+        "the speed is 1.0 again: {}",
+        player.speed()
+    );
 }
