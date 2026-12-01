@@ -179,3 +179,19 @@
 | core audio: IAudioMeterInformation peak, read-only (04-73) | INTEGRATE | cargo xtask audio-probe, measurement only |
 | user32: WM_SYSCOMMAND SC_SCREENSAVE (04-81 probe) | INTEGRATE | a test probe of the S5 re-check only, never called by Sucrose |
 | winmm: PlaySound in the test app (04-78) | INTEGRATE | the app-sound fixture only |
+
+## 04-82 (the built-in player's frame-server mode, D-048 amendment of 2026-12-01)
+
+> Same rule. These rows decide the 04-76 row "playback HWND or DXGI frame server" (frame server) and replace the 04-77 UpdateVideoStream row for the built-in player.
+
+| capability | decision | reason |
+|---|---|---|
+| media foundation: frame-server mode, DXGI_MANAGER, VIDEO_OUTPUT_FORMAT (04-82) | INTEGRATE | MF_MEDIA_ENGINE_DXGI_MANAGER and MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT; Sucrose draws every frame, so Fill stretches (DESK-05) |
+| media foundation: MFCreateDXGIDeviceManager, ResetDevice (04-82) | INTEGRATE | the player's D3D11 device shared with the media engine; ResetDevice again after a lost device |
+| media foundation: OnVideoStreamTick, TransferVideoFrame (04-82) | INTEGRATE | a new frame per display refresh into a native-size frame texture |
+| media foundation: UpdateVideoStream in the frame-server mode | OPT-OUT | not needed: Sucrose places and stretches the frame with sucrose_engine::fit itself |
+| media foundation: MF_MEDIA_ENGINE_PLAYBACK_VISUAL (DirectComposition) | OPT-OUT | explicitly out of scope: PrintWindow cannot read it in the nested surface, the Heavy held frame broke (debug mf-stretch-placement-wrong) |
+| d3d11: D3D11CreateDevice, ID3D11Multithread, CreateTexture2D (04-82) | INTEGRATE | BGRA and video support, multithread protection for the media engine, the frame texture |
+| dxgi: bitblt swap chain on the player's window, Present, WaitForVBlank (04-82) | INTEGRATE | CreateSwapChainForHwnd, ResizeBuffers, GetContainingOutput, MakeWindowAssociation; paced by the display; PrintWindow reads the bitblt model |
+| dxgi: SEQUENTIAL and FLIP_SEQUENTIAL swap effects (04-82) | INTEGRATE | only as the tracer's readback fallbacks; the effect that reads back is recorded in D-048 |
+| direct2d: device context on DXGI surfaces, DrawBitmap (04-82) | INTEGRATE | ID2D1Factory1, CreateBitmapFromDxgiSurface; the GIF presenter's fit drawing applied to the video frame |
