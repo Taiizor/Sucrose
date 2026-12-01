@@ -3,9 +3,9 @@ phase: "04"
 slug: "m3-engines-and-the-wallpaper-api"
 # status lifecycle: draft (seeded by plan-phase) → validated (set by validate-phase §6)
 # audit-milestone §5.5 distinguishes NOT-VALIDATED (draft) from PARTIAL (validated + nyquist_compliant: false) (#2117)
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-11-26"
 ---
 
@@ -19,40 +19,239 @@ created: "2026-11-26"
 
 | Property | Value |
 |----------|-------|
-| **Framework** | {pytest 7.x / jest 29.x / vitest / go test / other} |
-| **Config file** | {path or "none — Wave 0 installs"} |
-| **Quick run command** | `{quick command}` |
-| **Full suite command** | `{full command}` |
-| **Estimated runtime** | ~04 seconds |
+| **Framework** | Rust built-in test harness via cargo (unit tests next to the code, integration tests under each crate's `tests/`); real-engine and desktop tests are `#[ignore]` and run by name |
+| **Config file** | none — workspace `Cargo.toml`, `rust-toolchain.toml`; `cargo xtask ci` runs fmt, clippy -D warnings and tests; engine binaries come from `cargo xtask fetch-engines` |
+| **Quick run command** | `cargo test -p <crate>` (sucrose, sucrose-portal, sucrose-core, sucrose-config, sucrose-engine, sucrose-engine-web, sucrose-engine-cef, sucrose-engine-webview2, sucrose-engine-mpv, sucrose-engine-vlc, sucrose-engine-mf, sucrose-engine-gif, sucrose-ipc, sucrose-platform, sucrose-sysinfo, xtask) |
+| **Full suite command** | `cargo test --workspace` (and `cargo xtask ci`) |
+| **Estimated runtime** | ~2 min warm (measured 116 s on 2026-12-01: 2504 passed, 0 failed, 108 ignored, 69 suites) |
 
 ---
 
 ## Sampling Rate
 
-- **After every task commit:** Run `{quick run command}`
-- **After every plan wave:** Run `{full suite command}`
-- **Before `/gsd-verify-work`:** Full suite must be green
-- **Max feedback latency:** 04 seconds
+- **After every task commit:** Run `cargo test -p <crate touched>`
+- **After every plan wave:** Run `cargo test --workspace`
+- **Before `/gsd-verify-work`:** `cargo xtask ci` must be green
+- **Max feedback latency:** 180 seconds
 
 ---
 
 ## Per-Task Verification Map
 
+196 of 205 tasks carry an `<automated>` command. The 9 maintainer-run tasks without one (04-20 T2/T3, 04-21 T2/T3, 04-37 T2/T3, 04-38 T2/T3, 04-82 T2) are listed under Manual-Only; the checkpoint tasks of 04-39, 04-40, 04-56, 04-71, 04-81 and 04-83 carry log checks and are listed in both places. Threat Ref lists the plan's threats with disposition mitigate (T-04-SC is the shared supply-chain row). Status is from the full suite on 2026-12-01 (green); `--ignored` desktop and real-engine steps are green per the plan's SUMMARY and were not re-run by this audit.
+
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 04-01-01 | 01 | 1 | REQ-{XX} | T-04-01 / — | {expected secure behavior or "N/A"} | unit | `{command}` | ✅ / ❌ W0 | ⬜ pending |
+| 04-01-1 | 01 | 1 | ENG-03 | T-04-01, T-04-02, T-04-03, T-04-04 | The pinned CEF reaches the build (engines.toml pin → fetch-engines → target/eng… | unit | `cargo test -p xtask fetch_engines && cargo xtask fetch-engines --engine cef && test "$(find target/…` | ✅ | ✅ green |
+| 04-01-2 | 01 | 1 | ENG-03 | T-04-01, T-04-02, T-04-03, T-04-04 | sucrose.exe delay-loads libcef.dll and hands CEF subprocess command lines to CE… | unit | `cargo test -p sucrose-engine-cef && cargo test -p sucrose cef_subprocess && cargo xtask fetch-engin…` | ✅ | ✅ green |
+| 04-01-3 | 01 | 1 | ENG-03 | T-04-01, T-04-02, T-04-03, T-04-04 | A deterministic Web fixture library for engine runs (synth-library --web-fixtur… | unit | `cargo test -p xtask synth && cargo xtask synth-library --out target/web-lib --count 2 --web-fixture…` | ✅ | ✅ green |
+| 04-02-1 | 02 | 2 | ENG-03, TYPE-03 | T-04-05, T-04-07 | A Web theme plays in a windowed CEF browser on the desktop surface (settings → … | unit | `cargo test -p sucrose-core --test theme && cargo test -p sucrose-ipc && cargo test -p sucrose decid…` | ✅ | ✅ green |
+| 04-02-2 | 02 | 2 | ENG-03, TYPE-03 | T-04-05, T-04-07 | The D-32 outcome is written down (DECISIONS D-036, the cargo rule exception, th… | doc/grep check | `grep -c '^## D-036' docs/DECISIONS.md && grep -c 'D-036' .claude/rules/cargo.md && grep -c 'D-036' …` | ✅ | ✅ green |
+| 04-03-1 | 03 | 1 | FMT-03 | T-04-08, T-04-09, T-04-10 | A real SucroseProperties.json round-trips (theme file → typed model with ten co… | unit | `cargo test -p sucrose-core --test properties` | ✅ | ✅ green |
+| 04-03-2 | 03 | 1 | FMT-03 | T-04-08, T-04-09, T-04-10 | SucroseCompatible.json round-trips in the legacy key order and names its data g… | unit | `cargo test -p sucrose-core --test compatible && cargo test -p sucrose-core && cargo clippy -p sucro…` | ✅ | ✅ green |
+| 04-04-1 | 04 | 3 | ENG-07 | T-04-11 | A legacy engine name becomes the engine that plays (Engine.json name → EngineId… | unit | `cargo test -p sucrose-engine choose && cargo test -p sucrose-engine legacy` | ✅ | ✅ green |
+| 04-04-2 | 04 | 3 | ENG-07 | T-04-11 | The clock follower moves into sucrose-engine with no behaviour change | unit | `cargo test -p sucrose-engine sync && cargo test -p sucrose-engine-mpv && cargo test -p sucrose && c…` | ✅ | ✅ green |
+| 04-05-1 | 05 | 4 | ENG-03, PLAY-05, PLAY-01, DESK-05 | T-04-12, T-04-13 | mpv plays through the Engine trait (settings → choose_engine → Assignment.engin… | unit | `cargo test -p sucrose-engine && cargo test -p sucrose-engine-mpv && cargo test -p sucrose-ipc && ca…` | ✅ | ✅ green |
+| 04-05-2 | 05 | 4 | ENG-03, PLAY-05, PLAY-01, DESK-05 | T-04-12, T-04-13 | CEF plays behind the trait; IPC-thread commands reach the CEF UI thread through… | unit | `cargo test -p sucrose-engine-cef && cargo test -p sucrose && cargo build -p sucrose && cargo xtask …` | ✅ | ✅ green |
+| 04-06-1 | 06 | 5 | SEC-02, ENG-03, TYPE-03 | T-04-14, T-04-15, T-04-16 | A Web theme page loads from https://sucrose.wallpaper.engine/ on CEF (page URL … | unit | `cargo test -p sucrose-engine-web && cargo build -p sucrose && cargo xtask synth-library --out targe…` | ✅ | ✅ green |
+| 04-06-2 | 06 | 5 | SEC-02, ENG-03, TYPE-03 | T-04-14, T-04-15, T-04-16 | Traversal vectors are refused on the resolver and on CEF; Range seeks a local v… | unit | `cargo test -p sucrose-engine-web origin && cargo build -p sucrose && cargo xtask synth-library --ou…` | ✅ | ✅ green |
+| 04-07-1 | 07 | 6 | ENG-03, TYPE-03 | T-04-17, T-04-18 | Two monitors play a Web theme under CEF with the profile rule (lock → persisten… | unit | `cargo test -p sucrose-engine-web profile && cargo build -p sucrose && cargo xtask synth-library --o…` | ✅ | ✅ green |
+| 04-07-2 | 07 | 6 | ENG-03, TYPE-03 | T-04-17, T-04-18 | Certificates are validated by default; Allow invalid certificates is the only w… | unit | `cargo test -p sucrose-config && cargo test -p sucrose-ipc && cargo test -p sucrose-engine-cef certi…` | ✅ | ✅ green |
+| 04-07-3 | 07 | 6 | ENG-03, TYPE-03 | T-04-17, T-04-18 | DECISIONS and FEATURES record the TLS default and the origin, web data and prof… | doc/grep check | `grep -c '^## D-037' docs/DECISIONS.md && grep -c '^## D-038' docs/DECISIONS.md && grep -c 'AllowInv…` | ✅ | ✅ green |
+| 04-08-1 | 08 | 7 | WAPI-09, WAPI-10 | T-04-20, T-04-21 | A Chromium switch from CefArguments reaches the CEF browser process (settings →… | unit | `cargo test -p sucrose-engine-web args && cargo build -p sucrose && cargo xtask synth-library --out …` | ✅ | ✅ green |
+| 04-08-2 | 08 | 7 | WAPI-09, WAPI-10 | T-04-20, T-04-21 | Developer mode, a per-renderer debugging port and OpenDevTools on CEF; nothing … | unit | `cargo test -p sucrose-ipc && cargo test -p sucrose-engine-cef && cargo build -p sucrose && cargo xt…` | ✅ | ✅ green |
+| 04-09-1 | 09 | 8 | WAPI-01, WAPI-02, FMT-07, PLAY-01, DESK-05, PLAY-05 | T-04-23 | A Web theme receives its SucrosePropertyListener calls on CEF (SucrosePropertie… | unit | `cargo test -p sucrose-engine-web js && cargo build -p sucrose && cargo xtask synth-library --out ta…` | ✅ | ✅ green |
+| 04-09-2 | 09 | 8 | WAPI-01, WAPI-02, FMT-07, PLAY-01, DESK-05, PLAY-05 | T-04-23 | The non-data compatible keys and a Light pause inside the page (LoopMode … Volu… | unit | `cargo test -p sucrose-engine-web js && cargo test -p sucrose-ipc && cargo build -p sucrose && cargo…` | ✅ | ✅ green |
+| 04-10-1 | 10 | 9 | WAPI-03 | T-04-24, T-04-26 | Live Date data reaches the compatible fixture on CEF (page needs SystemDate → D… | unit | `cargo test -p sucrose-sysinfo && cargo test -p sucrose-ipc && cargo test -p sucrose data_hub && car…` | ✅ | ✅ green |
+| 04-10-2 | 10 | 9 | WAPI-03 | T-04-24, T-04-26 | D-34 is written down where the unsafe-allowed crates are listed, and the D-24 c… | doc/grep check | `grep -c '^## D-039' docs/DECISIONS.md && grep -c 'sucrose-sysinfo' CLAUDE.md && grep -c 'sucrose-sy…` | ✅ | ✅ green |
+| 04-11-1 | 11 | 10 | WAPI-03, WAPI-04 | T-04-28 | Memory and Processor data reach the page (page needs SystemMemory and SystemPro… | unit | `cargo test -p sucrose-sysinfo --test payload && cargo build -p sucrose && cargo xtask synth-library…` | ✅ | ✅ green |
+| 04-11-2 | 11 | 10 | WAPI-03, WAPI-04 | T-04-28 | BIOS and motherboard data through WMI, read once, shown on the fixture page (WA… | unit | `cargo test -p sucrose-sysinfo --test payload && cargo build -p sucrose && cargo xtask synth-library…` | ✅ | ✅ green |
+| 04-12-1 | 12 | 11 | ENG-06, ENG-07 | T-04-29, T-04-30 | A Web theme set to WebViewLive plays on CEF and the tray says so (settings → re… | unit | `cargo test -p sucrose engines && cargo test -p sucrose tooltip && cargo build -p sucrose && cargo x…` | ✅ | ✅ green |
+| 04-12-2 | 12 | 11 | ENG-06, ENG-07 | T-04-29, T-04-30 | The VC++ Redistributable is detected per architecture with the legacy threshold… | unit | `cargo test -p sucrose-engine prereq && cargo test -p sucrose-platform && cargo clippy -p sucrose-en…` | ✅ | ✅ green |
+| 04-12-3 | 12 | 11 | ENG-06, ENG-07 | T-04-29, T-04-30 | The Portal receives the engine report after Welcome and on request; FEATURES re… | integration | `cargo test -p sucrose-ipc portal && cargo test -p sucrose --test portal && cargo clippy -p sucrose-…` | ✅ | ✅ green |
+| 04-13-1 | 13 | 12 | TYPE-03, ENG-07 | T-04-31, T-04-32 | A Web card's Use plays it on CEF (service report → Portal → card reason → Use →… | integration | `cargo test -p sucrose-portal card && cargo test -p sucrose-ipc portal && cargo build -p sucrose && …` | ✅ | ✅ green |
+| 04-13-2 | 13 | 12 | TYPE-03, ENG-07 | T-04-31, T-04-32 | The Wallpaper settings page with the Extensions and Engines groups; engine choi… | unit | `cargo test -p sucrose-portal && cargo test -p sucrose settings_host && cargo xtask localize --lang …` | ✅ | ✅ green |
+| 04-14-1 | 14 | 13 | PLAY-01, WAPI-07 | T-04-33 | Turning Loop Mode off in the Portal reaches the playing wallpaper (switch → Set… | integration | `cargo test -p sucrose-ipc && cargo test -p sucrose settings_host && cargo build -p sucrose && cargo…` | ✅ | ✅ green |
+| 04-14-2 | 14 | 13 | PLAY-01, WAPI-07 | T-04-33 | The Wallpaper group rows in the Portal; shuffle in CEF pages; the Stay awake ro… | unit | `cargo test -p sucrose-portal && cargo test -p sucrose-engine && cargo test -p sucrose-engine-cef &&…` | ✅ | ✅ green |
+| 04-15-1 | 15 | 14 | ENG-07, ENG-06 | T-04-34, T-04-35 | A fallback raises the warning toast and "Don't remind me for a day" snoozes it … | integration | `cargo test -p sucrose-portal toast && cargo test -p sucrose engines && cargo build -p sucrose && ca…` | ✅ | ✅ green |
+| 04-15-2 | 15 | 14 | ENG-07, ENG-06 | T-04-34, T-04-35 | The persistent row alert, the CEF status line and the warning colours | unit | `cargo test -p sucrose-portal wallpaper && cargo test -p sucrose-portal theme && cargo build -p sucr…` | ✅ | ✅ green |
+| 04-16-1 | 16 | 15 | WAPI-10, ENG-03 | T-04-36, T-04-37, T-04-38 | Turning on Allow invalid certificates while a Web wallpaper runs raises the Res… | integration | `cargo test -p sucrose-portal restart && cargo test -p sucrose-ipc && cargo build -p sucrose && carg…` | ✅ | ✅ green |
+| 04-16-2 | 16 | 15 | WAPI-10, ENG-03 | T-04-36, T-04-37, T-04-38 | The CEF arguments editor with service-owned rules (GetArguments → draft → Save … | unit | `cargo test -p sucrose-portal arguments && cargo test -p sucrose settings_host && cargo build -p suc…` | ✅ | ✅ green |
+| 04-17-1 | 17 | 16 | WAPI-09 | T-04-39, T-04-40 | Open DevTools opens the inspector of the running Web wallpaper (button → OpenDe… | integration | `cargo test -p sucrose-portal other && cargo test -p sucrose-ipc && cargo build -p sucrose && cargo …` | ✅ | ✅ green |
+| 04-17-2 | 17 | 16 | WAPI-09 | T-04-39, T-04-40 | Default Developer Tools and Debugging Port are saved through the service with t… | unit | `cargo test -p sucrose-portal && cargo test -p sucrose settings_host && cargo xtask localize --lang …` | ✅ | ✅ green |
+| 04-18-1 | 18 | 17 | ENG-06 | T-04-41, T-04-42, T-04-43, T-04-44 | A Microsoft-signed installer passes and a tampered copy is refused (file → WinV… | unit | `mkdir -p target/trust && curl.exe -sL -o target/trust/vc_redist.x64.exe https://aka.ms/vc14/vc_redi…` | ✅ | ✅ green |
+| 04-18-2 | 18 | 17 | ENG-06 | T-04-41, T-04-42, T-04-43, T-04-44 | The service's install worker downloads, verifies, runs and re-detects, and can … | unit | `cargo test -p sucrose install && cargo test -p sucrose-ipc portal && cargo clippy -p sucrose -p suc…` | ✅ | ✅ green |
+| 04-18-3 | 18 | 17 | ENG-06 | T-04-41, T-04-42, T-04-43, T-04-44 | The install dialog and the Install / Repair buttons in the Portal | unit | `cargo test -p sucrose-portal install && cargo test -p sucrose-portal && git ls-files --eol docs/FEA…` | ✅ | ✅ green |
+| 04-19-1 | 19 | 18 | WAPI-07 | T-04-45, T-04-46 | Mouse movement over the desktop reaches the CEF page (RawInput → event loop → r… | unit | `cargo test -p sucrose-platform input && cargo build -p sucrose && cargo xtask synth-library --out t…` | ✅ | ✅ green |
+| 04-19-2 | 19 | 18 | WAPI-07 | T-04-45, T-04-46 | Keyboard, wheel and the legacy filters (InputType, InputDesktop, OnlyKeyboard c… | unit | `cargo test -p sucrose-platform input && cargo test -p sucrose-ipc && cargo build -p sucrose && git …` | ✅ | ✅ green |
+| 04-20-1 | 20 | 19 | TYPE-03, ENG-07, WAPI-01, WAPI-02, WAPI-04, FMT-07, ENG-03, ENG-06, WAPI-03, WAPI-07, WAPI-09, WAPI-10, DESK-05, PLAY-01, PLAY-05 | T-04-47, T-04-48 | Prepare the slice-1 run and prove it unattended (release build → scratch migrat… | doc/grep check | `test -s target/round-a/Setting/Sucrose.json && test "$(ls -d target/round-a-lib/Library/*/ \| wc -l)…` | ✅ | ✅ green |
+| 04-21-1 | 21 | 20 | ENG-03 | T-04-49 | The measure tool sees a CEF wallpaper's whole tree (process list → roles → resu… | unit | `cargo test -p xtask measure && cargo build --release -p sucrose && (SUCROSE_DATA_DIR="$(wslpath -w …` | ✅ | ✅ green |
+| 04-22-1 | 22 | 21 | ENG-02, TYPE-03, ENG-06 | T-04-50, T-04-51 | The hello fixture plays on WebView2 (runtime detection → choose_engine → Assign… | unit | `cargo test -p sucrose-engine-web && cargo test -p sucrose-engine-cef && cargo test -p sucrose engin…` | ✅ | ✅ green |
+| 04-22-2 | 22 | 21 | ENG-02, TYPE-03, ENG-06 | T-04-50, T-04-51 | CEF serves its pages through the moved planner and hooks as before (regression … | unit | `cargo test -p sucrose-engine-web serve && cargo test -p sucrose-engine-cef && cargo test -p sucrose…` | ✅ | ✅ green |
+| 04-23-1 | 23 | 22 | ENG-02, SEC-02 | T-04-52 | A video's Range request is answered with 206 on WebView2 (seek fixture → Range … | unit | `cargo test -p sucrose-engine-web serve && cargo test -p xtask synth && cargo build -p sucrose && ca…` | ✅ | ✅ green |
+| 04-23-2 | 23 | 22 | ENG-02, SEC-02 | T-04-52 | The traversal fixture on WebView2, the vector table against the planner, and th… | unit | `cargo test -p sucrose-engine-web serve && cargo test -p sucrose-engine-web origin && cargo build -p…` | ✅ | ✅ green |
+| 04-24-1 | 24 | 23 | ENG-02, WAPI-01, WAPI-02, WAPI-03, WAPI-04, FMT-07, PLAY-01, PLAY-05 | T-04-53, T-04-54 | The calls fixture runs its API on WebView2 (NavigationCompleted 200 → page::pag… | unit | `cargo test -p sucrose-engine-web page && cargo build -p sucrose && cargo xtask synth-library --out …` | ✅ | ✅ green |
+| 04-24-2 | 24 | 23 | ENG-02, WAPI-01, WAPI-02, WAPI-03, WAPI-04, FMT-07, PLAY-01, PLAY-05 | T-04-53, T-04-54 | CEF on the shared page module, storage persistence and the concurrency edge on … | unit | `cargo test -p sucrose-engine-web && cargo test -p sucrose-engine-cef && cargo build -p sucrose && c…` | ✅ | ✅ green |
+| 04-25-1 | 25 | 24 | ENG-02, WAPI-09, WAPI-10, WAPI-07 | T-04-55, T-04-56, T-04-57 | Switches reach WebView2 and open its debugging port (Engine.WebArguments + Hard… | unit | `cargo test -p sucrose-engine-web args && cargo build -p sucrose && cargo xtask synth-library --out …` | ✅ | ✅ green |
+| 04-25-2 | 25 | 24 | ENG-02, WAPI-09, WAPI-10, WAPI-07 | T-04-55, T-04-56, T-04-57 | Developer mode, Open DevTools and the certificate rule on WebView2 (D-12, D-13) | integration | `cargo test -p sucrose-engine-web keys && cargo test -p sucrose-engine-cef && cargo build -p sucrose…` | ✅ | ✅ green |
+| 04-25-3 | 25 | 24 | ENG-02, WAPI-09, WAPI-10, WAPI-07 | T-04-55, T-04-56, T-04-57 | Input reaches a Web wallpaper on WebView2 (raw input → filters → Chrome_WidgetW… | unit | `cargo test -p sucrose-engine-webview2 && cargo build -p sucrose && cargo xtask synth-library --out …` | ✅ | ✅ green |
+| 04-26-1 | 26 | 25 | WAPI-10, ENG-06, ENG-02 | T-04-58, T-04-59 | WebView2 switches saved from a Portal client restart a WebView2 wallpaper with … | integration | `cargo test -p sucrose-ipc portal && cargo test -p sucrose settings_host && cargo build -p sucrose &…` | ✅ | ✅ green |
+| 04-26-2 | 26 | 25 | WAPI-10, ENG-06, ENG-02 | T-04-58, T-04-59 | The WebView2 row, status line and Arguments editor on the Wallpaper page (UI-SP… | unit | `cargo test -p sucrose-portal wallpaper && cargo test -p sucrose-portal arguments && cargo test -p s…` | ✅ | ✅ green |
+| 04-27-1 | 27 | 26 | ENG-06 | T-04-60, T-04-61 | The real WebView2 Bootstrapper goes through the install worker up to the run st… | integration | `cargo test -p sucrose install && cargo test -p sucrose engines && cargo test -p sucrose -- --ignore…` | ✅ | ✅ green |
+| 04-27-2 | 27 | 26 | ENG-06 | T-04-60, T-04-61 | The Portal offers the WebView2 Runtime install from the row alert, the toast an… | unit | `cargo test -p sucrose-portal install && cargo test -p sucrose-portal wallpaper && git ls-files --eo…` | ✅ | ✅ green |
+| 04-28-1 | 28 | 27 | WAPI-05 | T-04-62, T-04-63 | The audio fixture's bars follow the system sound (page wants Audio → hub starts… | unit | `cargo test -p sucrose-sysinfo visualizer && cargo test -p sucrose data_hub && cargo build -p sucros…` | ✅ | ✅ green |
+| 04-28-2 | 28 | 27 | WAPI-05 | T-04-62, T-04-63 | The payload and the release are pinned by tests; the capture is proven to stop | unit | `cargo test -p sucrose-sysinfo && cargo test -p sucrose data_hub && cargo clippy -p sucrose-sysinfo …` | ✅ | ✅ green |
+| 04-29-1 | 29 | 28 | WAPI-06 | T-04-64, T-04-65 | The current media session reaches the audio fixture (GSMTC → MediaSession → Aud… | integration | `cargo test -p sucrose-sysinfo && cargo test -p sucrose-sysinfo -- --ignored now_playing_reads_the_c…` | ✅ | ✅ green |
+| 04-29-2 | 29 | 28 | WAPI-06 | T-04-64, T-04-65 | Album art bigger than one frame arrives in chunks and lands in ThumbnailString … | unit | `cargo test -p sucrose-ipc blob && cargo test -p sucrose-ipc protocol && cargo test -p sucrose data_…` | ✅ | ✅ green |
+| 04-30-1 | 30 | 29 | TYPE-02, PLAY-01, PLAY-05, ENG-07 | T-04-66, T-04-67 | A GIF theme loops on the built-in renderer (Engine.Gif XavierLive → choose_engi… | unit | `cargo test -p sucrose-engine-gif && cargo test -p sucrose decide_use && cargo test -p xtask synth &…` | ✅ | ✅ green |
+| 04-30-2 | 30 | 29 | TYPE-02, PLAY-01, PLAY-05, ENG-07 | T-04-66, T-04-67 | Loop, Light pause and resize on the built-in renderer (PLAY-01, PLAY-05 parts) | unit | `cargo test -p sucrose-engine-gif && cargo clippy -p sucrose-engine-gif --all-targets -- -D warnings…` | ✅ | ✅ green |
+| 04-31-1 | 31 | 30 | TYPE-02, DESK-05 | T-04-68 | A Uniform setting reaches the built-in renderer's rectangles (Engine.StretchTyp… | unit | `cargo test -p sucrose-engine-gif fit && cargo build -p sucrose && cargo xtask synth-library --out t…` | ✅ | ✅ green |
+| 04-31-2 | 31 | 30 | TYPE-02, DESK-05 | T-04-68 | The GDI fallback presenter and the docs of the built-in renderer | unit | `cargo test -p sucrose-engine-gif && cargo clippy -p sucrose-engine-gif --all-targets -- -D warnings…` | ✅ | ✅ green |
+| 04-32-1 | 32 | 31 | TYPE-02 | T-04-69 | An APNG theme loops on the built-in renderer (xtask builds the APNG → synth the… | unit | `cargo test -p xtask media && cargo test -p sucrose-engine-gif decode && cargo build -p sucrose && c…` | ✅ | ✅ green |
+| 04-32-2 | 32 | 31 | TYPE-02 | T-04-69 | WebP, the TYPE-02 edges and the memory bound, on committed generated fixtures | unit | `cargo test -p xtask media && cargo test -p sucrose-engine-gif && cargo xtask media-fixtures --out t…` | ✅ | ✅ green |
+| 04-33-1 | 33 | 32 | WAPI-08, PROP-05, ENG-02, ENG-03 | T-04-70, T-04-71 | A Video theme on CEF plays through VideoContent.html (Engine.Video CefSharpLive… | unit | `cargo test -p sucrose-engine-web pages && cargo test -p sucrose engines && cargo build -p sucrose &…` | ✅ | ✅ green |
+| 04-33-2 | 33 | 32 | WAPI-08, PROP-05, ENG-02, ENG-03 | T-04-70, T-04-71 | GifContent.html, and both generated pages on WebView2 | unit | `cargo test -p sucrose-engine-web pages && cargo test -p sucrose engines && cargo build -p sucrose &…` | ✅ | ✅ green |
+| 04-33-3 | 33 | 32 | WAPI-08, PROP-05, ENG-02, ENG-03 | T-04-70, T-04-71 | The built-in property sets with the D-06 volume, and the engine commands on the… | unit | `cargo test -p sucrose-engine-web && cargo test -p sucrose-engine-cef && cargo test -p sucrose-engin…` | ✅ | ✅ green |
+| 04-34-1 | 34 | 33 | TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-07 | T-04-72, T-04-73 | A URL theme plays on CEF (gate accepts the address → ThemeSource::Address → Job… | unit | `cargo test -p sucrose-core --test theme && cargo test -p sucrose && cargo build -p sucrose && cargo…` | ✅ | ✅ green |
+| 04-34-2 | 34 | 33 | TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-07 | T-04-72, T-04-73 | URL on WebView2 with input, the TYPE-04 edges, and the D-06 wording | unit | `cargo test -p sucrose decide_use && cargo test -p sucrose-engine-webview2 && cargo test -p sucrose-…` | ✅ | ✅ green |
+| 04-35-1 | 35 | 34 | TYPE-05, WAPI-08, ENG-02, ENG-03, PROP-05 | T-04-74, T-04-75 | The Floating in Space Showcase video plays on CEF (gate reads the ids → generat… | unit | `cargo test -p sucrose-engine-web pages && cargo test -p sucrose engines && cargo build -p sucrose &…` | ✅ | ✅ green |
+| 04-35-2 | 35 | 34 | TYPE-05, WAPI-08, ENG-02, ENG-03, PROP-05 | T-04-74, T-04-75 | YouTube on WebView2, the engine's calls, and the Referer hook in both adapters | unit | `cargo test -p sucrose-engine-web youtube && cargo test -p sucrose-engine-cef && cargo test -p sucro…` | ✅ | ✅ green |
+| 04-36-1 | 36 | 35 | ENG-07, TYPE-02, TYPE-04, TYPE-05 | T-04-76 | A Gif engine change from a Portal client moves a running GIF from mpv to the bu… | integration | `cargo build -p sucrose && cargo test -p sucrose --test portal -- --include-ignored a_gif_engine_cha…` | ✅ | ✅ green |
+| 04-36-2 | 36 | 35 | ENG-07, TYPE-02, TYPE-04, TYPE-05 | T-04-76 | The Gif Player, Url Engine and YouTube Engine rows (UI-SPEC E1, E3) | unit | `cargo test -p sucrose-portal wallpaper && cargo test -p sucrose-portal card && cargo build -p sucro…` | ✅ | ✅ green |
+| 04-37-1 | 37 | 36 | TYPE-02, TYPE-03, TYPE-04, TYPE-05, ENG-02, ENG-03, ENG-07, WAPI-01, WAPI-02, WAPI-04, WAPI-05, WAPI-06, WAPI-08, WAPI-09, WAPI-10, FMT-07, WAPI-03, WAPI-07, PROP-05, DESK-05, PLAY-01, PLAY-05 | T-04-77, T-04-78, T-04-79 | Prepare the Round B run and prove it unattended (release build → scratch migrat… | doc/grep check | `test -s target/round-b/Setting/Sucrose.json && test "$(ls -d target/round-b-lib/Library/*/ \| wc -l)…` | ✅ | ✅ green |
+| 04-38-1 | 38 | 37 | ENG-02, TYPE-02 | T-04-80, T-04-81 | The measure tool sees a WebView2 wallpaper's whole tree on both sides (process … | unit | `cargo test -p xtask measure && cargo build --release -p sucrose && sed -i 's/"Web": "CefSharpLive"/…` | ✅ | ✅ green |
+| 04-39-1 | 39 | 38 | TYPE-03, TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-05, WAPI-06, WAPI-08 | T-04-82, T-04-83, T-04-84, T-04-85, … | Prepare the re-check and prove it unattended (fix commits in HEAD → release bui… | unit | `test "$(df -BG --output=avail . \| tail -n 1 \| tr -dc '0-9')" -ge 20 && (for c in a0e22d9a cf8f7d6a …` | ✅ | ✅ green |
+| 04-39-2 | 39 | 38 | TYPE-03, TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-05, WAPI-06, WAPI-08 | T-04-82, T-04-83, T-04-84, T-04-85, … | Ready gate — the step map, the playlist and the build presented; C# closed, DIS… | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test -s target/round-b-rech…` | ✅ | ✅ green |
+| 04-39-3 | 39 | 38 | TYPE-03, TYPE-04, TYPE-05, ENG-02, ENG-03, WAPI-05, WAPI-06, WAPI-08 | T-04-82, T-04-83, T-04-84, T-04-85, … | The maintainer re-checks the steps (Part 1 on CEF, Part 2 on WebView2); the ver… | maintainer run + log check | `test "$(ls target/round-b-recheck-logs/*.log \| wc -l)" -ge 3 && test "$(grep -h -E '^[0-9]{4}-[0-9]…` | ✅ | ✅ green |
+| 04-40-1 | 40 | 39 | DESK-03 | T-04-88 | A monitor's stable id reaches the Service log (QueryDisplayConfig → DisplayTarg… | integration | `cargo test -p sucrose-platform geometry && cargo build -p sucrose && mkdir -p target/monitor-ids &&…` | ✅ | ✅ green |
+| 04-40-2 | 40 | 39 | DESK-03 | T-04-88 | The maintainer switches DISPLAY9 off and on once (replug of the virtual display… | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test -s target/monitor-ids/…` | ✅ | ✅ green |
+| 04-40-3 | 40 | 39 | DESK-03 | T-04-88 | The spike verdict and the architecture note | doc/grep check | `grep -c 'monitorDevicePath' docs/ARCHITECTURE.md && test -s target/monitor-ids/read-1.txt && git ls…` | ✅ | ✅ green |
+| 04-41-1 | 41 | 40 | DESK-03 | T-04-90, T-04-91, T-04-92 | Two monitors play two themes from Engine.DisplayAssignments (settings key → pla… | unit | `cargo test -p sucrose-config && cargo test -p sucrose placement && cargo test -p xtask synth && car…` | ✅ | ✅ green |
+| 04-41-2 | 41 | 40 | DESK-03 | T-04-90, T-04-91, T-04-92 | Migrated Per display + ScreenDevice keep their meaning, and Use acts on the tar… | unit | `cargo test -p sucrose decide_use && cargo test -p sucrose placement && cargo build -p sucrose && ca…` | ✅ | ✅ green |
+| 04-41-3 | 41 | 40 | DESK-03 | T-04-90, T-04-91, T-04-92 | D-042 (the D-08 entry), the FEATURES rows and the architecture line | doc/grep check | `grep -c '^## D-042' docs/DECISIONS.md && grep -c 'Engine.DisplayAssignments' docs/FEATURES.md && gr…` | ✅ | ✅ green |
+| 04-42-1 | 42 | 41 | DESK-03 | T-04-93, T-04-94 | A Portal client sees both monitors, moves the target, uses a theme there and re… | integration | `cargo test -p sucrose-ipc portal && cargo test -p sucrose placement && cargo test -p sucrose settin…` | ✅ | ✅ green |
+| 04-42-2 | 42 | 41 | DESK-03 | T-04-93, T-04-94 | The Portal builds again with protocol 9 and keeps its card rule on the target | unit | `cargo test -p sucrose-portal card && cargo test -p sucrose-portal wallpaper && cargo test -p sucros…` | ✅ | ✅ green |
+| 04-43-1 | 43 | 42 | DESK-02, DESK-04 | T-04-95, T-04-96, T-04-97 | Duplicate keeps two GIFs in step (SameDuplicate → a group of two → Assignment.t… | unit | `cargo test -p sucrose-ipc protocol && cargo test -p sucrose-engine-gif && cargo test -p sucrose pla…` | ✅ | ✅ green |
+| 04-43-2 | 43 | 42 | DESK-02, DESK-04 | T-04-95, T-04-96, T-04-97 | Span over the union rectangle and the Display Mode setting (D-09, DESK-04, D-02) | integration | `cargo test -p sucrose placement && cargo test -p sucrose fullscreen && cargo test -p sucrose-ipc po…` | ✅ | ✅ green |
+| 04-43-3 | 43 | 42 | DESK-02, DESK-04 | T-04-95, T-04-96, T-04-97 | D-043, the shared time base | doc/grep check | `grep -c '^## D-043' docs/DECISIONS.md && git ls-files --eol docs/DECISIONS.md` | ✅ | ✅ green |
+| 04-44-1 | 44 | 43 | DESK-02 | T-04-98, T-04-99 | The video page of two WebView2 renderers stays in step (time base → set_time_ba… | unit | `cargo test -p sucrose-engine-web && cargo build -p sucrose && test -s target/sync-probe/video-wv2.j…` | ✅ | ✅ green |
+| 04-44-2 | 44 | 43 | DESK-02 | T-04-98, T-04-99 | The GIF and YouTube pages on both engines, CEF's time base, and the best-effort… | unit | `cargo test -p sucrose-engine-web && cargo test -p sucrose-engine-cef && cargo test -p sucrose-engin…` | ✅ | ✅ green |
+| 04-44-3 | 44 | 43 | DESK-02 | T-04-98, T-04-99 | FEATURES records the Duplicate sync per engine | doc/grep check | `grep -c 'D-043' docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-45-1 | 45 | 44 | DESK-04, DESK-05 | T-04-100 | A stretch change from a Portal client refits the running wallpaper without a re… | integration | `cargo test -p sucrose-ipc && cargo test -p sucrose settings_host && cargo test -p sucrose live_mess…` | ✅ | ✅ green |
+| 04-45-2 | 45 | 44 | DESK-04, DESK-05 | T-04-100 | The Screen Layout and Stretch Mode rows (UI-SPEC Wallpaper group, D-26) | unit | `cargo test -p sucrose-portal wallpaper && cargo build -p sucrose -p sucrose-portal && cargo xtask s…` | ✅ | ✅ green |
+| 04-46-1 | 46 | 45 | DESK-02, DESK-03 | T-04-101 | The header button opens a dialog that shows both monitors and sets the target (… | unit | `cargo test -p sucrose-portal display && cargo test -p sucrose-portal header && cargo build -p sucro…` | ✅ | ✅ green |
+| 04-46-2 | 46 | 45 | DESK-02, DESK-03 | T-04-101 | Placement Mode, Remove Wallpaper, All screens, Not connected and the states (UI… | unit | `cargo test -p sucrose-portal display && cargo test -p sucrose-portal thumbs && cargo clippy -p sucr…` | ✅ | ✅ green |
+| 04-46-3 | 46 | 45 | DESK-02, DESK-03 | T-04-101 | The Display Preferences strings and the GPUI notes | unit | `cargo test -p xtask localize && cargo xtask localize --lang EN --check && cargo test -p sucrose-por…` | ✅ | ✅ green |
+| 04-47-1 | 47 | 46 | DESK-02, DESK-03 | T-04-103 | A theme that runs on two monitors shows two badges (RuntimeState.displays → mon… | unit | `cargo test -p sucrose-portal card && cargo test -p sucrose-portal i18n && cargo build -p sucrose -p…` | ✅ | ✅ green |
+| 04-47-2 | 47 | 46 | DESK-02, DESK-03 | T-04-103 | The Display Preferences row in FEATURES | doc/grep check | `grep -c 'Remove Wallpaper' docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-48-1 | 48 | 47 | PROP-02, PROP-01 | T-04-104, T-04-105, T-04-106, T-04-107 | A slider change reaches the running Web theme on CEF (Portal client ChangePrope… | integration | `cargo test -p sucrose-core paths && cargo test -p sucrose-ipc && cargo test -p sucrose properties &…` | ✅ | ✅ green |
+| 04-48-2 | 48 | 47 | PROP-02, PROP-01 | T-04-104, T-04-105, T-04-106, T-04-107 | The editor window by the taskbar with the slider, opened from the card's Custom… | unit | `cargo test -p sucrose-portal editor && cargo test -p sucrose-portal card && cargo test -p sucrose-p…` | ✅ | ✅ green |
+| 04-48-3 | 48 | 47 | PROP-02, PROP-01 | T-04-104, T-04-105, T-04-106, T-04-107 | The GPUI notes of the second window | doc/grep check | `grep -c 'taskbar' apps/sucrose-portal/src/app/editor.rs && cargo clippy -p sucrose-portal -p sucros…` | ✅ | ✅ green |
+| 04-49-1 | 49 | 48 | PROP-02, PROP-05 | T-04-108 | A Web theme on WebView2 restarts with its changed working copy (PropertiesKind:… | integration | `cargo test -p sucrose properties && cargo test -p sucrose-ipc protocol && cargo test -p sucrose-eng…` | ✅ | ✅ green |
+| 04-49-2 | 49 | 48 | PROP-02, PROP-05 | T-04-108 | The generated pages use their WebView and CefSharp copies (live and at start) | integration | `cargo test -p sucrose-engine-web && cargo test -p sucrose-engine-cef && cargo test -p sucrose prope…` | ✅ | ✅ green |
+| 04-50-1 | 50 | 49 | PROP-05, PROP-02 | T-04-110, T-04-111 | A brightness change reaches a running mpv video (ChangeProperty → MpvPlayer wor… | integration | `cargo test -p sucrose-engine-mpv && cargo test -p sucrose properties && cargo build -p sucrose && c…` | ✅ | ✅ green |
+| 04-50-2 | 50 | 49 | PROP-05, PROP-02 | T-04-110, T-04-111 | The mpv rows in FEATURES | doc/grep check | `grep -c 'stream-record' docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-51-1 | 51 | 50 | PROP-05, DESK-02 | T-04-112, T-04-113 | A URL-like Web theme without properties plays at half volume after one change (… | integration | `cargo test -p sucrose-platform && cargo test -p sucrose-engine-web pages && cargo test -p sucrose-i…` | ✅ | ✅ green |
+| 04-51-2 | 51 | 50 | PROP-05, DESK-02 | T-04-112, T-04-113 | The Sucrose set in FEATURES | doc/grep check | `grep -c 'Sucrose set' docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-52-1 | 52 | 51 | PROP-01, PROP-03 | T-04-114, T-04-115 | A Turkish text and a dropdown choice of the all-controls fixture reach the page… | integration | `cargo test -p sucrose-core properties && cargo test -p sucrose properties && cargo test -p sucrose-…` | ✅ | ✅ green (see note) |
+| 04-52-2 | 52 | 51 | PROP-01, PROP-03 | T-04-114, T-04-115 | The remaining controls and the live cadence | unit | `cargo test -p sucrose-portal editor && cargo clippy -p sucrose-portal --all-targets -- -D warnings` | ✅ | ✅ green |
+| 04-52-3 | 52 | 51 | PROP-01, PROP-03 | T-04-114, T-04-115 | The legacy Property strings | unit | `cargo test -p xtask localize && cargo xtask localize --lang EN --check && cargo test -p sucrose-por…` | ✅ | ✅ green |
+| 04-53-1 | 53 | 52 | PROP-04, PROP-01 | T-04-117, T-04-119 | Delete Copy restarts the wallpaper on its source values (DeletePropertyCopy → c… | integration | `cargo test -p sucrose-ipc portal && cargo test -p sucrose properties && cargo build -p sucrose && c…` | ✅ | ✅ green |
+| 04-53-2 | 53 | 52 | PROP-04, PROP-01 | T-04-117, T-04-119 | The header actions, the confirmations and the file buttons in the editor | unit | `cargo test -p sucrose-portal editor && cargo test -p sucrose-portal i18n && cargo clippy -p sucrose…` | ✅ | ✅ green |
+| 04-54-1 | 54 | 53 | PROP-01, PROP-02, PROP-03, PROP-04, PROP-05 | T-04-120 | Customize follows the enable rule on cards and opens the editor from Display Pr… | unit | `cargo test -p sucrose-portal card && cargo test -p sucrose-portal display && cargo clippy -p sucros…` | ✅ | ✅ green |
+| 04-54-2 | 54 | 53 | PROP-01, PROP-02, PROP-03, PROP-04, PROP-05 | T-04-120 | The editor in FEATURES, GPUI and ARCHITECTURE | doc/grep check | `grep -c 'Sucrose.Property' docs/FEATURES.md && grep -c 'second window' docs/GPUI.md && grep -c 'ser…` | ✅ | ✅ green |
+| 04-55-1 | 55 | 54 | DESK-02, PROP-01 | — | Three Rust results become one MEASUREMENTS row (--rust-row label=file ... → rea… | unit | `cargo test -p xtask measure && cargo clippy -p xtask --all-targets -- -D warnings` | ✅ | ✅ green |
+| 04-55-2 | 55 | 54 | DESK-02, PROP-01 | — | Portal series become a steady-state row (--portal-steady label=file ...) | unit | `cargo test -p xtask measure && cargo clippy -p xtask --all-targets -- -D warnings && grep -c 'SUCRO…` | ✅ | ✅ green |
+| 04-56-1 | 56 | 55 | DESK-02, DESK-03, DESK-04, DESK-05, PROP-01, PROP-02, PROP-03, PROP-04, PROP-05 | T-04-122, T-04-123, T-04-124 | Prepare Round C's check and prove it unattended (HEAD build → fresh migration →… | doc/grep check | `test "$(df -BG --output=avail . \| tail -n 1 \| tr -dc '0-9')" -ge 20 && test -z "$(git status --porc…` | ✅ | ✅ green |
+| 04-56-2 | 56 | 55 | DESK-02, DESK-03, DESK-04, DESK-05, PROP-01, PROP-02, PROP-03, PROP-04, PROP-05 | T-04-122, T-04-123, T-04-124 | Ready gate — the step map and the build presented; C# closed, DISPLAY9 attached… | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test -s target/round-c/Sett…` | ✅ | ✅ green |
+| 04-56-3 | 56 | 55 | DESK-02, DESK-03, DESK-04, DESK-05, PROP-01, PROP-02, PROP-03, PROP-04, PROP-05 | T-04-122, T-04-123, T-04-124 | The maintainer runs Part D (display modes) and Part P (properties editor), then… | maintainer run + log check | `test -s target/measure/round-c-perdisplay.json && test -s target/measure/round-c-duplicate.json && …` | ✅ | ✅ green |
+| 04-57-1 | 57 | 56 | PERF-01, PERF-06 | T-04-125, T-04-126 | A memory rule pauses the playing wallpaper end to end (Backgroundog.MemoryPerfo… | integration | `cargo test -p sucrose-core settings && cargo test -p sucrose governor && cargo test -p sucrose full…` | ✅ | ✅ green |
+| 04-57-2 | 57 | 56 | PERF-01, PERF-06 | T-04-125, T-04-126 | The whole rule table in the pure governor (all 15 predicates, order, first matc… | unit | `cargo test -p sucrose governor && cargo clippy -p sucrose -p sucrose-core --all-targets -- -D warni…` | ✅ | ✅ green |
+| 04-57-3 | 57 | 56 | PERF-01, PERF-06 | T-04-125, T-04-126 | The grey tray icon and the rule tooltip; the architecture note | integration | `cmp src/Shared/Sucrose.Shared.Launcher/Assets/TrayIcon.Grayscale.ico apps/sucrose/assets/TrayIconGr…` | ✅ | ✅ green (see note) |
+| 04-58-1 | 58 | 57 | PERF-01 | T-04-127 | A rule change from a Portal client takes effect at once (SettingChange::Perform… | integration | `cargo test -p sucrose-ipc && cargo test -p sucrose governor && cargo test -p sucrose settings_host …` | ✅ | ✅ green |
+| 04-58-2 | 58 | 57 | PERF-01 | T-04-127 | The other performance keys, the PerformanceView, the active condition in Runtim… | unit | `cargo test -p sucrose-ipc && cargo test -p sucrose settings_host && cargo test -p sucrose portal_li…` | ✅ | ✅ green |
+| 04-58-3 | 58 | 57 | PERF-01 | T-04-127 | The Pause Rule reaches running renderers | unit | `cargo test -p sucrose-ipc && cargo test -p sucrose pause && cargo build -p sucrose` | ✅ | ✅ green |
+| 04-59-1 | 59 | 58 | PERF-01, PERF-02, PERF-03, PERF-04 | T-04-130 | Lock, user switch, log off and sleep reach the service as events (Windows notif… | unit | `cargo test -p sucrose-platform event_loop && cargo test -p sucrose session && cargo test -p sucrose…` | ✅ | ✅ green |
+| 04-59-2 | 59 | 58 | PERF-01, PERF-02, PERF-03, PERF-04 | T-04-130 | Screen saver and focus polls; the timer only when something polls | unit | `cargo test -p sucrose governor && cargo test -p sucrose focus && cargo test -p sucrose screen_saver` | ✅ | ✅ green |
+| 04-59-3 | 59 | 58 | PERF-01, PERF-02, PERF-03, PERF-04 | T-04-130 | The armed-rules log, a scratch run with migrated-like rules and the FEATURES ro… | tool check | `cargo xtask synth-library --out target/rules-lib --count 2 --media-fixtures --select gif-anim --for…` | ✅ | ✅ green |
+| 04-60-1 | 60 | 59 | PERF-09 | T-04-131, T-04-132 | D-36 spike: may a non-elevated session subscribe Win32_ProcessStartTrace? | integration | `cargo test -p sucrose-sysinfo --test process_trace -- --ignored --nocapture > target/d36-spike.txt …` | ✅ | ✅ green |
+| 04-60-2 | 60 | 59 | PERF-09 | T-04-131, T-04-132 | The legacy lists and the process watcher | unit | `cargo test -p sucrose-core process_lists && cargo test -p sucrose-sysinfo process_watch && cargo cl…` | ✅ | ✅ green |
+| 04-60-3 | 60 | 59 | PERF-09 | T-04-131, T-04-132 | Remote and Virtual reach the governor; the scratch run on this machine; FEATURES | tool check | `test "$(tasklist.exe \| grep -ci vmwp.exe)" -ge 1 && cargo xtask synth-library --out target/virtual-…` | ✅ | ✅ green |
+| 04-61-1 | 61 | 60 | PERF-06, WAPI-03 | T-04-134 | A graphics or processor load pauses the wallpaper (PDH → SignalWorker → governo… | integration | `cargo test -p sucrose-sysinfo graphic && cargo test -p xtask measure && cargo build -p sucrose && c…` | ✅ | ✅ green |
+| 04-61-2 | 61 | 60 | PERF-06, WAPI-03 | T-04-134 | The Graphic data group for web wallpapers | unit | `cargo test -p sucrose-sysinfo payload && cargo test -p sucrose-sysinfo graphic && cargo test -p suc…` | ✅ | ✅ green |
+| 04-61-3 | 61 | 60 | PERF-06, WAPI-03 | T-04-134 | FEATURES | doc/grep check | `grep -c "graphics adapter" docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-62-1 | 62 | 61 | PERF-08, WAPI-03 | T-04-136 | Battery and battery saver rules from GetSystemPowerStatus | unit | `cargo test -p sucrose-sysinfo power && cargo test -p sucrose governor && cargo xtask synth-library …` | ✅ | ✅ green |
+| 04-62-2 | 62 | 61 | PERF-08, WAPI-03 | T-04-136 | The Battery data group and FEATURES | unit | `cargo test -p sucrose-sysinfo payload && cargo test -p sucrose data_hub && grep -c "battery saver f…` | ✅ | ✅ green |
+| 04-63-1 | 63 | 62 | PERF-07, WAPI-03 | T-04-137, T-04-138, T-04-139 | Ping, upload and download thresholds pause the wallpaper (pinger and counters →… | integration | `cargo test -p sucrose-sysinfo network && cargo test -p sucrose governor && cargo build -p sucrose &…` | ✅ | ✅ green |
+| 04-63-2 | 63 | 62 | PERF-07, WAPI-03 | T-04-137, T-04-138, T-04-139 | Legacy size units and the Network data group | unit | `cargo test -p sucrose-sysinfo storage_units && cargo test -p sucrose-sysinfo payload && cargo test …` | ✅ | ✅ green |
+| 04-63-3 | 63 | 62 | PERF-07, WAPI-03 | T-04-137, T-04-138, T-04-139 | The adapter lists over IPC and FEATURES | unit | `cargo test -p sucrose-ipc && cargo build -p sucrose -p sucrose-portal && grep -c "GetAdapters" crat…` | ✅ | ✅ green |
+| 04-64-1 | 64 | 63 | WAPI-03 | T-04-141 | The Storage group (Win32_LogicalDisk and PDH disk throughput → data hub) | unit | `cargo test -p sucrose-sysinfo payload && cargo test -p sucrose-sysinfo storage && cargo test -p suc…` | ✅ | ✅ green |
+| 04-64-2 | 64 | 63 | WAPI-03 | T-04-141 | Oversized batches and the system-data fixture | unit | `cargo test -p sucrose deliver && cargo xtask synth-library --out target/sysdata-lib --count 2 --web…` | ✅ | ✅ green |
+| 04-64-3 | 64 | 63 | WAPI-03 | T-04-141 | The four groups reach the page on CEF and on WebView2; FEATURES | integration | `cargo build -p sucrose && cargo test -p sucrose --test portal -- --ignored --test-threads=1 system_…` | ✅ | ✅ green |
+| 04-65-1 | 65 | 64 | PERF-01, PLAY-01, PLAY-05 | T-04-143 | A Heavy pause holds the picture and releases mpv's video (render.rs two-step → … | integration | `cargo test -p xtask media && cargo test -p sucrose-platform surface && cargo test -p sucrose-engine…` | ✅ | ✅ green |
+| 04-65-2 | 65 | 64 | PERF-01, PLAY-01, PLAY-05 | T-04-143 | Heavy pause of the built-in GIF renderer and the Engine contract | unit | `cargo test -p sucrose-engine-gif && cargo test -p sucrose governor && cargo clippy -p sucrose-engin…` | ✅ | ✅ green |
+| 04-65-3 | 65 | 64 | PERF-01, PLAY-01, PLAY-05 | T-04-143 | D-044 and FEATURES | doc/grep check | `grep -c "^## D-044" docs/DECISIONS.md && grep -c "never turns black" docs/DECISIONS.md && grep -c "…` | ✅ | ✅ green |
+| 04-66-1 | 66 | 65 | PERF-01, PLAY-05 | T-04-144, T-04-145 | Heavy pause and resume of a web wallpaper on both engines | integration | `cargo test -p sucrose-engine-cef && cargo test -p sucrose-engine-webview2 && cargo build -p sucrose…` | ✅ | ✅ green |
+| 04-66-2 | 66 | 65 | PERF-01, PLAY-05 | T-04-144, T-04-145 | FEATURES | doc/grep check | `grep -c "Heavy pause on CEF" docs/FEATURES.md && git ls-files --eol docs/FEATURES.md` | ✅ | ✅ green |
+| 04-67-1 | 67 | 66 | PLAY-02 | T-04-146, T-04-147 | A volume of 50 lowers a Web theme's own page and 0 mutes it, on both engines (S… | integration | `cargo test -p sucrose audio && cargo build -p sucrose && cargo test -p sucrose --test portal -- --i…` | ✅ | ✅ green |
+| 04-67-2 | 67 | 66 | PLAY-02 | T-04-146, T-04-147 | VolumeLevel follows the effective volume | unit | `cargo test -p sucrose-engine-cef && cargo test -p sucrose-engine-webview2` | ✅ | ✅ green |
+| 04-67-3 | 67 | 66 | PLAY-02 | T-04-146, T-04-147 | D-045 and FEATURES | doc/grep check | `grep -c "^## D-045" docs/DECISIONS.md && grep -c "per-page mute" docs/FEATURES.md && git ls-files -…` | ✅ | ✅ green |
+| 04-68-1 | 68 | 67 | PLAY-02, PLAY-03, PLAY-04 | T-04-148, T-04-149 | A volume change from a Portal client reaches the running wallpaper (SettingChan… | integration | `cargo test -p sucrose-ipc && cargo test -p sucrose settings_host && cargo test -p sucrose-portal &&…` | ✅ | ✅ green |
+| 04-68-2 | 68 | 67 | PLAY-02, PLAY-03, PLAY-04 | T-04-148, T-04-149 | The two sound rules | unit | `cargo test -p sucrose sound && cargo test -p sucrose-platform audio && cargo clippy -p sucrose -p s…` | ✅ | ✅ green |
+| 04-68-3 | 68 | 67 | PLAY-02, PLAY-03, PLAY-04 | T-04-148, T-04-149 | The others-silent run and FEATURES | integration | `cargo build -p sucrose && cargo test -p sucrose --test portal -- --ignored the_silent_rule_mutes_wh…` | ✅ | ✅ green |
+| 04-69-1 | 69 | 68 | PERF-01 | T-04-150 | The Performance tab shows and changes the Processor row (page → SettingChange →… | unit | `cargo xtask localize --lang EN --check && cargo test -p sucrose-portal performance && cargo test -p…` | ✅ | ✅ green |
+| 04-69-2 | 69 | 68 | PERF-01 | T-04-150 | Every other row, adapters, sizes and the Full Screen scope | unit | `cargo test -p sucrose-portal performance && cargo test -p sucrose-portal i18n && cargo clippy -p su…` | ✅ | ✅ green |
+| 04-69-3 | 69 | 68 | PERF-01 | T-04-150 | Capture the page and FEATURES | tool check | `cargo build --release -p sucrose -p sucrose-portal && cargo xtask synth-library --out target/perf-p…` | ✅ | ✅ green |
+| 04-70-1 | 70 | 69 | PERF-01, PLAY-02, PLAY-03, PLAY-04 | T-04-151 | The rule shows on cards and on the Performance tab (RuntimeState.rule_condition… | unit | `cargo test -p sucrose-portal card && cargo test -p sucrose-portal banner && cargo test -p sucrose-p…` | ✅ | ✅ green |
+| 04-70-2 | 70 | 69 | PERF-01, PLAY-02, PLAY-03, PLAY-04 | T-04-151 | The Sound group on General | unit | `cargo test -p sucrose-portal general && cargo clippy -p sucrose-portal --all-targets -- -D warnings` | ✅ | ✅ green |
+| 04-70-3 | 70 | 69 | PERF-01, PLAY-02, PLAY-03, PLAY-04 | T-04-151 | Captures and FEATURES | tool check | `cargo build --release -p sucrose -p sucrose-portal && cargo xtask synth-library --out target/state-…` | ✅ | ✅ green |
+| 04-71-1 | 71 | 70 | PERF-01, PERF-02, PERF-03, PERF-04, PERF-06, PERF-07, PERF-08, PERF-09, WAPI-03, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-152, T-04-153, T-04-154 | Prepare Round D's check and prove it unattended (HEAD build → fresh migration →… | tool check | `test "$(df -BG --output=avail . \| tail -n 1 \| tr -dc '0-9')" -ge 20 && test -z "$(git status --porc…` | ✅ | ✅ green |
+| 04-71-2 | 71 | 70 | PERF-01, PERF-02, PERF-03, PERF-04, PERF-06, PERF-07, PERF-08, PERF-09, WAPI-03, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-152, T-04-153, T-04-154 | Ready gate — C# closed, charger connected, the maintainer says "start" | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test -s target/round-d/Sett…` | ✅ | ✅ green |
+| 04-71-3 | 71 | 70 | PERF-01, PERF-02, PERF-03, PERF-04, PERF-06, PERF-07, PERF-08, PERF-09, WAPI-03, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-152, T-04-153, T-04-154 | Parts P, H, V, S, then the unattended measurement, log checks, docs and the SUM… | maintainer run + log check | `for f in mpv-playing mpv-light mpv-heavy gif-playing gif-light gif-heavy cef-playing cef-light cef-…` | ✅ | ✅ green |
+| 04-72-1 | 72 | 71 | ENG-04 | T-04-155, T-04-156, T-04-157 | A Video theme plays on libVLC on DISPLAY1 (engines.toml pin → fetch-engines lib… | unit | `cargo xtask fetch-engines --engine libvlc && test -s target/debug/vlc/libvlc.dll && test -s target/…` | ✅ | ✅ green |
+| 04-72-2 | 72 | 71 | ENG-04 | T-04-155, T-04-156, T-04-157 | Every libVLC pin verifies, unsafe archives are refused, the loader order and th… | unit | `cargo xtask fetch-engines --engine libvlc --arch all && cargo test -p xtask fetch_engines && cargo …` | ✅ | ✅ green |
+| 04-73-1 | 73 | 72 | PLAY-02, DESK-02 | T-04-158 | The probe reads a playing tone-video's session (IAudioMeterInformation → audio_… | unit | `cargo test -p sucrose-platform audio && cargo build -p sucrose && cargo xtask synth-library --out t…` | ✅ | ✅ green |
+| 04-73-2 | 73 | 72 | PLAY-02, DESK-02 | T-04-158 | The application role in cargo xtask measure | unit | `cargo test -p xtask measure && cargo clippy -p xtask -p sucrose-platform --all-targets -- -D warnin…` | ✅ | ✅ green |
+| 04-74-1 | 74 | 73 | ENG-04, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-159, T-04-160 | A Video theme on libVLC plays in step on two monitors with one sound (VlcEngine… | integration | `cargo test -p sucrose-engine-vlc && cargo build -p sucrose && cargo test -p sucrose --test engines …` | ✅ | ✅ green |
+| 04-74-2 | 74 | 73 | ENG-04, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-159, T-04-160 | Loop, stretch, volume ownership and Use in place on libVLC | integration | `cargo test -p sucrose-engine-vlc options && cargo test -p sucrose-engine-vlc --test player -- --ign…` | ✅ | ✅ green |
+| 04-74-3 | 74 | 73 | ENG-04, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-159, T-04-160 | Light and Heavy pause on libVLC, D-047 and the FEATURES rows | integration | `cargo build -p sucrose && cargo test -p sucrose --test engines -- --ignored a_heavy_pause_keeps_the…` | ✅ | ✅ green |
+| 04-75-1 | 75 | 74 | PROP-05 | T-04-161 | A brightness change in the editor reaches a running libVLC video (built-in VLC … | integration | `cargo test -p sucrose-engine-vlc properties && cargo test -p sucrose properties && cargo build -p s…` | ✅ | ✅ green (see note) |
+| 04-75-2 | 75 | 74 | PROP-05 | T-04-161 | Customize on libVLC cards and the FEATURES rows | unit | `cargo test -p sucrose-portal customiz && cargo test -p sucrose-engine-vlc --test properties && carg…` | ✅ | ✅ green |
+| 04-76-1 | 76 | 75 | ENG-05 | T-04-162, T-04-163 | An H.264 theme plays on Media Foundation with libmpv absent (copied sucrose.exe… | integration | `mkdir -p target/tone-h264 && ffmpeg -y -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30:du…` | ✅ | ✅ green |
+| 04-76-2 | 76 | 75 | ENG-05 | T-04-162, T-04-163 | Codec limits on this machine, the offered choice, D-048 and FEATURES | unit | `cargo test -p sucrose-engine-mf codec && cargo test -p sucrose engines && cargo clippy -p sucrose-e…` | ✅ | ✅ green |
+| 04-77-1 | 77 | 76 | ENG-05, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-164, T-04-165 | An H.264 theme on Media Foundation plays in step on two monitors with one sound… | integration | `cargo test -p sucrose-engine-mf && cargo build -p sucrose && cargo test -p sucrose --test engines -…` | ✅ | ✅ green |
+| 04-77-2 | 77 | 76 | ENG-05, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-164, T-04-165 | Shared stretch rectangles, loop, Light and Heavy pause, Use in place on Media F… | integration | `cargo test -p sucrose-engine fit && cargo test -p sucrose-engine-gif && cargo test -p sucrose-engin…` | ✅ | ✅ green |
+| 04-77-3 | 77 | 76 | ENG-05, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-05 | T-04-164, T-04-165 | D-044 line, FEATURES rows, ARCHITECTURE and CLAUDE.md for both new engine crates | doc/grep check | `grep -c "sucrose-engine-vlc" docs/ARCHITECTURE.md && grep -c "sucrose-engine-mf" docs/ARCHITECTURE.…` | ✅ | ✅ green |
+| 04-78-1 | 78 | 77 | TYPE-06 | T-04-166, T-04-167, T-04-168 | The test app embeds on DISPLAY1 (example app → synth --app-fixtures → theme gat… | unit | `cargo build -p sucrose-platform --example app_wallpaper && cargo test -p sucrose-platform app && ca…` | ✅ | ✅ green |
+| 04-78-2 | 78 | 77 | TYPE-06 | T-04-166, T-04-167, T-04-168 | The pure rules of the embed: argument wrapping, window choice and styles | unit | `cargo test -p sucrose-platform app && cargo test -p sucrose-core theme && cargo clippy -p sucrose-p…` | ✅ | ✅ green |
+| 04-79-1 | 79 | 78 | TYPE-06, DESK-02 | T-04-169, T-04-170 | One app per assigned monitor, per monitor and over the union (synth --assign / … | integration | `cargo build -p sucrose-platform --example app_wallpaper && cargo build -p sucrose && cargo test -p …` | ✅ | ✅ green |
+| 04-79-2 | 79 | 78 | TYPE-06, DESK-02 | T-04-169, T-04-170 | Launcher, timeout, fighting and recreated windows, app exit | integration | `cargo test -p sucrose-platform app && cargo build -p sucrose-platform --example app_wallpaper && ca…` | ✅ | ✅ green |
+| 04-79-3 | 79 | 78 | TYPE-06, DESK-02 | T-04-169, T-04-170 | The Application Engine row, the D-28 wording, FEATURES and D-049 | unit | `cargo test -p sucrose-portal wallpaper && cargo test -p sucrose-portal i18n && cargo clippy -p sucr…` | ✅ | ✅ green |
+| 04-80-1 | 80 | 79 | WAPI-07, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-171 | The test app's sound follows the global volume and the follower is silent (AppE… | integration | `cargo test -p sucrose audio && cargo build -p sucrose-platform --example app_wallpaper && cargo bui…` | ✅ | ✅ green |
+| 04-80-2 | 80 | 79 | WAPI-07, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-171 | Input forwarding to Application wallpapers | unit | `cargo test -p sucrose-platform app && cargo test -p sucrose render && cargo clippy -p sucrose-platf…` | ✅ | ✅ green |
+| 04-80-3 | 80 | 79 | WAPI-07, PLAY-02, PLAY-03, PLAY-04, PLAY-05 | T-04-171 | Pause without suspension, FEATURES and the D-049 addition | integration | `cargo build -p sucrose-platform --example app_wallpaper && cargo build -p sucrose && cargo test -p …` | ✅ | ✅ green |
+| 04-81-1 | 81 | 80 | ENG-04, ENG-05, TYPE-06, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05, PROP-05, WAPI-07, PERF-03, PERF-02 | T-04-173, T-04-174, T-04-175 | Prepare Round E's check and prove it unattended (HEAD release build → fresh mig… | tool check | `test "$(df -BG --output=avail . \| tail -n 1 \| tr -dc '0-9')" -ge 25 && test -z "$(git status --porc…` | ✅ | ✅ green |
+| 04-81-2 | 81 | 80 | ENG-04, ENG-05, TYPE-06, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05, PROP-05, WAPI-07, PERF-03, PERF-02 | T-04-173, T-04-174, T-04-175 | Ready gate — C# closed, DISPLAY9 attached, the screen saver setting when U5 nee… | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test "$(tasklist.exe \| grep…` | ✅ | ✅ green |
+| 04-81-3 | 81 | 80 | ENG-04, ENG-05, TYPE-06, DESK-02, DESK-05, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05, PROP-05, WAPI-07, PERF-03, PERF-02 | T-04-173, T-04-174, T-04-175 | Parts E, A, V, S, then the unattended measurement, log checks, docs and the SUM… | maintainer run + log check | `for f in mpv vlc mf app; do test -s "target/measure/round-e-$f.json" \|\| { echo "missing $f"; exit 1…` | ✅ | ✅ green |
+| 04-82-1 | 82 | 81 | DESK-05 | T-04-176, T-04-177, T-04-178, T-04-179 | The built-in player draws its own frames, end to end (D3D11 device and DXGI dev… | integration | `mkdir -p target/mf-frame-server && cargo test -p sucrose-engine-mf > target/mf-frame-server/unit.lo…` | ✅ | ✅ green |
+| 04-82-3 | 82 | 81 | DESK-05 | T-04-176, T-04-177, T-04-178, T-04-179 | Expansion: a Heavy pause releases the output, a lost device rebuilds it, a paus… | integration | `cargo test -p sucrose-engine-mf > target/mf-frame-server/unit-3.log 2>&1 && cargo clippy -p sucrose…` | ✅ | ✅ green |
+| 04-83-1 | 83 | 82 | DESK-05 | T-04-180, T-04-181 | Prepare the short check and prove it unattended (release build of HEAD → scratc… | doc/grep check | `test -s .planning/phases/04-m3-engines-and-the-wallpaper-api/04-82-SUMMARY.md && st=$(git status --…` | ✅ | ✅ green |
+| 04-83-2 | 83 | 82 | DESK-05 | T-04-180, T-04-181 | Ready gate: the C# app closed, the maintainer says "start" | maintainer run + log check | `test "$(tasklist.exe \| grep -ci -E '^sucrose(-portal)?\.exe')" -eq 0 && test -s target/mf-fs/Settin…` | ✅ | ✅ green |
+| 04-83-3 | 83 | 82 | DESK-05 | T-04-180, T-04-181 | K1 and K2, then the log checks, the unattended measurement M1, the docs and the… | maintainer run + log check | `ls target/mf-fs-logs/Service.*.log && ls target/mf-fs-logs/Renderer-*.log && grep -h 'engine starte…` | ✅ | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
+
+**Notes (command hygiene, not coverage gaps):**
+- 04-52-1: `cargo test -p sucrose-core properties` selects 0 tests (the 16 tests of `crates/sucrose-core/tests/properties.rs` run under `--test properties` and in the full suite).
+- 04-57-3: `cargo test -p sucrose-platform tray` selects 0 tests (the tray tests live in `sucrose`, selected by `cargo test -p sucrose tray`).
+- 04-75-1: `cargo test -p sucrose-engine-vlc properties` selects 0 tests (the 10 tests run under `--test properties` in 04-75 T2 and in the full suite).
+- Load-sensitive tests seen during execution (pass alone and on rerun): the portal.rs WebView2 exit-bound tests, `memory_detail_counts_live_heap_blocks`, `service::tests::a_restart_of_another_engine_closes_nothing_and_one_during_a_library_move_is_refused`.
 
 ---
 
 ## Wave 0 Requirements
 
-- [ ] `{tests/test_file.py}` — stubs for REQ-{XX}
-- [ ] `{tests/conftest.py}` — shared fixtures
-- [ ] `{framework install}` — if no framework detected
-
-*If none: "Existing infrastructure covers all phase requirements."*
+Existing infrastructure covers all phase requirements.
 
 ---
 
@@ -60,19 +259,36 @@ created: "2026-11-26"
 
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
-| {behavior} | REQ-{XX} | {reason} | {steps} |
-
-*If none: "All phase behaviors have automated verification."*
+| Slice 1 on the release build: every Round A wallpaper type and engine played and judged by eye on the real desktop | TYPE-03, ENG-07, WAPI-01, WAPI-02, WAPI-04, FMT-07, ENG-03, ENG-06, WAPI-03, WAPI-07, WAPI-09, WAPI-10, DESK-05, PLAY-01, PLAY-05 | Perceived playback, focus and placement on a real desktop need a person; engine logic is unit tested | 04-20 T2 ready gate, T3 step list; verdicts in 04-20-SUMMARY.md |
+| Rust CEF versus C# CefSharp on the same Web theme (memory and CPU sample) | ENG-03 | Needs the C# app and the maintainer setting up both runs; judged by `cargo xtask measure` | 04-21 T2/T3; row in docs/MEASUREMENTS.md |
+| Round B check: Web, YouTube, Url and Application themes on CEF and WebView2 (Part A, Part B) | TYPE-02, ENG-07, WAPI-01, WAPI-02, WAPI-04, FMT-07, WAPI-09, WAPI-10 | Visual and input behaviour on the real desktop; probes and unit tests cover the logic | 04-37 T2/T3; findings D1–D13 resolved through /gsd-debug sessions |
+| Five memory samples (Rust WebView2, C# WebView, Rust built-in GIF, Rust mpv GIF, C# mpv GIF) | ENG-02, TYPE-02 | Needs the maintainer-run apps side by side; judged by `cargo xtask measure` | 04-38 T2/T3; rows in docs/MEASUREMENTS.md |
+| Round B re-check of the failed 04-37 steps on CEF and WebView2 | TYPE-03, TYPE-04, WAPI-05, WAPI-06, WAPI-08, ENG-03, TYPE-05, ENG-02 | Visual re-check on the real desktop after the debug fixes | 04-39 T2/T3; verdicts and the 04:37 addendum in 04-39-SUMMARY.md |
+| DISPLAY9 switched off and on once (virtual display replug) while wallpapers run | DESK-03 | Needs the maintainer to replug the virtual display; the layout watcher is unit tested | 04-40 T2 |
+| Part D (display modes Duplicate, Expand, PerDisplay, Stretch) and Part P (properties editor) by eye | DESK-03, DESK-04, PROP-01, PROP-02, PROP-03, PROP-04 | Placement and live property edits seen on two monitors; logic unit tested | 04-56 T2/T3 |
+| Parts P (pause rules), H (Heavy resume), V (volume), S (system rules) and the unattended measurement | PERF-04, PERF-06, PERF-07, PERF-09, WAPI-03, PERF-08, PERF-01 | Rules fire on real system states (battery, saver, fullscreen) and are judged by eye/ear and by log checks | 04-71 T2/T3; PERF-01/PERF-08 addenda |
+| Parts E, A, V, S, the unattended measurement, and the offline S7 (sleep) / S8 (user switch) run | ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07, TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03, PERF-02 | Sleep and user switch disrupt the session (no agent may run); audio and visuals judged by the maintainer | 04-81 T2/T3 and 04-81-S7-S8-RUNBOOK.md (run 2026-12-01, all checks passed) |
+| Decision on the frame-server fallback (only if Task 1 could not keep the held frame or the sync) | DESK-05 | A maintainer decision, not a test; not needed (frame-server mode kept) | 04-82 T2 (skipped by design) |
+| K1 (four Stretch Mode values on Media Foundation) and K2 (Heavy pause) by eye, then measurement M1 | DESK-05 | Placement and held frame seen on the real desktop; judged with log checks and `cargo xtask measure` | 04-83 T2/T3; replies were bare "done", flagged for /gsd-verify-work |
+| Real-engine and desktop tests marked `#[ignore]` (108 in the suite: libmpv, libVLC, Media Foundation, CEF, WebView2, GIF, portal/engines desktop runs) | ENG-02..ENG-07, TYPE-02..TYPE-06, PLAY-01..PLAY-05, DESK-02..DESK-05, PROP-02 | Need engine binaries from `cargo xtask fetch-engines`, test media (`SUCROSE_TEST_VIDEO` from H:\Sucrose) and open real windows on the desktop, so `cargo test --workspace` skips them | Run the plan's `<automated>` command (`cargo test -p <crate> --test <file> -- --ignored <name>`); green at plan time per each SUMMARY, not re-run by this audit |
 
 ---
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 04s
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or are maintainer-run manual tasks listed above
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references (none)
+- [x] No watch-mode flags
+- [x] Feedback latency < 180s
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** {pending / approved YYYY-MM-DD}
+**Approval:** approved 2026-12-01 (validate-phase audit at the phase gates: all 46 requirements map to tasks with automated tests that exist and run green; no automated gaps)
+
+## Validation Audit 2026-12-01
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
