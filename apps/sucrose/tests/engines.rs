@@ -1847,3 +1847,200 @@ fn a_use_between_two_mpv_themes_applies_the_second_themes_set() {
         );
     }
 }
+
+/// A Use between two libVLC themes shows the second theme's property set in the running renderer, without a restart
+/// (D-26, D-31 gap 2, D-050): the renderer starts once, loads two sources in place and logs one `theme set applied` line per
+/// Use, from the theme's own file or the built-in set (`from_working_copy=false`) for the theme that has no copy and from
+/// the working copy (`true`) for the one that has. Plan 86 runs it; plan 91 records it again.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 86 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_use_between_two_vlc_themes_applies_the_second_themes_set() {
+    const NAME: &str = "a_use_between_two_vlc_themes_applies_the_second_themes_set";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "vlc-use-set",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "gap-a", &video);
+    write_video_theme(&service, "gap-b", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !(report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::VlcPlayerLive)) {
+        skipped(NAME, "libVLC is not next to the executable (cargo xtask fetch-engines)");
+        return;
+    }
+
+    // gap-a plays first and has no working copy: the renderer starts once.
+    assert_eq!(use_theme(&mut portal, "gap-a"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+    // gap-b has none either: the Use replaces the set from the built-in set.
+    assert_eq!(use_theme(&mut portal, "gap-b"), UseOutcome::Applied);
+    wait_for_theme_sets(&service, 1);
+    // gap-a gets a working copy while it is not playing; the next Use reads it.
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "gap-a".to_owned(),
+    });
+    let (view, _document) = open_properties(&portal, "gap-a");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "gap-a".to_owned(),
+        key: "saturation".to_owned(),
+        control: json!({"type": "slider", "text": "Saturation", "min": -100, "max": 100, "step": 1, "value": -100})
+            .to_string(),
+    });
+    let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
+    wait_for_copy(&copy, "\"value\": -100", 5);
+    assert_eq!(use_theme(&mut portal, "gap-a"), UseOutcome::Applied);
+    wait_for_theme_sets(&service, 2);
+
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        assert_eq!(
+            starts(log).len(),
+            1,
+            "the renderer of slot {slot} was not started again: {log}"
+        );
+        assert_eq!(
+            log.matches("source loaded").count(),
+            2,
+            "two sources loaded in place on slot {slot}: {log}"
+        );
+        assert_eq!(
+            theme_set_sources(log),
+            [false, true],
+            "the built-in set, then the working copy: {log}"
+        );
+        for line in log.lines().filter(|line| line.contains("theme set applied")) {
+            eprintln!("{NAME}: slot {slot}: {line}");
+        }
+        assert!(
+            !log.contains("panicked") && !log.contains("ERROR"),
+            "no panic and no error on slot {slot}: {log}"
+        );
+    }
+}
+
+/// Waits until every renderer slot logged `count` `theme set applied` lines.
+fn wait_for_theme_sets(service: &TestService, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !{
+        let logs = renderer_logs_by_slot(service);
+        !logs.is_empty() && logs.values().all(|log| theme_set_sources(log).len() >= count)
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no slot logged {count} theme set line(s): {:?}",
+            renderer_logs_by_slot(service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The pid of the newest renderer of every slot, from the `renderer spawned` lines of the service log.
+fn renderer_pids_by_slot(service_log: &str) -> std::collections::BTreeMap<u32, u32> {
+    let mut pids = std::collections::BTreeMap::new();
+    for line in service_log.lines().filter(|line| line.contains("renderer spawned")) {
+        if let (Some(pid), Some(slot)) = (field_number(line, "pid"), field_number(line, "slot")) {
+            pids.insert(slot as u32, pid as u32);
+        }
+    }
+    pids
+}
+
+/// WR-01: a renderer that is respawned reads the working copy the editor made after the renderer started. mpv plays a
+/// theme with no copy, one `ChangeProperty` makes the copy, every renderer process is killed (the supervisor restarts it
+/// from the stored assignment) and the second start of each slot reads the copy. Plan 86 runs it.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 86 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_restarted_renderer_starts_from_the_working_copy_made_after_its_start() {
+    const NAME: &str = "a_restarted_renderer_starts_from_the_working_copy_made_after_its_start";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "mpv-respawn-copy",
+        &json!({
+            "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "gap-a", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !(report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::MpvPlayerLive)) {
+        skipped(NAME, "libmpv is not next to the executable (cargo xtask fetch-engines)");
+        return;
+    }
+
+    assert_eq!(use_theme(&mut portal, "gap-a"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        eprintln!("{NAME}: slot {slot}: {}", starts(log)[0]);
+        assert!(
+            !log.contains("properties from working copy"),
+            "the first start has no copy: {log}"
+        );
+    }
+    // The editor makes the copy while the renderers run.
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "gap-a".to_owned(),
+    });
+    let (view, _document) = open_properties(&portal, "gap-a");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "gap-a".to_owned(),
+        key: "saturation".to_owned(),
+        control: json!({"type": "slider", "text": "Saturation", "min": -100, "max": 100, "step": 1, "value": -100})
+            .to_string(),
+    });
+    let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
+    wait_for_copy(&copy, "\"value\": -100", 5);
+
+    // Every renderer ends without being asked to: the supervisor starts it again from the stored assignment.
+    let pids = renderer_pids_by_slot(&service_log(&service));
+    assert_eq!(pids.len(), monitor_slots(), "one renderer per slot: {pids:?}");
+    for (slot, pid) in &pids {
+        eprintln!("{NAME}: killing the renderer {pid} of slot {slot}");
+        kill_process(*pid);
+    }
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 2) {
+        eprintln!("{NAME}: slot {slot}: {}", starts(log)[1]);
+        let first_copy = log
+            .lines()
+            .position(|line| line.contains("properties from working copy"))
+            .unwrap_or_else(|| panic!("the second start of slot {slot} did not read the copy: {log}"));
+        let first_start = log
+            .lines()
+            .position(|line| line.contains("engine started"))
+            .expect("a first start");
+        assert!(
+            first_copy > first_start,
+            "the copy was read by the second start, not the first: {log}"
+        );
+        assert!(
+            !log.contains("panicked") && !log.contains("ERROR"),
+            "no panic and no error on slot {slot}: {log}"
+        );
+    }
+}
