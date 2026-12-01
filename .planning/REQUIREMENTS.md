@@ -48,7 +48,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
+- [x] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
 - [ ] **DESK-08**: User can toggle hiding the desktop icons (Win ✅ · mac ? · Linux ?)
@@ -251,7 +251,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-02 | Phase 4 | Complete |
 | DESK-03 | Phase 4 | Complete |
 | DESK-04 | Phase 4 | Complete |
-| DESK-05 | Phase 4 | Pending |
+| DESK-05 | Phase 4 | Complete |
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
 | DESK-08 | Phase 5 | Pending |
