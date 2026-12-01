@@ -4,14 +4,14 @@ current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: verifying
 stopped_at: Completed 04-83-PLAN.md
-last_updated: "2026-12-01T17:26:40.111Z"
+last_updated: "2026-12-01T19:45:29.105Z"
 last_activity: 2026-12-01
-last_activity_desc: PERF-02 Complete (04-81 addendum, quick 261201-s20); next the phase gates
-state_head: a7c52a4714ffa3e98daf13f1a7d8424c168bee06
+last_activity_desc: Gap closure round 04-84..04-91 planned; next /gsd-execute-phase 4 --gaps-only
+state_head: 0366d4b6539a5821c3539903bfee53182188b3d5
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 162
+  total_plans: 170
   completed_plans: 162
   percent: 38
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 ## Current Position
 
-Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 83 of 83
-Status: All 83 plans executed and PERF-02 Complete (04-81 addendum, 2026-12-01) — next the phase gates (/gsd-execute-phase 04: code review, regression gate, verifier)
-Last activity: 2026-12-01 - Completed quick task 261201-s20: 04-81 addendum, PERF-02 Complete after the maintainer's offline S7/S8 run
-Next step: Round E is executed (04-72..04-81, 2026-11-30) and the 04-81 addendum is written (2026-12-01, after the /gsd-debug fixes F1 to F4 and F7 and the re-checks of F5 and PLAY-04 on the Application). 04-81 marked ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05 and WAPI-07 Complete and its addendum TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 (rule case 1, every cell passed). Remaining for Phase 4: (1) 04-82 (the Media Foundation frame-server mode) and 04-83 (the maintainer check of the four Stretch Mode values and a Heavy pause, plus the measurement against the HWND-mode row) are executed (2026-12-01); 04-83 marked DESK-05 Complete (rule case 1; the K1 and K2 replies were bare "done", noted for /gsd-verify-work); (2) the maintainer's offline S7 (sleep) and S8 (user switch) run from 04-81-S7-S8-RUNBOOK.md is done (2026-12-01, no AI agent running during the sleep and the user switch): the runbook's checks printed `all checks passed` and both of the maintainer's notes passed, so PERF-02 is Complete (04-81 addendum, 2026-12-01; rule case 1) and no Phase 4 requirement is Pending any more; (3) next: the phase gates through /gsd-execute-phase 04 (code review, regression gate, verifier); the findings below stay for /gsd-verify-work 4. Still open for /gsd-verify-work from 04-81: F6 (the embed_application capability), the COVERAGE.md Round E row "SetMuted | OPT-OUT" that contradicts `Player::set_muted` (found at 04-82 planning), the 1032 versus 1080 first placement height of stretch-square, the 04-75 gap (a Use between two libVLC or mpv themes keeps the previous values). Resolved debug sessions of 04-81: app-arguments-dropped-on-use (976ab81e), mf-stretch-placement-wrong (81c5f300, Fill moved to 04-82), libvlc-loop-and-resume-black (d0b3f36e, D-044 and D-047 amendments approved), recreated-window-test-setup (aae962c3); F5 was the 5 s clip's loop wrap, not a defect. Round D results: PERF-04, PERF-06, PERF-07, PERF-09 and WAPI-03 Complete; PERF-08 and PERF-01 Complete via 04-71 addenda (2026-11-30); V1/V4 fixed by 3c2c9a5f (debug first-start-volume-quieter, closed on measurement); CEF Heavy private bytes above Light stays for /gsd-verify-work. Debug sessions engine-volume-ignored-on-empty-start (844f02cc, closed on automated evidence at the maintainer's word), sound-rule-silence-lost-on-use (e5753ca1, confirmed in 04-71 V2b), battery-saver-rule-never-fires (7c9018ed: the saver also reads the EnergySaverState registry value, which the Windows 11 Energy Saver sets and SystemStatusFlag does not; S4 re-proved by the maintainer on the fixed build on AC and on battery, PERF-08 marked Complete in the 04-71 addendum), mpv-loop-reenable-stays-black (98d0495f: Loop Mode turned on after the end reloads the mpv source, which keep-open=no had unloaded; V5 re-proved by the maintainer on the fixed build, PLAY-01 stays partial for Round E) and web-video-loop-on-after-end (dc133c6a: the generated Video page read video.ended after it set the loop, so Loop Mode on after the end never played it on CEF and WebView2; V5 re-proved on both web engines by the maintainer, PLAY-01 stays partial for Round E), mpv-heavy-resume-black-gap (db946390: the held frame stays until mpv's first frame after a Heavy resume; H1 re-proved by the maintainer) and cef-heavy-resume-stays-black (518d0a9d: the Heavy step hides and shows Chromium's widget window too; 7ccd28b5: on CEF the held frame is shown above the browser window until the page paints again, D-044 amendment approved; H3 re-proved by the maintainer; PERF-01 marked Complete in the 04-71 addendum) are resolved. Findings of 04-56 still flagged for /gsd-verify-work: the first editor window 4 px off and D5 a (one sound in Duplicate) not checked; the 04-51 shared audio-session decision is closed (per-page mute, planned in 04-67). Older open findings: D13 (occasional duplicate mousedown), the WebView2 software decode of the 4K VP9 clip (separate /gsd-debug, see Pending Todos), BROWSER_EXIT_WAIT 1.5 s exceeded on a fully saturated CPU (expected degraded behaviour), S3 expired.badssl.com slow (not blocking).
+Phase: 04 (M3 — Engines and the wallpaper API) — READY TO EXECUTE
+Plan: 83 of 91 (gap closure plans 04-84..04-91 planned, not executed)
+Status: Phase gates ran on 2026-12-01 (04-VERIFICATION gaps_found 5/7: T-04-110 mpv deny-list and the 04-75 Use gap; all 46 Phase 4 requirements reverted to Pending); gap closure plans 04-84..04-91 planned and checked (/gsd-plan-phase 04 --gaps) — next /gsd-execute-phase 4 --gaps-only
+Last activity: 2026-12-01 - Planned the gap closure round 04-84..04-91 (commits e37297cd, 0366d4b6); plan checker passed in one pass (0 blockers, 0 warnings, 1 info)
+Next step: Phase gates done on 2026-12-01: VALIDATION compliant, SECURITY threats_open 1 (T-04-110), REVIEW 2 critical and 26 warnings, UI 17/24, VERIFICATION gaps_found 5/7; all 46 Phase 4 requirements reverted to Pending. The gap closure round is planned (04-CONTEXT D-31 "Gap closure scope", maintainer decisions of 2026-12-01): 04-84 (mpv deny-list, T-04-110/WR-16, plus every option libmpv marks as taking a file path), 04-85 and 04-86 (the 04-75 Use gap: LoadSource carries the working copy, PROTOCOL_VERSION 17, mpv and libVLC apply the new theme's set without a restart; WR-01 working copies refreshed before every respawn; D-050), 04-87 (CR-01 payload-free drop log lines; CR-02 keeps the legacy InputType/InputDesktop model with tests and a FEATURES note; F6 embed_application true on Windows), 04-88 (Media Foundation WaitForVBlank bounded at 100 ms), 04-89 (FLAG-04-51: WebView2 theme pages take their level from a page script, msedgewebview2.exe sessions stay at full level; D-045 amendment confirmed), 04-90 (T-04-152 docs scrub extended to every planning and docs mention; COVERAGE SetMuted row), 04-91 (maintainer checkpoint, about 10 minutes: a Use between two mpv and two libVLC themes; the orchestrator runs the unattended parts). Next: /gsd-execute-phase 4 --gaps-only, then /gsd-secure-phase 04 and the phase re-verification. Still open for /gsd-verify-work 4: the 1032 versus 1080 first placement of stretch-square, the bare K1/K2 replies of 04-83, the carried findings (D13 occasional duplicate mousedown, CEF Heavy private bytes above Light, the first editor window 4 px off, D5 a); code review warnings WR-02..WR-15 and WR-17..WR-26 stay open in 04-REVIEW-DISPOSITION.md for a later round.
 
 Progress: [████░░░░░░] 38%
 
@@ -478,6 +478,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-82: the built-in player draws its own frames in Media Foundation's frame-server mode (D3D11 device and DXGI device manager, DISCARD swap chain read by PrintWindow, Direct2D with sucrose_engine::fit); D-048 amended
 - [Phase 04]: 04-82: Events::presented is guarded by a media generation, so a frame taken before a new source was loaded is not the new media's first frame
 - [Phase 04]: 04-83: DESK-05 Complete by the rule (case 1): U4, K1, K2 and L1..L4 passed; the frame-server mode stays, its cost (one run each) is recorded against HWND mode and not tuned
+- [Phase 04]: Gap closure (2026-12-01): CR-02 keeps the legacy interaction model (InputType, InputDesktop) and its defaults, recorded as accepted for legacy parity; FLAG-04-51 moves the WebView2 theme-page level into a page script (D-045 amendment); the gap 2 route extends LoadSource (PROTOCOL_VERSION 17) instead of restarting the renderer
 
 ### Pending Todos
 
