@@ -2,12 +2,13 @@
 //! PROP-02). The player is stubbed: nothing here loads libmpv.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use sucrose_core::properties::{Control, ControlKind};
+use sucrose_core::properties::{Control, ControlKind, SucroseProperties, parse_properties};
 use sucrose_engine_mpv::properties::{
     Applied, PropertyApplier, PropertySink, REFUSED_PROPERTIES, builtin_set, control_from_json, effective_level,
     is_refused, mpv_commands, start_set,
@@ -616,4 +617,279 @@ fn a_theme_file_without_any_control_gives_an_empty_set_and_nothing_is_applied() 
 fn a_control_that_is_not_an_object_is_refused_when_it_is_read() {
     assert!(control_from_json("a", "[1]").is_err());
     assert!(control_from_json("a", "not json").is_err());
+}
+
+/// A player that remembers what it was given, so that a replacement can read the earlier value back; `hidden` names the
+/// properties it cannot report.
+struct Memory {
+    values: Mutex<BTreeMap<String, String>>,
+    writes: Mutex<Vec<(String, String)>>,
+    hidden: Vec<&'static str>,
+    yields: bool,
+}
+
+impl Memory {
+    fn new(initial: &[(&str, &str)], hidden: &[&'static str]) -> Self {
+        Self {
+            values: Mutex::new(
+                initial
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect(),
+            ),
+            writes: Mutex::new(Vec::new()),
+            hidden: hidden.to_vec(),
+            yields: false,
+        }
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        self.values.lock().expect("lock").get(name).cloned()
+    }
+
+    fn writes(&self) -> Vec<(String, String)> {
+        self.writes.lock().expect("lock").clone()
+    }
+
+    fn forget_writes(&self) {
+        self.writes.lock().expect("lock").clear();
+    }
+}
+
+impl PropertySink for Memory {
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if self.yields {
+            std::thread::yield_now();
+        }
+        self.writes
+            .lock()
+            .expect("lock")
+            .push((name.to_owned(), value.to_owned()));
+        self.values
+            .lock()
+            .expect("lock")
+            .insert(name.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        if self.hidden.contains(&name) {
+            return None;
+        }
+        self.value(name)
+    }
+}
+
+/// A set of sliders (-100 to 100), in the order given.
+fn set_of(values: &[(&str, i32)]) -> SucroseProperties {
+    let controls: Vec<String> = values
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                r#""{key}": {{"type": "slider", "text": "", "min": -100, "max": 100, "step": 1, "value": {value}}}"#
+            )
+        })
+        .collect();
+    parse_properties(&format!(r#"{{"PropertyList": {{{}}}}}"#, controls.join(",")))
+        .unwrap_or_else(|error| panic!("the test set does not parse: {error}"))
+}
+
+fn names(writes: &[(String, String)]) -> Vec<&str> {
+    writes.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+#[test]
+fn replacing_the_set_puts_back_what_only_the_previous_set_wrote() {
+    let player = Memory::new(&[("gamma", "0"), ("saturation", "0")], &[]);
+    let applier = PropertyApplier::new(100);
+    let _ = applier.apply_set(&player, &set_of(&[("gamma", 20), ("saturation", 5)]));
+    assert_eq!(player.value("gamma").as_deref(), Some("20"));
+
+    let applied = applier.replace_set(&player, &set_of(&[("saturation", 10)]));
+
+    assert_eq!(applied.restored, 1, "{applied:?}");
+    assert!(applied.failed.is_empty(), "{applied:?}");
+    assert_eq!(
+        player.value("gamma").as_deref(),
+        Some("0"),
+        "gamma is back to the value the player reported before the first write"
+    );
+    assert_eq!(player.value("saturation").as_deref(), Some("10"));
+}
+
+#[test]
+fn replacing_the_set_with_itself_twice_restores_nothing_the_second_time() {
+    let player = Memory::new(&[("gamma", "0"), ("hue", "0")], &[]);
+    let applier = PropertyApplier::new(100);
+    let set = set_of(&[("gamma", 20), ("hue", -5)]);
+    let _ = applier.apply_set(&player, &set);
+
+    player.forget_writes();
+    let first = applier.replace_set(&player, &set);
+    let first_writes = player.writes();
+    player.forget_writes();
+    let second = applier.replace_set(&player, &set);
+    let second_writes = player.writes();
+
+    assert_eq!(first.restored, 0, "{first:?}");
+    assert_eq!(second.restored, 0, "{second:?}");
+    assert_eq!(second_writes, first_writes, "the player ends in the same state");
+    assert_eq!(player.value("gamma").as_deref(), Some("20"));
+    assert_eq!(player.value("hue").as_deref(), Some("-5"));
+}
+
+#[test]
+fn restores_come_first_then_the_new_set_in_its_order() {
+    let player = Memory::new(
+        &[("hue", "0"), ("contrast", "0"), ("gamma", "0"), ("brightness", "0")],
+        &[],
+    );
+    let applier = PropertyApplier::new(100);
+    let _ = applier.apply_set(&player, &set_of(&[("hue", 1), ("contrast", 2), ("gamma", 3)]));
+
+    player.forget_writes();
+    let applied = applier.replace_set(&player, &set_of(&[("brightness", 4), ("gamma", 7)]));
+
+    assert_eq!(applied.restored, 2, "{applied:?}");
+    assert_eq!(
+        names(&player.writes()),
+        ["hue", "contrast", "brightness", "gamma", "volume"],
+        "the names to put back in the order they were first written, the new set in file order, the volume last"
+    );
+    assert_eq!(
+        player.value("gamma").as_deref(),
+        Some("7"),
+        "a name both sets write ends with the new value"
+    );
+    assert_eq!(player.value("hue").as_deref(), Some("0"));
+    assert_eq!(player.value("contrast").as_deref(), Some("0"));
+}
+
+#[test]
+fn a_live_change_and_a_set_replacement_never_interleave() {
+    let mut memory = Memory::new(&[], &[]);
+    memory.yields = true;
+    let player = std::sync::Arc::new(memory);
+    let applier = std::sync::Arc::new(PropertyApplier::new(100));
+    let next = std::sync::Arc::new(set_of(&[("scale-blur", 3), ("gamma", 1)]));
+    let blur = slider("scale-blur", -100.0, 100.0, 3.0);
+
+    let replacing = {
+        let (player, applier, next) = (player.clone(), applier.clone(), next.clone());
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                let _ = applier.replace_set(&*player, &next);
+            }
+        })
+    };
+    let live = {
+        let (player, applier) = (player.clone(), applier.clone());
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                let _ = applier.apply(&*player, "scale-blur", &blur);
+            }
+        })
+    };
+    replacing.join().expect("the replacing thread ends");
+    live.join().expect("the live thread ends");
+
+    // One block per call: apply writes the four blurs; replace_set the four blurs, gamma and the volume.
+    let blurs = ["scale-blur", "cscale-blur", "dscale-blur", "tscale-blur"];
+    let writes = player.writes();
+    let written = names(&writes);
+    let mut at = 0;
+    let (mut applies, mut replacements) = (0, 0);
+    while at < written.len() {
+        assert_eq!(
+            &written[at..at + 4],
+            blurs,
+            "a block starts with the four blurs, at write {at}"
+        );
+        at += 4;
+        if written.get(at) == Some(&"gamma") {
+            assert_eq!(
+                written.get(at + 1),
+                Some(&"volume"),
+                "the replacement ends with the volume, at write {at}"
+            );
+            at += 2;
+            replacements += 1;
+        } else {
+            applies += 1;
+        }
+    }
+    assert_eq!((applies, replacements), (60, 60));
+}
+
+#[test]
+fn a_name_without_an_earlier_value_is_reported_and_not_invented() {
+    let player = Memory::new(&[("saturation", "0")], &["gamma"]);
+    let applier = PropertyApplier::new(100);
+    let _ = applier.apply_set(&player, &set_of(&[("gamma", 20), ("saturation", 5)]));
+
+    player.forget_writes();
+    let applied = applier.replace_set(&player, &set_of(&[("saturation", 10)]));
+
+    assert_eq!(applied.restored, 0, "{applied:?}");
+    assert_eq!(
+        applied.failed,
+        [("gamma".to_owned(), "no earlier value to put back".to_owned())]
+    );
+    assert!(
+        !names(&player.writes()).contains(&"gamma"),
+        "nothing was written for a name with no earlier value"
+    );
+}
+
+#[test]
+fn a_theme_without_a_copy_gets_its_own_file_else_the_built_in_set_on_a_replacement() {
+    let base = std::env::temp_dir().join(format!("sucrose-replace-set-{}", std::process::id()));
+    let own = base.join("own");
+    let bare = base.join("bare");
+    fs::create_dir_all(&own).expect("a scratch folder");
+    fs::create_dir_all(&bare).expect("a scratch folder");
+    fs::write(
+        own.join("SucroseProperties.json"),
+        r#"{"PropertyList": {"gamma": {"type": "slider", "text": "", "min": -100, "max": 100, "step": 1, "value": 5}}}"#,
+    )
+    .expect("the theme's own file");
+    let player = Memory::new(&[("gamma", "0"), ("saturation", "0")], &[]);
+    let applier = PropertyApplier::new(100);
+    let _ = applier.apply_set(&player, &set_of(&[("gamma", 20), ("saturation", 30)]));
+
+    let applied = applier.replace_set(&player, &start_set(None, &own));
+    let own_gamma = player.value("gamma");
+    let own_saturation = player.value("saturation");
+    let _ = applier.replace_set(&player, &start_set(None, &bare));
+    let built_in_gamma = player.value("gamma");
+    let _ = fs::remove_dir_all(&base);
+
+    assert!(applied.failed.is_empty(), "{applied:?}");
+    assert_eq!(own_gamma.as_deref(), Some("5"), "the theme's own file");
+    assert_eq!(
+        own_saturation.as_deref(),
+        Some("0"),
+        "what only the first set wrote is put back"
+    );
+    assert_eq!(built_in_gamma.as_deref(), Some("0"), "the built-in set's default");
+    assert_eq!(player.value("saturation").as_deref(), Some("0"));
+}
+
+#[test]
+fn a_passwordbox_value_is_in_no_report_of_a_replacement() {
+    let secret = "hunter2-secret";
+    let set = parse_properties(&format!(
+        r#"{{"PropertyList": {{"secret-option": {{"type": "passwordbox", "text": "", "value": "{secret}"}}}}}}"#
+    ))
+    .expect("the set parses");
+    let player = Recorder::new(&["secret-option"]);
+    let applier = PropertyApplier::new(100);
+
+    let applied = applier.replace_set(&player, &set);
+
+    assert_eq!(applied.failed.len(), 1, "{applied:?}");
+    assert!(
+        !format!("{applied:?}").contains(secret),
+        "the report names the property, never its value"
+    );
 }
