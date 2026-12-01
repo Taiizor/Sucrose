@@ -2013,6 +2013,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             Decision::Restart(after) => {
                                 fleet.stopped.remove(&exited.slot);
                                 tracing::warn!(slot = exited.slot, ?class, ?after, "restarting the renderer");
+                                // The respawn reads the copy as it is when it starts, not as it was (WR-01).
+                                fleet.refresh_working_copies();
                                 supervisor.restart_after(exited.slot, after, i32::from(START_FAILED));
                             }
                         }
@@ -2854,7 +2856,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         LoopEvent::Timer(PROPERTIES_TIMER) => {
             timers.kill(PROPERTIES_TIMER);
             props_timer_armed = false;
-            log_property_writes(props.flush_due(Instant::now()));
+            let written = props.flush_due(Instant::now());
+            if written.iter().any(|(_, result)| result.is_ok()) {
+                // A copy that did not exist before is in the next assignment a renderer reads (WR-01).
+                fleet.refresh_working_copies();
+            }
+            log_property_writes(written);
             arm_properties_timer(&props, &timers, &mut props_timer_armed);
             Flow::Continue
         }
@@ -3302,6 +3309,9 @@ fn handle_property_request(
     portals: &mut PortalRegistry,
     now: Instant,
 ) {
+    // A change is written later by the host's timer, which refreshes the assignments itself; every other request can
+    // have made, written, restored or deleted a copy now (WR-01).
+    let writes_now = !matches!(request, PortalRequest::ChangeProperty { .. });
     match request {
         PortalRequest::OpenProperties { folder } => {
             send_document(&folder, open_properties(&folder, props, env), portals)
@@ -3365,6 +3375,9 @@ fn handle_property_request(
         }
         PortalRequest::EditorClosed => log_property_writes(props.close_all()),
         _ => {}
+    }
+    if writes_now {
+        env.fleet.refresh_working_copies();
     }
 }
 
@@ -4085,8 +4098,9 @@ struct Job {
     input: InputSettings,
     /// Where this theme's working copy of its properties is or will be (`<data_dir>/Properties/<Theme><Type>`, D-20), for
     /// a theme that has one on the engine that plays it. The file may not exist yet: it is made by the first change in
-    /// the editor, and every assignment looks at it when it is made, so a renderer started later (another monitor, a
-    /// restart) starts from the copy the first one's changes made.
+    /// the editor. A stored assignment carries the path only while the file exists, so the service refreshes every stored
+    /// assignment ([`Fleet::refresh_working_copies`]) after the property host wrote, restored or deleted a copy and right
+    /// before every respawn: a renderer started later (another monitor, a restart) reads the copy as it is then, at its Hello.
     properties: Option<PathBuf>,
     /// Which property set the working copy is (its legacy name ends the file name), when the theme has one on this engine.
     /// The renderer is told, so it can tell the Sucrose set (applied to its audio sessions) from a page's own properties.
@@ -5065,6 +5079,8 @@ impl Fleet {
             }
             self.budgets.remove(&slot);
             self.stopped.remove(&slot);
+            // The copy as it is now, not as it was when the assignment was stored (WR-01).
+            self.refresh_working_copies();
             match ctx.supervisor.spawn(slot) {
                 Ok(()) => {
                     tracing::info!(slot, "starting a renderer the service had closed");
@@ -5251,6 +5267,20 @@ impl Fleet {
         }
     }
 
+    /// Sets the working copy of every stored assignment from its slot's job: the path when the file exists now, else none
+    /// (WR-01, D-050). The assignment of a renderer that is already running was made before the editor wrote, restored
+    /// or deleted a copy, and the renderer reads it again at its next Hello; this runs on the service's main thread before
+    /// a respawn, so a copy written before the respawn is in what the new renderer reads and a deleted one is gone. A slot
+    /// without a job and an assignment of a theme whose engine has no set keep what they have.
+    fn refresh_working_copies(&self) {
+        let mut assignments = lock_assignments(&self.assignments);
+        for (slot, assignment) in assignments.iter_mut() {
+            if let Some(job) = self.job_of_slot(*slot) {
+                assignment.properties = job.working_copy();
+            }
+        }
+    }
+
     /// Makes every stored assignment ask for the kind the current web profile owner implies, so the next start of each
     /// slot follows the primary monitor; a running renderer keeps its lease until it ends.
     fn refresh_web_profiles(&mut self) {
@@ -5371,6 +5401,8 @@ impl Fleet {
     /// monitor's renderer is started once more when its predecessor has ended; a monitor without a running renderer
     /// gets a fresh one at once. `false` when restarts come too fast and this one was ignored.
     fn shell_restarted(&mut self, ctx: &Ctx<'_>) -> bool {
+        // Every renderer started below reads its assignment at its Hello: it holds the copy as it is now (WR-01).
+        self.refresh_working_copies();
         let now = Instant::now();
         let running = ctx.supervisor.slots();
         let mut to_close = Vec::new();
@@ -6277,6 +6309,7 @@ impl Fleet {
                 continue;
             }
             self.stopped.remove(&slot);
+            self.refresh_working_copies();
             match supervisor.spawn(slot) {
                 Ok(()) => tracing::info!(slot, "a renderer that had stopped starts again for the new theme"),
                 Err(error) => {
@@ -10803,6 +10836,185 @@ mod tests {
             (None, "C:/themes/new".to_owned()),
             "one without a copy sends none, with the folder"
         );
+    }
+
+    /// A recording fleet with one monitor whose job names a working copy that is not there yet; the stored assignment
+    /// carries none. The scratch folder is removed by the caller.
+    fn fleet_with_a_late_copy(tag: &str) -> (Fleet, SharedRenderers, u8, PathBuf, PathBuf) {
+        let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
+        let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        let dir = std::env::temp_dir().join(format!("sucrose-late-copy-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let copy = dir.join("copy.json");
+        for job in fleet.jobs.values_mut() {
+            job.properties = Some(copy.clone());
+        }
+        assert_eq!(
+            lock_assignments(&fleet.assignments)[&slot].properties,
+            None,
+            "the assignment was stored before the copy existed"
+        );
+        (fleet, renderers, slot, copy, dir)
+    }
+
+    /// WR-01: the copy the property host writes after a renderer's assignment was stored reaches the next respawn, and a
+    /// copy that is deleted is gone from it.
+    #[test]
+    fn a_copy_made_after_the_assignment_reaches_the_next_respawn() {
+        let (fleet, _renderers, slot, copy, dir) = fleet_with_a_late_copy("one");
+        let copy_text = copy.to_str().map(str::to_owned);
+
+        std::fs::write(&copy, "{}").expect("the copy is made");
+        fleet.refresh_working_copies();
+        let made = lock_assignments(&fleet.assignments)[&slot].properties.clone();
+        std::fs::remove_file(&copy).expect("the copy is deleted");
+        fleet.refresh_working_copies();
+        let deleted = lock_assignments(&fleet.assignments)[&slot].properties.clone();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(made, copy_text, "the stored assignment has the copy after the refresh");
+        assert_eq!(deleted, None, "a deleted copy is gone from the next respawn");
+    }
+
+    /// The refresh touches the working copy only: nothing else of a stored assignment moves, and a slot without a job
+    /// keeps what it has.
+    #[test]
+    fn the_refresh_changes_nothing_but_the_working_copy_of_a_slot_with_a_job() {
+        let (fleet, _renderers, slot, copy, dir) = fleet_with_a_late_copy("only");
+        let orphan = Assignment {
+            properties: Some("C:/kept/copy.json".to_owned()),
+            ..lock_assignments(&fleet.assignments)[&slot].clone()
+        };
+        lock_assignments(&fleet.assignments).insert(60, orphan.clone());
+        std::fs::write(&copy, "{}").expect("the copy is made");
+        let before = lock_assignments(&fleet.assignments)[&slot].clone();
+
+        fleet.refresh_working_copies();
+        let after = lock_assignments(&fleet.assignments)[&slot].clone();
+        let kept = lock_assignments(&fleet.assignments)[&60].clone();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            Assignment {
+                properties: before.properties.clone(),
+                ..after
+            },
+            before,
+            "only the properties field differs"
+        );
+        assert_eq!(kept, orphan, "a slot with no job is left alone");
+    }
+
+    /// WR-01: the respawn paths the service can drive without a renderer process refresh the stored assignments before
+    /// they spawn. The supervisor has begun its shutdown, so a spawn fails and nothing starts: what counts is the
+    /// assignment read at a Hello, which the refresh sets before the spawn is tried. The restart after a renderer's exit
+    /// (`supervisor.restart_after`) is in the service's main loop and is covered by the desktop test
+    /// `a_restarted_renderer_starts_from_the_working_copy_made_after_its_start`; the flush and the property requests are
+    /// in the main loop too and are covered by `a_copy_made_after_the_assignment_reaches_the_next_respawn`.
+    #[test]
+    fn each_respawn_path_refreshes_the_working_copy_first() {
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        supervisor.begin_shutdown();
+        for path in ["respawn_closed", "shell_restarted", "revive_stopped"] {
+            let (mut fleet, renderers, slot, copy, dir) = fleet_with_a_late_copy(path);
+            std::fs::write(&copy, "{}").expect("the copy is made");
+            let ctx = Ctx {
+                supervisor: &supervisor,
+                renderers: &renderers,
+            };
+            match path {
+                "respawn_closed" => {
+                    fleet.rule_closed.close(slot, true);
+                    fleet.rule_closed.want_back(slot);
+                    fleet.respawn_closed(&ctx);
+                }
+                "shell_restarted" => {
+                    fleet.shell_restarted(&ctx);
+                }
+                _ => {
+                    fleet.stopped.insert(slot);
+                    fleet.revive_stopped(&supervisor);
+                }
+            }
+            let stored = lock_assignments(&fleet.assignments)[&slot].properties.clone();
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert_eq!(stored, copy.to_str().map(str::to_owned), "{path} did not refresh first");
+        }
+    }
+
+    /// The engines that restart on a Use (CEF, WebView2 and the built-in GIF renderer never load in place) hand the new
+    /// renderer the new theme's working copy through the assignment it reads at its Hello.
+    #[test]
+    fn a_use_that_restarts_hands_the_new_renderer_the_new_themes_working_copy() {
+        let dir = std::env::temp_dir().join(format!("sucrose-restart-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let copy = dir.join("copy.json");
+        std::fs::write(&copy, "{}").expect("a working copy");
+        let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
+        let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        let gif = Job {
+            kind: WallpaperType::Gif,
+            engine: EngineType::XavierLive,
+            properties: Some(copy.clone()),
+            ..use_job("C:/themes/anim/animation.gif")
+        };
+        let web = Job {
+            properties: Some(copy.clone()),
+            ..web_job()
+        };
+
+        let mut stored = Vec::new();
+        for job in [gif, web] {
+            assert!(
+                !loads_in_place(EngineType::MpvPlayerLive, job.engine),
+                "{:?}",
+                job.engine
+            );
+            fleet.put_everywhere(&job.folder(), &renderers);
+            let closed = fleet.restart_with(job, &renderers);
+            assert_eq!(closed, [slot], "the renderer is closed to come back");
+            stored.push(lock_assignments(&fleet.assignments)[&slot].properties.clone());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let expected = copy.to_str().map(str::to_owned);
+        assert_eq!(stored, [expected.clone(), expected]);
+    }
+
+    /// Media Foundation's player loads in place but has no property set, so a Use between two built-in video themes
+    /// sends no working copy and the engine keeps the Unsupported default of `apply_theme_set`.
+    #[test]
+    fn the_built_in_video_player_gets_no_working_copy_on_a_use() {
+        assert!(loads_in_place(EngineType::NebulaLive, EngineType::NebulaLive));
+        assert_eq!(
+            properties::kind_for(WallpaperType::Video, EngineId::BuiltInVideo, Path::new("C:/themes/new")),
+            None,
+            "the built-in video player has no property set"
+        );
+        let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
+        let (mut fleet, renderers, logs) = recording_fleet(&monitors);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        let job = Job {
+            engine: EngineType::NebulaLive,
+            ..use_job("C:/themes/new/video.mp4")
+        };
+
+        fleet.put_everywhere(&job.folder(), &renderers);
+        fleet.load_source(job, &renderers);
+
+        let sent = sent_to(&renderers, &logs, slot);
+        assert_eq!(sent.len(), 1);
+        let ToRenderer::LoadSource {
+            properties, theme_dir, ..
+        } = &sent[0]
+        else {
+            panic!("not a LoadSource: {:?}", sent[0]);
+        };
+        assert_eq!(*properties, None, "no working copy for an engine without a set");
+        assert_eq!(theme_dir, "C:/themes/new");
     }
 
     #[test]
