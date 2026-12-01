@@ -76,6 +76,35 @@ pub const REFUSED_PROPERTIES: &[&str] = &[
     "audio-files",
     "external-file",
     "external-files",
+    // mpv's alias of aid, which the engine owns (the sound role); is_refused does not map aliases.
+    "audio",
+    // Found by the sweep of tests/deny_list.rs: every other option the pinned libmpv marks as taking a file path
+    // (playlists, search paths, device paths, certificates and keys, LUTs, ICC profiles, fonts, chapters, history and
+    // the encoder output `o`). The maintainer confirmed refusing them all on 2026-12-01 (04-CONTEXT D-31).
+    "playlist",
+    "cover-art-files",
+    "sub-file-paths",
+    "audio-file-paths",
+    "watch-history-path",
+    "ordered-chapters-files",
+    "chapters-file",
+    "dvd-device",
+    "dvda-device",
+    "bluray-device",
+    "bluray-key-file",
+    "cookies-file",
+    "tls-ca-file",
+    "tls-cert-file",
+    "tls-key-file",
+    "sub-ass-styles",
+    "sub-fonts-dir",
+    "osd-fonts-dir",
+    "ao-pcm-file",
+    "icc-profile",
+    "lut",
+    "image-lut",
+    "target-lut",
+    "o",
     // Applies a configuration profile, which can hold any option above.
     "profile",
 ];

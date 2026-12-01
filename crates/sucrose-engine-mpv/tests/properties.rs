@@ -419,13 +419,51 @@ refuses!(refuses_audio_files, "audio-files");
 refuses!(refuses_external_file, "external-file");
 refuses!(refuses_external_files, "external-files");
 refuses!(refuses_profile, "profile");
+refuses!(refuses_audio, "audio");
+refuses!(refuses_playlist, "playlist");
+refuses!(refuses_cover_art_files, "cover-art-files");
+refuses!(refuses_sub_file_paths, "sub-file-paths");
+refuses!(refuses_audio_file_paths, "audio-file-paths");
+refuses!(refuses_watch_history_path, "watch-history-path");
+refuses!(refuses_ordered_chapters_files, "ordered-chapters-files");
+refuses!(refuses_chapters_file, "chapters-file");
+refuses!(refuses_dvd_device, "dvd-device");
+refuses!(refuses_dvda_device, "dvda-device");
+refuses!(refuses_bluray_device, "bluray-device");
+refuses!(refuses_bluray_key_file, "bluray-key-file");
+refuses!(refuses_cookies_file, "cookies-file");
+refuses!(refuses_tls_ca_file, "tls-ca-file");
+refuses!(refuses_tls_cert_file, "tls-cert-file");
+refuses!(refuses_tls_key_file, "tls-key-file");
+refuses!(refuses_sub_ass_styles, "sub-ass-styles");
+refuses!(refuses_sub_fonts_dir, "sub-fonts-dir");
+refuses!(refuses_osd_fonts_dir, "osd-fonts-dir");
+refuses!(refuses_ao_pcm_file, "ao-pcm-file");
+refuses!(refuses_icc_profile, "icc-profile");
+refuses!(refuses_lut, "lut");
+refuses!(refuses_image_lut, "image-lut");
+refuses!(refuses_target_lut, "target-lut");
+refuses!(refuses_o, "o");
 
 #[test]
 fn a_name_that_only_starts_with_a_refused_name_is_judged_by_its_own_entry() {
-    for name in ["video-zoom", "sub-file-paths", "vo-something", "profile-restore", "sub-files-x", "af-x"] {
+    for name in [
+        "video-zoom",
+        "sub-file-order",
+        "vo-something",
+        "profile-restore",
+        "sub-files-x",
+        "af-x",
+    ] {
         assert!(!is_refused(name), "{name} is refused only by its own entry");
     }
-    for name in ["vf-add", "options/sub-files-append", "AF-Remove", "external-files-set"] {
+    for name in [
+        "sub-file-paths",
+        "vf-add",
+        "options/sub-files-append",
+        "AF-Remove",
+        "external-files-set",
+    ] {
         assert!(is_refused(name), "{name}");
     }
 }

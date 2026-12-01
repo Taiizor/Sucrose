@@ -73,7 +73,7 @@ findings:
     title: "The full address of the page (path and query) is logged at info level for every page load"
   - id: WR-16
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "mpv property deny-list is incomplete for names mpv resolves through aliases"
   - id: WR-17
     severity: warning
@@ -283,7 +283,7 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 70
+open: 69
 total: 70
 recorded: 2026-12-01T18:21:52.244Z
 ---
@@ -309,7 +309,7 @@ recorded: 2026-12-01T18:21:52.244Z
 | WR-13 | warning | open | - |
 | WR-14 | warning | open | - |
 | WR-15 | warning | open | - |
-| WR-16 | warning | open | - |
+| WR-16 | warning | fixed | 04-84 |
 | WR-17 | warning | open | - |
 | WR-18 | warning | open | - |
 | WR-19 | warning | open | - |
