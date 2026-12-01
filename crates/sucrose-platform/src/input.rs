@@ -469,6 +469,53 @@ mod tests {
     }
 
     #[test]
+    fn close_and_only_mouse_never_forward_a_key_or_the_focus_click() {
+        for input_type in [InputType::Close, InputType::OnlyMouse] {
+            for desktop_only in [false, true] {
+                for desktop_foreground in [false, true] {
+                    for event in [KEY_EVENT, InputEvent::FocusClick] {
+                        assert!(
+                            !should_forward(&filter(input_type, desktop_only), &event, true, desktop_foreground),
+                            "{input_type:?} desktop_only={desktop_only} desktop_foreground={desktop_foreground} {event:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn input_desktop_keeps_keys_from_the_page_while_another_window_is_in_front() {
+        for input_type in [InputType::MouseKeyboard, InputType::OnlyKeyboard] {
+            let desktop_only = filter(input_type, true);
+
+            for event in [KEY_EVENT, InputEvent::FocusClick] {
+                assert!(
+                    !should_forward(&desktop_only, &event, true, false),
+                    "{input_type:?} {event:?}"
+                );
+                assert!(
+                    should_forward(&desktop_only, &event, true, true),
+                    "{input_type:?} {event:?}"
+                );
+            }
+        }
+    }
+
+    /// CR-02, kept for legacy parity (the maintainer's decision of 2026-12-01, 04-CONTEXT D-31): with the legacy
+    /// defaults ("Interaction Method" Mouse & Keyboard, "Process interaction only when desktop is focused" off,
+    /// docs/legacy/formats.md) a key typed in another window reaches the page while the cursor is over it, as in the
+    /// C# app. Closed, Mouse Only or the desktop-focus setting keep keys from pages (the two tests above).
+    #[test]
+    fn the_legacy_defaults_forward_a_key_typed_in_another_window_over_the_page() {
+        let legacy = filter(InputType::default(), false);
+
+        assert_eq!(legacy.input_type, InputType::MouseKeyboard);
+        assert!(should_forward(&legacy, &KEY_EVENT, true, false));
+        assert!(!should_forward(&legacy, &KEY_EVENT, false, false));
+    }
+
+    #[test]
     fn the_key_lparam_is_the_legacy_value() {
         assert_eq!(key_lparam(0x1E, true), 0x011E_0001);
         assert_eq!(
