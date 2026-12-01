@@ -350,12 +350,6 @@ struct Levels {
     muted: bool,
 }
 
-/// Applies controls to a [`PropertySink`] and keeps the volume the set and the settings make together.
-#[derive(Debug)]
-pub struct PropertyApplier {
-    levels: Mutex<Levels>,
-}
-
 impl Levels {
     /// The levels of a set that has not spoken yet: its volume is 100 and it is not muted.
     fn fresh(global: u8) -> Self {
@@ -367,13 +361,31 @@ impl Levels {
     }
 }
 
+/// Everything the applier's one mutex guards: the levels and the names written so far.
+#[derive(Debug)]
+struct ApplierState {
+    levels: Levels,
+    /// The names written, in first-write order, with the value the sink reported just before that first write (`None`
+    /// when it could not say). Never replaced, so going back to an earlier theme puts back the player's own values.
+    written: Vec<(String, Option<String>)>,
+}
+
+/// Applies controls to a [`PropertySink`] and keeps the volume the set and the settings make together.
+#[derive(Debug)]
+pub struct PropertyApplier {
+    state: Mutex<ApplierState>,
+}
+
 impl PropertyApplier {
     /// An applier for a wallpaper whose settings volume is `global`; the set's volume is 100 and unmuted until it says
     /// otherwise.
     #[must_use]
     pub fn new(global: u8) -> Self {
         Self {
-            levels: Mutex::new(Levels::fresh(global)),
+            state: Mutex::new(ApplierState {
+                levels: Levels::fresh(global),
+                written: Vec::new(),
+            }),
         }
     }
 
@@ -382,7 +394,8 @@ impl PropertyApplier {
     /// # Errors
     /// mpv's message when it refuses the level.
     pub fn set_global(&self, sink: &dyn PropertySink, volume: u8) -> Result<(), String> {
-        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let levels = &mut state.levels;
         levels.global = volume.min(100);
         sink.set(
             "volume",
@@ -393,31 +406,64 @@ impl PropertyApplier {
     /// Applies one control: a refused name is logged once and never set, a write mpv refuses is logged and reported and
     /// changes nothing else. `volume` and `mute` of the set combine with the wallpaper volume instead of replacing it.
     pub fn apply(&self, sink: &dyn PropertySink, key: &str, control: &Control) -> Applied {
-        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
-        apply_locked(&mut levels, sink, key, control)
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        apply_locked(&mut state, sink, key, control)
     }
 
     /// Applies every control of `set` in its order.
     pub fn apply_set(&self, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
-        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
-        apply_set_locked(&mut levels, sink, set)
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        apply_set_locked(&mut state, sink, set)
     }
 
-    /// Replaces the running set with the next theme's, without a restart: the set's volume starts again from 100 and
-    /// unmuted, the new set is applied in its file order and the effective volume is written last. One lock covers the
-    /// whole run, so a live change waits for it and its writes never interleave with these.
+    /// Replaces the running set with the next theme's, without a restart. The names the previous set wrote and the new
+    /// one does not are put back first, in the order they were first written, to the value the player reported before
+    /// the applier first wrote them; then the set's volume starts again from 100 and unmuted, the new set is applied in
+    /// its file order and the effective volume is written last. One lock covers the whole run, so a live change waits
+    /// for it and its writes never interleave with these. A name whose earlier value the player could not report is
+    /// named in [`Applied::failed`] and nothing is invented for it.
     pub fn replace_set(&self, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
-        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
-        *levels = Levels::fresh(levels.global);
-        let mut applied = apply_set_locked(&mut levels, sink, set);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut applied = Applied::default();
+        let wanted: Vec<String> = set
+            .list
+            .iter()
+            .filter_map(|(key, control)| mpv_commands(key, control).ok())
+            .flatten()
+            .map(|(name, _)| name)
+            .collect();
+        for (name, earlier) in std::mem::take(&mut state.written) {
+            if wanted.contains(&name) {
+                // The new value wins; the earlier one stays recorded for a later replacement.
+                state.written.push((name, earlier));
+                continue;
+            }
+            let Some(value) = earlier else {
+                tracing::warn!(property = %name, "no earlier value to put back");
+                applied.failed.push((name, "no earlier value to put back".to_owned()));
+                continue;
+            };
+            match sink.set(&name, &value) {
+                Ok(()) => applied.restored += 1,
+                Err(message) => {
+                    // Only the name and mpv's message: the value can be a password.
+                    tracing::warn!(property = %name, %message, "mpv refused putting a property back");
+                    applied.failed.push((name.clone(), message));
+                    state.written.push((name, Some(value)));
+                }
+            }
+        }
+        state.levels = Levels::fresh(state.levels.global);
+        applied.merge(apply_set_locked(&mut state, sink, set));
+        let levels = state.levels;
         let level = effective_level(levels.global, levels.set_volume, levels.muted);
         write(&mut applied, sink, "volume", &level.to_string());
         applied
     }
 }
 
-/// Applies one control with the levels already locked.
-fn apply_locked(levels: &mut Levels, sink: &dyn PropertySink, key: &str, control: &Control) -> Applied {
+/// Applies one control with the state already locked.
+fn apply_locked(state: &mut ApplierState, sink: &dyn PropertySink, key: &str, control: &Control) -> Applied {
     let mut applied = Applied::default();
     let commands = match mpv_commands(key, control) {
         Ok(commands) => commands,
@@ -430,32 +476,46 @@ fn apply_locked(levels: &mut Levels, sink: &dyn PropertySink, key: &str, control
     match &control.kind {
         ControlKind::Slider { min, max, value, .. } if key == "volume" => {
             if let Some(value) = bounded(*value, *min, *max) {
-                levels.set_volume = rounded_level(value);
+                state.levels.set_volume = rounded_level(value);
             }
         }
-        ControlKind::Checkbox { value } if key == "mute" => levels.muted = *value,
+        ControlKind::Checkbox { value } if key == "mute" => state.levels.muted = *value,
         _ => {}
     }
     for (name, value) in commands {
         if key == "volume" && name == "volume" {
             continue;
         }
-        write(&mut applied, sink, &name, &value);
+        write_recorded(state, &mut applied, sink, &name, &value);
     }
     if key == "volume" || key == "mute" {
+        let levels = state.levels;
         let level = effective_level(levels.global, levels.set_volume, levels.muted);
         write(&mut applied, sink, "volume", &level.to_string());
     }
     applied
 }
 
-/// Applies every control of `set` in its order with the levels already locked.
-fn apply_set_locked(levels: &mut Levels, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
+/// Applies every control of `set` in its order with the state already locked.
+fn apply_set_locked(state: &mut ApplierState, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
     let mut applied = Applied::default();
     for (key, control) in &set.list {
-        applied.merge(apply_locked(levels, sink, key, control));
+        applied.merge(apply_locked(state, sink, key, control));
     }
     applied
+}
+
+/// [`write`] that first reads the player's value of a name the applier has not written yet, and keeps it when the write
+/// took (a refused write changed nothing, so there is nothing to put back).
+fn write_recorded(state: &mut ApplierState, applied: &mut Applied, sink: &dyn PropertySink, name: &str, value: &str) {
+    let earlier = (!state.written.iter().any(|(known, _)| known == name)).then(|| sink.get(name));
+    let failed_before = applied.failed.len();
+    write(applied, sink, name, value);
+    if let Some(earlier) = earlier
+        && applied.failed.len() == failed_before
+    {
+        state.written.push((name.to_owned(), earlier));
+    }
 }
 
 /// A number held in 0 to 100 as a level.
