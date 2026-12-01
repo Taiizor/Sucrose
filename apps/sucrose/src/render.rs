@@ -878,32 +878,30 @@ fn wait_for_close(
                 theme_dir,
             }) => {
                 pause_level = PauseLevel::from(settings.pause);
-                if is_playing(&played, &source, &settings) {
-                    // Only the property set differs (a working copy appeared between the Hello and the catch-up): the video
-                    // goes on from where it is and the set below is applied (WR-27).
-                    tracing::info!("the source already plays, only its property set is applied");
-                } else {
-                    match switch_source(&source, &settings, engine, sync, &mut following) {
-                        Ok(()) => played = (source, settings),
-                        // An engine that cannot load in place (CEF, WebView2) told to load what it already plays has nothing to
-                        // do: it is not a failed start (WR-27).
-                        Err(error) if is_unsupported_for_playing_source(&error, &played, &source) => {
-                            tracing::debug!(
-                                "the source already plays and this engine cannot load in place, nothing to do"
-                            );
-                        }
-                        Err(error) => {
-                            // The supervisor and its restart budget take over, as for any failed start (Phase 2 D-13).
-                            tracing::error!(%error, "the new source cannot be loaded, the renderer exits as a failed start");
-                            report_failure(
-                                connection,
-                                format!("the new video could not be loaded: {error}"),
-                                CHECK_THE_LOG,
-                            );
-                            sync.start_failed.store(true, Ordering::SeqCst);
-                            proxy.quit();
-                            return;
-                        }
+                let loaded = load_in_place(&mut played, &source, &settings, || {
+                    switch_source(&source, &settings, engine, sync, &mut following)
+                });
+                match loaded {
+                    Ok(LoadOutcome::AlreadyPlaying) => {
+                        // Only the property set differs (a working copy appeared between the Hello and the catch-up): the
+                        // video goes on from where it is and the set below is applied (WR-27).
+                        tracing::info!("the source already plays, only its property set is applied");
+                    }
+                    Ok(LoadOutcome::Loaded) => {}
+                    Err(error) => {
+                        // The supervisor and its restart budget take over, as for any failed start (Phase 2 D-13). An engine
+                        // that cannot load in place (CEF, WebView2) ends up here for the source it already plays with other
+                        // settings too: the respawn plays the stored assignment, so the page never keeps the old settings
+                        // (WR-29).
+                        tracing::error!(%error, "the new source cannot be loaded, the renderer exits as a failed start");
+                        report_failure(
+                            connection,
+                            format!("the new video could not be loaded: {error}"),
+                            CHECK_THE_LOG,
+                        );
+                        sync.start_failed.store(true, Ordering::SeqCst);
+                        proxy.quit();
+                        return;
                     }
                 }
                 // A controller that carries the volume (a web engine, libVLC) learns the new source's wallpaper volume.
@@ -1003,9 +1001,31 @@ fn is_playing(played: &(String, PlaybackSettings), source: &str, settings: &Play
     played.0 == source && played.1 == *settings
 }
 
-/// Whether `error` is an engine that cannot load in place being told to load the source it already plays.
-fn is_unsupported_for_playing_source(error: &EngineError, played: &(String, PlaybackSettings), source: &str) -> bool {
-    matches!(error, EngineError::Unsupported { .. }) && played.0 == source
+/// What a `LoadSource` did to the engine.
+#[derive(Debug, PartialEq, Eq)]
+enum LoadOutcome {
+    /// The engine already plays the source with these settings: nothing was loaded.
+    AlreadyPlaying,
+    /// `load` ran and the engine plays the source with the settings now.
+    Loaded,
+}
+
+/// Carries out a `LoadSource` on the engine through `load`, which is not called when the same source already plays with
+/// the same settings. `played` follows only a load that worked. A failure, including an engine that cannot load in place
+/// (CEF, WebView2) being told to apply other settings to the page it shows, is returned as it is: the renderer then exits
+/// as a failed start and the respawn plays the stored assignment with its settings (WR-29).
+fn load_in_place(
+    played: &mut (String, PlaybackSettings),
+    source: &str,
+    settings: &PlaybackSettings,
+    load: impl FnOnce() -> Result<(), EngineError>,
+) -> Result<LoadOutcome, EngineError> {
+    if is_playing(played, source, settings) {
+        return Ok(LoadOutcome::AlreadyPlaying);
+    }
+    load()?;
+    *played = (source.to_owned(), *settings);
+    Ok(LoadOutcome::Loaded)
 }
 
 /// Plays `source` on the running player instead of the current file (D-26): the renderer, its surface and its
@@ -1448,23 +1468,55 @@ mod tests {
         );
     }
 
-    /// WR-27: Unsupported for the source an engine already plays is a no-op; for another source it stays a failure.
-    #[test]
-    fn unsupported_for_the_playing_source_is_a_no_op_and_for_another_source_a_failure() {
-        let unsupported = || EngineError::Unsupported {
+    fn unsupported() -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
             what: "Showing another page".to_owned(),
+        })
+    }
+
+    /// WR-29: a web engine told to play the page it shows with other settings fails (the renderer restarts and plays the
+    /// stored assignment); it never keeps the old settings silently, and `played` stays what the page really plays.
+    #[test]
+    fn a_web_engine_told_other_settings_for_its_page_fails_and_keeps_what_it_plays() {
+        let mut playing = played("C:/page/index.html");
+        let other = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
         };
-        let playing = played("C:/page/index.html");
-        assert!(is_unsupported_for_playing_source(
-            &unsupported(),
-            &playing,
-            "C:/page/index.html"
-        ));
-        assert!(!is_unsupported_for_playing_source(
-            &unsupported(),
-            &playing,
-            "C:/page2/index.html"
-        ));
+        let outcome = load_in_place(&mut playing, "C:/page/index.html", &other, unsupported);
+        assert!(matches!(outcome, Err(EngineError::Unsupported { .. })));
+        assert_eq!(playing, played("C:/page/index.html"));
+    }
+
+    /// WR-27: the same source with the same settings is not loaded (a property set alone never restarts anything).
+    #[test]
+    fn the_same_source_with_the_same_settings_loads_nothing() {
+        let mut playing = played("C:/page/index.html");
+        let outcome = load_in_place(&mut playing, "C:/page/index.html", &PlaybackSettings::default(), || {
+            panic!("an engine that plays the source is not told to load it")
+        });
+        assert_eq!(outcome.ok(), Some(LoadOutcome::AlreadyPlaying));
+    }
+
+    #[test]
+    fn a_new_source_or_new_settings_load_and_are_remembered_only_when_the_engine_took_them() {
+        let mut playing = played("C:/clip.mp4");
+        let other = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
+        };
+        assert_eq!(
+            load_in_place(&mut playing, "C:/clip.mp4", &other, || Ok(())).ok(),
+            Some(LoadOutcome::Loaded)
+        );
+        assert_eq!(playing, ("C:/clip.mp4".to_owned(), other));
+        assert_eq!(
+            load_in_place(&mut playing, "C:/next.mp4", &other, || Ok(())).ok(),
+            Some(LoadOutcome::Loaded)
+        );
+        assert_eq!(playing.0, "C:/next.mp4");
+        assert!(load_in_place(&mut playing, "C:/third.mp4", &other, unsupported).is_err());
+        assert_eq!(playing.0, "C:/next.mp4", "a failed load changes nothing");
     }
 
     #[test]
