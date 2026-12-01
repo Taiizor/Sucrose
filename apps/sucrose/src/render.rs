@@ -386,7 +386,11 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let reader_proxy = proxy.clone();
     let reader_sync = Arc::clone(&sync);
     let reader_audio = audio.clone();
-    let pause_level = PauseLevel::from(assignment.settings.pause);
+    let start = Played {
+        pause_level: PauseLevel::from(assignment.settings.pause),
+        source: assignment.source.clone(),
+        settings: assignment.settings,
+    };
     thread::Builder::new()
         .name("ipc-reader".to_owned())
         .spawn(move || {
@@ -397,7 +401,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 &reader_proxy,
                 &reader_sync,
                 reader_audio.as_deref(),
-                pause_level,
+                start,
             );
             // Released before the loop is told to stop, so that the main thread drops the last handle and the
             // engine ends before the surface it is embedded in.
@@ -772,8 +776,9 @@ impl Art {
 }
 
 /// Applies the service's pause and volume commands to `engine` until the service asks the renderer to stop or the
-/// connection ends. A new rectangle is handed to the main thread through `pending_rect` and `proxy`. `pause_level` is
-/// the level every pause is carried out at; a new source brings the level of its own settings.
+/// connection ends. A new rectangle is handed to the main thread through `pending_rect` and `proxy`. `start` is what
+/// the renderer plays from the start: its pause level is the level every pause is carried out at (a new source brings
+/// the level of its own settings), and its source and settings tell a `LoadSource` for the same video from a new one.
 fn wait_for_close(
     connection: &mut Connection,
     engine: &dyn Engine,
@@ -781,8 +786,10 @@ fn wait_for_close(
     proxy: &LoopProxy,
     sync: &SyncState,
     audio: Option<&AudioController>,
-    mut pause_level: PauseLevel,
+    start: Played,
 ) {
+    let mut pause_level = start.pause_level;
+    let mut played = (start.source, start.settings);
     let mut following = FollowState::default();
     let mut art = Art::default();
     loop {
@@ -871,17 +878,33 @@ fn wait_for_close(
                 theme_dir,
             }) => {
                 pause_level = PauseLevel::from(settings.pause);
-                if let Err(error) = switch_source(&source, &settings, engine, sync, &mut following) {
-                    // The supervisor and its restart budget take over, as for any failed start (Phase 2 D-13).
-                    tracing::error!(%error, "the new source cannot be loaded, the renderer exits as a failed start");
-                    report_failure(
-                        connection,
-                        format!("the new video could not be loaded: {error}"),
-                        CHECK_THE_LOG,
-                    );
-                    sync.start_failed.store(true, Ordering::SeqCst);
-                    proxy.quit();
-                    return;
+                if is_playing(&played, &source, &settings) {
+                    // Only the property set differs (a working copy appeared between the Hello and the catch-up): the video
+                    // goes on from where it is and the set below is applied (WR-27).
+                    tracing::info!("the source already plays, only its property set is applied");
+                } else {
+                    match switch_source(&source, &settings, engine, sync, &mut following) {
+                        Ok(()) => played = (source, settings),
+                        // An engine that cannot load in place (CEF, WebView2) told to load what it already plays has nothing to
+                        // do: it is not a failed start (WR-27).
+                        Err(error) if is_unsupported_for_playing_source(&error, &played, &source) => {
+                            tracing::debug!(
+                                "the source already plays and this engine cannot load in place, nothing to do"
+                            );
+                        }
+                        Err(error) => {
+                            // The supervisor and its restart budget take over, as for any failed start (Phase 2 D-13).
+                            tracing::error!(%error, "the new source cannot be loaded, the renderer exits as a failed start");
+                            report_failure(
+                                connection,
+                                format!("the new video could not be loaded: {error}"),
+                                CHECK_THE_LOG,
+                            );
+                            sync.start_failed.store(true, Ordering::SeqCst);
+                            proxy.quit();
+                            return;
+                        }
+                    }
                 }
                 // A controller that carries the volume (a web engine, libVLC) learns the new source's wallpaper volume.
                 if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
@@ -963,6 +986,26 @@ fn wait_for_close(
             }
         }
     }
+}
+
+/// What a renderer plays and how: the first thing `wait_for_close` compares a `LoadSource` with.
+struct Played {
+    /// The level every pause is carried out at.
+    pause_level: PauseLevel,
+    /// The file or page the engine plays; never logged.
+    source: String,
+    /// The settings it plays with.
+    settings: PlaybackSettings,
+}
+
+/// Whether a `LoadSource` names what the engine already plays with the same settings: then only its property set is new.
+fn is_playing(played: &(String, PlaybackSettings), source: &str, settings: &PlaybackSettings) -> bool {
+    played.0 == source && played.1 == *settings
+}
+
+/// Whether `error` is an engine that cannot load in place being told to load the source it already plays.
+fn is_unsupported_for_playing_source(error: &EngineError, played: &(String, PlaybackSettings), source: &str) -> bool {
+    matches!(error, EngineError::Unsupported { .. }) && played.0 == source
 }
 
 /// Plays `source` on the running player instead of the current file (D-26): the renderer, its surface and its
@@ -1383,6 +1426,45 @@ mod tests {
         ] {
             assert!(matches!(judge_hello_reply(Ok(message)), Ok(HelloReply::Skip)));
         }
+    }
+
+    fn played(source: &str) -> (String, PlaybackSettings) {
+        (source.to_owned(), PlaybackSettings::default())
+    }
+
+    /// WR-27: a LoadSource for the video that plays with the same settings only brings a property set.
+    #[test]
+    fn a_load_source_for_what_plays_is_not_a_reload() {
+        let playing = played("C:/clip.mp4");
+        assert!(is_playing(&playing, "C:/clip.mp4", &PlaybackSettings::default()));
+        assert!(!is_playing(&playing, "C:/other.mp4", &PlaybackSettings::default()));
+        let quieter = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
+        };
+        assert!(
+            !is_playing(&playing, "C:/clip.mp4", &quieter),
+            "other settings are a reload"
+        );
+    }
+
+    /// WR-27: Unsupported for the source an engine already plays is a no-op; for another source it stays a failure.
+    #[test]
+    fn unsupported_for_the_playing_source_is_a_no_op_and_for_another_source_a_failure() {
+        let unsupported = || EngineError::Unsupported {
+            what: "Showing another page".to_owned(),
+        };
+        let playing = played("C:/page/index.html");
+        assert!(is_unsupported_for_playing_source(
+            &unsupported(),
+            &playing,
+            "C:/page/index.html"
+        ));
+        assert!(!is_unsupported_for_playing_source(
+            &unsupported(),
+            &playing,
+            "C:/page2/index.html"
+        ));
     }
 
     #[test]

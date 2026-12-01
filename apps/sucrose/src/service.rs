@@ -3517,6 +3517,33 @@ fn accept_loop(listener: &Listener, accept: &Accept) {
     tracing::error!("accepting connections keeps failing, the service accepts no more renderers");
 }
 
+/// What the service sends a renderer that connected between its Hello reply and the registration of its writer, when its
+/// stored assignment moved in that gap.
+#[derive(Debug, PartialEq, Eq)]
+struct HelloCatchUp {
+    /// A `SetRect` with the stored rectangle.
+    set_rect: bool,
+    /// A `LoadSource` with the stored source, settings, working copy and theme folder.
+    load_source: bool,
+}
+
+/// Decides the catch-up for a renderer that was answered with `sent` while the stored assignment is now `current`.
+///
+/// A Use (D-26) that came in the gap changes the source or the settings, and the renderer must play the new theme. A
+/// working copy that appeared or vanished (the editor's first flush) or a changed theme folder changes only the
+/// property set, and only an engine that loads in place has anything to apply for it (`apply_theme_set`): a CEF or
+/// WebView2 renderer answers `LoadSource` with Unsupported and would exit as a failed start (WR-27), and it reads its
+/// property calls from the copy on its own. The renderer keeps a video that plays the same file and settings running
+/// when only the set differs.
+fn hello_catch_up(sent: &Assignment, current: &Assignment) -> HelloCatchUp {
+    let used = current.source != sent.source || current.settings != sent.settings;
+    let set_changed = current.properties != sent.properties || current.theme_dir != sent.theme_dir;
+    HelloCatchUp {
+        set_rect: current.rect != sent.rect,
+        load_source: used || (set_changed && loads_in_place(sent.engine, current.engine)),
+    }
+}
+
 /// Reads one connection until it ends. Whatever goes wrong here ends this connection only.
 fn read_connection(
     mut connection: Connection,
@@ -3599,15 +3626,11 @@ fn read_connection(
         match current {
             // Through the registered writer, under the lock every other sender takes (WR-12).
             Some(current) => {
-                if current.rect != sent.rect {
+                let catch_up = hello_catch_up(sent, &current);
+                if catch_up.set_rect {
                     send_to(renderers, slot, &ToRenderer::SetRect(current.rect));
                 }
-                // A Use (D-26) that came in the same gap: the renderer plays the theme it was assigned, not the new one.
-                if current.source != sent.source
-                    || current.settings != sent.settings
-                    || current.properties != sent.properties
-                    || current.theme_dir != sent.theme_dir
-                {
+                if catch_up.load_source {
                     send_to(
                         renderers,
                         slot,
@@ -10062,6 +10085,78 @@ mod tests {
             assert!(!loads_in_place(EngineType::VlcPlayerLive, EngineType::CefSharpLive));
             assert!(!loads_in_place(EngineType::WebViewLive, EngineType::VlcPlayerLive));
             assert!(!loads_in_place(EngineType::XavierLive, EngineType::XavierLive));
+        }
+
+        fn catch_up_pair(engine: EngineType) -> (Assignment, Assignment) {
+            let job = Job {
+                engine,
+                ..use_job("C:/themes/x/video.mp4")
+            };
+            let monitor = monitor_at("D1", true, [0, 0, 100, 100]);
+            let sent = job.assignment(0, &monitor, ProfileKind::Persistent, None);
+            (sent.clone(), sent)
+        }
+
+        /// WR-27: a working copy that appears or vanishes between the Hello reply and the writer registration changes
+        /// only the property set. A CEF or WebView2 renderer cannot load a source in place, so it must not be sent one.
+        #[test]
+        fn a_properties_only_difference_never_sends_load_source_to_a_web_renderer() {
+            for engine in [EngineType::CefSharpLive, EngineType::WebViewLive] {
+                let (sent, mut current) = catch_up_pair(engine);
+                current.properties = Some("C:/data/Properties/copy.json".to_owned());
+                assert!(!hello_catch_up(&sent, &current).load_source, "{engine:?} copy appeared");
+                let (mut sent, mut current) = catch_up_pair(engine);
+                sent.properties = Some("C:/data/Properties/copy.json".to_owned());
+                current.properties = None;
+                assert!(!hello_catch_up(&sent, &current).load_source, "{engine:?} copy vanished");
+                let (sent, mut current) = catch_up_pair(engine);
+                current.theme_dir = "C:/themes/other".to_owned();
+                assert!(!hello_catch_up(&sent, &current).load_source, "{engine:?} theme folder");
+            }
+        }
+
+        /// An mpv or libVLC renderer still gets the message for a set-only difference (the renderer applies the set and
+        /// keeps the video running), and a Use between two themes reaches every engine.
+        #[test]
+        fn a_properties_difference_reaches_a_player_and_a_use_reaches_every_engine() {
+            for engine in [EngineType::MpvPlayerLive, EngineType::VlcPlayerLive] {
+                let (sent, mut current) = catch_up_pair(engine);
+                current.properties = Some("C:/data/Properties/copy.json".to_owned());
+                assert!(hello_catch_up(&sent, &current).load_source, "{engine:?} copy appeared");
+            }
+            for engine in [
+                EngineType::MpvPlayerLive,
+                EngineType::VlcPlayerLive,
+                EngineType::CefSharpLive,
+                EngineType::WebViewLive,
+            ] {
+                let (sent, mut current) = catch_up_pair(engine);
+                current.source = "C:/themes/y/video.mp4".to_owned();
+                assert!(hello_catch_up(&sent, &current).load_source, "{engine:?} source");
+                let (sent, mut current) = catch_up_pair(engine);
+                current.settings.looping = !sent.settings.looping;
+                assert!(hello_catch_up(&sent, &current).load_source, "{engine:?} settings");
+            }
+        }
+
+        #[test]
+        fn an_unchanged_assignment_and_a_moved_rectangle_send_the_right_catch_up() {
+            let (sent, mut current) = catch_up_pair(EngineType::MpvPlayerLive);
+            assert_eq!(
+                hello_catch_up(&sent, &current),
+                HelloCatchUp {
+                    set_rect: false,
+                    load_source: false
+                }
+            );
+            current.rect = [0, 0, 200, 200];
+            assert_eq!(
+                hello_catch_up(&sent, &current),
+                HelloCatchUp {
+                    set_rect: true,
+                    load_source: false
+                }
+            );
         }
 
         #[test]
