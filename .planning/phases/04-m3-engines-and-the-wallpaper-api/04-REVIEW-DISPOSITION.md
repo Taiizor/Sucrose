@@ -3,6 +3,14 @@ phase: 04
 review: 04-REVIEW.md
 titles: json
 findings:
+  - id: WR-31
+    severity: warning
+    disposition: open
+    title: "A volume-only or pause-only difference in the Hello catch-up now makes a web renderer exit as a failed start (incomplete fix of WR-29)"
+  - id: IN-48
+    severity: info
+    disposition: open
+    title: "The WR-30 test asserts source text, not behaviour"
   - id: WR-29
     severity: warning
     disposition: fixed
@@ -319,18 +327,20 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 71
-total: 79
-recorded: 2026-12-01T23:36:53.147Z
+open: 73
+total: 81
+recorded: 2026-12-01T23:39:47.246Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-29 | warning | fixed | 04-REVIEW-FIX.md |
-| WR-30 | warning | fixed | 04-REVIEW-FIX.md |
-| IN-47 | info | open | - |
+| WR-31 | warning | open | - |
+| IN-48 | info | open | - |
+| WR-29 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
+| WR-30 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
+| IN-47 | info | open | - (not in the current review) |
 | WR-27 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | WR-28 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | IN-43 | info | open | - (not in the current review) |
