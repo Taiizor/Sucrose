@@ -276,7 +276,7 @@ Plans:
   3. User can show a wallpaper per display, spanned or duplicated, put a different wallpaper on each monitor, and choose the working area or the full display bounds and a stretch mode, with every engine.
   4. Changing a value in the properties editor (all ten control types, texts in the user's language) changes the running wallpaper immediately; the user can restore defaults, turn on developer mode with a remote debugging port, and add, remove or reset web engine arguments.
   5. Each performance condition (lock, sleep, user switch, screen saver, focus, fullscreen, CPU/memory/GPU, network, battery, remote desktop/VM) runs its configured Close, Pause or Resume with the legacy timings; pausing goes through the engine and never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine.
-**Plans**: 86/91 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E = D-31 slices 7 and 8, libVLC, Media Foundation and Application wallpapers, 04-72..04-81, planned 2026-11-30; the 04-82 scope = the built-in player's frame-server mode for DESK-05, 04-82..04-83, planned 2026-12-01, 04-CONTEXT D-31 "Planning rounds"; gap closure = 04-84..04-91 from 04-VERIFICATION.md gaps 1 and 2 and the decided items, planned 2026-12-01, 04-CONTEXT D-31 "Gap closure scope")
+**Plans**: 87/91 plans executed (Round A = D-31 slice 1, 04-01..04-21, executed; Round B = D-31 slices 2 and 3, 04-22..04-38, planned, plus 04-39, the re-check of the failed 04-37 steps after the debug batch, planned 2026-11-28; Round C = D-31 slices 4 and 5, 04-40..04-56, planned 2026-11-28; Round D = D-31 slice 6, performance and sound rules, 04-57..04-71, planned 2026-11-29; Round E = D-31 slices 7 and 8, libVLC, Media Foundation and Application wallpapers, 04-72..04-81, planned 2026-11-30; the 04-82 scope = the built-in player's frame-server mode for DESK-05, 04-82..04-83, planned 2026-12-01, 04-CONTEXT D-31 "Planning rounds"; gap closure = 04-84..04-91 from 04-VERIFICATION.md gaps 1 and 2 and the decided items, planned 2026-12-01, 04-CONTEXT D-31 "Gap closure scope")
 Plans:
 **Wave 1**
 - [x] 04-01-PLAN.md — D-32 CEF delay-load spike, part 1: pinned CEF via fetch-engines and CEF_PATH, delay-loaded libcef.dll, CEF subprocess routing, fixture Web library
@@ -537,7 +537,7 @@ Plans:
 - [x] 04-86-PLAN.md — The 04-75 Use gap on libVLC (picture, speed, volume and mute), every other engine shown by tests, WR-01 (a respawned renderer starts from the current working copy), D-050
 
 **Gap wave 4** *(blocked on gap wave 3)*
-- [ ] 04-87-PLAN.md — CR-01: no request payload in the Portal's dropped-request log lines; CR-02 kept for legacy parity with tests and a FEATURES note; F6: embed_application true on Windows
+- [x] 04-87-PLAN.md — CR-01: no request payload in the Portal's dropped-request log lines; CR-02 kept for legacy parity with tests and a FEATURES note; F6: embed_application true on Windows
 
 **Gap wave 5** *(blocked on gap wave 4)*
 - [ ] 04-88-PLAN.md — T-04-179 / FLAG-04-82: the built-in player's vertical-blank wait bounded at 100 ms, so Player::shutdown always returns; real-monitor stop and start test
@@ -621,7 +621,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 1. M0 — Foundation | 0/0 | Complete    | 2026-11-22 |
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
-| 4. M3 — Engines and the wallpaper API | 86/91 | In Progress | - |
+| 4. M3 — Engines and the wallpaper API | 87/91 | In Progress | - |
 | 5. M4 — Product features | 0/TBD | Not started | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |

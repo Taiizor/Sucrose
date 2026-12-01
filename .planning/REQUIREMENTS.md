@@ -28,7 +28,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **TYPE-01**: User can set a Video theme as the desktop wallpaper (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **TYPE-02**: User can set a GIF theme, drawn by Sucrose's built-in renderer, which also plays APNG and WebP (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
+- [x] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
 
@@ -85,14 +85,14 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **WAPI-04**: Web wallpapers receive BIOS and motherboard data (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [ ] **WAPI-05**: Web wallpapers receive the audio spectrum: 128 logarithmic bands, left/right/mono (`services.md` §1.2) (Win ✅ · mac ⚠️ permission · Linux ✅)
 - [ ] **WAPI-06**: Web wallpapers receive now-playing data (media session with thumbnail) (Win ✅ · mac ❌/⚠️ · Linux ✅ MPRIS)
-- [ ] **WAPI-07**: Mouse and keyboard input is forwarded to Web, URL and Application wallpapers (Win ✅ · mac ⚠️ · Linux ⚠️ X11 / ❌ most Wayland)
+- [x] **WAPI-07**: Mouse and keyboard input is forwarded to Web, URL and Application wallpapers (Win ✅ · mac ⚠️ · Linux ⚠️ X11 / ❌ most Wayland)
 - [ ] **WAPI-08**: GIF, Video and YouTube themes can run as generated pages in web engines, with their property keys (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **WAPI-09**: User can turn on developer mode with a remote debugging port (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **WAPI-10**: **New:** user can add, remove and reset web engine arguments (Chromium switches) in the UI; legacy switches stay the defaults (D-021) (Win ✅ · mac ✅ · Linux ✅)
 
 ### Properties editor (legacy Sucrose.Property, `services.md` §6, `formats.md` §3)
 
-- [ ] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
+- [x] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
 - [ ] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
 - [ ] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
 - [ ] **PROP-04**: User can restore defaults, refresh, and delete the property copy
@@ -237,7 +237,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | TYPE-01 | Phase 2 | Complete |
 | TYPE-02 | Phase 4 | Gaps Found |
 | TYPE-03 | Phase 4 | Gaps Found |
-| TYPE-04 | Phase 4 | Gaps Found |
+| TYPE-04 | Phase 4 | Complete |
 | TYPE-05 | Phase 4 | Gaps Found |
 | TYPE-06 | Phase 4 | Gaps Found |
 | ENG-01 | Phase 2 | Complete |
@@ -279,11 +279,11 @@ Which phases cover which requirements. Filled during roadmap creation.
 | WAPI-04 | Phase 4 | Gaps Found |
 | WAPI-05 | Phase 4 | Gaps Found |
 | WAPI-06 | Phase 4 | Gaps Found |
-| WAPI-07 | Phase 4 | Gaps Found |
+| WAPI-07 | Phase 4 | Complete |
 | WAPI-08 | Phase 4 | Gaps Found |
 | WAPI-09 | Phase 4 | Gaps Found |
 | WAPI-10 | Phase 4 | Gaps Found |
-| PROP-01 | Phase 4 | Gaps Found |
+| PROP-01 | Phase 4 | Complete |
 | PROP-02 | Phase 4 | Gaps Found |
 | PROP-03 | Phase 4 | Gaps Found |
 | PROP-04 | Phase 4 | Gaps Found |
