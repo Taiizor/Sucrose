@@ -3,6 +3,18 @@ phase: 04
 review: 04-REVIEW.md
 titles: json
 findings:
+  - id: WR-29
+    severity: warning
+    disposition: open
+    title: "A web renderer silently drops a settings difference that the Hello catch-up sends (WR-27 incomplete)"
+  - id: WR-30
+    severity: warning
+    disposition: open
+    title: "The page-volume shim tracks every created media element and shadow root in lists that are never pruned between level changes (WR-28 fix)"
+  - id: IN-47
+    severity: info
+    disposition: open
+    title: "The patched `Audio` constructor breaks `class X extends Audio`"
   - id: WR-27
     severity: warning
     disposition: fixed
@@ -307,21 +319,24 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 70
-total: 76
-recorded: 2026-12-01T23:18:22.789Z
+open: 73
+total: 79
+recorded: 2026-12-01T23:27:03.631Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-27 | warning | fixed | 04-REVIEW-FIX.md |
-| WR-28 | warning | fixed | 04-REVIEW-FIX.md |
-| IN-43 | info | open | - |
-| IN-44 | info | open | - |
-| IN-45 | info | open | - |
-| IN-46 | info | open | - |
+| WR-29 | warning | open | - |
+| WR-30 | warning | open | - |
+| IN-47 | info | open | - |
+| WR-27 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
+| WR-28 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
+| IN-43 | info | open | - (not in the current review) |
+| IN-44 | info | open | - (not in the current review) |
+| IN-45 | info | open | - (not in the current review) |
+| IN-46 | info | open | - (not in the current review) |
 | CR-01 | critical | fixed | 04-87 (not in the current review) |
 | CR-02 | critical | skipped | accepted for legacy parity (maintainer 2026-12-01, 04-CONTEXT D-31; FEATURES Mouse/keyboard forwarding) (not in the current review) |
 | WR-01 | warning | fixed | 04-86 (not in the current review) |
