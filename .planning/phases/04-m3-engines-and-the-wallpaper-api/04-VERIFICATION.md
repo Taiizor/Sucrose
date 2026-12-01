@@ -1,8 +1,8 @@
 ---
 phase: 04-m3-engines-and-the-wallpaper-api
-verified: 2026-12-01T18:35:00Z
-status: gaps_found
-score: 5/7 must-haves verified
+verified: 2026-12-02T00:00:00Z
+status: human_needed
+score: 7/7 must-haves verified
 covered_files:
   - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-01-PLAN.md
   - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-01-SUMMARY.md
@@ -170,73 +170,97 @@ covered_files:
   - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-82-SUMMARY.md
   - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-83-PLAN.md
   - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-83-SUMMARY.md
-  - apps/sucrose-portal/src/app/editor/controls.rs
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-84-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-84-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-85-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-85-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-86-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-86-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-87-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-87-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-88-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-88-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-89-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-89-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-90-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-90-SUMMARY.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-91-PLAN.md
+  - .planning/phases/04-m3-engines-and-the-wallpaper-api/04-91-SUMMARY.md
+  - apps/sucrose-portal/Cargo.toml
   - apps/sucrose-portal/src/ipc.rs
-  - apps/sucrose/src/engines.rs
-  - apps/sucrose/src/governor.rs
-  - apps/sucrose/src/placement.rs
   - apps/sucrose/src/render.rs
+  - apps/sucrose/src/render/audio.rs
   - apps/sucrose/src/service.rs
-  - crates/sucrose-core/src/compatible.rs
-  - crates/sucrose-core/src/properties.rs
-  - crates/sucrose-core/src/settings.rs
+  - apps/sucrose/tests/common/mod.rs
+  - apps/sucrose/tests/engines.rs
+  - apps/sucrose/tests/fixtures/web-themes/tone-frame/SucroseInfo.json
+  - apps/sucrose/tests/fixtures/web-themes/tone-frame/frame.html
+  - apps/sucrose/tests/fixtures/web-themes/tone-frame/index.html
+  - apps/sucrose/tests/portal.rs
+  - crates/sucrose-engine-mf/src/lib.rs
+  - crates/sucrose-engine-mf/src/output.rs
+  - crates/sucrose-engine-mf/src/player.rs
+  - crates/sucrose-engine-mf/src/vblank.rs
+  - crates/sucrose-engine-mf/tests/stretch.rs
+  - crates/sucrose-engine-mpv/src/engine.rs
   - crates/sucrose-engine-mpv/src/properties.rs
-  - crates/sucrose-engine-web/src/args.rs
-  - crates/sucrose-engine-web/src/js.rs
-  - crates/sucrose-engine-web/src/origin.rs
-  - crates/sucrose-engine-web/src/serve.rs
-  - crates/sucrose-engine/src/choice.rs
+  - crates/sucrose-engine-mpv/tests/deny_list.rs
+  - crates/sucrose-engine-mpv/tests/options.rs
+  - crates/sucrose-engine-mpv/tests/properties.rs
+  - crates/sucrose-engine-vlc/src/engine.rs
+  - crates/sucrose-engine-vlc/src/properties.rs
+  - crates/sucrose-engine-vlc/tests/player.rs
+  - crates/sucrose-engine-vlc/tests/properties.rs
+  - crates/sucrose-engine-web/src/pages.rs
+  - crates/sucrose-engine-web/src/pages/PageVolume.js
+  - crates/sucrose-engine-web/tests/pages.rs
+  - crates/sucrose-engine-webview2/src/engine.rs
+  - crates/sucrose-engine-webview2/src/host.rs
+  - crates/sucrose-engine/src/engine.rs
+  - crates/sucrose-ipc/src/portal.rs
   - crates/sucrose-ipc/src/protocol.rs
   - crates/sucrose-platform/src/input.rs
   - crates/sucrose-platform/src/lib.rs
   - crates/sucrose-platform/src/os_windows.rs
-covered_digest: "v4:sha256:a04f97ded98ba902b29b1b85a8ec8dae3a54384db4533108c00969397edd5662"
+covered_digest: "v4:sha256:7717454aae13e639954d35205461d06361f2e8b9d513058cfef515019cd6c5b7"
 behavior_unverified: 0
 overrides_applied: 0
-gaps:
-  - truth: "A key that names an mpv property that writes files, loads code or opens a channel is refused with one warning and never set, at start or live (04-50 must-have; T-04-110, severity high, the only blocking item of 04-SECURITY.md)"
-    status: failed
-    reason: "REFUSED_PROPERTIES covers the names the plan listed but not vf, af, lavfi-complex (libavfilter filters can write files or run a vapoursynth script), dump-stats, and the mpv 0.36+ names screenshot-dir and watch-later-dir (the bundled mpv is v0.42.0). They reach set_property unchanged. Read in the code at crates/sucrose-engine-mpv/src/properties.rs:24-61; no later commit changed the list. The maintainer already decided to fix this through /gsd-quick after the gates."
-    artifacts:
-      - path: "crates/sucrose-engine-mpv/src/properties.rs"
-        issue: "REFUSED_PROPERTIES and is_refused miss vf, af, lavfi-complex, dump-stats, screenshot-dir, watch-later-dir"
-    missing:
-      - "Add the six names (the -add/-append/-set/... forms are already stripped by is_refused) and one test per name in crates/sucrose-engine-mpv/tests/properties.rs"
-  - truth: "A Use that switches the running renderer from one libVLC (or mpv) theme to another applies the new theme's own property values (PROP-02 and PROP-05 intent; plan 04-75, recorded open in deferred-items.md)"
-    status: partial
-    reason: "ToRenderer::LoadSource carries only source and PlaybackSettings, no working copy or property values (crates/sucrose-ipc/src/protocol.rs:91-96). The running player keeps the previous theme's adjust values, speed, volume and mute. No step re-checks it; deferred-items.md still lists it as open for /gsd-verify-work. Editing a value live (the roadmap criterion) still works."
-    artifacts:
-      - path: "crates/sucrose-ipc/src/protocol.rs"
-        issue: "LoadSource has no properties field"
-      - path: "apps/sucrose/src/service.rs"
-        issue: "the Use path for a running libVLC or mpv renderer does not send the new theme's working copy"
-    missing:
-      - "Either restart the renderer on a Use when the new theme has a working copy, or add the working copy path to LoadSource (protocol change, bump PROTOCOL_VERSION), with a test that a second theme's values are applied"
+re_verification:
+  previous_status: gaps_found
+  previous_score: 5/7
+  gaps_closed:
+    - "T-04-110 / plan 04-50: the mpv deny-list now refuses vf, af, lavfi-complex, dump-stats, screenshot-dir, watch-later-dir and 33 more names (39 added in all, 04-84)"
+    - "04-75 / PROP-02, PROP-05: a Use between two mpv or libVLC themes applies the new theme's own property set (04-85, 04-86, PROTOCOL_VERSION 17, D-050)"
+  gaps_remaining: []
+  regressions: []
 human_verification:
-  - test: "F6: start the Service on Windows with an Application wallpaper running and read the startup line"
-    expected: "Capabilities.embed_application is true where Application embedding works (A1 to A3 of the maintainer's run), or the field is removed/renamed if it is not the right capability"
-    why_human: "Code read: Capabilities::embed_application is declared (crates/sucrose-platform/src/lib.rs:193) but os_windows.rs capabilities() never sets it, so it logs false while the feature works. D-002 says a capability must not lie. This is a small code fix plus a decision on the name; it does not block the roadmap criteria."
   - test: "Stretch-square first placement: Use stretch-square on DISPLAY1 and read the 'wallpaper placed' lines"
-    expected: "One rectangle [0, 0, 1920, 1080] (or the working area if that mode is chosen) and no 1032-high rectangle 1.5 s before it"
-    why_human: "04-81 observed rect=[0,0,1920,1032] then [0,0,1920,1080] in one Use (48 px, the taskbar height); unexplained, never re-run. The final rectangle was right and the maintainer saw nothing wrong."
-  - test: "04-83 K1 and K2: re-confirm the four stretch modes and the Heavy pause with Fill on the built-in player, with a described reply"
-    expected: "None centred, Fill stretched to the whole surface, Uniform centred with bars, Uniform to Fill covering; Heavy pause keeps the picture (about 1 s held-frame release)"
-    why_human: "The maintainer's replies were a bare 'k1 done' and 'k2 done'. The logs back them (video fitted destinations None [600,180,1320,900], Fill [0,0,1920,1080], Uniform [420,0,1500,1080], UniformToFill [0,0,1920,1080]; held frame released after 984 and 986 ms), so DESK-05 is listed Complete, but no per-mode description exists."
+    expected: "One rectangle [0, 0, 1920, 1080] (or the working area if that mode is chosen) and no 1032-high rectangle shortly before it"
+    why_human: "04-81 observed rect=[0,0,1920,1032] then [0,0,1920,1080] in one Use (48 px, the taskbar height); unexplained, never re-run. Needs a real desktop run; the verifier may not start the apps."
+  - test: "04-83 K1 and K2: re-confirm the four stretch modes and the Heavy pause with Fill on the built-in player with a described reply"
+    expected: "None centred, Fill stretched to the whole surface, Uniform centred with bars, Uniform to Fill covering; Heavy pause keeps the picture"
+    why_human: "The maintainer's replies were a bare 'done'. Logs back them (fitted destinations per mode, held frame released after about 1 s), so DESK-05 stays Complete, but no per-mode description exists."
+  - test: "Finding F-91-1: Use a libVLC theme while another libVLC theme plays and watch the switch"
+    expected: "Decide: accept about 1 to 2 s of black before the new first frame (recorded, no seamless claim is made), or file it for /gsd-debug"
+    why_human: "The maintainer saw the black stretch on libVLC only (not mpv). The Use is in place and applies the new set, which is what the roadmap criteria and K2's pass criteria ask; seamlessness is not a criterion. Visual and a product judgment."
   - test: "Carried findings from 04-39, 04-56 and 04-71: D13 occasional duplicate mousedown on web pages; CEF Heavy private bytes above Light; first editor window 4 px off; D5 a (no video theme with sound was available)"
     expected: "Each either reproduced and filed for /gsd-debug, or accepted and recorded"
-    why_human: "Recorded in the SUMMARYs as findings, not cells of any requirement; no fix exists and no automated proof can see them (real windows, real memory, real sound)."
+    why_human: "Recorded in the SUMMARYs as findings, not cells of any requirement; real windows, real memory and real sound cannot be proven by an automated check."
+  - test: "Decide on code review warnings WR-27 and WR-28 (both open, found by the incremental review of the gap round)"
+    expected: "Fix now (a small /gsd-quick each) or defer with the WR-02..WR-26 round"
+    why_human: "WR-27 (Hello catch-up sends LoadSource to CEF/WebView2 renderers when only the working copy path changed) and WR-28 (the WebView2 page-volume shim does not scale untracked sound sources) are real in the code but narrow; neither falsifies a roadmap criterion (see Warnings). Whether to close them before the phase is a maintainer call."
 ---
 
 # Phase 4: M3 - Engines and the wallpaper API Verification Report
 
 **Phase Goal:** Every wallpaper type plays on Windows on every engine that supports it, existing web wallpapers work unchanged with the C#-compatible JavaScript API, and display modes, property editing and the performance rules match or improve on the C# app.
-**Verified:** 2026-12-01T18:35:00Z
-**Status:** gaps_found
-**Re-verification:** No - initial verification
+**Verified:** 2026-12-02
+**Status:** human_needed
+**Re-verification:** Yes - after gap closure round 04-84..04-91
 
-The phase delivers its five roadmap criteria in code. The status is gaps_found because one plan must-have (the mpv property deny-list, the single blocking item of the security audit) is not met in the code and one recorded defect (a Use between two libVLC or mpv themes keeps the old values) is still open. Both are known, small and the maintainer has already chosen the fix route for the first. None of the roadmap criteria is falsified by them.
+The two gaps of the 2026-12-01 report are closed in the code, not only in the SUMMARYs: the mpv deny-list holds the six missing names (39 names added in all, the file-path options found by a sweep of the pinned libmpv), and a Use between two mpv or libVLC themes now carries the new theme's working copy to the running renderer, which replaces the previous set. Both were re-run through unit tests in this verification. No truth is FAILED. The status is human_needed because five items need a maintainer decision or a real-desktop check (listed below); none of them is a code gap against a roadmap criterion.
 
-Note on mode: ROADMAP.md marks the phase `Mode: mvp`, but its goal is not written as a user story (`user-story.validate` returns false), the same as phases 1 to 3. The standard goal-backward method was used, as for the earlier phases; no User Flow Coverage table applies.
+Note on mode: ROADMAP.md marks the phase `Mode: mvp`, but the goal is not a user story (same as phases 1 to 3), so the standard goal-backward method was used and no User Flow Coverage table applies.
 
 ## Goal Achievement
 
@@ -244,53 +268,59 @@ Note on mode: ROADMAP.md marks the phase `Mode: mvp`, but its goal is not writte
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1: GIF/APNG/WebP, Web, URL, YouTube, Application and Video themes can be set; built-in GIF and Video play with no engine installed; WebView2, CEF, libmpv, libVLC are detected with install hints; engine per type with a reported fallback | VERIFIED | All seven engine crates exist and are wired in `apps/sucrose/src/render.rs:642-648` (Mpv, Vlc, Cef, WebView2, BuiltInGif, BuiltInVideo, AppEmbedder). `crates/sucrose-engine/src/choice.rs` has `fallback_order`; `apps/sucrose/src/engines.rs` builds `EngineReportView`, `HintView`, `FallbackView`/`FallbackNote`. Requirement rows ENG-02..07 and TYPE-02..06 trace to plans with eye-check verdicts (04-20, 04-21, 04-37, 04-38, 04-56, 04-81). |
-| 2 | SC2: Web wallpapers run unchanged on WebView2 and CEF with property calls, SucroseCompatible templates, system/BIOS/motherboard data, audio, now-playing, forwarded input; a page cannot read outside its theme folder | VERIFIED | `js.rs` has `property_call`, `compatible_call`, `push_calls`; `CompatibleKey` (crates/sucrose-core/src/compatible.rs) has all legacy keys incl. SystemBios, SystemMotherboard, SystemAudio, SystemProcessor, SystemMemory, SystemGraphic, SystemNetwork, SystemStorage, SystemBattery, SystemDate. CEF (`engine.rs:29,270`) and WebView2 (`host.rs`) both use `sucrose_engine_web::page`, `keys`, `serve`. Confinement: `origin::resolve` (origin.rs:110-170) refuses NUL, backslash, UNC, drive/colon, dot segments, double encoding and anything whose canonical path leaves the canonical root; both adapters stream only what `serve::plan` decides (serve.rs:93); no `file://` page load remains (04-SECURITY T-04-05). Fixture tests in crates/sucrose-engine-web/tests (js, pages, page, serve, origin, args, keys) pass in my `cargo test` run. |
-| 3 | SC3: wallpaper per display, spanned or duplicated, different wallpaper per monitor, working area or full bounds, stretch mode, with every engine | VERIFIED | `apps/sucrose/src/placement.rs` (31 tests) has `plan_targets`, `span_target`, `spread_span`, `display_views`, `placement_actions`; `topology.rs` (26 tests); `ScreenArea` working area vs bounds in settings. DESK-05 Fill now stretches (04-82 frame-server mode; K1 log destinations match). The 1032 vs 1080 first-rectangle observation and the bare K1/K2 replies are listed under Human Verification. |
-| 4 | SC4: all ten control types edit the running wallpaper immediately, texts localized, restore defaults, developer mode with port, web arguments add/remove/reset | VERIFIED | `ControlKind` has label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown, colorpicker (crates/sucrose-core/src/properties.rs:69-140); Portal editor controls in `apps/sucrose-portal/src/app/editor/controls.rs`; `PortalRequest::RestoreProperties` (ipc portal.rs:174) handled in service.rs:3319 and sent from editor.rs:390; `DeveloperMode`/`DeveloperPort` in the Portal i18n and `remote_debugging_port` in CEF/WebView2/args; `SettingChange::WebArguments` in settings/arguments.rs. |
-| 5 | SC5: every performance condition runs its configured Close/Pause/Resume with legacy timings; pausing goes through the engine and never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine | VERIFIED | `RuleCondition` has all 15 conditions in legacy order (settings.rs:405-440): Lock, Focus, Sleep, Memory, Remote, Battery, Console, Graphic, Network, Session, Virtual, Processor, FullScreen, ScreenSaver, BatterySaver, each used in governor.rs and settings_host.rs. No `SuspendThread`/`NtSuspendProcess`/`DebugActiveProcess` anywhere in crates, apps or xtask. Pause is page-level (js.rs PAUSE_SCRIPT, CDP, WebView2 `TrySuspend`, host.rs:1181) or engine release (Heavy). Independent check of the offline S7/S8 run: target/round-e-s78/Log/Service.2026-12-01.log contains `rule active condition=Sleep action=Close`, `rule recovered condition=Sleep`, and the Console (user switch) active/recovered lines the runbook requires. |
-| 6 | Plan 04-50: mpv property names that write files, load code or open a channel are refused, at start and live (T-04-110) | FAILED | See Gaps. `vf`, `af`, `lavfi-complex`, `dump-stats`, `screenshot-dir`, `watch-later-dir` are not in `REFUSED_PROPERTIES` (properties.rs:24-61). |
-| 7 | Plan 04-75 / PROP-02, PROP-05: a Use between two libVLC or mpv themes applies the new theme's property values | FAILED (partial) | See Gaps. `LoadSource` has no property payload. |
+| 1 | SC1: GIF/APNG/WebP, Web, URL, YouTube, Application and Video themes can be set; built-in GIF and Video play with no engine installed; WebView2, CEF, libmpv, libVLC detected with install hints; engine per type with a reported fallback | VERIFIED (regression check) | Unchanged since the previous report except `apps/sucrose/src/render.rs` and `service.rs`, which still construct all engines; `Capabilities::embed_application` is now `true` in `os_windows.rs:82` with a test at :469 (F6 fixed, 04-87). 04-91 U4 proved the Application path on the release build. |
+| 2 | SC2: web wallpapers unchanged on WebView2 and CEF with the legacy payloads; a page cannot read outside its theme folder | VERIFIED (regression check) | `origin::resolve` and `serve::plan` untouched by the round. The only web-engine change is the WebView2 page-volume script (PageVolume.js, 04-89); engine-web `page_volume` tests pass (4 passed). SEC-02 re-audited in 04-SECURITY.md (verified, threats_open 0). |
+| 3 | SC3: per display, spanned or duplicated, different wallpaper per monitor, working area or bounds, stretch mode, every engine | VERIFIED | Placement code untouched; the MF bounded vertical-blank wait (04-88) keeps the frame-server stretch path (DESK-05); `vblank` tests pass (6 passed) and the real-monitor stop and start test is recorded (232, 224, 223 ms). The 1032 versus 1080 first rectangle and the bare K1/K2 replies stay human items. |
+| 4 | SC4: all ten control types edit the running wallpaper immediately; restore defaults; developer mode and port; web arguments | VERIFIED (regression check) | Editor, `RestoreProperties`, `DeveloperPort` and `WebArguments` paths unchanged. The round touched the Portal only to remove payloads from dropped-request log lines (`PortalRequest::kind`, 04-87, CR-01); the three capture tests are in `apps/sucrose-portal/src/ipc.rs`. WR-27 (below) concerns a narrow start-up race of this path, a warning. |
+| 5 | SC5: every performance condition runs Close/Pause/Resume with legacy timings; pausing never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine | VERIFIED (with warning WR-28) | `RuleCondition` (sucrose-core/src/settings.rs:405) unchanged; grep for `SuspendThread`, `NtSuspendProcess`, `DebugActiveProcess` in crates, apps, xtask finds nothing. WebView2 volume (PLAY-02) now comes from a page script with every session at full level: 04-89 e2e tests and 04-91 U5 (peak ratio 0.30 at level 30) are recorded. Sound sources the script does not track (shadow-root autoplay, detached Audio with autoplay, sandboxed frames, speech synthesis) play at full level (WR-28, open): usual pages are scaled, edge cases are not. |
+| 6 | Plan 04-50 / T-04-110: mpv property names that write files, load code or open a channel are refused at start and live | VERIFIED | `REFUSED_PROPERTIES` (crates/sucrose-engine-mpv/src/properties.rs:28-125) now holds vf, af, lavfi-complex, dump-stats, screenshot-dir, watch-later-dir, input-file, sub-file(s), audio-file(s), external-file(s), profile, audio and 24 file-path options; `is_refused` strips `options/` paths and list suffixes and compares lower case; `mpv_commands` returns `Refused` before any write. `cargo test -p sucrose-engine-mpv --test properties`: 67 passed, 0 failed (one `refuses_*` test per name, macro-generated, so the plan's literal `fn refuses_vf` pattern does not match but the test exists). The ignored sweep (`tests/deny_list.rs`, 888 options of libmpv 0.42.0) is recorded as passed in 04-84 and 04-91. |
+| 7 | Plan 04-75 / PROP-02, PROP-05: a Use between two libVLC or mpv themes applies the new theme's property values | VERIFIED | `ToRenderer::LoadSource` carries `properties` and `theme_dir` (protocol.rs:92-102, PROTOCOL_VERSION 17, wire test passes). The service fills them in load_slot, load_source and the Hello catch-up (test `load_source_carries_the_new_themes_working_copy_and_folder` passes). The renderer calls `engine.apply_theme_set` after `switch_source` (render.rs:902); mpv (engine.rs:203) and libVLC (engine.rs:188) implement it, every other engine keeps the Unsupported default and logs at debug. mpv put-back tests and libVLC `replacing_the_vlc_set_puts_the_picture_and_the_speed_back_before_the_new_set` pass (vlc properties 12 passed). Real-engine ignored tests `a_use_between_two_mpv_themes...` and `..._vlc_themes...` exist and are recorded passing (04-91 u2c.log, 3 passed), plus the maintainer's K1 and K2 Uses with 18 `theme set applied from_working_copy=true` log lines and no engine restart between Uses. |
 
-**Score:** 5/7 truths verified (0 present, behavior-unverified)
+**Score:** 7/7 truths verified (0 present, behavior-unverified)
+
+The state-transition truth 7 has a passing named unit test per engine and a recorded real-engine run, so it is not PRESENT_BEHAVIOR_UNVERIFIED.
 
 ### Deferred Items
 
-None. No later milestone phase covers these two gaps (Phases 5 to 8 are store, tray, update and parity sign-off; none mentions the mpv deny-list or Use-time property values).
+None. Phases 5 to 8 (store, tray, update, parity sign-off) do not cover the open warnings.
+
+### Warnings (not gaps)
+
+| Id | Where | What | Why it does not block |
+|----|-------|------|-----------------------|
+| WR-27 | service.rs:3604-3620, render.rs:867-885 | The Hello catch-up compares `properties`/`theme_dir` too; if a working copy appears between the Hello reply and the writer registration (the first editor flush of a Web theme while its renderer starts), a LoadSource with the unchanged source goes to a CEF or WebView2 renderer, whose `load_source` is Unsupported; `wait_for_close` then reports a failed start and the supervisor restarts it (restart budget). I read the code and the race is real. | Narrow window; the supervisor restarts the renderer from the refreshed copy, so the wallpaper converges. No roadmap criterion is falsified. Recommended small fix: gate the properties/theme_dir comparison on engines that load in place, or treat Unsupported with an equal source as a no-op. |
+| WR-28 | PageVolume.js:72-123 | The WebView2 shim scales only tracked media elements; partial levels do not reach shadow-root autoplay, detached autoplay Audio, sandboxed frames or speech synthesis. Level 0 and mute still silence the page. | The D-045 amendment was confirmed by the maintainer and the usual paths are proven e2e (peak ratio 0.30). Record the remaining gaps in FEATURES or harden the shim. |
+| WR-02..WR-26 | 04-REVIEW-DISPOSITION.md | 25 open warnings deferred to a later round by the maintainer (robustness, logging, bounds, CI timeouts, install-dialog exit, etc.). | None maps to a roadmap truth; CR-01 and WR-01 and WR-16 confirmed fixed, CR-02 kept for legacy parity by decision. |
 
 ### Required Artifacts
 
-`verify.artifacts` over all 83 PLAN files: 82 plans pass every artifact. 04-77 reports `crates/sucrose-engine-mf/src/engine.rs` "Missing pattern: heavy" (case-sensitive pattern; the file has `PauseLevel::Heavy` and the Heavy comments at engine.rs:153-157, so this is a pattern-case false negative, not a stub). All files exist and are substantive (engine crates 2.9k to 7.8k lines each; apps/sucrose 40k, apps/sucrose-portal 24k).
+`verify.artifacts` over all 91 PLAN files: 88 pass. The three that report an issue are stale patterns, not stubs: 04-77 (`crates/sucrose-engine-mf/src/engine.rs` pattern "heavy", case-sensitive; the file has `PauseLevel::Heavy`), 04-78 (`PROTOCOL_VERSION: u16 = 16`, now 17 by design of 04-85) and 04-84 (`fn refuses_vf` is produced by the `refuses!` macro at tests/properties.rs:410). All other artifacts exist, are substantive and are wired.
 
 ### Key Link Verification
 
-`verify.key-links` over all 83 plans: 77 plans fully verified. The five with unverified links were each traced by hand and are wired; the plan's pattern text is stale after a later refactor:
-
-| Plan | Link | Result |
-|------|------|--------|
-| 04-06 | cef scheme.rs to origin::resolve | WIRED through `serve::plan` (serve.rs:93 calls `origin::resolve`; cef scheme.rs:23 uses `plan`) |
-| 04-24 | cef engine.rs to web page module | WIRED (`page::{self, ...}` imported, `page::page_calls` at engine.rs:270) |
-| 04-25 | cef browser.rs to keys::key_action | WIRED (browser.rs:14 re-exports, :976 calls `key_action`) |
-| 04-65 | render.rs set_paused Heavy second step | WIRED (render/heavy.rs module and Heavy steps in render.rs; MF engine.rs:157 releases at Heavy) |
-| 04-66 | webview2 engine.rs to try_suspend | WIRED (host.rs:1181 `TrySuspend`; naming differs from the plan) |
+`verify.key-links` over all 91 plans: the same five plans as in the previous report report an unmatched pattern (04-06, 04-24, 04-25, 04-65, 04-66); each was traced by hand in the previous report and the code they point to is untouched. The gap plans 84 to 91 all verify.
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |----------|------|--------|-----------|--------|
-| web compat pushes | system data per `DataGroup` | data hub (apps/sucrose/src/data_hub.rs) samplers in sucrose-sysinfo, `push_calls` formats real snapshots | yes | FLOWING |
-| engine report | engine availability and hints | `apps/sucrose/src/engines.rs` probes the real install state | yes | FLOWING |
-| placement | monitors | `platform.monitors()` (display::monitors) | yes | FLOWING |
+| LoadSource.properties | the new theme's working copy path | `refresh_working_copies` and `load_slot` read the job's real copy; `start_set_reporting` reads the file (log: `from_working_copy=true`) | yes | FLOWING |
+| Page volume on WebView2 | wallpaper level 0..100 | `Host::set_page_volume` registers the shim with the current level; audio controller `VolumeAt::PageScript` | yes | FLOWING |
+| mpv deny-list | refused names | static list checked by `is_refused` before every write | n/a | VERIFIED by tests |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Engine and core crates | `cargo test -p sucrose-engine-web -p sucrose-core -p sucrose-engine -p sucrose-config -p sucrose-engine-gif -p sucrose-engine-mpv -p sucrose-engine-vlc -p sucrose-engine-mf -p sucrose-engine-cef -p sucrose-engine-webview2` | exit 0; 45 suites, 766 passed, 0 failed, 36 ignored | PASS |
-| Full workspace (orchestrator, same HEAD) | `cargo test --workspace` | 2504 passed, 0 failed, 108 ignored | PASS (not re-run by me) |
-| Debt markers | grep TBD/FIXME/XXX/TODO/HACK/todo!/unimplemented! in crates, apps, xtask | none | PASS |
+| mpv deny-list and set replacement | `cargo test -p sucrose-engine-mpv --test properties` | 67 passed, 0 failed | PASS |
+| libVLC set replacement | `cargo test -p sucrose-engine-vlc --test properties` | 12 passed | PASS |
+| LoadSource wire format | `cargo test -p sucrose-ipc load_source` | 2 passed | PASS |
+| Service carries the copy | `cargo test -p sucrose --bin sucrose load_source_carries` | 1 passed | PASS |
+| WebView2 page-volume script | `cargo test -p sucrose-engine-web --test pages page_volume` | 4 passed | PASS |
+| Bounded vertical-blank wait | `cargo test -p sucrose-engine-mf --lib vblank` | 6 passed | PASS |
+| Full workspace (orchestrator, same HEAD) | `cargo test --workspace --no-fail-fast` | 70 suites, 2581 passed, 0 failed, 116 ignored | PASS (not re-run by me) |
 
-The `--ignored` desktop and real-engine tests were not run (instructed not to start GUI programs); their results rest on the SUMMARYs and the maintainer's recorded eye checks.
+The `--ignored` desktop and real-engine tests were not run (instructed not to start sucrose.exe or the Portal); their results rest on the SUMMARYs and the maintainer's recorded checks in 04-91.
 
 ### Probe Execution
 
@@ -298,46 +328,37 @@ Step 7c: SKIPPED (no `scripts/*/tests/probe-*.sh`; the project's automation is `
 
 ### Requirements Coverage
 
-All 46 IDs of the roadmap appear in at least one PLAN's `requirements` and in a SUMMARY's `requirements-completed`; REQUIREMENTS.md marks all 46 Complete for Phase 4; no Phase 4 row in REQUIREMENTS.md is missing from the plans (no orphans).
+All 46 roadmap IDs appear in at least one PLAN's `requirements` and in a SUMMARY's `requirements-completed`; none is orphaned. The traceability table of REQUIREMENTS.md still reads "Gaps Found" for 37 of the 46 (reverted by commit bdc6583c after the first report); only TYPE-04, TYPE-06, ENG-05, DESK-05, PLAY-02, WAPI-07, PROP-01, PROP-02 and PROP-05 read Complete. The orchestrator should mark the rest Complete when it closes the phase.
 
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
-| TYPE-02..06 | SATISFIED | engines wired (render.rs:642-648); Application args fix 976ab81e; 04-81 eye checks |
-| ENG-02, ENG-03, ENG-04, ENG-05, ENG-06, ENG-07 | SATISFIED | engine crates, `choice.rs`, `engines.rs` |
-| DESK-02, DESK-03, DESK-04 | SATISFIED | placement.rs, topology.rs, 04-39/04-81 checks |
-| DESK-05 | SATISFIED (human re-confirm advised) | 04-82/04-83, K1 log destinations; bare replies |
-| PLAY-01..05 | SATISFIED | 04-81 F2/F3 fixes d0b3f36e, re-checked by the maintainer; PLAY-04 silent run resolved |
-| PERF-01, PERF-02, PERF-03, PERF-04, PERF-06..09 | SATISFIED | 15-condition governor; S7/S8 logs verified independently; S5a resolved |
-| WAPI-01..10, FMT-03, FMT-07 | SATISFIED | js.rs, compatible.rs, page.rs, fixtures under apps/sucrose/tests/fixtures/web-themes |
-| PROP-01..04 | SATISFIED | ten control types, restore/refresh/delete, localization |
-| PROP-05 | SATISFIED with a caveat | built-in sets exist for web, mpv and VLC; Use-time application of the new theme's values is the open 04-75 gap (gap 2) |
-| SEC-02 | SATISFIED | origin::resolve and serve::plan, shared by both web engines |
+| TYPE-02..06 | SATISFIED | engines wired; 04-20/37/56/81/91 checks; TYPE-06 Application capability and U4 |
+| ENG-02..07 | SATISFIED | engine crates, detection and fallback; 04-88 bounded blank wait for ENG-05 |
+| DESK-02..05 | SATISFIED (DESK-05 with human items) | placement code, frame-server stretch, K1 log destinations |
+| PLAY-01..05 | SATISFIED | loop/shuffle, volume (WebView2 via page script, WR-28 edge), no process suspension |
+| PERF-01..04, 06..09 | SATISFIED | 15 rule conditions, governor, offline S7/S8 evidence, no ping-first bug |
+| WAPI-01..10 | SATISFIED | JS API on both web engines, audio, now-playing, input (CR-02 kept for parity by decision) |
+| PROP-01..05 | SATISFIED | editor, working copies, live apply, Use applies the new set (truth 7), deny-list (truth 6) |
+| FMT-03, FMT-07 | SATISFIED | fixture tests for the two JSON models and storage compatibility |
+| SEC-02 | SATISFIED | origin resolver, 04-SECURITY.md verified |
 
 ### Anti-Patterns Found
 
-| File | Line | Pattern | Severity | Impact |
-|------|------|---------|----------|--------|
-| crates/sucrose-engine-mpv/src/properties.rs | 24-61 | incomplete deny-list (T-04-110) | Blocker | gap 1 |
-| crates/sucrose-platform/src/os_windows.rs | 79-92 | `embed_application` never set | Warning | F6; capability logs false while the feature works (D-002) |
-| apps/sucrose-portal/src/ipc.rs | 155, 157, 191 | request logged with `?request`, includes passwordbox text (04-REVIEW CR-01, same as T-04-115/T-04-105) | Warning | secret in the warn log on a dropped request |
-| crates/sucrose-platform/src/input.rs | 312-322 | keys forwarded to URL/Web pages regardless of focus under the legacy default (04-REVIEW CR-02) | Warning | legacy parity, but a keylogger-shaped default for remote pages; needs a maintainer decision and a FEATURES.md note |
-| .planning/phases/04-m3-engines-and-the-wallpaper-api/COVERAGE.md | 170 | "media foundation: SetMuted OPT-OUT" while `Player::set_muted` calls `SetMuted` (player.rs:706) | Info | documentation drift |
-| deferred-items.md | - | flaky service test `a_restart_of_another_engine_closes_nothing_and_one_during_a_library_move_is_refused` still open | Info | passed in the full run |
-
-The 04-REVIEW findings (2 critical, 26 warning, 42 info) all stay at disposition `open` in 04-REVIEW-DISPOSITION.md. They were not individually re-verified here beyond CR-01, CR-02, the mpv deny-list (WR-16) and F6; none contradicts a roadmap criterion. The maintainer's plan to fix T-04-110 and four non-blocking items through /gsd-quick is the right route; CR-01 and CR-02 deserve a place in that batch.
+None blocking. Grep for TBD, FIXME, XXX, TODO, HACK, `todo!(` and `unimplemented!(` over the 36 source files changed since the first report returns nothing. No process-suspension API anywhere. Process notes (not code): 04-86 Task 2 has no recorded RED commit; STATE.md mentions one theme title outside the scope of the 04-90 scrub (listed in 04-90-SUMMARY).
 
 ### Human Verification Required
 
-See the `human_verification` list in the frontmatter: F6 capability, the 1032 vs 1080 first placement, the bare K1/K2 replies, and the carried 04-39/04-56/04-71 findings (D13 duplicate mousedown, CEF Heavy private bytes above Light, first editor window 4 px off, D5 a).
+1. **Stretch-square first placement.** Test: Use stretch-square on DISPLAY1 and read the "wallpaper placed" lines. Expected: one rectangle covering the chosen area, no earlier 1032-high rectangle. Why human: observed once in 04-81, unexplained, needs a real desktop.
+2. **04-83 K1/K2 described replies.** Test: re-confirm the four stretch modes and the Heavy pause with Fill. Expected: None centred, Fill stretched, Uniform with bars, Uniform to Fill covering; Heavy keeps the picture. Why human: the replies were bare; logs support them.
+3. **F-91-1.** Test: Use between two libVLC themes. Expected: decide to accept about 1 to 2 s of black or file it for /gsd-debug. Why human: visual and a product judgment; seamlessness is not a roadmap criterion.
+4. **Carried findings** (D13 duplicate mousedown, CEF Heavy bytes above Light, first editor window 4 px off, D5 a). Expected: reproduce and file, or accept and record. Why human: real windows, memory and sound.
+5. **WR-27 and WR-28.** Expected: fix now or defer. Why human: narrow real defects that do not falsify a criterion; scheduling is a maintainer call.
 
 ### Gaps Summary
 
-1. **mpv property deny-list (blocker for the security gate).** `REFUSED_PROPERTIES` does not refuse `vf`, `af`, `lavfi-complex`, `dump-stats`, `screenshot-dir` or `watch-later-dir`, so the 04-50 claim "every property that writes files or loads code is refused" is not met. The fix is six names plus one test each; the maintainer chose to do it through /gsd-quick.
-2. **Use between two libVLC or mpv themes keeps the old values.** `LoadSource` has no property payload. Not a roadmap criterion, but PROP-02/PROP-05 intent; either restart the renderer on a Use when the new theme has a working copy or extend `LoadSource`.
-
-After gap 1 (and ideally gap 2) are closed and F6 is decided, re-running this verification should give `passed` or `human_needed` for the remaining human-only items.
+No gaps. Both gaps of the previous report are closed and re-tested. Remaining work is five human items; WR-27 is the one worth a small fix before the next phase because its trigger (the first edit of a Web theme's properties while its renderer starts) is an ordinary action, although the supervisor recovers from it.
 
 ---
 
-_Verified: 2026-12-01T18:35:00Z_
+_Verified: 2026-12-02_
 _Verifier: Claude (gsd-verifier)_
