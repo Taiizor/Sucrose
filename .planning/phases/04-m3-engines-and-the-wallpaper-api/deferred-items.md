@@ -31,7 +31,7 @@
   status: open
 
 - 04-81 F7 (test setup, 04-79): the ignored test `a_recreated_main_window_is_embedded_again` fails at apps/sucrose/tests/engines.rs:1204 ("no failure is reported") in two runs. The behaviour is right in its own log (`application window embedded` then `application window embedded again`, the window fills [0, 0, 1920, 1080]); the failure comes from the test's setup: it starts a service before the theme folder app-recreate exists, and that first start logs `WARN ... no wallpaper ... The folder of the selected theme app-recreate does not exist`, which the assertion reads as a reported failure. A test fix, not a product defect.
-  status: open
+  status: fixed (aae962c3, debug recreated-window-test-setup, 2026-12-01): the product was right; the assertion read the whole Service log, which joins the setup's first start (theme folder not written yet, `no wallpaper:`) and the restarted one, and the first start's line reached the file only when it got that far before restart() killed it (2/2 in 04-81, 0/7 at de0745e5). The test now asserts on `common::last_start` (the log from the last `the service is starting` line), single_app_service waits for the first start's `no wallpaper` line before it restarts so every run has the same setup, and a pure test covers `last_start`. Real desktop: red 3/3 with the old assertion, green 5/5 after, the 9 single_app_service tests 9/9; `cargo xtask ci` passes.
 
 - 04-81 observation (E4): the Service logged `wallpaper placed ... theme="stretch-square" rect=[0, 0, 1920, 1032]` at 20:58:36Z and `rect=[0, 0, 1920, 1080]` 1.5 s later on the same monitor in one Use; the first height is 48 px short (the taskbar's height). Not explained and not seen by the maintainer. For /gsd-verify-work.
   status: open
