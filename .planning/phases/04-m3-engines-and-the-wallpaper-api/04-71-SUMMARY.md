@@ -127,8 +127,8 @@ coverage:
 ## Task 1 proofs (first executor, scratch under target/round-d-probe)
 
 - **U0 build:** HEAD fa9c96c36c98299c3594e0a408f5f522e1e45cab (before the two volume fixes); SUMMARYs 04-57..04-70 committed; no build input changed; fetch-engines up to date (libmpv 0.42.0-38, CEF 156.0.31); release build exit 0; 137 GB free; laptop on AC at 100 %; no Sucrose process. After the gate the orchestrator rebuilt the release at 2be13437 (exit 0) and ran the full workspace tests: 2330 passed, 0 failed (the only flake was the known WebView2 exit-bound test, which passed on rerun).
-- **U1 migration:** Lock, Sleep, Console and Session = Close, ScreenSaver = Pause, every other rule Resume, PausePerformanceType Light, PerformanceCounter true, VirtualPerformance Resume. NetworkAdapter is already the Intel Wi-Fi 6 AX201 and GraphicAdapter the NVIDIA GeForce RTX 3050 Laptop GPU. WallpaperVolume 100, VolumeDesktop and VolumeSilent off, engines Video mpv, Gif mpv, Web CEF. As expected; no difference.
-- **U2 library:** scratch library with the fixtures (tone-video, tone, tone-props, system-data and others), his selected video (folder qSf16gVIs0Alul6c2Y33YxTjx), his GIF (2AdWrgpGmvJevBTi8BfrxdyBO), the Web theme "Voxel Heat-1" and the Showcase "Simple System-1" (read-only copies); VolumeSilentSensitivity 2 in the scratch settings.
+- **U1 migration:** Lock, Sleep, Console and Session = Close, ScreenSaver = Pause, every other rule Resume, PausePerformanceType Light, PerformanceCounter true, VirtualPerformance Resume. NetworkAdapter is already the Intel Wi-Fi 6 AX201 and GraphicAdapter the NVIDIA GeForce RTX 3050 Laptop GPU. WallpaperVolume 100, VolumeDesktop and VolumeSilent off, the engine settings as migrated (values not quoted, T-04-152). As expected; no difference.
+- **U2 library:** scratch library with the fixtures (tone-video, tone, tone-props, system-data and others), his selected video (folder qSf16gVIs0Alul6c2Y33YxTjx), his GIF (2AdWrgpGmvJevBTi8BfrxdyBO), the Web theme in library folder `Voxel Heat-1` and the Showcase theme folder `Simple System-1` (read-only copies); VolumeSilentSensitivity 2 in the scratch settings.
 - **U3 tests (fa9c96c3):** 14 of the 16 ignored tests passed run alone (memory, rule change from the Portal, processor, graphics adapter, ping, upload, download, system data on CEF and on WebView2, Heavy on mpv, CEF and WebView2, global volume change, silent rule). The two tests the_global_volume_reaches_a_theme_with_its_own_properties_on_cef and _on_webview2 FAILED (reproduced three times: the master got SetVolume(100) although the saved volume was 50, because Fleet::new started at 100 when the service began with nothing selected). The maintainer asked for it to be fixed before the test ("ses hatasını testten önce düzelt"); the debug session engine-volume-ignored-on-empty-start fixed it in 844f02cc and a second bug in e5753ca1; both ignored tests pass after 844f02cc (orchestrator's rerun). cargo test -p sucrose passed except the known load-sensitive switching_web_themes_on_webview2_closes_each_renderer_cleanly (3 of 3 passed alone); -p sucrose-platform 172, -p sucrose-sysinfo 122, -p sucrose-core 115, -p sucrose-engine-gif 65 passed.
 - **U4 graphics rule (PERF-06):** GraphicPerformance Pause, GraphicUsage 1, the migrated adapter: `graphics load sampled adapter=NVIDIA GeForce RTX 3050 Laptop GPU` lines, `rule active condition=Graphic action=Pause` about 6 s after start, tooltip "Paused: Graphics Usage", recovered and active again. One run was enough.
 - **U5 virtual rule (PERF-09):** VirtualPerformance Pause: `virtual app matched name="vmms.exe"` (WSL2), `rule active condition=Virtual` after 5 s, tooltip "Paused: Virtualization". D-36 line of 04-60: `process start trace: denied subscribe: HResultError { hres: -2147217405 } (0x80041003)` on a medium-integrity session (S-1-16-8192), so the watcher snapshots the processes every 2 s.
@@ -308,7 +308,7 @@ None.
 
 ## Threat Flags
 
-None. No settings value beyond rule and volume keys, no personal path and no theme title beyond folder names was quoted; only matched process names (mstsc.exe, vmms.exe) and the hardware adapter names appear. Only target/ was written; the maintainer's data was read-only.
+Corrected 2026-12-02 (04-90, T-04-152): as first written, this SUMMARY quoted a theme title and settings values beyond the rule and volume keys although this line said it did not; the title is now the theme's folder name and those values are removed (git history keeps the earlier text). Only matched process names (mstsc.exe, vmms.exe) and the adapters the rules watch appear; only target/ was written; the maintainer's data was read-only.
 
 ## User Setup Required
 
@@ -355,8 +355,8 @@ After this plan, V5 went through /gsd-debug and was fixed on develop-rust:
 
 | Cycle | Logs |
 |---|---|
-| 1 (2026-11-29 23:28Z) | `WallpaperLoop(false)` 23:28:51.372Z; `WallpaperLoop(true)` 23:29:07.636Z; `the file had played to its end, it starts again for the loop` 23:29:07.637Z; `playback started on the new source position=0.0` 23:29:09.107Z (1.47 s) |
-| 2 (2026-11-29 23:29Z, after several Use clicks) | `WallpaperLoop(false)` 23:29:54.285Z; `WallpaperLoop(true)` 23:29:57.812Z; the reload line 23:29:57.812Z; `playback started on the new source position=0.0` 23:29:59.075Z (1.26 s) |
+| 1 (2026-11-29 23:28Z) | Loop Mode change 23:28:51.372Z; Loop Mode change 23:29:07.636Z; `the file had played to its end, it starts again for the loop` 23:29:07.637Z; `playback started on the new source position=0.0` 23:29:09.107Z (1.47 s) |
+| 2 (2026-11-29 23:29Z, after several Use clicks) | Loop Mode change 23:29:54.285Z; Loop Mode change 23:29:57.812Z; the reload line 23:29:57.812Z; `playback started on the new source position=0.0` 23:29:59.075Z (1.26 s) |
 
 Asked whether the video started again from its start and kept looping when Loop Mode was turned on again, the maintainer answered "Evet, düzeldi" (translation: yes, it is fixed). No ERROR or panicked line in the Portal, Renderer-0 and Service logs (`target/round-d/Log`; the earlier logs moved to `target/round-d/Log-before-v5-check`); `taskkill.exe` stopped the Portal and the service and `tasklist.exe` showed no Sucrose process.
 
@@ -374,24 +374,24 @@ V5 itself ran on mpv only, so its CEF and WebView2 cells were "not checked". Rig
 
 | Player | Logs | Seen |
 |---|---|---|
-| GIF on CEF | `GifEngine(CefSharpLive)` 23:43:34.966Z; `WallpaperLoop(false)` 23:43:45.956Z, `WallpaperLoop(true)` 23:43:54.601Z | the GIF kept its last frame at the end and looped again on loop on |
-| GIF on WebView2 | `GifEngine(WebViewLive)` 23:43:58.653Z; `WallpaperLoop(false)` 23:44:14.302Z, `WallpaperLoop(true)` 23:44:20.539Z | the same |
-| GIF on mpv | `GifEngine(MpvPlayerLive)` 23:44:23.311Z; `WallpaperLoop(false)` 23:44:44.838Z, `WallpaperLoop(true)` with `the file had played to its end, it starts again for the loop` 23:44:51.784Z | black at the end, started again on loop on |
-| Video on WebView2 (White Silk Samurai) | `VideoEngine(WebViewLive)` 23:45:36.096Z; `WallpaperLoop(false)` 23:45:50.717Z, `WallpaperLoop(true)` 23:46:05.612Z | **stayed on its last frame and never started again (defect)** |
-| Video on CEF (White Silk Samurai) | `VideoEngine(CefSharpLive)` 23:46:37.282Z; `WallpaperLoop(false)` 23:47:33.061Z, `WallpaperLoop(true)` 23:47:49.131Z | **stayed on its last frame and never started again (defect)** |
-| Video on mpv (White Silk Samurai) | `VideoEngine(MpvPlayerLive)` 23:48:13.661Z; `WallpaperLoop(false)` 23:48:32.396Z, `WallpaperLoop(true)` with the reload line 23:48:43.319Z | black at the end, started again on loop on |
+| GIF on CEF | engine change 23:43:34.966Z; Loop Mode change 23:43:45.956Z, Loop Mode change 23:43:54.601Z | the GIF kept its last frame at the end and looped again on loop on |
+| GIF on WebView2 | engine change 23:43:58.653Z; Loop Mode change 23:44:14.302Z, Loop Mode change 23:44:20.539Z | the same |
+| GIF on mpv | engine change 23:44:23.311Z; Loop Mode change 23:44:44.838Z, Loop Mode change with `the file had played to its end, it starts again for the loop` 23:44:51.784Z | black at the end, started again on loop on |
+| Video on WebView2 (qSf16gVIs0Alul6c2Y33YxTjx) | engine change 23:45:36.096Z; Loop Mode change 23:45:50.717Z, Loop Mode change 23:46:05.612Z | **stayed on its last frame and never started again (defect)** |
+| Video on CEF (qSf16gVIs0Alul6c2Y33YxTjx) | engine change 23:46:37.282Z; Loop Mode change 23:47:33.061Z, Loop Mode change 23:47:49.131Z | **stayed on its last frame and never started again (defect)** |
+| Video on mpv (qSf16gVIs0Alul6c2Y33YxTjx) | engine change 23:48:13.661Z; Loop Mode change 23:48:32.396Z, Loop Mode change with the reload line 23:48:43.319Z | black at the end, started again on loop on |
 
 A cycle on the built-in GIF renderer (`XavierLive`, 23:45:04Z and 23:45:11Z) is in the logs too. The maintainer named only the web Video defect: "video için webview ve cef loop kapatılıp açıldıktan sonra tekrar başlamadı" (translation: for video, on WebView2 and CEF, after the loop was turned off and on again it did not start again). No ERROR or panicked line in that run's Service, Renderer and CEF logs.
 
 - **V5 web DEFECT (loop on after the end stays on the last frame on CEF and WebView2): fix `dc133c6a`**, session `.planning/debug/resolved/web-video-loop-on-after-end.md`. Root cause: `SucroseLoopMode` in the generated `VideoContent.html` (04-33) set `video.loop = true` and only then read `video.ended`, and HTML reads `ended` as false while the loop attribute is set, so the page never played the ended clip; the legacy SetLoop compared `currentTime` with `duration` and called `play()`. `ended` is now read before the loop changes and an ended clip plays again (Chromium's `play()` starts it from its start); while the engine's Light pause holds the page its resume plays it. Two new ignored real-engine tests in `apps/sucrose/tests/portal.rs` (CEF, WebView2; the pages read through the developer port) fail on the old page and pass on the fixed one; `cargo xtask ci` passed.
 
-**Maintainer re-check of V5 on the web engines on the fixed release build** (target/release/sucrose.exe rebuilt on 2026-11-30 03:14:59 +03:00 after the last source edit, Portal with focus started at 00:17:32Z, scratch data `target/round-d`, White Silk Samurai; the earlier logs moved to `target/round-d/Log-v5-web-check`; log times are UTC):
+**Maintainer re-check of V5 on the web engines on the fixed release build** (target/release/sucrose.exe rebuilt on 2026-11-30 03:14:59 +03:00 after the last source edit, Portal with focus started at 00:17:32Z, scratch data `target/round-d`, qSf16gVIs0Alul6c2Y33YxTjx; the earlier logs moved to `target/round-d/Log-v5-web-check`; log times are UTC):
 
 | Engine and cycle | Logs |
 |---|---|
-| CEF, 1 | `VideoEngine(CefSharpLive)` 00:18:13.753Z, `playing White Silk Samurai` 00:18:20.143Z; `WallpaperLoop(false)` 00:18:32.140Z; `WallpaperLoop(true)` 00:18:53.091Z |
-| CEF, 2 | `WallpaperLoop(false)` 00:19:05.565Z; `WallpaperLoop(true)` 00:19:16.407Z |
-| WebView2, 1 | `VideoEngine(WebViewLive)` 00:19:21.578Z, `playing White Silk Samurai` 00:19:34.087Z; `WallpaperLoop(false)` 00:19:50.740Z; `WallpaperLoop(true)` 00:20:07.633Z |
+| CEF, 1 | engine change 00:18:13.753Z, `playing (qSf16gVIs0Alul6c2Y33YxTjx)` 00:18:20.143Z; Loop Mode change 00:18:32.140Z; Loop Mode change 00:18:53.091Z |
+| CEF, 2 | Loop Mode change 00:19:05.565Z; Loop Mode change 00:19:16.407Z |
+| WebView2, 1 | engine change 00:19:21.578Z, `playing (qSf16gVIs0Alul6c2Y33YxTjx)` 00:19:34.087Z; Loop Mode change 00:19:50.740Z; Loop Mode change 00:20:07.633Z |
 
 Each loop change is also logged as `loop changed` in the Renderer-0 log at the same time; the page itself writes no log, so the restart is the maintainer's observation. Asked whether on both engines the video started again from its start within about a second of Loop Mode on and kept looping, the maintainer answered "İkisinde de düzeldi" (translation: fixed on both). No ERROR or panicked line in the CefRenderer-0, Portal, Renderer-0 and Service logs (`target/round-d/Log`); `taskkill.exe` stopped the Portal and the service and `tasklist.exe` showed no Sucrose process.
 
@@ -415,7 +415,7 @@ After this plan, H1 and H3 went through /gsd-debug and were fixed on develop-rus
 
 | Step | Build | Maintainer's answer | Renderer log |
 |---|---|---|---|
-| H1, mpv (White Silk Samurai, 2026-11-30 02:30:26Z-02:32:24Z) | release build of the fix committed as `db946390` | "h1 ok" | three cycles: `heavy resume` at 02:30:53.500Z, 02:31:12.512Z and 02:32:03.509Z; mpv's first frame 2.2-3.1 s later; `held frame released` after_ms 2252, 3123 and 2870, 16-47 ms after the first frame (`target/round-d/Log-h1-check`) |
+| H1, mpv (qSf16gVIs0Alul6c2Y33YxTjx, 2026-11-30 02:30:26Z-02:32:24Z) | release build of the fix committed as `db946390` | "h1 ok" | three cycles: `heavy resume` at 02:30:53.500Z, 02:31:12.512Z and 02:32:03.509Z; mpv's first frame 2.2-3.1 s later; `held frame released` after_ms 2252, 3123 and 2870, 16-47 ms after the first frame (`target/round-d/Log-h1-check`) |
 | H3 part 1, CEF (Voxel Heat, 03:31:37Z-03:33:36Z) | release build of 03:23Z, the fix committed as `518d0a9d` | "Geri geliyor, kısa siyah" (translation: it comes back, a short black) | five cycles: `heavy resume engine="Cef" frozen=true`, `held frame released` after_ms 990-1015, every later pause `heavy pause engine="Cef" frame=1.0`, no `no frame captured` (`target/round-d/Log-h3-check-1`) |
 | H3 part 2, CEF (Voxel Heat, 04:33:15Z-04:34:24Z) | release build of 04:28:14Z, the source committed as `7ccd28b5` (only the test file portal.rs changed after the build) | Q1 "Hiç siyah yok" (translation: no black at all); Q2, the still second after each return: "Kabul" (accepted); Q3, the D-044 amendment: "Onaylıyorum" (I approve) | two full cycles and a third pause: `held frame above the engine`, `heavy pause engine="Cef" frame=1.0`, `frozen=true`; `heavy resume`, `the page produces frames again after the resume` 0.051 s and 0.016 s later, `held frame released` after_ms 997 and 1007 (`target/round-d/Log`) |
 
