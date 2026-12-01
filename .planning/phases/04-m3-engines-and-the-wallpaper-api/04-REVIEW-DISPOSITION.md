@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-27
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The Hello catch-up sends `LoadSource` to renderers that cannot load a source in place"
   - id: WR-28
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The WebView2 page-volume shim leaves sounds at full level that its tracking does not reach"
   - id: IN-43
     severity: info
@@ -307,17 +307,17 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 72
+open: 70
 total: 76
-recorded: 2026-12-01T23:00:00.568Z
+recorded: 2026-12-01T23:18:22.789Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-27 | warning | open | - |
-| WR-28 | warning | open | - |
+| WR-27 | warning | fixed | 04-REVIEW-FIX.md |
+| WR-28 | warning | fixed | 04-REVIEW-FIX.md |
 | IN-43 | info | open | - |
 | IN-44 | info | open | - |
 | IN-45 | info | open | - |
