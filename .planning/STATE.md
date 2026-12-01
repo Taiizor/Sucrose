@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
-status: verifying
-stopped_at: Completed 04-83-PLAN.md
-last_updated: "2026-12-01T19:45:29.105Z"
+status: executing
+stopped_at: Completed 04-84-PLAN.md
+last_updated: "2026-12-01T20:09:18.342Z"
 last_activity: 2026-12-01
-last_activity_desc: Gap closure round 04-84..04-91 planned; next /gsd-execute-phase 4 --gaps-only
-state_head: 0366d4b6539a5821c3539903bfee53182188b3d5
+last_activity_desc: Phase 04 execution started
+state_head: 31d2ee30ebd97944150bb6611ff4bcc4fc087fad
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 170
-  completed_plans: 162
+  completed_plans: 163
   percent: 38
 ---
 
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 ## Current Position
 
-Phase: 04 (M3 — Engines and the wallpaper API) — READY TO EXECUTE
-Plan: 83 of 91 (gap closure plans 04-84..04-91 planned, not executed)
-Status: Phase gates ran on 2026-12-01 (04-VERIFICATION gaps_found 5/7: T-04-110 mpv deny-list and the 04-75 Use gap; all 46 Phase 4 requirements reverted to Pending); gap closure plans 04-84..04-91 planned and checked (/gsd-plan-phase 04 --gaps) — next /gsd-execute-phase 4 --gaps-only
-Last activity: 2026-12-01 - Planned the gap closure round 04-84..04-91 (commits e37297cd, 0366d4b6); plan checker passed in one pass (0 blockers, 0 warnings, 1 info)
+Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
+Plan: 85 of 91
+Status: Ready to execute
+Last activity: 2026-12-01 — Phase 04 execution started
 Next step: Phase gates done on 2026-12-01: VALIDATION compliant, SECURITY threats_open 1 (T-04-110), REVIEW 2 critical and 26 warnings, UI 17/24, VERIFICATION gaps_found 5/7; all 46 Phase 4 requirements reverted to Pending. The gap closure round is planned (04-CONTEXT D-31 "Gap closure scope", maintainer decisions of 2026-12-01): 04-84 (mpv deny-list, T-04-110/WR-16, plus every option libmpv marks as taking a file path), 04-85 and 04-86 (the 04-75 Use gap: LoadSource carries the working copy, PROTOCOL_VERSION 17, mpv and libVLC apply the new theme's set without a restart; WR-01 working copies refreshed before every respawn; D-050), 04-87 (CR-01 payload-free drop log lines; CR-02 keeps the legacy InputType/InputDesktop model with tests and a FEATURES note; F6 embed_application true on Windows), 04-88 (Media Foundation WaitForVBlank bounded at 100 ms), 04-89 (FLAG-04-51: WebView2 theme pages take their level from a page script, msedgewebview2.exe sessions stay at full level; D-045 amendment confirmed), 04-90 (T-04-152 docs scrub extended to every planning and docs mention; COVERAGE SetMuted row), 04-91 (maintainer checkpoint, about 10 minutes: a Use between two mpv and two libVLC themes; the orchestrator runs the unattended parts). Next: /gsd-execute-phase 4 --gaps-only, then /gsd-secure-phase 04 and the phase re-verification. Still open for /gsd-verify-work 4: the 1032 versus 1080 first placement of stretch-square, the bare K1/K2 replies of 04-83, the carried findings (D13 occasional duplicate mousedown, CEF Heavy private bytes above Light, the first editor window 4 px off, D5 a); code review warnings WR-02..WR-15 and WR-17..WR-26 stay open in 04-REVIEW-DISPOSITION.md for a later round.
 
 Progress: [████░░░░░░] 38%
@@ -217,6 +217,7 @@ Progress: [████░░░░░░] 38%
 | Phase 4 P81 | 2h 30m | 3 tasks | 4 files |
 | Phase 04 P82 | 28 min | 3 tasks | 9 files |
 | Phase 04 P83 | 40 min | 3 tasks | 4 files |
+| Phase 04 P84 | 7 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -479,6 +480,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-82: Events::presented is guarded by a media generation, so a frame taken before a new source was loaded is not the new media's first frame
 - [Phase 04]: 04-83: DESK-05 Complete by the rule (case 1): U4, K1, K2 and L1..L4 passed; the frame-server mode stays, its cost (one run each) is recorded against HWND mode and not tuned
 - [Phase 04]: Gap closure (2026-12-01): CR-02 keeps the legacy interaction model (InputType, InputDesktop) and its defaults, recorded as accepted for legacy parity; FLAG-04-51 moves the WebView2 theme-page level into a page script (D-045 amendment); the gap 2 route extends LoadSource (PROTOCOL_VERSION 17) instead of restarting the renderer
+- [Phase 04]: 04-84: libmpv removed options (listed but rejected as unknown) are counted, not failed, in the deny-list sweep; every other unreadable option fails it
 
 ### Pending Todos
 
@@ -541,6 +543,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T05:09:52.945Z
-Stopped at: Completed 04-83-PLAN.md
+Last session: 2026-12-01T20:09:04.985Z
+Stopped at: Completed 04-84-PLAN.md
 Resume file: None
