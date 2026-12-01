@@ -2,15 +2,13 @@
 phase: 04-m3-engines-and-the-wallpaper-api
 reviewed: 2026-12-02T00:00:00Z
 depth: standard
-files_reviewed: 3
+files_reviewed: 1
 files_reviewed_list:
   - apps/sucrose/src/render.rs
-  - crates/sucrose-engine-web/src/pages/PageVolume.js
-  - crates/sucrose-engine-web/tests/pages.rs
 findings:
   critical: 0
-  warning: 1
-  info: 1
+  warning: 0
+  info: 2
   total: 2
   necessity: 0
 status: issues_found
@@ -20,43 +18,35 @@ status: issues_found
 
 **Reviewed:** 2026-12-02T00:00:00Z
 **Depth:** standard
-**Files Reviewed:** 3
+**Files Reviewed:** 1
 **Status:** issues_found
 
 ## Summary
 
-Incremental re-review of the two fix commits after e4187f98: 2431a37d (WR-29, `load_in_place` in render.rs) and f5510aac (WR-30, WeakSet membership and pruning in PageVolume.js), plus their tests. The scope was the diffs, the code they call, and the service side that decides when a `LoadSource` is sent (`hello_catch_up`, `load_slot`, `load_source`, `replace_theme`, `loads_in_place`).
+Incremental re-review of fix commit 09af7516 (WR-31) in `apps/sucrose/src/render.rs`. The fix is correct and complete for what it claims:
 
-WR-30 is correct. `trackedSet` and `tracked` stay consistent (an element is added to both, only dead references are pruned, and `applyToElement` still runs for every call). `applyToMedia` resets both thresholds, the thresholds cannot drop below `PRUNE_FROM`, and the amortised cost holds. The WR-28 behaviour is unchanged: media is tracked on creation, load, the src/srcObject setters, the media events and in shadow roots.
+- `needs_reload` compares only `looping`, `stretch` and `hardware_decoding`, the other fields of `PlaybackSettings` being `volume` and `pause`. No field is missed.
+- WR-27 holds: a properties-only or theme_dir-only difference is `AlreadyPlaying` and loads nothing.
+- WR-29 holds: a looping, stretch or hardware_decoding difference calls `load`, which fails on CEF and WebView2, so the start fails as before.
+- Volume on the already-playing path is applied once per engine kind. mpv, GIF and an engine without a controller take `apply_volume` directly. Web, libVLC, Media Foundation and Application controllers (`controls_engine`) get `set_global` in the common tail. `sync.volume` is stored by `apply_volume`, and the controlled path does not read it, so the skipped store there is harmless.
+- `played.1` follows `SetVolume` and the already-playing path. `pause_level` is still set before the comparison.
+- Test 1 (`a_volume_or_pause_difference_alone_loads_nothing_and_is_remembered`) fails without the fix: the old `played.1 == *settings` made a volume difference a load, and its closure panics. Test 2 is a regression guard that passes both before and after, as intended.
 
-WR-29 does what its title says, and WR-27 still holds: a properties-only or theme_dir-only difference is not sent to a web renderer (`hello_catch_up` gates it with `loads_in_place`), mpv and libVLC keep playing the same source and apply the new set, and a real Use of a web theme goes through Restart. One regression remains: a settings difference that is only the volume or the pause kind now ends a web renderer.
-
-## Warnings
-
-### WR-31: A volume-only or pause-only difference in the Hello catch-up now makes a web renderer exit as a failed start (incomplete fix of WR-29)
-
-**File:** `apps/sucrose/src/render.rs:881-905` (with `apps/sucrose/src/service.rs:3545-3552` and `apps/sucrose/src/service.rs:4562-4572`)
-**Issue:** `load_in_place` treats every difference in `PlaybackSettings` as a reason to call `switch_source`. For CEF and WebView2 that call always returns `Unsupported`, which is now a failed start. `PlaybackSettings` also carries `volume` and `pause`, and neither needs a reload:
-- `Fleet::set_sound` rewrites `assignment.settings.volume` for every assignment (saved volume change or a sound rule silencing the wallpapers). If this happens between the Hello reply and the registration of the writer, the `SetVolume` it sends finds no connection, and `hello_catch_up` sees `current.settings != sent.settings` and sends a `LoadSource`.
-- A pause-kind change in the stored job has the same shape.
-
-Before WR-29 that `LoadSource` was a no-op for the same page, and the code after it still ran (`audio.set_global(settings.volume)`, `pause_level` is set before the load), so the web renderer took the new volume and stayed up. Now the renderer reports a failure, sets `start_failed` and quits. This costs one unit of the supervisor's restart budget and a visible page reload, and the new volume is never applied by the old renderer. The window is small, but the case is exactly one that the service's catch-up exists to handle. The volume value in `played` is also never updated by `SetVolume`, so `is_playing` compares against the volume at start, not the one in force. The real-Use case is not affected (a web theme goes through Restart).
-**Fix:** Decide "needs a reload" on the settings that an engine can only apply by loading (`looping`, `stretch`, `hardware_decoding`), and treat a difference in `volume` and `pause` alone as already playing, since both are applied after the load. For example:
-```rust
-fn needs_reload(played: &PlaybackSettings, next: &PlaybackSettings) -> bool {
-    PlaybackSettings { volume: 0, pause: next.pause, ..*played } != PlaybackSettings { volume: 0, ..*next }
-}
-// is_playing(played, source, settings) => played.0 == source && !needs_reload(&played.1, settings)
-```
-Keep `played.1` updated when a load worked (as `load_in_place` does now), and add a test where only `volume` differs and `load` must not be called.
+Two minor remarks only. No ledger finding changed shape.
 
 ## Info
 
-### IN-48: The WR-30 test asserts source text, not behaviour
+### IN-49: `played` follows `SetVolume` but not `SetLoop` or `SetStretch`
 
-**File:** `crates/sucrose-engine-web/tests/pages.rs:669-688`
-**Issue:** `the_page_volume_shim_keeps_its_tracking_lists_bounded` only checks that exact lines occur in the shim (for example `tracked = tracked.filter(alive);`) and that `tracked.some(` is gone. It does not prove that a list is bounded, and it fails on a harmless rename or reformat while passing for a prune that never runs (for example one that is placed after an early `return`). It matches the style of the neighbouring shim tests, so it is not a regression, but it is the only evidence for WR-30.
-**Fix:** If a JS runtime is available to the test suite, run the shim against a small DOM stub that creates more than `PRUNE_FROM` elements with a fake `WeakRef` whose `deref` returns `undefined`, then assert the lists shrink. Otherwise keep the text checks and say in the doc comment that they pin the structure only.
+**File:** `apps/sucrose/src/render.rs:884-888, 1002-1006`
+**Issue:** After WR-31, `played.1` holds the values in force for volume only. `SetLoop` and `SetStretch` change the engine live but leave `played.1.looping` and `played.1.stretch` at the start values. A later `LoadSource` for the same source is compared with stale values. The result is a needless reload (an mpv restart, or a failed start and respawn on CEF and WebView2) after the loop or stretch mode was changed live and a Use of the same theme follows. The reverse case, an `AlreadyPlaying` verdict while the engine differs, is only possible if a live call arrives without the persisted setting changing. The mismatch predates WR-31, but the fix now makes the three live-applied settings inconsistent with each other.
+**Fix:** Mirror the volume handling in the two arms: `played.1.looping = looping;` after `engine.set_loop`, `played.1.stretch = stretch;` after `engine.set_stretch`. Add a test for it.
+
+### IN-50: Doc comment of `load_in_place` not reflowed; a failed live volume is recorded as in force
+
+**File:** `apps/sucrose/src/render.rs:1036, 1046`
+**Issue:** The edited doc line is 170 characters, against `max_width = 120` (rustfmt does not wrap comments, so this passes the gates). Separately, `played.1` is set to the new settings before the caller's `apply_volume` runs. If `engine.set_volume` fails (it only logs a warning), the volume is remembered as applied, and a later `LoadSource` with the same volume neither reloads nor re-applies it. `SetVolume` now behaves the same way. The window is small because the engines' `set_volume` rarely fails.
+**Fix:** Reflow the doc comment to 120 columns. Optionally have `apply_volume` return whether the engine took the value and update `played.1.volume` only then.
 
 ---
 
