@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-88-PLAN.md
-last_updated: "2026-12-01T21:17:56.215Z"
+stopped_at: Completed 04-89-PLAN.md
+last_updated: "2026-12-01T21:43:00.382Z"
 last_activity: 2026-12-01
 last_activity_desc: Phase 04 execution started
-state_head: 73356740c814d1b9408a4957cd3c8cb5fac6da62
+state_head: 5527dd6afa73173a97669a44c90bacf7d48dc1c2
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 170
-  completed_plans: 167
+  completed_plans: 168
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 89 of 91
+Plan: 90 of 91
 Status: Ready to execute
 Last activity: 2026-12-01 — Phase 04 execution started
 Next step: Phase gates done on 2026-12-01: VALIDATION compliant, SECURITY threats_open 1 (T-04-110), REVIEW 2 critical and 26 warnings, UI 17/24, VERIFICATION gaps_found 5/7; all 46 Phase 4 requirements reverted to Pending. The gap closure round is planned (04-CONTEXT D-31 "Gap closure scope", maintainer decisions of 2026-12-01): 04-84 (mpv deny-list, T-04-110/WR-16, plus every option libmpv marks as taking a file path), 04-85 and 04-86 (the 04-75 Use gap: LoadSource carries the working copy, PROTOCOL_VERSION 17, mpv and libVLC apply the new theme's set without a restart; WR-01 working copies refreshed before every respawn; D-050), 04-87 (CR-01 payload-free drop log lines; CR-02 keeps the legacy InputType/InputDesktop model with tests and a FEATURES note; F6 embed_application true on Windows), 04-88 (Media Foundation WaitForVBlank bounded at 100 ms), 04-89 (FLAG-04-51: WebView2 theme pages take their level from a page script, msedgewebview2.exe sessions stay at full level; D-045 amendment confirmed), 04-90 (T-04-152 docs scrub extended to every planning and docs mention; COVERAGE SetMuted row), 04-91 (maintainer checkpoint, about 10 minutes: a Use between two mpv and two libVLC themes; the orchestrator runs the unattended parts). Next: /gsd-execute-phase 4 --gaps-only, then /gsd-secure-phase 04 and the phase re-verification. Still open for /gsd-verify-work 4: the 1032 versus 1080 first placement of stretch-square, the bare K1/K2 replies of 04-83, the carried findings (D13 occasional duplicate mousedown, CEF Heavy private bytes above Light, the first editor window 4 px off, D5 a); code review warnings WR-02..WR-15 and WR-17..WR-26 stay open in 04-REVIEW-DISPOSITION.md for a later round.
@@ -222,6 +222,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P86 | 16 min | 3 tasks | 12 files |
 | Phase 04 P87 | 10 min | 3 tasks | 10 files |
 | Phase 04 P88 | 5 min | 2 tasks | 7 files |
+| Phase 04 P89 | 18 min | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -489,6 +490,7 @@ Recent decisions affecting current work:
 - [Phase 04]: D-050: a Use in place carries the new theme's property set; libVLC returns the adjust options to neutral and the speed to 1.0 and the audio controller takes the new volume and mute (04-86)
 - [Phase 04]: 04-87: PortalRequest::kind (exhaustive, no wildcard) is the only request text a Portal log line prints; CR-02 kept for legacy parity with tests and docs only
 - [Phase 04]: 04-88: D-048 amended: the built-in player's wait for a vertical blank is bounded at 100 ms by a helper thread (vblank::BoundedWait); pacing falls back to the 4 ms sleep after a timeout
+- [Phase 04]: D-045 amended (04-89, FLAG-04-51): a WebView2 theme page takes the 0..100 level from Sucrose's page script and keeps its msedgewebview2.exe sessions at full level; CEF and the generated pages are unchanged; no session is ever muted
 
 ### Pending Todos
 
@@ -551,6 +553,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T21:17:39.985Z
-Stopped at: Completed 04-88-PLAN.md
+Last session: 2026-12-01T21:42:44.291Z
+Stopped at: Completed 04-89-PLAN.md
 Resume file: None
