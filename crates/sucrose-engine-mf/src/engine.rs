@@ -1,6 +1,6 @@
-//! The built-in video player behind the [`Engine`] trait: Media Foundation's media engine in a child window of the desktop
-//! surface (D-006). The clock reads come straight from the media engine, which is free-threaded; the surface thread only
-//! owns the window and tells the engine the surface's new size.
+//! The built-in video player behind the [`Engine`] trait: Media Foundation's media engine in frame-server mode, its frames
+//! drawn by Sucrose on a child window of the desktop surface (D-006, D-048). The clock reads come straight from the media
+//! engine, which is free-threaded; the surface thread only owns the window and tells the player the surface's new size.
 
 use std::path::Path;
 
@@ -128,7 +128,8 @@ mod imp {
             let (width, height) = surface_size(rect);
             if let Some(window) = &self.window {
                 window.resize(width, height);
-                // The video's destination is in pixels of the window, so it follows the new size (DESK-05).
+                // The swap chain and the video's destination are in pixels of the window, so they follow the new size
+                // (DESK-05).
                 self.engine.player.set_surface((width, height));
             }
         }
@@ -194,8 +195,8 @@ mod imp {
             self.player.load(source, settings)
         }
 
-        /// After a Heavy pause the media engine renders into a window that shows black until its first frame, so the held
-        /// frame stays above it (as CEF's does) and goes when the first frame of the resumed video is shown.
+        /// After a Heavy pause the player's window shows nothing new until Sucrose presented the first frame of the resumed
+        /// video, so the held frame stays above it (as CEF's does) and goes when that frame is on screen.
         fn held_frame_above(&self) -> bool {
             true
         }

@@ -7,9 +7,6 @@ use std::{
     time::Duration,
 };
 
-use sucrose_core::settings::Stretch;
-use sucrose_engine::fit::{fit, pixels};
-
 /// `MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA`.
 const EVENT_LOADED_METADATA: u32 = 10;
 /// `MF_MEDIA_ENGINE_EVENT_ERROR`.
@@ -77,12 +74,9 @@ impl Events {
     pub fn notify(&self, event: u32, param1: usize, param2: u32) {
         let mut state = self.lock();
         match event {
-            EVENT_FIRST_FRAME_READY => {
-                if !state.first_frame {
-                    state.first_frame = true;
-                    tracing::info!("media foundation first frame");
-                }
-            }
+            // Counted only: the first frame is the first one Sucrose presented (`Events::presented`), not the first the
+            // media engine has ready.
+            EVENT_FIRST_FRAME_READY => {}
             EVENT_ERROR => {
                 let code = i32::try_from(param1).unwrap_or(i32::MAX);
                 tracing::error!(code, hresult = format_args!("0x{param2:08X}"), "media foundation error");
@@ -101,10 +95,25 @@ impl Events {
         self.changed.notify_all();
     }
 
-    /// Whether the first frame of the source was shown.
+    /// Whether the first frame of the current media was presented by Sucrose (frame-server mode): the held frame of a
+    /// Heavy pause (D-044) stays until then.
     #[must_use]
     pub fn has_started(&self) -> bool {
         self.lock().first_frame
+    }
+
+    /// Records that Sucrose presented a frame: the first one of the current media is its first frame (logged once per
+    /// media) and wakes the clock.
+    pub fn presented(&self) {
+        let mut state = self.lock();
+        if state.first_frame {
+            return;
+        }
+        state.first_frame = true;
+        tracing::info!("media foundation first frame");
+        state.count += 1;
+        drop(state);
+        self.changed.notify_all();
     }
 
     /// Whether the metadata of the source (its streams and native size) is known.
@@ -219,38 +228,6 @@ pub fn replay_wait(position_s: f64, age: Duration, speed: f64, duration_s: f64) 
     Duration::from_secs_f64(((duration_s - now_at) / speed).clamp(0.0, LONGEST_S))
 }
 
-/// Where the media engine shows the video of one stretch mode: the part of the video as left, top, right, bottom in 0..1
-/// of its native size (`UpdateVideoStream`'s source) and the rectangle of the surface the player's window covers as x, y,
-/// width, height in whole pixels; the media engine draws the part over the whole window.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VideoPlacement {
-    /// The part of the video, in 0..1 of its native size.
-    pub source: [f32; 4],
-    /// The player's window on the surface: x, y, width, height.
-    pub window: (i32, i32, i32, i32),
-}
-
-/// The placement of the `native` sized video on the `surface` for `stretch`, from the shared rectangles of
-/// `sucrose_engine::fit`, so Media Foundation shows what the built-in GIF renderer does (DESK-05). The window is the fit
-/// destination because the media engine in HWND mode ignores the left and top of the destination it is given and draws
-/// at the window's top-left (debug mf-stretch-placement-wrong). It also always keeps the part's aspect ratio, so Fill,
-/// whose destination has another one, shows the whole video letterboxed inside the surface, like Uniform, until the
-/// frame-server mode of plan 04-82.
-#[must_use]
-pub fn video_placement(stretch: Stretch, native: (u32, u32), surface: (u32, u32)) -> VideoPlacement {
-    let (destination, source) = fit(stretch, native, surface);
-    let (width, height) = (native.0.max(1) as f32, native.1.max(1) as f32);
-    VideoPlacement {
-        source: [
-            source[0] / width,
-            source[1] / height,
-            source[2] / width,
-            source[3] / height,
-        ],
-        window: pixels(destination),
-    }
-}
-
 /// One frame in seconds from `MF_MT_FRAME_RATE` (its numerator in the high half and its denominator in the low half of a
 /// 64 bit value), or `None` for a rate that is not a positive ratio.
 #[must_use]
@@ -281,13 +258,14 @@ mod imp {
     use sucrose_ipc::protocol::PlaybackSettings;
     use windows::{
         Win32::{
-            Foundation::{E_NOINTERFACE, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM},
+            Foundation::{E_NOINTERFACE, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, S_OK, WPARAM},
+            Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Media::MediaFoundation::{
-                CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineEx,
-                IMFMediaEngineNotify, IMFMediaEngineNotify_Vtbl, MF_MEDIA_ENGINE_CALLBACK,
-                MF_MEDIA_ENGINE_PLAYBACK_HWND, MF_MT_FRAME_RATE, MF_MT_MAJOR_TYPE, MF_VERSION, MFARGB,
-                MFCreateAttributes, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
-                MFVideoNormalizedRect,
+                CLSID_MFMediaEngineClassFactory, IMFDXGIDeviceManager, IMFMediaEngine, IMFMediaEngineClassFactory,
+                IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Vtbl, MF_MEDIA_ENGINE_CALLBACK,
+                MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_MT_FRAME_RATE, MF_MT_MAJOR_TYPE,
+                MF_VERSION, MFCreateAttributes, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown,
+                MFStartup,
             },
             System::{
                 Com::{
@@ -297,15 +275,16 @@ mod imp {
                 LibraryLoader::GetModuleHandleW,
             },
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-                WS_EX_NOACTIVATE, WS_VISIBLE,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_NOACTIVATE, SWP_NOZORDER,
+                SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+                WS_VISIBLE,
             },
         },
         core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, w},
     };
 
-    use super::{Events, Wraps, frame_period_of, replay_wait, video_placement};
+    use super::{Events, Wraps, frame_period_of, replay_wait};
+    use crate::output::{IDLE, OutputError, Pace, VideoOutput, draw_rects, frame_texture_size};
 
     /// `ERROR_CLASS_ALREADY_EXISTS`.
     const CLASS_EXISTS: u32 = 1410;
@@ -380,8 +359,7 @@ mod imp {
             Ok(Self { window })
         }
 
-        /// Gives the window the surface's new size; the player places it inside the surface again once it knows the video's
-        /// size.
+        /// Gives the window the surface's new size; the player resizes its swap chain to it (`Player::set_surface`).
         pub fn resize(&self, width: u32, height: u32) {
             let width = i32::try_from(width.max(1)).unwrap_or(i32::MAX);
             let height = i32::try_from(height.max(1)).unwrap_or(i32::MAX);
@@ -394,25 +372,6 @@ mod imp {
 
         fn handle(&self) -> u64 {
             self.window.0 as usize as u64
-        }
-    }
-
-    /// Moves the player's window (owned by the surface thread) to `rect` (x, y, width, height on the surface) without
-    /// waiting for that thread: the request is posted to it.
-    fn place_window(window: u64, rect: (i32, i32, i32, i32)) -> windows::core::Result<()> {
-        let (x, y, width, height) = rect;
-        // SAFETY: `window` is the player's child window, destroyed only after the media engine was shut down; an
-        // asynchronous request never blocks on the owning thread.
-        unsafe {
-            SetWindowPos(
-                HWND(window as usize as *mut c_void),
-                None,
-                x,
-                y,
-                width.max(1),
-                height.max(1),
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            )
         }
     }
 
@@ -541,6 +500,9 @@ mod imp {
         Release(mpsc::SyncSender<()>),
         /// Creates a media engine again (a Heavy resume) and hands it over.
         Create(Request, mpsc::SyncSender<Result<Media, String>>),
+        /// Wakes the render loop: something changed that it should look at now (a play, a resume, a seek, a load, a new
+        /// stretch mode or surface size). It draws the kept frame again with the current fit.
+        Refresh,
     }
 
     /// The thread that owns the media engine's apartment. Dropping `commands` ends it.
@@ -563,7 +525,12 @@ mod imp {
         looping: bool,
         /// The file playing, for a media engine created anew.
         source: String,
-        /// How the video fits the surface, and the surface's size in pixels.
+    }
+
+    /// How the video fits the surface and the surface's size in pixels: set by the IPC and surface threads, read by the
+    /// worker thread each time it draws.
+    #[derive(Debug, Clone, Copy)]
+    struct Fit {
         stretch: Stretch,
         surface: (u32, u32),
     }
@@ -574,6 +541,8 @@ mod imp {
         events: Arc<Events>,
         worker: Mutex<Option<Worker>>,
         wanted: Mutex<Wanted>,
+        /// How the video fits the surface (shared with the worker thread, which draws).
+        fit: Arc<Mutex<Fit>>,
         /// Whether what the metadata decides (the audio stream, the frame rate) was applied to the current media.
         settled: AtomicBool,
         /// The frame period in seconds as `f64` bits, 0 until Media Foundation reported the video's frame rate.
@@ -613,12 +582,17 @@ mod imp {
                 // The media engine never loops by itself: the player plays the file again when it ends (see `Player::settle`).
                 looping: false,
             };
+            let fit = Arc::new(Mutex::new(Fit {
+                stretch: settings.stretch,
+                surface,
+            }));
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Media, String>>(1);
             let (command_tx, command_rx) = mpsc::channel::<Command>();
             let worker_events = Arc::clone(&events);
+            let worker_fit = Arc::clone(&fit);
             let thread = thread::Builder::new()
                 .name("mf-engine".to_owned())
-                .spawn(move || run_worker(&worker_events, &request, &ready_tx, &command_rx))
+                .spawn(move || run_worker(&worker_events, &worker_fit, &request, &ready_tx, &command_rx))
                 .map_err(|error| EngineError::Start {
                     reason: format!("the media engine thread could not be started: {error}"),
                 })?;
@@ -649,9 +623,8 @@ mod imp {
                     audio_deselected: false,
                     looping: settings.looping,
                     source: source.display().to_string(),
-                    stretch: settings.stretch,
-                    surface,
                 }),
+                fit,
                 window: window.handle(),
                 released: Mutex::new(None),
                 handled_ends: AtomicU32::new(0),
@@ -699,8 +672,16 @@ mod imp {
                 self.with("pause", |media| unsafe { media.Pause() })
             } else {
                 // SAFETY: as above.
-                self.with("play", |media| unsafe { media.Play() })
+                let played = self.with("play", |media| unsafe { media.Play() });
+                self.refresh();
+                played
             }
+        }
+
+        /// Wakes the worker thread's render loop at once (it waits up to 100 ms while paused, ended or released); a
+        /// worker that is gone has nothing left to wake.
+        fn refresh(&self) {
+            let _ = self.send(Command::Refresh);
         }
 
         /// Mutes or unmutes the media engine's sound and, with it, deselects or selects its audio stream. Only this stream is
@@ -758,6 +739,7 @@ mod imp {
                 media.SetCurrentTime(0.0)?;
                 media.Play()
             })?;
+            self.refresh();
             Ok(true)
         }
 
@@ -813,9 +795,6 @@ mod imp {
             if self.events.metadata() && !self.settled.swap(true, Ordering::SeqCst) {
                 self.select_audio_stream();
                 self.read_frame_rate();
-                if let Err(error) = self.apply_stretch() {
-                    tracing::warn!(%error, "cannot fit the video to the surface");
-                }
             }
             if let Err(error) = self.replay_after_end() {
                 tracing::warn!(%error, "cannot play the video again from its start");
@@ -940,7 +919,9 @@ mod imp {
         /// When Media Foundation refuses.
         pub fn seek(&self, position_s: f64) -> Result<(), EngineError> {
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("seek", |media| unsafe { media.SetCurrentTime(position_s) })
+            let sought = self.with("seek", |media| unsafe { media.SetCurrentTime(position_s) });
+            self.refresh();
+            sought
         }
 
         /// Whether playback is paused.
@@ -951,86 +932,22 @@ mod imp {
                 .unwrap_or(true)
         }
 
-        /// How the video fits the surface (DESK-05): remembered, and put on the media engine as soon as it knows the video's
-        /// size.
+        /// How the video fits the surface (DESK-05): remembered, and drawn at once on the kept frame (Sucrose draws every
+        /// frame itself, so each mode, Fill included, follows `sucrose_engine::fit`); a mode set before the first frame, during a
+        /// pause or while the media engine is released is the mode of the next picture.
         ///
         /// # Errors
-        /// When Media Foundation refuses the video stream's rectangles.
+        /// When the worker thread is gone.
         pub fn set_stretch(&self, stretch: Stretch) -> Result<(), EngineError> {
-            self.wanted.lock().unwrap_or_else(PoisonError::into_inner).stretch = stretch;
-            self.apply_stretch_if_known()
+            self.fit.lock().unwrap_or_else(PoisonError::into_inner).stretch = stretch;
+            self.send(Command::Refresh)
         }
 
-        /// The surface's new size in pixels: the video's destination follows it (DESK-05).
+        /// The surface's new size in pixels: the swap chain follows it and the kept frame is drawn at the new size
+        /// (DESK-05).
         pub fn set_surface(&self, surface: (u32, u32)) {
-            self.wanted.lock().unwrap_or_else(PoisonError::into_inner).surface = surface;
-            if let Err(error) = self.apply_stretch_if_known() {
-                tracing::warn!(%error, "cannot fit the video to the new surface size");
-            }
-        }
-
-        /// Puts the stretch on the media engine when there is one and it knows the video's size.
-        fn apply_stretch_if_known(&self) -> Result<(), EngineError> {
-            if !self.events.metadata() || self.media.read().unwrap_or_else(PoisonError::into_inner).is_none() {
-                return Ok(());
-            }
-            self.apply_stretch()
-        }
-
-        /// Puts the video where the stretch mode wants it (`video_placement`, from the shared `sucrose_engine::fit`): the
-        /// media engine gets the part of the video and draws it over its whole window (`UpdateVideoStream` from 0,0), and
-        /// the window is moved to the destination; the black surface shows around it.
-        fn apply_stretch(&self) -> Result<(), EngineError> {
-            let (stretch, surface) = {
-                let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-                (wanted.stretch, wanted.surface)
-            };
-            self.with("stretch", |media| {
-                let engine: IMFMediaEngineEx = media.cast()?;
-                let (mut width, mut height) = (0_u32, 0_u32);
-                // SAFETY: the out pointers are valid for the call and the engine is alive while `with` runs it.
-                unsafe { media.GetNativeVideoSize(Some(&raw mut width), Some(&raw mut height)) }?;
-                if width == 0 || height == 0 {
-                    // Audio only, or the size is not known yet: nothing to fit.
-                    return Ok(());
-                }
-                let placement = video_placement(stretch, (width, height), surface);
-                let source = MFVideoNormalizedRect {
-                    left: placement.source[0],
-                    top: placement.source[1],
-                    right: placement.source[2],
-                    bottom: placement.source[3],
-                };
-                let (x, y, window_w, window_h) = placement.window;
-                let destination = RECT {
-                    left: 0,
-                    top: 0,
-                    right: window_w.max(1),
-                    bottom: window_h.max(1),
-                };
-                let border = MFARGB {
-                    rgbBlue: 0,
-                    rgbGreen: 0,
-                    rgbRed: 0,
-                    rgbAlpha: 255,
-                };
-                tracing::info!(
-                    ?stretch,
-                    native = format_args!("{width}x{height}"),
-                    source = ?placement.source,
-                    window = ?[x, y, window_w, window_h],
-                    "video fitted"
-                );
-                // SAFETY: the three values live for the call.
-                unsafe {
-                    engine.UpdateVideoStream(
-                        Some(&raw const source),
-                        Some(&raw const destination),
-                        Some(&raw const border),
-                    )
-                }?;
-                place_window(self.window, placement.window)
-            })
+            self.fit.lock().unwrap_or_else(PoisonError::into_inner).surface = surface;
+            self.refresh();
         }
 
         /// What a media engine that is new, or has a new source, starts without: no metadata, first frame or failure, the
@@ -1085,7 +1002,9 @@ mod imp {
             let mut released = self.released.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(position) = *released else {
                 // SAFETY: the engine is alive while `with` runs the closure.
-                return self.with("play", |media| unsafe { media.Play() });
+                let played = self.with("play", |media| unsafe { media.Play() });
+                self.refresh();
+                return played;
             };
             self.create_again(position)?;
             *released = None;
@@ -1130,12 +1049,14 @@ mod imp {
             }
             self.settle();
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("resume", |media| unsafe {
+            let resumed = self.with("resume", |media| unsafe {
                 if position > 0.0 {
                     media.SetCurrentTime(position)?;
                 }
                 media.Play()
-            })
+            });
+            self.refresh();
+            resumed
         }
 
         /// Plays another file in the same media engine, or in a new one when the engine is released (D-26): the file is
@@ -1148,9 +1069,9 @@ mod imp {
             {
                 let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
                 wanted.source = source.display().to_string();
-                wanted.stretch = settings.stretch;
                 wanted.looping = settings.looping;
             }
+            self.fit.lock().unwrap_or_else(PoisonError::into_inner).stretch = settings.stretch;
             if released.is_some() {
                 self.create_again(0.0)?;
                 *released = None;
@@ -1159,10 +1080,12 @@ mod imp {
             let text = source.display().to_string();
             self.begin_media();
             // SAFETY: the engine is alive while `with` runs the closure.
-            self.with("source", |media| unsafe {
+            let loaded = self.with("source", |media| unsafe {
                 media.SetSource(&BSTR::from(text.as_str()))?;
                 media.Play()
-            })
+            });
+            self.refresh();
+            loaded
         }
 
         /// Asks the worker thread to do something.
@@ -1198,11 +1121,237 @@ mod imp {
         }
     }
 
-    /// The worker thread: joins a multithreaded apartment, starts Media Foundation, creates and configures the engine,
-    /// reports it, then serves the commands to release and create the engine again until the player drops its sender, and
-    /// shuts everything down on this same thread.
+    /// A fit as logged: the mode, the video's native size and the surface's size.
+    type FitKey = (Stretch, (u32, u32), (u32, u32));
+
+    /// What one turn of the worker's render loop waits for.
+    enum Received {
+        Command(Command),
+        Nothing,
+        Closed,
+    }
+
+    /// The least a turn of the render loop takes, so a vertical-blank wait that returns at once cannot spin.
+    const LEAST_TURN: Duration = Duration::from_millis(2);
+
+    /// The render state of the worker thread: the media engine, the output that draws its frames and what was logged.
+    /// Everything GPU stays on this thread (T-04-178).
+    struct Render<'a> {
+        events: &'a Arc<Events>,
+        fit: &'a Mutex<Fit>,
+        output: Option<VideoOutput>,
+        engine: Option<IMFMediaEngine>,
+        /// The fit last logged (mode, frame size, surface size), so a change is logged once and never per frame.
+        logged: Option<FitKey>,
+        /// The HRESULTs already warned about.
+        warned: Vec<u32>,
+    }
+
+    impl Render<'_> {
+        fn current_fit(&self) -> Fit {
+            *self.fit.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// How the next turn waits: the display's vertical blank while there is an engine to take frames from, else for
+        /// a command.
+        fn pace(&self) -> Pace {
+            if self.engine.is_some() && self.output.is_some() {
+                Pace::VBlank
+            } else {
+                Pace::Idle(IDLE)
+            }
+        }
+
+        /// Serves commands and draws frames until the player drops its command sender or hands over nothing more.
+        fn run(&mut self, commands: &mpsc::Receiver<Command>) {
+            loop {
+                let began = Instant::now();
+                let pace = self.pace();
+                let received = match pace {
+                    Pace::VBlank => match commands.try_recv() {
+                        Ok(command) => Received::Command(command),
+                        Err(mpsc::TryRecvError::Empty) => Received::Nothing,
+                        Err(mpsc::TryRecvError::Disconnected) => Received::Closed,
+                    },
+                    Pace::Idle(wait) => match commands.recv_timeout(wait) {
+                        Ok(command) => Received::Command(command),
+                        Err(mpsc::RecvTimeoutError::Timeout) => Received::Nothing,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Received::Closed,
+                    },
+                };
+                match received {
+                    Received::Command(command) => {
+                        if !self.handle(command) {
+                            return;
+                        }
+                    }
+                    Received::Nothing => {}
+                    Received::Closed => return,
+                }
+                if self.engine.is_some()
+                    && let Some(output) = self.output.as_mut()
+                {
+                    if matches!(pace, Pace::VBlank) {
+                        output.wait_for_vblank();
+                    }
+                    self.tick();
+                    if matches!(pace, Pace::VBlank) {
+                        let spent = began.elapsed();
+                        if spent < LEAST_TURN {
+                            thread::sleep(LEAST_TURN - spent);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Carries out one command; false when the loop must end (the player went away while it was answered).
+        fn handle(&mut self, command: Command) -> bool {
+            match command {
+                Command::Release(reply) => {
+                    // The output stays: its last picture is under the held frame.
+                    shut_down(self.engine.take());
+                    let _ = reply.send(());
+                    true
+                }
+                Command::Create(again, reply) => {
+                    shut_down(self.engine.take());
+                    let Some(output) = &self.output else {
+                        let _ = reply.send(Err("the video output is gone".to_owned()));
+                        return true;
+                    };
+                    match create(self.events, &again, output.manager()) {
+                        Ok(created) => {
+                            let handed = reply.send(Ok(Media(created.clone()))).is_ok();
+                            self.engine = Some(created);
+                            handed
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(format!("the media engine could not be created again: {error}")));
+                            true
+                        }
+                    }
+                }
+                Command::Refresh => {
+                    self.refresh();
+                    true
+                }
+            }
+        }
+
+        /// Warns about a GPU error once per HRESULT; the frame is skipped.
+        fn failed(&mut self, error: &OutputError) {
+            if !self.warned.contains(&error.hresult) {
+                self.warned.push(error.hresult);
+                tracing::warn!(%error, "the video output could not show a frame");
+            }
+        }
+
+        /// Logs the fit when it differs from the last one logged.
+        fn log_fit(&mut self, stretch: Stretch, native: (u32, u32), frame: (u32, u32), surface: (u32, u32)) {
+            if self.logged == Some((stretch, native, surface)) {
+                return;
+            }
+            self.logged = Some((stretch, native, surface));
+            let rects = draw_rects(stretch, frame, surface);
+            tracing::info!(
+                ?stretch,
+                native = format_args!("{}x{}", native.0, native.1),
+                dest = ?rects.map(|(destination, _)| destination),
+                src = ?rects.map(|(_, source)| source),
+                "video fitted"
+            );
+        }
+
+        /// Draws the kept frame again with the current fit (a stretch or surface change, a wake after a play): the
+        /// swap chain follows the surface's size first. Nothing to draw before the first frame.
+        fn refresh(&mut self) {
+            let fit = self.current_fit();
+            let Some(output) = self.output.as_mut() else {
+                return;
+            };
+            let result = redraw(output, fit);
+            let frame = output.frame_size();
+            match result {
+                Ok(()) => {
+                    if let Some(frame) = frame {
+                        self.log_fit(fit.stretch, frame, frame, fit.surface);
+                    }
+                }
+                Err(error) => self.failed(&error),
+            }
+        }
+
+        /// Asks the media engine for a new frame and, when there is one, copies it, draws it and presents it.
+        fn tick(&mut self) {
+            match self.try_tick() {
+                Ok(true) => self.events.presented(),
+                Ok(false) => {}
+                Err(error) => self.failed(&error),
+            }
+        }
+
+        fn try_tick(&mut self) -> Result<bool, OutputError> {
+            let (Some(engine), Some(output)) = (&self.engine, self.output.as_mut()) else {
+                return Ok(false);
+            };
+            let mut timestamp = 0_i64;
+            // SAFETY: the engine is alive; the out pointer is valid for the call. The generated wrapper maps S_FALSE
+            // ("no new frame") to the same Ok as S_OK, so the vtable entry is called and its HRESULT compared.
+            let answer =
+                unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &raw mut timestamp) };
+            if answer != S_OK {
+                return if answer.is_err() {
+                    Err(OutputError::of(
+                        "OnVideoStreamTick",
+                        &windows::core::Error::from(answer),
+                    ))
+                } else {
+                    Ok(false)
+                };
+            }
+            let (mut width, mut height) = (0_u32, 0_u32);
+            // SAFETY: the out pointers are valid for the call and the engine is alive.
+            unsafe { engine.GetNativeVideoSize(Some(&raw mut width), Some(&raw mut height)) }
+                .map_err(|error| OutputError::of("GetNativeVideoSize", &error))?;
+            let native = (width, height);
+            if frame_texture_size(native).is_none() {
+                // Audio only, or the size is not known yet: nothing to draw.
+                return Ok(false);
+            }
+            let fit = *self.fit.lock().unwrap_or_else(PoisonError::into_inner);
+            output.resize(fit.surface)?;
+            output.transfer(engine, native)?;
+            output.draw(fit.stretch)?;
+            output.present()?;
+            let frame = output.frame_size().unwrap_or(native);
+            self.log_fit(fit.stretch, native, frame, fit.surface);
+            Ok(true)
+        }
+
+        /// Ends the engine, then the output (the order of T-04-178): the caller's handle is gone already.
+        fn finish(&mut self) {
+            shut_down(self.engine.take());
+            self.output = None;
+        }
+    }
+
+    /// Resizes the swap chain to the surface and draws the kept frame again, when there is one.
+    fn redraw(output: &mut VideoOutput, fit: Fit) -> Result<(), OutputError> {
+        output.resize(fit.surface)?;
+        if output.has_frame() {
+            output.draw(fit.stretch)?;
+            output.present()?;
+        }
+        Ok(())
+    }
+
+    /// The worker thread: joins a multithreaded apartment, starts Media Foundation, creates the video output and the
+    /// engine on its manager, reports the engine, then draws frames and serves the commands until the player drops its
+    /// sender, and shuts everything down on this same thread.
     fn run_worker(
         events: &Arc<Events>,
+        fit: &Mutex<Fit>,
         request: &Request,
         ready: &mpsc::SyncSender<Result<Media, String>>,
         commands: &mpsc::Receiver<Command>,
@@ -1218,42 +1367,31 @@ mod imp {
             let _ = ready.send(Err(format!("Media Foundation could not be started: {error}")));
             return;
         }
-        match create(events, request) {
-            Ok(first) => {
-                let mut engine = Some(first);
-                if let Some(first) = &engine
-                    && ready.send(Ok(Media(first.clone()))).is_ok()
-                {
-                    // The player dropping its command sender is the signal to end.
-                    while let Ok(command) = commands.recv() {
-                        match command {
-                            Command::Release(reply) => {
-                                shut_down(engine.take());
-                                let _ = reply.send(());
-                            }
-                            Command::Create(again, reply) => {
-                                shut_down(engine.take());
-                                match create(events, &again) {
-                                    Ok(created) => {
-                                        let handed = reply.send(Ok(Media(created.clone()))).is_ok();
-                                        engine = Some(created);
-                                        if !handed {
-                                            break;
-                                        }
-                                    }
-                                    Err(error) => {
-                                        let _ = reply
-                                            .send(Err(format!("the media engine could not be created again: {error}")));
-                                    }
-                                }
-                            }
-                        }
+        let surface = fit.lock().unwrap_or_else(PoisonError::into_inner).surface;
+        match VideoOutput::new(request.window, surface) {
+            Ok(output) => match create(events, request, output.manager()) {
+                Ok(first) => {
+                    let handed = ready.send(Ok(Media(first.clone()))).is_ok();
+                    let mut render = Render {
+                        events,
+                        fit,
+                        output: Some(output),
+                        engine: Some(first),
+                        logged: None,
+                        warned: Vec::new(),
+                    };
+                    if handed {
+                        // The player dropping its command sender is the signal to end.
+                        render.run(commands);
                     }
+                    render.finish();
                 }
-                shut_down(engine);
-            }
+                Err(error) => {
+                    let _ = ready.send(Err(format!("the media engine could not be started: {error}")));
+                }
+            },
             Err(error) => {
-                let _ = ready.send(Err(format!("the media engine could not be started: {error}")));
+                let _ = ready.send(Err(format!("the video output could not be created ({error})")));
             }
         }
         // SAFETY: balances the MFStartup above.
@@ -1272,23 +1410,32 @@ mod imp {
         }
     }
 
-    /// Creates the media engine rendering into the request's window and starts the source.
-    fn create(events: &Arc<Events>, request: &Request) -> windows::core::Result<IMFMediaEngine> {
+    /// Creates the media engine in frame-server mode on the output's DXGI device manager and starts the source.
+    fn create(
+        events: &Arc<Events>,
+        request: &Request,
+        manager: &IMFDXGIDeviceManager,
+    ) -> windows::core::Result<IMFMediaEngine> {
         // SAFETY: the class factory is created in this thread's multithreaded apartment.
         let factory: IMFMediaEngineClassFactory =
             unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }?;
         let mut attributes = None;
         // SAFETY: `attributes` is a valid out pointer for the call.
-        unsafe { MFCreateAttributes(&mut attributes, 2) }?;
+        unsafe { MFCreateAttributes(&mut attributes, 3) }?;
         let attributes = attributes.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         let notify = new_notify(events);
-        // SAFETY: the keys are the documented ones and live for the call; the window value is the surface's child, which
-        // outlives the engine.
+        // SAFETY: the keys are the documented ones and live for the call. With a DXGI manager and no window handle or
+        // composition visual the engine decodes into frames that the player takes with `OnVideoStreamTick` and
+        // `TransferVideoFrame` (frame-server mode); the manager outlives the engine.
         unsafe {
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-            attributes.SetUINT64(&MF_MEDIA_ENGINE_PLAYBACK_HWND, request.window)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager)?;
+            attributes.SetUINT32(
+                &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+                DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+            )?;
         }
-        // SAFETY: `attributes` holds the callback and the window.
+        // SAFETY: `attributes` holds the callback, the manager and the output format.
         let engine = unsafe { factory.CreateInstance(0, &attributes) }?;
         // SAFETY: the engine was just created and is used by this thread only until it is reported.
         unsafe {
@@ -1343,7 +1490,7 @@ mod tests {
         );
 
         let events = Events::default();
-        events.notify(EVENT_FIRST_FRAME_READY, 0, 0);
+        events.presented();
         events.notify(EVENT_ERROR, 3, 0x8000_4005);
         assert!(events.has_started());
         assert_eq!(events.failure(), None);
@@ -1354,13 +1501,26 @@ mod tests {
         let events = Events::default();
         assert!(!events.wait(Duration::from_millis(1)));
 
+        // The media engine's own first-frame event is counted but is not the first frame: Sucrose presents it.
         events.notify(EVENT_FIRST_FRAME_READY, 0, 0);
+        assert!(!events.has_started());
+        assert!(events.wait(Duration::from_millis(1)));
+
+        events.presented();
         events.notify(EVENT_ENDED, 0, 0);
 
         assert!(events.has_started());
         assert_eq!(events.ended(), 1);
         assert!(events.wait(Duration::from_millis(1)));
         assert!(!events.wait(Duration::from_millis(1)));
+
+        // Presenting again changes nothing and wakes nothing: only the first frame of a media counts.
+        events.presented();
+        assert!(!events.wait(Duration::from_millis(1)));
+        events.reset_media();
+        assert!(!events.has_started());
+        events.presented();
+        assert!(events.has_started() && events.wait(Duration::from_millis(1)));
     }
 
     #[cfg(windows)]
@@ -1374,8 +1534,8 @@ mod tests {
         let notify = imp::new_notify_for_tests(&events);
 
         // SAFETY: the interface is alive; EventNotify only reaches the shared state.
-        unsafe { notify.EventNotify(EVENT_FIRST_FRAME_READY, 0, 0) }.expect("the sink accepts an event");
-        assert!(events.has_started());
+        unsafe { notify.EventNotify(EVENT_ENDED, 0, 0) }.expect("the sink accepts an event");
+        assert_eq!(events.ended(), 1);
         let unknown: IUnknown = notify.cast().expect("the sink answers IUnknown");
         assert_eq!(
             Arc::strong_count(&events),
@@ -1399,7 +1559,7 @@ mod tests {
         assert!(!events.wait_metadata(Duration::from_millis(1)));
 
         events.notify(EVENT_LOADED_METADATA, 0, 0);
-        events.notify(EVENT_FIRST_FRAME_READY, 0, 0);
+        events.presented();
         assert!(events.metadata());
         assert!(events.wait_metadata(Duration::from_millis(1)));
 
@@ -1479,74 +1639,6 @@ mod tests {
         assert_eq!(replay_wait(1.0, ms(900), 1.0, 6.0), Duration::ZERO);
         assert_eq!(replay_wait(5.0, ms(10), 0.0, 6.0), Duration::ZERO);
         assert_eq!(replay_wait(5.0, ms(10), 1.0, f64::NAN), Duration::ZERO);
-    }
-
-    #[test]
-    fn a_square_video_on_a_wide_surface_is_placed_like_the_gif_renderer_does() {
-        const NATIVE: (u32, u32) = (720, 720);
-        const SURFACE: (u32, u32) = (1920, 1080);
-        let placed = |stretch| {
-            let placement = video_placement(stretch, NATIVE, SURFACE);
-            (placement.source, placement.window)
-        };
-
-        // None: the whole video at 1:1 in a window in the centre (it was drawn at the top-left of a full-surface window:
-        // the media engine drops the destination's offset).
-        assert_eq!(placed(Stretch::None), ([0.0, 0.0, 1.0, 1.0], (600, 180, 720, 720)));
-        // Uniform: the whole video in a centred window, bars left and right (it was drawn on the left).
-        assert_eq!(placed(Stretch::Uniform), ([0.0, 0.0, 1.0, 1.0], (420, 0, 1080, 1080)));
-        // UniformToFill: the surface is covered, the video is cropped above and below.
-        assert_eq!(
-            placed(Stretch::UniformToFill),
-            ([0.0, 0.21875, 1.0, 0.78125], (0, 0, 1920, 1080))
-        );
-        // Fill: the whole video over the whole surface; the media engine keeps its aspect ratio there.
-        assert_eq!(placed(Stretch::Fill), ([0.0, 0.0, 1.0, 1.0], (0, 0, 1920, 1080)));
-    }
-
-    #[test]
-    fn a_video_larger_than_the_surface_is_cropped_to_its_centre_for_none() {
-        let placement = video_placement(Stretch::None, (3840, 2160), (1920, 1080));
-
-        assert_eq!(placement.source, [0.25, 0.25, 0.75, 0.75]);
-        assert_eq!(placement.window, (0, 0, 1920, 1080));
-    }
-
-    #[test]
-    fn the_window_is_the_fit_destination_and_has_the_aspect_ratio_of_the_part_shown_in_it() {
-        for stretch in Stretch::ALL {
-            for native in [
-                (1, 1),
-                (100, 30),
-                (30, 100),
-                (640, 360),
-                (720, 720),
-                (3840, 2160),
-                (1080, 1920),
-            ] {
-                for surface in [(1920, 1080), (1080, 1920), (3840, 1080), (1920, 1032)] {
-                    let placement = video_placement(*stretch, native, surface);
-                    assert_eq!(
-                        placement.window,
-                        pixels(fit(*stretch, native, surface).0),
-                        "{stretch:?} {native:?} {surface:?}"
-                    );
-                    if *stretch == Stretch::Fill {
-                        continue;
-                    }
-                    // The media engine keeps the part's aspect ratio: the window has it to within a pixel, so the part
-                    // covers the window and no bar is drawn inside it.
-                    let [left, top, right, bottom] = placement.source;
-                    let part = ((right - left) * native.0 as f32, (bottom - top) * native.1 as f32);
-                    let (_, _, width, height) = placement.window;
-                    let across = height as f32 * part.0 / part.1;
-                    assert!(
-                        (across - width as f32).abs() <= 1.0 + part.0 / part.1,
-                        "{stretch:?} {native:?} {surface:?}: {placement:?}"
-                    );
-                }
-            }
-        }
     }
 
     #[test]

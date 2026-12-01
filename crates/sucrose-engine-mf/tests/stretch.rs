@@ -219,23 +219,21 @@ fn lit_box(hwnd: HWND) -> Option<[i32; 4]> {
     found
 }
 
-/// The box (left, top, right, bottom) the clip covers for `stretch`: the fit destination. Fill is the known open case:
-/// the media engine in HWND mode always keeps the video's aspect ratio, so the whole video is letterboxed inside the
-/// surface, like Uniform. Plan 04-82 moves the player to the frame-server mode, which stretches it; this expectation then
-/// becomes the fit destination for Fill as well.
-fn wanted_box(stretch: Stretch) -> [i32; 4] {
-    let shown = if stretch == Stretch::Fill {
-        Stretch::Uniform
-    } else {
-        stretch
-    };
-    let (x, y, width, height) = pixels(fit(shown, CLIP, SURFACE).0);
+/// The box (left, top, right, bottom) the clip covers for `stretch` on a surface of `surface` pixels: the fit destination,
+/// Fill included (the player draws every frame itself in Media Foundation's frame-server mode, so Fill stretches).
+fn wanted_box_on(stretch: Stretch, surface: (u32, u32)) -> [i32; 4] {
+    let (x, y, width, height) = pixels(fit(stretch, CLIP, surface).0);
     [x, y, x + width, y + height]
 }
 
+/// [`wanted_box_on`] the stand-in surface of 960x540.
+fn wanted_box(stretch: Stretch) -> [i32; 4] {
+    wanted_box_on(stretch, SURFACE)
+}
+
 /// Each Stretch Mode shows the square clip where `sucrose_engine::fit` puts it on a 16:9 surface: None at its own size in
-/// the centre, Uniform centred with bars left and right, UniformToFill over the whole surface. Fill is checked as it is
-/// today, letterboxed like Uniform (HWND mode cannot stretch; open until plan 04-82, see `wanted_box`). Before debug
+/// the centre, Uniform centred with bars left and right, UniformToFill and Fill over the whole surface (the player draws
+/// in the frame-server mode, plan 04-82; HWND mode letterboxed Fill like Uniform). Before debug
 /// mf-stretch-placement-wrong None showed at the top-left and Uniform on the left. A box off by more than two pixels on a
 /// side fails.
 #[test]

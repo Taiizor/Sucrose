@@ -1,6 +1,6 @@
 [package]
 name = "sucrose-engine-mf"
-description = "Built-in video player: Media Foundation's media engine in a child window of the desktop surface (Windows only)"
+description = "Built-in video player: Media Foundation's media engine in frame-server mode, its frames drawn by Sucrose on a child window of the desktop surface (Windows only)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,12 @@ tracing = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
