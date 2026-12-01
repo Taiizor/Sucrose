@@ -644,6 +644,28 @@ fn the_page_volume_shim_starts_at_its_level_and_defines_one_hidden_name() {
     assert!(shim.contains("pageVolumes.get(this)"));
 }
 
+/// WR-28: an element is scaled from the moment it is created or starts to load, not only from its first play, and the
+/// walk that applies a new level enters shadow roots.
+#[test]
+fn the_page_volume_shim_tracks_media_when_it_is_created_or_loads_and_reaches_shadow_roots() {
+    let shim = page_volume_shim(30);
+    // The events of an element that has not played yet, on the document and on every shadow root attachShadow made.
+    assert!(shim.contains("['loadstart', 'play', 'playing', 'volumechange']"));
+    assert!(shim.contains("listen(document);"));
+    assert!(shim.contains("Element.prototype.attachShadow"));
+    assert!(shim.contains("listen(root);"));
+    // Creation and loading: load(), the src and srcObject setters, new Audio(), createElement.
+    assert!(shim.contains("HTMLMediaElement.prototype.load = function"));
+    assert!(shim.contains("['src', 'srcObject']"));
+    assert!(shim.contains("window, 'Audio'"));
+    assert!(shim.contains("Document.prototype.createElement = function"));
+    // A new level walks the document, the open shadow roots inside it and the roots attachShadow made (closed ones too).
+    assert!(shim.contains("all[next].shadowRoot"));
+    assert!(shim.contains("collectMedia(root, seen);"));
+    // The constructor keeps its contract: it needs new.
+    assert!(shim.contains("Please use the 'new' operator."));
+}
+
 #[test]
 fn a_youtube_page_gets_the_set_then_volume_loop_shuffle_and_stretch_and_takes_no_input() {
     let theme = Scratch::new();

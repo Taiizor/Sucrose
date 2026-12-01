@@ -5,6 +5,11 @@
 // The factor (0..1) scales every HTMLMediaElement's output (the page still reads back the volume it set) and Web Audio sent to
 // an AudioContext's destination (through one gain node per context). A frame gets the factor from its parent window by
 // postMessage; the only thing the page ever sees is the hidden name window.__SucrosePageVolume.
+//
+// An element is tracked when it is created or starts to load, not only when it plays: through new Audio(), createElement,
+// load(), the src and srcObject setters, and the loadstart, play, playing and volumechange events (on the document and on
+// every shadow root attachShadow made, open or closed). The factor is also applied to the elements an open shadow root holds.
+// Not reached: a shadow root the parser made from markup in closed mode, a frame that blocks scripts, speechSynthesis.
 (function () {
   'use strict';
   var START = __SUCROSE_PAGE_VOLUME_FACTOR__;
@@ -69,6 +74,28 @@
     applyToElement(element);
   }
 
+  // The media elements under `scope` and under every open shadow root inside it.
+  function collectMedia(scope, found) {
+    if (!scope || !scope.querySelectorAll) {
+      return;
+    }
+    var media = scope.querySelectorAll('audio,video');
+    for (var index = 0; index < media.length; index += 1) {
+      if (found.indexOf(media[index]) < 0) {
+        found.push(media[index]);
+      }
+    }
+    var all = scope.querySelectorAll('*');
+    for (var next = 0; next < all.length; next += 1) {
+      if (all[next].shadowRoot) {
+        collectMedia(all[next].shadowRoot, found);
+      }
+    }
+  }
+
+  // The shadow roots attachShadow made while the shim runs, closed ones too (the call returns the root either way).
+  var roots = [];
+
   function applyToMedia() {
     if (!nativeSet) {
       return;
@@ -81,12 +108,14 @@
       }
       return Boolean(element);
     });
-    var inDocument = document.querySelectorAll ? document.querySelectorAll('audio,video') : [];
-    for (var index = 0; index < inDocument.length; index += 1) {
-      if (seen.indexOf(inDocument[index]) < 0) {
-        seen.push(inDocument[index]);
+    collectMedia(document, seen);
+    roots = roots.filter(function (ref) {
+      var root = ref.deref();
+      if (root) {
+        collectMedia(root, seen);
       }
-    }
+      return Boolean(root);
+    });
     seen.forEach(applyToElement);
   }
 
@@ -114,13 +143,74 @@
       track(this);
       return nativePlay.apply(this, arguments);
     };
-    var onPlay = function (event) {
+    var onMediaEvent = function (event) {
       if (typeof HTMLMediaElement === 'function' && event.target instanceof HTMLMediaElement) {
         track(event.target);
       }
     };
-    document.addEventListener('play', onPlay, true);
-    document.addEventListener('playing', onPlay, true);
+    var MEDIA_EVENTS = ['loadstart', 'play', 'playing', 'volumechange'];
+    var listen = function (target) {
+      MEDIA_EVENTS.forEach(function (name) {
+        target.addEventListener(name, onMediaEvent, true);
+      });
+    };
+    listen(document);
+
+    // Created or loading: before the first sound, not at the first play.
+    var nativeLoad = HTMLMediaElement.prototype.load;
+    HTMLMediaElement.prototype.load = function () {
+      track(this);
+      return nativeLoad.apply(this, arguments);
+    };
+    ['src', 'srcObject'].forEach(function (name) {
+      var descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
+      if (!descriptor || !descriptor.set) {
+        return;
+      }
+      Object.defineProperty(HTMLMediaElement.prototype, name, {
+        configurable: true,
+        enumerable: descriptor.enumerable,
+        get: descriptor.get,
+        set: function (value) {
+          track(this);
+          descriptor.set.call(this, value);
+        },
+      });
+    });
+    var NativeAudio = window.Audio;
+    if (typeof NativeAudio === 'function') {
+      var PatchedAudio = function Audio() {
+        if (!(this instanceof PatchedAudio)) {
+          throw new TypeError("Failed to construct 'Audio': Please use the 'new' operator.");
+        }
+        var element = arguments.length ? new NativeAudio(arguments[0]) : new NativeAudio();
+        track(element);
+        return element;
+      };
+      PatchedAudio.prototype = NativeAudio.prototype;
+      Object.defineProperty(window, 'Audio', { value: PatchedAudio, writable: true, configurable: true, enumerable: false });
+    }
+    var nativeCreate = Document.prototype.createElement;
+    Document.prototype.createElement = function () {
+      var element = nativeCreate.apply(this, arguments);
+      if (element instanceof HTMLMediaElement) {
+        track(element);
+      }
+      return element;
+    };
+    var nativeAttach = typeof Element === 'function' ? Element.prototype.attachShadow : undefined;
+    if (nativeAttach) {
+      Element.prototype.attachShadow = function () {
+        var root = nativeAttach.apply(this, arguments);
+        try {
+          roots.push(wrap(root));
+          listen(root);
+        } catch (error) {
+          // A root that refuses a listener is still found through an open shadowRoot.
+        }
+        return root;
+      };
+    }
   }
 
   // --- Web Audio: what is connected to an AudioContext's destination goes through one gain node per context.
