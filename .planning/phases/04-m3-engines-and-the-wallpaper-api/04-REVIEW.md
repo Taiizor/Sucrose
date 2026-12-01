@@ -1,92 +1,65 @@
 ---
 phase: 04-m3-engines-and-the-wallpaper-api
-reviewed: 2026-12-01T23:30:00Z
+reviewed: 2026-12-02T00:00:00Z
 depth: standard
-files_reviewed: 4
+files_reviewed: 3
 files_reviewed_list:
   - apps/sucrose/src/render.rs
-  - apps/sucrose/src/service.rs
   - crates/sucrose-engine-web/src/pages/PageVolume.js
   - crates/sucrose-engine-web/tests/pages.rs
 findings:
   critical: 0
-  warning: 2
+  warning: 1
   info: 1
-  total: 3
+  total: 2
   necessity: 0
 status: issues_found
 ---
 
-# Phase 4: Code Review Report
+# Phase 04: Code Review Report
 
-**Reviewed:** 2026-12-01T23:30:00Z
+**Reviewed:** 2026-12-02T00:00:00Z
 **Depth:** standard
-**Files Reviewed:** 4
+**Files Reviewed:** 3
 **Status:** issues_found
 
 ## Summary
 
-Incremental re-review of the two fix commits after 95ee405d: 916112f3 (WR-27) and 598dac9b (WR-28). The service-side decision (`hello_catch_up`) is correct: a properties-only or theme_dir-only difference never reaches CEF or WebView2, mpv, libVLC and the built-in video player still get it, and a source or settings difference reaches every engine. On the renderer side a `LoadSource` for the same source and settings skips the reload and still applies the set, as intended. Two defects remain: the renderer's Unsupported no-op swallows a real settings difference for a web engine (the WR-27 fix is incomplete there), and the WR-28 tracking has no bound on the lists it fills. One minor regression in the patched `Audio` constructor. Open ledger findings are not repeated. Necessity was not assessed beyond the diff.
+Incremental re-review of the two fix commits after e4187f98: 2431a37d (WR-29, `load_in_place` in render.rs) and f5510aac (WR-30, WeakSet membership and pruning in PageVolume.js), plus their tests. The scope was the diffs, the code they call, and the service side that decides when a `LoadSource` is sent (`hello_catch_up`, `load_slot`, `load_source`, `replace_theme`, `loads_in_place`).
+
+WR-30 is correct. `trackedSet` and `tracked` stay consistent (an element is added to both, only dead references are pruned, and `applyToElement` still runs for every call). `applyToMedia` resets both thresholds, the thresholds cannot drop below `PRUNE_FROM`, and the amortised cost holds. The WR-28 behaviour is unchanged: media is tracked on creation, load, the src/srcObject setters, the media events and in shadow roots.
+
+WR-29 does what its title says, and WR-27 still holds: a properties-only or theme_dir-only difference is not sent to a web renderer (`hello_catch_up` gates it with `loads_in_place`), mpv and libVLC keep playing the same source and apply the new set, and a real Use of a web theme goes through Restart. One regression remains: a settings difference that is only the volume or the pause kind now ends a web renderer.
 
 ## Warnings
 
-### WR-29: A web renderer silently drops a settings difference that the Hello catch-up sends (WR-27 incomplete)
+### WR-31: A volume-only or pause-only difference in the Hello catch-up now makes a web renderer exit as a failed start (incomplete fix of WR-29)
 
-**File:** `apps/sucrose/src/render.rs:890` (predicate at `apps/sucrose/src/render.rs:1007`), sent from `apps/sucrose/src/service.rs:3541`
-**Issue:** `is_playing` already handles "same source and same settings", so the `is_unsupported_for_playing_source` arm is reached only when the source is the same and the settings differ (`played.0 == source` and `played.1 != settings`). The service still sends `LoadSource` in that case to every engine (`used = settings != sent.settings`). A CEF or WebView2 renderer answers Unsupported, and the arm now treats that as "nothing to do". Before WR-27 this exited as a failed start and the respawn played the stored assignment with the new settings. Now the renderer keeps running with the old loop, stretch and hardware-decoding values. Only the pause level and the volume are updated (`pause_level`, `audio.set_global`). `played` is not updated either, so the renderer and the stored assignment stay different. The stored assignment already holds the new settings, but nothing makes the renderer follow it. The properties-only case the arm was written for never reaches it: the service no longer sends it to web engines, and `is_playing` catches it on the renderer. The unit test checks only the predicate, so it does not show this.
-**Fix:** Do not treat Unsupported as a no-op when the settings differ. Either keep the failed-start path for it, or apply the differences through the calls that exist for a page (`set_loop`, `set_stretch`), then record `played`. For example, delete `is_unsupported_for_playing_source` and its test, so that Unsupported stays a failure. If the restart is judged too noisy, make the service skip `LoadSource` for a web engine and send `SetLoop` and `SetStretch` instead:
+**File:** `apps/sucrose/src/render.rs:881-905` (with `apps/sucrose/src/service.rs:3545-3552` and `apps/sucrose/src/service.rs:4562-4572`)
+**Issue:** `load_in_place` treats every difference in `PlaybackSettings` as a reason to call `switch_source`. For CEF and WebView2 that call always returns `Unsupported`, which is now a failed start. `PlaybackSettings` also carries `volume` and `pause`, and neither needs a reload:
+- `Fleet::set_sound` rewrites `assignment.settings.volume` for every assignment (saved volume change or a sound rule silencing the wallpapers). If this happens between the Hello reply and the registration of the writer, the `SetVolume` it sends finds no connection, and `hello_catch_up` sees `current.settings != sent.settings` and sends a `LoadSource`.
+- A pause-kind change in the stored job has the same shape.
+
+Before WR-29 that `LoadSource` was a no-op for the same page, and the code after it still ran (`audio.set_global(settings.volume)`, `pause_level` is set before the load), so the web renderer took the new volume and stayed up. Now the renderer reports a failure, sets `start_failed` and quits. This costs one unit of the supervisor's restart budget and a visible page reload, and the new volume is never applied by the old renderer. The window is small, but the case is exactly one that the service's catch-up exists to handle. The volume value in `played` is also never updated by `SetVolume`, so `is_playing` compares against the volume at start, not the one in force. The real-Use case is not affected (a web theme goes through Restart).
+**Fix:** Decide "needs a reload" on the settings that an engine can only apply by loading (`looping`, `stretch`, `hardware_decoding`), and treat a difference in `volume` and `pause` alone as already playing, since both are applied after the load. For example:
 ```rust
-Err(error) if is_unsupported_for_playing_source(&error, &played, &source) => {
-    // same source, other settings: apply what a page can take, then remember it
-    if played.1.looping != settings.looping { let _ = engine.set_loop(settings.looping); sync.looping.store(settings.looping, Ordering::SeqCst); }
-    if played.1.stretch != settings.stretch { let _ = engine.set_stretch(settings.stretch); }
-    played.1 = settings;
+fn needs_reload(played: &PlaybackSettings, next: &PlaybackSettings) -> bool {
+    PlaybackSettings { volume: 0, pause: next.pause, ..*played } != PlaybackSettings { volume: 0, ..*next }
 }
+// is_playing(played, source, settings) => played.0 == source && !needs_reload(&played.1, settings)
 ```
-**Origin:** WR-27 (fix 916112f3, reported as a new id because the fix is incomplete).
-
-### WR-30: The page-volume shim tracks every created media element and shadow root in lists that are never pruned between level changes (WR-28 fix)
-
-**File:** `crates/sucrose-engine-web/src/pages/PageVolume.js:68-75` and `:203-212`
-**Issue:** After WR-28 `track()` runs for every `new Audio()`, `createElement('audio'|'video')`, `load()`, `src` or `srcObject` assignment and every `loadstart`, `play`, `playing` and `volumechange` event. `track` pushes a WeakRef into `tracked` and tests membership with `tracked.some(deref)`. `tracked` and `roots` are pruned only inside `applyToMedia`, which runs only when the factor is set. A wallpaper page that creates a fresh `Audio` per sound effect, or a component framework that makes one shadow root per component instance, grows the arrays without bound for the whole run, because the factor rarely changes. Dead WeakRefs are kept, and every `track` call, which now happens on every `volumechange` and `loadstart`, scans the whole list on the page's main thread. Before WR-28 only elements that played or had a volume set were tracked, so the lists stayed small. This is an unbounded-growth defect in a script that runs in every frame of a long-lived wallpaper. It is not a micro-optimisation.
-**Fix:** Use a WeakSet for membership and prune the arrays when they have doubled since the last prune:
-```js
-var trackedSet = new WeakSet();
-var pruneAt = 256;
-function track(element) {
-  if (nativeSet && !trackedSet.has(element)) {
-    trackedSet.add(element);
-    tracked.push(wrap(element));
-    if (tracked.length > pruneAt) {
-      tracked = tracked.filter(function (ref) { return ref.deref() !== undefined; });
-      pruneAt = Math.max(256, tracked.length * 2);
-    }
-  }
-  applyToElement(element);
-}
-```
-Apply the same prune to `roots` in the `attachShadow` wrapper. Note that `trackedSet.has(undefined)` is false and `WeakSet.add` throws a TypeError for a non-object, as the native setter would for a bad receiver.
+Keep `played.1` updated when a load worked (as `load_in_place` does now), and add a test where only `volume` differs and `load` must not be called.
 
 ## Info
 
-### IN-47: The patched `Audio` constructor breaks `class X extends Audio`
+### IN-48: The WR-30 test asserts source text, not behaviour
 
-**File:** `crates/sucrose-engine-web/src/pages/PageVolume.js:182-189`
-**Issue:** `PatchedAudio` always constructs with `new NativeAudio(...)` and returns that object, ignoring `new.target`. A page that subclasses `Audio` gets a plain `HTMLAudioElement` back from `super()`, without the subclass prototype, so its methods and fields are missing. The native constructor honours `new.target`. The string test pins only the "needs new" error text.
-**Fix:**
-```js
-var PatchedAudio = function Audio() {
-  if (!new.target) {
-    throw new TypeError("Failed to construct 'Audio': Please use the 'new' operator.");
-  }
-  var element = Reflect.construct(NativeAudio, arguments, new.target);
-  track(element);
-  return element;
-};
-```
+**File:** `crates/sucrose-engine-web/tests/pages.rs:669-688`
+**Issue:** `the_page_volume_shim_keeps_its_tracking_lists_bounded` only checks that exact lines occur in the shim (for example `tracked = tracked.filter(alive);`) and that `tracked.some(` is gone. It does not prove that a list is bounded, and it fails on a harmless rename or reformat while passing for a prune that never runs (for example one that is placed after an early `return`). It matches the style of the neighbouring shim tests, so it is not a regression, but it is the only evidence for WR-30.
+**Fix:** If a JS runtime is available to the test suite, run the shim against a small DOM stub that creates more than `PRUNE_FROM` elements with a fake `WeakRef` whose `deref` returns `undefined`, then assert the lists shrink. Otherwise keep the text checks and say in the doc comment that they pin the structure only.
 
 ---
 
-_Reviewed: 2026-12-01T23:30:00Z_
+_Reviewed: 2026-12-02T00:00:00Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: standard_
