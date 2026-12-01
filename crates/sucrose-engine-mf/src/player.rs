@@ -62,6 +62,9 @@ struct State {
     seen: u64,
     /// How many times the media ended.
     ended: u32,
+    /// Which media is current: a new source or a media engine created again starts a new one
+    /// ([`Events::reset_media`]), so a frame taken from the previous media is not the new media's first frame.
+    generation: u64,
 }
 
 impl Events {
@@ -102,11 +105,19 @@ impl Events {
         self.lock().first_frame
     }
 
-    /// Records that Sucrose presented a frame: the first one of the current media is its first frame (logged once per
-    /// media) and wakes the clock.
-    pub fn presented(&self) {
+    /// Which media is current; read before a frame is taken from the media engine and given back to
+    /// [`Events::presented`].
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Records that Sucrose presented a frame taken while `generation` was current: the first one of the current media is
+    /// its first frame (logged once per media) and wakes the clock. A frame of an earlier media (a new source was
+    /// loaded meanwhile) is not counted.
+    pub fn presented(&self, generation: u64) {
         let mut state = self.lock();
-        if state.first_frame {
+        if state.first_frame || state.generation != generation {
             return;
         }
         state.first_frame = true;
@@ -129,6 +140,7 @@ impl Events {
         state.metadata = false;
         state.first_frame = false;
         state.failure = None;
+        state.generation += 1;
     }
 
     /// Records that the media engine could not be brought back (for example a Heavy resume that cannot create it), so
@@ -284,7 +296,9 @@ mod imp {
     };
 
     use super::{Events, Wraps, frame_period_of, replay_wait};
-    use crate::output::{IDLE, OutputError, Pace, VideoOutput, draw_rects, frame_texture_size};
+    use crate::output::{
+        Losses, OutputError, OutputFault, Pace, Recovery, VideoOutput, draw_rects, frame_texture_size, pace,
+    };
 
     /// `ERROR_CLASS_ALREADY_EXISTS`.
     const CLASS_EXISTS: u32 = 1410;
@@ -1145,6 +1159,8 @@ mod imp {
         logged: Option<FitKey>,
         /// The HRESULTs already warned about.
         warned: Vec<u32>,
+        /// The devices lost in a row without a presented frame in between.
+        losses: Losses,
     }
 
     impl Render<'_> {
@@ -1152,13 +1168,16 @@ mod imp {
             *self.fit.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// How the next turn waits: the display's vertical blank while there is an engine to take frames from, else for
-        /// a command.
+        /// How the next turn waits: the display's vertical blank while the engine plays, else for a command (at most
+        /// 100 ms: a paused, ended or released player does not wake at every refresh).
         fn pace(&self) -> Pace {
-            if self.engine.is_some() && self.output.is_some() {
-                Pace::VBlank
-            } else {
-                Pace::Idle(IDLE)
+            match (&self.engine, &self.output) {
+                (Some(engine), Some(_)) => {
+                    // SAFETY: the engine is alive.
+                    let (paused, ended) = unsafe { (engine.IsPaused().as_bool(), engine.IsEnded().as_bool()) };
+                    pace(true, paused, ended)
+                }
+                _ => pace(false, false, false),
             }
         }
 
@@ -1209,15 +1228,30 @@ mod imp {
         fn handle(&mut self, command: Command) -> bool {
             match command {
                 Command::Release(reply) => {
-                    // The output stays: its last picture is under the held frame.
+                    // A Heavy pause frees the decoder and every GPU object of the output (the held frame covers the
+                    // window meanwhile, D-044).
                     shut_down(self.engine.take());
+                    if self.output.take().is_some() {
+                        tracing::info!("media foundation output released");
+                    }
+                    self.logged = None;
                     let _ = reply.send(());
                     true
                 }
                 Command::Create(again, reply) => {
                     shut_down(self.engine.take());
+                    if self.output.is_none() {
+                        let surface = self.current_fit().surface;
+                        match VideoOutput::new(again.window, surface) {
+                            Ok(output) => self.output = Some(output),
+                            Err(error) => {
+                                let _ =
+                                    reply.send(Err(format!("the video output could not be created again ({error})")));
+                                return true;
+                            }
+                        }
+                    }
                     let Some(output) = &self.output else {
-                        let _ = reply.send(Err("the video output is gone".to_owned()));
                         return true;
                     };
                     match create(self.events, &again, output.manager()) {
@@ -1239,11 +1273,32 @@ mod imp {
             }
         }
 
-        /// Warns about a GPU error once per HRESULT; the frame is skipped.
+        /// Deals with a failed GPU call: a lost device rebuilds the output (the third loss in a row ends the renderer
+        /// as a failed start), any other error is warned about once per HRESULT and the frame is skipped.
         fn failed(&mut self, error: &OutputError) {
-            if !self.warned.contains(&error.hresult) {
-                self.warned.push(error.hresult);
-                tracing::warn!(%error, "the video output could not show a frame");
+            if error.fault() == OutputFault::Other {
+                if !self.warned.contains(&error.hresult) {
+                    self.warned.push(error.hresult);
+                    tracing::warn!(%error, "the video output could not show a frame");
+                }
+                return;
+            }
+            tracing::warn!(hresult = format_args!("0x{:08X}", error.hresult), %error, "media foundation output lost");
+            match self.losses.lost() {
+                Recovery::Rebuild => {
+                    let rebuilt = self.output.as_mut().map(VideoOutput::rebuild);
+                    if let Some(Err(error)) = rebuilt {
+                        self.failed(&error);
+                    }
+                }
+                Recovery::GiveUp => {
+                    self.events.fail(
+                        "the graphics device was lost three times in a row; the built-in video player cannot show the video"
+                            .to_owned(),
+                    );
+                    // Nothing is drawn any more: the clock thread ends the renderer.
+                    self.output = None;
+                }
             }
         }
 
@@ -1285,16 +1340,23 @@ mod imp {
         /// Asks the media engine for a new frame and, when there is one, copies it, draws it and presents it.
         fn tick(&mut self) {
             match self.try_tick() {
-                Ok(true) => self.events.presented(),
-                Ok(false) => {}
+                Ok(Some(generation)) => {
+                    self.losses.presented();
+                    self.events.presented(generation);
+                }
+                Ok(None) => {}
                 Err(error) => self.failed(&error),
             }
         }
 
-        fn try_tick(&mut self) -> Result<bool, OutputError> {
+        /// One look at the media engine: the media's generation when a new frame was copied, drawn and presented, `None`
+        /// when there was none.
+        fn try_tick(&mut self) -> Result<Option<u64>, OutputError> {
             let (Some(engine), Some(output)) = (&self.engine, self.output.as_mut()) else {
-                return Ok(false);
+                return Ok(None);
             };
+            // Read before the frame is taken: a frame of the media that was current then is not the next media's.
+            let generation = self.events.generation();
             let mut timestamp = 0_i64;
             // SAFETY: the engine is alive; the out pointer is valid for the call. The generated wrapper maps S_FALSE
             // ("no new frame") to the same Ok as S_OK, so the vtable entry is called and its HRESULT compared.
@@ -1307,7 +1369,7 @@ mod imp {
                         &windows::core::Error::from(answer),
                     ))
                 } else {
-                    Ok(false)
+                    Ok(None)
                 };
             }
             let (mut width, mut height) = (0_u32, 0_u32);
@@ -1317,7 +1379,7 @@ mod imp {
             let native = (width, height);
             if frame_texture_size(native).is_none() {
                 // Audio only, or the size is not known yet: nothing to draw.
-                return Ok(false);
+                return Ok(None);
             }
             let fit = *self.fit.lock().unwrap_or_else(PoisonError::into_inner);
             output.resize(fit.surface)?;
@@ -1326,7 +1388,7 @@ mod imp {
             output.present()?;
             let frame = output.frame_size().unwrap_or(native);
             self.log_fit(fit.stretch, native, frame, fit.surface);
-            Ok(true)
+            Ok(Some(generation))
         }
 
         /// Ends the engine, then the output (the order of T-04-178): the caller's handle is gone already.
@@ -1379,6 +1441,7 @@ mod imp {
                         engine: Some(first),
                         logged: None,
                         warned: Vec::new(),
+                        losses: Losses::default(),
                     };
                     if handed {
                         // The player dropping its command sender is the signal to end.
@@ -1490,7 +1553,7 @@ mod tests {
         );
 
         let events = Events::default();
-        events.presented();
+        events.presented(events.generation());
         events.notify(EVENT_ERROR, 3, 0x8000_4005);
         assert!(events.has_started());
         assert_eq!(events.failure(), None);
@@ -1506,7 +1569,7 @@ mod tests {
         assert!(!events.has_started());
         assert!(events.wait(Duration::from_millis(1)));
 
-        events.presented();
+        events.presented(events.generation());
         events.notify(EVENT_ENDED, 0, 0);
 
         assert!(events.has_started());
@@ -1515,12 +1578,29 @@ mod tests {
         assert!(!events.wait(Duration::from_millis(1)));
 
         // Presenting again changes nothing and wakes nothing: only the first frame of a media counts.
-        events.presented();
+        events.presented(events.generation());
         assert!(!events.wait(Duration::from_millis(1)));
         events.reset_media();
         assert!(!events.has_started());
-        events.presented();
+        events.presented(events.generation());
         assert!(events.has_started() && events.wait(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_frame_taken_from_the_previous_media_is_not_the_new_medias_first_frame() {
+        let events = Events::default();
+        let taken_before_the_new_source = events.generation();
+        events.reset_media();
+
+        events.presented(taken_before_the_new_source);
+        assert!(
+            !events.has_started(),
+            "the old media's frame arrived after the new source was loaded"
+        );
+        assert!(!events.wait(Duration::from_millis(1)));
+
+        events.presented(events.generation());
+        assert!(events.has_started());
     }
 
     #[cfg(windows)]
@@ -1559,7 +1639,7 @@ mod tests {
         assert!(!events.wait_metadata(Duration::from_millis(1)));
 
         events.notify(EVENT_LOADED_METADATA, 0, 0);
-        events.presented();
+        events.presented(events.generation());
         assert!(events.metadata());
         assert!(events.wait_metadata(Duration::from_millis(1)));
 

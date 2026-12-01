@@ -618,6 +618,22 @@ fn a_video_plays_on_media_foundation() {
         .expect("the first frame line");
     eprintln!("{NAME}: {first}");
 
+    // Every slot shows its first frame before the next theme is used: the first frame is the first one Sucrose presented
+    // for the current media (plan 82), so a theme used while a slower slot still waits for its first frame would give that
+    // slot one first-frame line, not two (the line above only proves that some slot has one).
+    let first_frames_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !renderer_logs_by_slot(&service)
+        .values()
+        .all(|log| log.contains("media foundation first frame"))
+    {
+        assert!(
+            std::time::Instant::now() < first_frames_deadline,
+            "every slot shows its first frame: {:?}",
+            renderer_logs_by_slot(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
     // Another theme on the same engine is loaded in the running renderer (D-26, plan 77): no new renderer starts, the
     // renderer logs `source loaded` and shows the new file's first frame.
     write_video_theme(&service, "h264-video-2", &video);
@@ -832,12 +848,22 @@ fn a_heavy_pause_keeps_the_picture_and_releases_media_foundation() {
     wait_for_renderer_log(&service, "heavy resume position=", 20);
     wait_for_renderer_log(&service, "held frame released", 20);
     let logs = renderer_logs(&service);
-    for line in logs
-        .lines()
-        .filter(|line| line.contains("heavy resume") || line.contains("held frame released"))
-    {
+    for line in logs.lines().filter(|line| {
+        line.contains("heavy resume")
+            || line.contains("held frame released")
+            || line.contains("media foundation output")
+    }) {
         eprintln!("{NAME}: {line}");
     }
+    // The Heavy pause freed the video output's GPU objects too (plan 82), and the resume made them again.
+    assert!(
+        logs.contains("media foundation output released"),
+        "the Heavy pause releases the video output: {logs}"
+    );
+    assert!(
+        logs.matches("media foundation output created").count() >= 2,
+        "the resume creates the video output again: {logs}"
+    );
     let resumed_line = logs
         .lines()
         .find(|line| line.contains("heavy resume position="))

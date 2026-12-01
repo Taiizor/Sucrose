@@ -53,9 +53,11 @@ pub enum Pace {
 /// ended one waits on commands (a play, resume, seek, load or stretch change wakes it at once).
 #[must_use]
 pub fn pace(engine: bool, paused: bool, ended: bool) -> Pace {
-    // Stub for the RED step: every turn waits for the display.
-    let _ = (engine, paused, ended);
-    Pace::VBlank
+    if engine && !paused && !ended {
+        Pace::VBlank
+    } else {
+        Pace::Idle(IDLE)
+    }
 }
 
 /// What a failed GPU call means for the output.
@@ -72,9 +74,10 @@ impl OutputFault {
     /// `D2DERR_RECREATE_TARGET` 0x8899000C) from other errors, by HRESULT.
     #[must_use]
     pub fn of(hresult: u32) -> Self {
-        // Stub for the RED step.
-        let _ = hresult;
-        Self::Other
+        match hresult {
+            0x887A_0005 | 0x887A_0007 | 0x8899_000C => Self::Lost,
+            _ => Self::Other,
+        }
     }
 }
 
@@ -87,6 +90,9 @@ pub enum Recovery {
     GiveUp,
 }
 
+/// The loss in a row that ends the renderer as a failed start (the first and second are rebuilt).
+const LOSSES_BEFORE_GIVING_UP: u32 = 3;
+
 /// Counts the devices lost in a row without a presented frame in between.
 #[derive(Debug, Default)]
 pub struct Losses {
@@ -96,14 +102,17 @@ pub struct Losses {
 impl Losses {
     /// A device was lost: rebuild, or give up when this is the third loss in a row.
     pub fn lost(&mut self) -> Recovery {
-        // Stub for the RED step.
-        self.in_a_row += 1;
-        Recovery::Rebuild
+        self.in_a_row = self.in_a_row.saturating_add(1);
+        if self.in_a_row >= LOSSES_BEFORE_GIVING_UP {
+            Recovery::GiveUp
+        } else {
+            Recovery::Rebuild
+        }
     }
 
     /// A frame was presented: the count starts again.
     pub fn presented(&mut self) {
-        // Stub for the RED step.
+        self.in_a_row = 0;
     }
 }
 
@@ -148,7 +157,7 @@ mod gpu {
         core::Interface,
     };
 
-    use super::{draw_rects, frame_texture_size};
+    use super::{OutputFault, draw_rects, frame_texture_size};
 
     /// The swap chain's presentation model: the bitblt model draws into the window's own surface, which PrintWindow
     /// reads (the held frame of D-044); the flip models present through composition, as the rejected DirectComposition
@@ -178,6 +187,12 @@ mod gpu {
                 hresult: error.code().0 as u32,
                 message: error.message(),
             }
+        }
+
+        /// Whether this error is a lost device (rebuild the output) or another one (skip the frame).
+        #[must_use]
+        pub fn fault(&self) -> OutputFault {
+            OutputFault::of(self.hresult)
         }
 
         fn missing(what: &'static str) -> Self {
@@ -242,10 +257,6 @@ mod gpu {
     /// The player's frame-server output: a Direct3D 11 device that the media engine shares through a DXGI device
     /// manager, a swap chain on the player's child window and Direct2D drawing the frames. Created, used and dropped on
     /// the player's worker thread only (T-04-178).
-    #[allow(
-        dead_code,
-        reason = "the device-loss rebuild of the next task reads the token, the factory and the window"
-    )]
     pub struct VideoOutput {
         manager: IMFDXGIDeviceManager,
         token: u32,
@@ -439,6 +450,30 @@ mod gpu {
                 parts: Some(parts),
                 vblank_warned: false,
             })
+        }
+
+        /// Makes the device, the swap chain, the Direct2D objects and the frame texture again after the device was lost,
+        /// and hands the new device to the media engine's manager with `ResetDevice` (the engine keeps the manager). The
+        /// kept frame is gone: the next frame the engine delivers is drawn.
+        ///
+        /// # Errors
+        /// The call that failed and its HRESULT; the output then has no GPU objects until it is rebuilt again.
+        pub fn rebuild(&mut self) -> Result<(), OutputError> {
+            // The old swap chain goes first: a window takes one at a time.
+            self.parts = None;
+            self.parts = Some(Parts::build(
+                &self.manager,
+                self.token,
+                &self.factory,
+                self.window,
+                self.size,
+            )?);
+            tracing::info!(
+                swap_effect = SWAP_EFFECT_NAME,
+                size = format_args!("{}x{}", self.size.0, self.size.1),
+                "media foundation output created again"
+            );
+            Ok(())
         }
 
         /// The DXGI device manager the media engine is created with.
@@ -729,11 +764,27 @@ mod tests {
 
     #[test]
     fn a_lost_device_is_told_from_other_errors() {
-        assert_eq!(OutputFault::of(0x887A_0005), OutputFault::Lost, "DXGI_ERROR_DEVICE_REMOVED");
-        assert_eq!(OutputFault::of(0x887A_0007), OutputFault::Lost, "DXGI_ERROR_DEVICE_RESET");
-        assert_eq!(OutputFault::of(0x8899_000C), OutputFault::Lost, "D2DERR_RECREATE_TARGET");
+        assert_eq!(
+            OutputFault::of(0x887A_0005),
+            OutputFault::Lost,
+            "DXGI_ERROR_DEVICE_REMOVED"
+        );
+        assert_eq!(
+            OutputFault::of(0x887A_0007),
+            OutputFault::Lost,
+            "DXGI_ERROR_DEVICE_RESET"
+        );
+        assert_eq!(
+            OutputFault::of(0x8899_000C),
+            OutputFault::Lost,
+            "D2DERR_RECREATE_TARGET"
+        );
         assert_eq!(OutputFault::of(0x8000_4005), OutputFault::Other, "E_FAIL");
-        assert_eq!(OutputFault::of(0x887A_0001), OutputFault::Other, "DXGI_ERROR_INVALID_CALL");
+        assert_eq!(
+            OutputFault::of(0x887A_0001),
+            OutputFault::Other,
+            "DXGI_ERROR_INVALID_CALL"
+        );
         assert_eq!(OutputFault::of(0), OutputFault::Other);
     }
 
@@ -748,7 +799,11 @@ mod tests {
         assert_eq!(losses.lost(), Recovery::Rebuild);
         assert_eq!(losses.lost(), Recovery::Rebuild);
         losses.presented();
-        assert_eq!(losses.lost(), Recovery::Rebuild, "a frame in between starts the count again");
+        assert_eq!(
+            losses.lost(),
+            Recovery::Rebuild,
+            "a frame in between starts the count again"
+        );
         assert_eq!(losses.lost(), Recovery::Rebuild);
         assert_eq!(losses.lost(), Recovery::GiveUp);
     }

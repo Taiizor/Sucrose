@@ -28,8 +28,8 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HWND_BOTTOM, MSG,
             PM_REMOVE, PW_RENDERFULLCONTENT, PeekMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_SHOWWINDOW, SetWindowPos, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW, WS_CHILD,
-            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+            SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
+            WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
         },
     },
     core::w,
@@ -277,6 +277,132 @@ fn each_stretch_mode_shows_the_video_where_the_fit_rectangles_put_it() {
             wrong.push(format!("{stretch:?}: wanted {wanted:?}, seen {seen:?}"));
         }
     }
+    player.shutdown();
+    drop(window);
+    drop(surface);
+    drop(top);
+    assert!(
+        wrong.is_empty(),
+        "the picture is not where the mode puts it: {wrong:#?}"
+    );
+}
+
+/// Lets the player run until its first presented frame of the current media (the video's first or the resumed one).
+fn wait_for_first_frame(player: &Player, what: &str) {
+    let started = Instant::now();
+    while !player.events().has_started() {
+        assert!(
+            player.events().failure().is_none(),
+            "{what}: {:?}",
+            player.events().failure()
+        );
+        assert!(started.elapsed() < Duration::from_secs(15), "{what}: no first frame");
+        pump(player, Duration::from_millis(50));
+    }
+}
+
+/// Reads the stand-in surface, prints `{label}: wanted {wanted:?} seen {seen:?}` and notes a box more than two pixels off.
+#[allow(clippy::print_stderr)]
+fn check(label: &str, surface: &Black, wanted: [i32; 4], wrong: &mut Vec<String>) {
+    let seen = lit_box(surface.0);
+    eprintln!("{label}: wanted {wanted:?} seen {seen:?}");
+    let close = seen.is_some_and(|seen| seen.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 2));
+    if !close {
+        wrong.push(format!("{label}: wanted {wanted:?}, seen {seen:?}"));
+    }
+}
+
+/// The stretch edges (DESK-05): a mode set before the first frame is the mode of the first frame, a mode set during a
+/// Light pause is drawn on the kept frame at once, a mode set while the media engine is released at Heavy is the mode of
+/// the resumed picture, and a resized surface is drawn at its new size. Shows a window of its own on the desktop, like
+/// the other test of this file.
+#[test]
+#[ignore = "shows a window with a playing video on the desktop; plan 04-82 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_stretch_change_before_the_first_frame_while_paused_or_released_and_a_resize_are_drawn() {
+    let Some(clip) = square_clip() else {
+        eprintln!("skipped: no square clip (target/mf-stretch/square240.mp4 or SUCROSE_TEST_SQUARE_VIDEO)");
+        return;
+    };
+    let top = Black::top_level();
+    let surface = Black::surface(&top);
+    let window = PlaybackWindow::create(surface.handle(), SURFACE.0, SURFACE.1).expect("the player's window");
+    let settings = PlaybackSettings {
+        stretch: Stretch::UniformToFill,
+        ..PlaybackSettings::default()
+    };
+    let player = Player::open(&window, &clip, &settings, SURFACE).expect("the player");
+    let mut wrong = Vec::new();
+
+    // Before the first frame: None replaces Uniform to Fill, and the first frame is drawn that way.
+    player.set_stretch(Stretch::None).expect("the stretch is accepted");
+    assert!(
+        !player.events().has_started(),
+        "the first frame came before the stretch change; the step proves nothing"
+    );
+    wait_for_first_frame(&player, "before the first frame");
+    pump(&player, Duration::from_millis(500));
+    check(
+        "before the first frame None",
+        &surface,
+        wanted_box(Stretch::None),
+        &mut wrong,
+    );
+
+    // A Light pause keeps the frame; Fill is drawn on it at once.
+    player.set_paused(true).expect("paused");
+    pump(&player, Duration::from_millis(300));
+    player.set_stretch(Stretch::Fill).expect("the stretch is accepted");
+    pump(&player, Duration::from_millis(800));
+    check("Light pause Fill", &surface, wanted_box(Stretch::Fill), &mut wrong);
+
+    // Released at Heavy: the mode set meanwhile is the mode of the resumed picture.
+    player.release().expect("released");
+    player.set_stretch(Stretch::Uniform).expect("the stretch is accepted");
+    player.resume().expect("resumed");
+    wait_for_first_frame(&player, "Heavy resume");
+    pump(&player, Duration::from_millis(800));
+    check(
+        "Heavy resume Uniform",
+        &surface,
+        wanted_box(Stretch::Uniform),
+        &mut wrong,
+    );
+
+    // A resized surface is drawn at its new size.
+    let resized = (720, 540);
+    // SAFETY: the stand-in surface belongs to this thread; it only changes size.
+    unsafe {
+        SetWindowPos(
+            surface.0,
+            None,
+            0,
+            0,
+            resized.0 as i32,
+            resized.1 as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .expect("the stand-in surface is resized");
+    window.resize(resized.0, resized.1);
+    player.set_surface(resized);
+    player.set_stretch(Stretch::Fill).expect("the stretch is accepted");
+    pump(&player, Duration::from_millis(800));
+    check(
+        "resized Fill",
+        &surface,
+        wanted_box_on(Stretch::Fill, resized),
+        &mut wrong,
+    );
+    player.set_stretch(Stretch::None).expect("the stretch is accepted");
+    pump(&player, Duration::from_millis(800));
+    check(
+        "resized None",
+        &surface,
+        wanted_box_on(Stretch::None, resized),
+        &mut wrong,
+    );
+
     player.shutdown();
     drop(window);
     drop(surface);
