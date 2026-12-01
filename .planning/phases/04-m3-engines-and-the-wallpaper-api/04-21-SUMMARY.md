@@ -92,14 +92,14 @@ Outcome rule: Rust RAM lower and Rust CPU higher is recorded as found and flagge
 | 2 | C# | 22:39:50 | used |
 | 3 | Rust | 22:53:03 | used (file target/measure/cef-rust-2.json; target/measure/cef-rust.json is run 1) |
 
-Before run 3 every C# and Rust Sucrose process was closed (tasklist.exe). The maintainer's OpenWeather API key and the city New York were copied from his C# property cache byte-identically over the scratch theme's SucroseProperties.json (scratch copy only; the real library H:\Sucrose was not touched) and the scratch file was restored afterwards (cmp-verified). The key is not recorded in any repository file.
+Before run 3 every C# and Rust Sucrose process was closed (tasklist.exe). The maintainer's OpenWeather API key and city setting were copied from his C# property cache byte-identically over the scratch theme's SucroseProperties.json (scratch copy only; the real library H:\Sucrose was not touched) and the scratch file was restored afterwards (cmp-verified). The key is not recorded in any repository file.
 
 ## The maintainer's replies (verbatim, translations in brackets)
 
 - Ready gate (Task 2): "start"
 - Step 2 (C# ready): "ready" and "not: zaten rust hali oynarken de açıktı" [note: it was already open while the Rust version was playing]
 - Asked what was open during the Rust run: "rust ölçümünde aynı tema oynuyordu işte. ben açtım ve sana start dedim." [the same theme was playing in the C# app during the Rust measurement; I opened it and then told you start] and "kendi temam derken? video seçtim işte. şuanda tüm sucrose uygulamaları kapalı" [by "my own theme"? I selected a video theme, you know. All Sucrose apps are closed right now]
-- Choice for a clean Rust rerun: "rust again fakat C# halinde api key de giriliydi. rust halinde de girili olmalı eşit şartlarda ölçüm yapılacaksa eğer: <API key> - New York" [rust again, but the API key was entered in the C# version; it must be entered in the Rust version too if the measurement is to be under equal conditions: <API key> - New York]
+- Choice for a clean Rust rerun: "rust again fakat C# halinde api key de giriliydi. rust halinde de girili olmalı eşit şartlarda ölçüm yapılacaksa eğer: <API key> - [city removed, T-04-152]" [rust again, but the API key was entered in the C# version; it must be entered in the Rust version too if the measurement is to be under equal conditions: <API key> - [city removed, T-04-152]]
 - DISPLAY9: "evet kapalıydılar. 1 mönitördü" [yes, they were off; it was one monitor] (applies to all three runs)
 
 ## Task Commits

@@ -167,7 +167,7 @@
 | media foundation: UpdateVideoStream, GetNativeVideoSize (04-77) | INTEGRATE | the stretch rectangles shared with the built-in GIF renderer (DESK-05) |
 | media foundation: SetStreamSelection for the audio stream (04-77) | INTEGRATE | a follower opens no audio (D-02) |
 | media foundation: Shutdown and re-create for Heavy pause (04-77) | INTEGRATE | the decoder and output are released, the position kept (D-044) |
-| media foundation: SetMuted | OPT-OUT | explicitly out of scope: silence is a level or a deselected stream (D-045) |
+| media foundation: SetMuted (04-77, 04-82) | INTEGRATE | a follower and a volume of 0 are muted with the media engine's mute and the audio stream deselected, never a session (D-045, D-048; Player::set_muted) |
 | media foundation: protected content (OPM, EME, PMP) | OPT-OUT | not needed: wallpaper files are local unprotected media |
 | win32: CreateProcess into a kill-on-close job for Application themes (04-78) | INTEGRATE | no shell, no elevation, Arguments as one quoted argument (D-30) |
 | win32: SetWinEventHook show, create, destroy, location change (04-78, 04-79) | INTEGRATE | window discovery and the correction cap (D-29, Pitfall 13) |
@@ -179,6 +179,8 @@
 | core audio: IAudioMeterInformation peak, read-only (04-73) | INTEGRATE | cargo xtask audio-probe, measurement only |
 | user32: WM_SYSCOMMAND SC_SCREENSAVE (04-81 probe) | INTEGRATE | a test probe of the S5 re-check only, never called by Sucrose |
 | winmm: PlaySound in the test app (04-78) | INTEGRATE | the app-sound fixture only |
+| libmpv: options and option-info/<name> properties (04-84, ignored test only) | INTEGRATE | the deny-list sweep against the pinned build (T-04-110) |
+| webview2: RemoveScriptToExecuteOnDocumentCreated (04-89) | INTEGRATE | the page-volume script is registered again with the current level (FLAG-04-51) |
 
 ## 04-82 (the built-in player's frame-server mode, D-048 amendment of 2026-12-01)
 

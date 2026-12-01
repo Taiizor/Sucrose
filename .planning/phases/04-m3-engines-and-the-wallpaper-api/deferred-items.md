@@ -43,3 +43,4 @@
 - 04-81 (screen saver during a run): the maintainer's own screen saver (Bubbles.scr, 60 s idle) started by itself at 21:29:00Z during the A6 repeat (`rule active condition=ScreenSaver` until 21:30:56Z) and the sound-probe run read sessions=0 there for the F4 reason. The maintainer turned it off for the measurement and re-enables it himself.
   status: resolved (maintainer turned the screen saver off for the unattended measurement; nothing further to do in the repository)
 - 04-82 planning (2026-12-01): COVERAGE.md's Round E row for Media Foundation says `SetMuted | OPT-OUT`, but `Player::set_muted` in crates/sucrose-engine-mf/src/player.rs calls `SetMuted` (a follower and a volume of 0 are muted with the media engine's mute, D-048). Fix the row (INTEGRATE) or the code comment. The maintainer chose to leave it for /gsd-verify-work.
+  status: fixed (04-90): the row reads INTEGRATE and matches Player::set_muted
