@@ -3,6 +3,30 @@ phase: 04
 review: 04-REVIEW.md
 titles: json
 findings:
+  - id: WR-27
+    severity: warning
+    disposition: open
+    title: "The Hello catch-up sends `LoadSource` to renderers that cannot load a source in place"
+  - id: WR-28
+    severity: warning
+    disposition: open
+    title: "The WebView2 page-volume shim leaves sounds at full level that its tracking does not reach"
+  - id: IN-43
+    severity: info
+    disposition: open
+    title: "Already-defended-elsewhere: `unsafe impl Send` wrapper for a type that is already `Send`"
+  - id: IN-44
+    severity: info
+    disposition: open
+    title: "libVLC reads the new theme's property file twice for one `LoadSource`"
+  - id: IN-45
+    severity: info
+    disposition: open
+    title: "mpv `replace_set` cannot put back a name written with a list suffix"
+  - id: IN-46
+    severity: info
+    disposition: open
+    title: "Docs of `refresh_working_copies` and its call sites claim more than the code does"
   - id: CR-01
     severity: critical
     disposition: fixed
@@ -283,85 +307,91 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 66
-total: 70
-recorded: 2026-12-01T18:21:52.244Z
+open: 72
+total: 76
+recorded: 2026-12-01T23:00:00.568Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | fixed | 04-87 |
-| CR-02 | critical | skipped | accepted for legacy parity (maintainer 2026-12-01, 04-CONTEXT D-31; FEATURES Mouse/keyboard forwarding) |
-| WR-01 | warning | fixed | 04-86 |
-| WR-02 | warning | open | - |
-| WR-03 | warning | open | - |
-| WR-04 | warning | open | - |
-| WR-05 | warning | open | - |
-| WR-06 | warning | open | - |
-| WR-07 | warning | open | - |
-| WR-08 | warning | open | - |
-| WR-09 | warning | open | - |
-| WR-10 | warning | open | - |
-| WR-11 | warning | open | - |
-| WR-12 | warning | open | - |
-| WR-13 | warning | open | - |
-| WR-14 | warning | open | - |
-| WR-15 | warning | open | - |
-| WR-16 | warning | fixed | 04-84 |
-| WR-17 | warning | open | - |
-| WR-18 | warning | open | - |
-| WR-19 | warning | open | - |
-| WR-20 | warning | open | - |
-| WR-21 | warning | open | - |
-| WR-22 | warning | open | - |
-| WR-23 | warning | open | - |
-| WR-24 | warning | open | - |
-| WR-25 | warning | open | - |
-| WR-26 | warning | open | - |
-| IN-01 | info | open | - |
-| IN-02 | info | open | - |
-| IN-03 | info | open | - |
-| IN-04 | info | open | - |
-| IN-05 | info | open | - |
-| IN-06 | info | open | - |
-| IN-07 | info | open | - |
-| IN-08 | info | open | - |
-| IN-09 | info | open | - |
-| IN-10 | info | open | - |
-| IN-11 | info | open | - |
-| IN-12 | info | open | - |
-| IN-13 | info | open | - |
-| IN-14 | info | open | - |
-| IN-15 | info | open | - |
-| IN-16 | info | open | - |
-| IN-17 | info | open | - |
-| IN-18 | info | open | - |
-| IN-19 | info | open | - |
-| IN-20 | info | open | - |
-| IN-21 | info | open | - |
-| IN-22 | info | open | - |
-| IN-23 | info | open | - |
-| IN-24 | info | open | - |
-| IN-25 | info | open | - |
-| IN-26 | info | open | - |
-| IN-27 | info | open | - |
-| IN-28 | info | open | - |
-| IN-29 | info | open | - |
-| IN-30 | info | open | - |
-| IN-31 | info | open | - |
-| IN-32 | info | open | - |
-| IN-33 | info | open | - |
-| IN-34 | info | open | - |
-| IN-35 | info | open | - |
-| IN-36 | info | open | - |
-| IN-37 | info | open | - |
-| IN-38 | info | open | - |
-| IN-39 | info | open | - |
-| IN-40 | info | open | - |
-| IN-41 | info | open | - |
-| IN-42 | info | open | - |
+| WR-27 | warning | open | - |
+| WR-28 | warning | open | - |
+| IN-43 | info | open | - |
+| IN-44 | info | open | - |
+| IN-45 | info | open | - |
+| IN-46 | info | open | - |
+| CR-01 | critical | fixed | 04-87 (not in the current review) |
+| CR-02 | critical | skipped | accepted for legacy parity (maintainer 2026-12-01, 04-CONTEXT D-31; FEATURES Mouse/keyboard forwarding) (not in the current review) |
+| WR-01 | warning | fixed | 04-86 (not in the current review) |
+| WR-02 | warning | open | - (not in the current review) |
+| WR-03 | warning | open | - (not in the current review) |
+| WR-04 | warning | open | - (not in the current review) |
+| WR-05 | warning | open | - (not in the current review) |
+| WR-06 | warning | open | - (not in the current review) |
+| WR-07 | warning | open | - (not in the current review) |
+| WR-08 | warning | open | - (not in the current review) |
+| WR-09 | warning | open | - (not in the current review) |
+| WR-10 | warning | open | - (not in the current review) |
+| WR-11 | warning | open | - (not in the current review) |
+| WR-12 | warning | open | - (not in the current review) |
+| WR-13 | warning | open | - (not in the current review) |
+| WR-14 | warning | open | - (not in the current review) |
+| WR-15 | warning | open | - (not in the current review) |
+| WR-16 | warning | fixed | 04-84 (not in the current review) |
+| WR-17 | warning | open | - (not in the current review) |
+| WR-18 | warning | open | - (not in the current review) |
+| WR-19 | warning | open | - (not in the current review) |
+| WR-20 | warning | open | - (not in the current review) |
+| WR-21 | warning | open | - (not in the current review) |
+| WR-22 | warning | open | - (not in the current review) |
+| WR-23 | warning | open | - (not in the current review) |
+| WR-24 | warning | open | - (not in the current review) |
+| WR-25 | warning | open | - (not in the current review) |
+| WR-26 | warning | open | - (not in the current review) |
+| IN-01 | info | open | - (not in the current review) |
+| IN-02 | info | open | - (not in the current review) |
+| IN-03 | info | open | - (not in the current review) |
+| IN-04 | info | open | - (not in the current review) |
+| IN-05 | info | open | - (not in the current review) |
+| IN-06 | info | open | - (not in the current review) |
+| IN-07 | info | open | - (not in the current review) |
+| IN-08 | info | open | - (not in the current review) |
+| IN-09 | info | open | - (not in the current review) |
+| IN-10 | info | open | - (not in the current review) |
+| IN-11 | info | open | - (not in the current review) |
+| IN-12 | info | open | - (not in the current review) |
+| IN-13 | info | open | - (not in the current review) |
+| IN-14 | info | open | - (not in the current review) |
+| IN-15 | info | open | - (not in the current review) |
+| IN-16 | info | open | - (not in the current review) |
+| IN-17 | info | open | - (not in the current review) |
+| IN-18 | info | open | - (not in the current review) |
+| IN-19 | info | open | - (not in the current review) |
+| IN-20 | info | open | - (not in the current review) |
+| IN-21 | info | open | - (not in the current review) |
+| IN-22 | info | open | - (not in the current review) |
+| IN-23 | info | open | - (not in the current review) |
+| IN-24 | info | open | - (not in the current review) |
+| IN-25 | info | open | - (not in the current review) |
+| IN-26 | info | open | - (not in the current review) |
+| IN-27 | info | open | - (not in the current review) |
+| IN-28 | info | open | - (not in the current review) |
+| IN-29 | info | open | - (not in the current review) |
+| IN-30 | info | open | - (not in the current review) |
+| IN-31 | info | open | - (not in the current review) |
+| IN-32 | info | open | - (not in the current review) |
+| IN-33 | info | open | - (not in the current review) |
+| IN-34 | info | open | - (not in the current review) |
+| IN-35 | info | open | - (not in the current review) |
+| IN-36 | info | open | - (not in the current review) |
+| IN-37 | info | open | - (not in the current review) |
+| IN-38 | info | open | - (not in the current review) |
+| IN-39 | info | open | - (not in the current review) |
+| IN-40 | info | open | - (not in the current review) |
+| IN-41 | info | open | - (not in the current review) |
+| IN-42 | info | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
