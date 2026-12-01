@@ -13,7 +13,7 @@ findings:
     title: "Keystrokes typed in any application reach Web and URL wallpaper pages by default"
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Respawned renderers start from a stale working-copy path and lose the user's property edits"
   - id: WR-02
     severity: warning
@@ -283,7 +283,7 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 69
+open: 68
 total: 70
 recorded: 2026-12-01T18:21:52.244Z
 ---
@@ -294,7 +294,7 @@ recorded: 2026-12-01T18:21:52.244Z
 |---------|----------|-------------|--------|
 | CR-01 | critical | open | - |
 | CR-02 | critical | open | - |
-| WR-01 | warning | open | - |
+| WR-01 | warning | fixed | 04-86 |
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
