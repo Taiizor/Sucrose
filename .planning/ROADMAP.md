@@ -543,10 +543,10 @@ Plans:
 - [ ] 04-88-PLAN.md — T-04-179 / FLAG-04-82: the built-in player's vertical-blank wait bounded at 100 ms, so Player::shutdown always returns; real-monitor stop and start test
 
 **Gap wave 6** *(blocked on gap wave 5)*
-- [ ] 04-89-PLAN.md — FLAG-04-51: WebView2 theme pages get the volume from a page script and keep their shared msedgewebview2.exe sessions at full level (D-045 amendment, to be confirmed by the maintainer)
+- [ ] 04-89-PLAN.md — FLAG-04-51: WebView2 theme pages get the volume from a page script and keep their shared msedgewebview2.exe sessions at full level (D-045 amendment confirmed by the maintainer on 2026-12-01)
 
 **Gap wave 7** *(blocked on gap wave 6)*
-- [ ] 04-90-PLAN.md — T-04-152 and the Round B note: the theme title, settings values and the city value scrubbed from the committed docs; the COVERAGE.md SetMuted row corrected
+- [ ] 04-90-PLAN.md — T-04-152 and the Round B note: theme titles, settings values and the city value scrubbed from the committed planning and docs files (04-71, 04-81 and 04-21 SUMMARYs, the resolved debug session, FEATURES, MEASUREMENTS, deferred-items; scope confirmed by the maintainer on 2026-12-01); the COVERAGE.md SetMuted row corrected
 
 **Gap wave 8** *(blocked on gap wave 7)*
 - [ ] 04-91-PLAN.md — Checkpoint: ready gate (screen saver off), the orchestrator's unattended checks U1..U5, then the maintainer's short Use check on mpv and libVLC; marks PROP-02, PROP-05, PLAY-02, ENG-05, DESK-05 and TYPE-06 by the shared rule
