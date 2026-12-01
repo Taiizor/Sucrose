@@ -815,16 +815,9 @@ fn wait_for_close(
                 tracing::info!(level = ?pause_level, "pause level changed");
             }
             Ok(ToRenderer::SetVolume(volume)) => {
-                sync.volume.store(volume, Ordering::SeqCst);
-                // A web engine's volume is the audio controller's: it tells the engine what the user hears (D-045).
-                if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
-                    audio.set_global(volume);
-                } else {
-                    match engine.set_volume(volume) {
-                        Ok(()) => tracing::info!(volume, "volume changed"),
-                        Err(error) => tracing::warn!(%error, volume, "cannot change the volume"),
-                    }
-                }
+                apply_volume(engine, sync, audio, volume);
+                // The volume in force is what a later LoadSource is compared with.
+                played.1.volume = volume;
             }
             Ok(ToRenderer::SetRect([left, top, right, bottom])) => {
                 let rect = RectPx {
@@ -878,6 +871,7 @@ fn wait_for_close(
                 theme_dir,
             }) => {
                 pause_level = PauseLevel::from(settings.pause);
+                let volume_changed = played.1.volume != settings.volume;
                 let loaded = load_in_place(&mut played, &source, &settings, || {
                     switch_source(&source, &settings, engine, sync, &mut following)
                 });
@@ -886,6 +880,11 @@ fn wait_for_close(
                         // Only the property set differs (a working copy appeared between the Hello and the catch-up): the
                         // video goes on from where it is and the set below is applied (WR-27).
                         tracing::info!("the source already plays, only its property set is applied");
+                        // A volume that differs from the one in force is applied live: a reload is not needed for it (WR-31).
+                        // A controller that carries the volume is told below for every LoadSource.
+                        if volume_changed && !audio.is_some_and(AudioController::controls_engine) {
+                            apply_volume(engine, sync, audio, settings.volume);
+                        }
                     }
                     Ok(LoadOutcome::Loaded) => {}
                     Err(error) => {
@@ -996,9 +995,32 @@ struct Played {
     settings: PlaybackSettings,
 }
 
-/// Whether a `LoadSource` names what the engine already plays with the same settings: then only its property set is new.
+/// Whether `next` differs from `played` in a setting an engine can only take by loading the source again (WR-31). The
+/// volume and the pause level are not among them: both are applied live, after the load or without one.
+fn needs_reload(played: &PlaybackSettings, next: &PlaybackSettings) -> bool {
+    played.looping != next.looping
+        || played.stretch != next.stretch
+        || played.hardware_decoding != next.hardware_decoding
+}
+
+/// Whether a `LoadSource` names what the engine already plays in a way that needs no load: then only its property set,
+/// volume and pause level are new.
 fn is_playing(played: &(String, PlaybackSettings), source: &str, settings: &PlaybackSettings) -> bool {
-    played.0 == source && played.1 == *settings
+    played.0 == source && !needs_reload(&played.1, settings)
+}
+
+/// Sets the volume the user hears: a web engine's is the audio controller's (it tells the engine what the user hears,
+/// D-045), any other engine takes it directly.
+fn apply_volume(engine: &dyn Engine, sync: &SyncState, audio: Option<&AudioController>, volume: u8) {
+    sync.volume.store(volume, Ordering::SeqCst);
+    if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
+        audio.set_global(volume);
+    } else {
+        match engine.set_volume(volume) {
+            Ok(()) => tracing::info!(volume, "volume changed"),
+            Err(error) => tracing::warn!(%error, volume, "cannot change the volume"),
+        }
+    }
 }
 
 /// What a `LoadSource` did to the engine.
@@ -1011,7 +1033,7 @@ enum LoadOutcome {
 }
 
 /// Carries out a `LoadSource` on the engine through `load`, which is not called when the same source already plays with
-/// the same settings. `played` follows only a load that worked. A failure, including an engine that cannot load in place
+/// the same loading settings. `played` follows a load that worked and the settings of an already playing source. A failure, including an engine that cannot load in place
 /// (CEF, WebView2) being told to apply other settings to the page it shows, is returned as it is: the renderer then exits
 /// as a failed start and the respawn plays the stored assignment with its settings (WR-29).
 fn load_in_place(
@@ -1021,6 +1043,8 @@ fn load_in_place(
     load: impl FnOnce() -> Result<(), EngineError>,
 ) -> Result<LoadOutcome, EngineError> {
     if is_playing(played, source, settings) {
+        // The volume and pause level of the new settings are applied by the caller; `played` holds the values in force.
+        played.1 = *settings;
         return Ok(LoadOutcome::AlreadyPlaying);
     }
     load()?;
@@ -1496,6 +1520,74 @@ mod tests {
             panic!("an engine that plays the source is not told to load it")
         });
         assert_eq!(outcome.ok(), Some(LoadOutcome::AlreadyPlaying));
+    }
+
+    /// WR-31: a volume-only or pause-only difference is not a reload (a web engine cannot load in place and would fail
+    /// the start); `played` follows the values in force.
+    #[test]
+    fn a_volume_or_pause_difference_alone_loads_nothing_and_is_remembered() {
+        for other in [
+            PlaybackSettings {
+                volume: 20,
+                ..PlaybackSettings::default()
+            },
+            PlaybackSettings {
+                pause: sucrose_core::settings::PauseKind::Heavy,
+                ..PlaybackSettings::default()
+            },
+            PlaybackSettings {
+                volume: 0,
+                pause: sucrose_core::settings::PauseKind::Heavy,
+                ..PlaybackSettings::default()
+            },
+        ] {
+            let mut playing = played("C:/page/index.html");
+            assert!(is_playing(&playing, "C:/page/index.html", &other));
+            let outcome = load_in_place(&mut playing, "C:/page/index.html", &other, || {
+                panic!("a volume or pause difference needs no load")
+            });
+            assert_eq!(outcome.ok(), Some(LoadOutcome::AlreadyPlaying));
+            assert_eq!(
+                playing,
+                ("C:/page/index.html".to_owned(), other),
+                "the values in force are kept"
+            );
+        }
+    }
+
+    /// WR-31: a looping, stretch or hardware decoding difference is still a reload, for any engine.
+    #[test]
+    fn a_looping_stretch_or_hardware_decoding_difference_reloads() {
+        for other in [
+            PlaybackSettings {
+                looping: false,
+                ..PlaybackSettings::default()
+            },
+            PlaybackSettings {
+                stretch: sucrose_core::settings::Stretch::Fill,
+                ..PlaybackSettings::default()
+            },
+            PlaybackSettings {
+                hardware_decoding: false,
+                ..PlaybackSettings::default()
+            },
+            PlaybackSettings {
+                volume: 10,
+                looping: false,
+                ..PlaybackSettings::default()
+            },
+        ] {
+            let mut playing = played("C:/clip.mp4");
+            assert!(!is_playing(&playing, "C:/clip.mp4", &other));
+            let mut loads = 0;
+            let outcome = load_in_place(&mut playing, "C:/clip.mp4", &other, || {
+                loads += 1;
+                Ok(())
+            });
+            assert_eq!(outcome.ok(), Some(LoadOutcome::Loaded));
+            assert_eq!(loads, 1);
+            assert_eq!(playing.1, other);
+        }
     }
 
     #[test]
