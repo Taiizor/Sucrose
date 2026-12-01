@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-29
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A web renderer silently drops a settings difference that the Hello catch-up sends (WR-27 incomplete)"
   - id: WR-30
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The page-volume shim tracks every created media element and shadow root in lists that are never pruned between level changes (WR-28 fix)"
   - id: IN-47
     severity: info
@@ -319,17 +319,17 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 73
+open: 71
 total: 79
-recorded: 2026-12-01T23:27:03.631Z
+recorded: 2026-12-01T23:36:53.147Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-29 | warning | open | - |
-| WR-30 | warning | open | - |
+| WR-29 | warning | fixed | 04-REVIEW-FIX.md |
+| WR-30 | warning | fixed | 04-REVIEW-FIX.md |
 | IN-47 | info | open | - |
 | WR-27 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | WR-28 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
