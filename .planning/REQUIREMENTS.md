@@ -30,7 +30,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
+- [x] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
 
 ### Engines
 
@@ -59,17 +59,17 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Playback and sound
 
-- [ ] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
 - [x] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
-- [ ] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
-- [ ] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
+- [x] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
 
 ### Performance rules (legacy Backgroundog, `services.md` §1.1)
 
 - [x] **PERF-01**: User can set Close, Pause or Resume per condition; a condition triggers after 5 consecutive 1 s polls and recovers after 3 (some immediately), with Light and Heavy pause
 - [ ] **PERF-02**: Session lock, sleep, user switch and log out trigger the configured action (default Close) (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **PERF-03**: The screen saver triggers the configured action (default Pause) (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **PERF-03**: The screen saver triggers the configured action (default Pause) (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **PERF-04**: The desktop losing focus (Focus) triggers the configured action (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [x] **PERF-05**: A fullscreen app triggers the configured action (Win ✅ · mac ✅ · Linux ⚠️ Wayland)
 - [x] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
@@ -239,7 +239,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | TYPE-03 | Phase 4 | Complete |
 | TYPE-04 | Phase 4 | Complete |
 | TYPE-05 | Phase 4 | Complete |
-| TYPE-06 | Phase 4 | Pending |
+| TYPE-06 | Phase 4 | Complete |
 | ENG-01 | Phase 2 | Complete |
 | ENG-02 | Phase 4 | Complete |
 | ENG-03 | Phase 4 | Complete |
@@ -259,14 +259,14 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-10 | Phase 5 | Pending |
 | DESK-11 | Phase 5 | Pending |
 | DESK-12 | Phase 2 | Complete |
-| PLAY-01 | Phase 4 | Pending |
-| PLAY-02 | Phase 4 | Pending |
+| PLAY-01 | Phase 4 | Complete |
+| PLAY-02 | Phase 4 | Complete |
 | PLAY-03 | Phase 4 | Complete |
-| PLAY-04 | Phase 4 | Pending |
-| PLAY-05 | Phase 4 | Pending |
+| PLAY-04 | Phase 4 | Complete |
+| PLAY-05 | Phase 4 | Complete |
 | PERF-01 | Phase 4 | Complete |
 | PERF-02 | Phase 4 | Pending |
-| PERF-03 | Phase 4 | Pending |
+| PERF-03 | Phase 4 | Complete |
 | PERF-04 | Phase 4 | Complete |
 | PERF-05 | Phase 2 | Complete |
 | PERF-06 | Phase 4 | Complete |

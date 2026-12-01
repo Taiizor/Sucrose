@@ -34,7 +34,8 @@ key-files:
 key-decisions:
   - "Requirements are marked by the Complete rule cell by cell: a requirement with one failed or unchecked cell stays out of requirements-completed even when the rest of its steps passed (TYPE-06, DESK-05, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03)"
   - "The Application row of the measurement is written by hand because the row tool refuses a result without a GPU adapter, as in 04-71"
-requirements-completed: [ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07]
+  - "Addendum (2026-12-01): after the F1-F7 fixes and re-checks TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 are Complete by the rule (case 1, every cell passed); DESK-05 stays open for the 04-82 frame-server plan (Fill) and PERF-02 for the offline S7/S8 run"
+requirements-completed: [ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07, TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03]
 coverage:
   - id: D1
     description: "libVLC and the built-in player (Media Foundation) play the maintainer's videos on his desktop; libVLC is pinned, verified, placed and loaded"
@@ -325,6 +326,68 @@ None - no external service configuration required.
 
 - Round E is executed. Remaining for Phase 4: the maintainer's offline S7 and S8 run (PERF-02, addendum), the /gsd-debug batch F4, F3, F2, F1 (and the F7 test fix), then the phase code review and /gsd-verify-work with the findings above.
 - Open requirements after this plan: TYPE-06, DESK-05, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03 and PERF-02.
+
+## Addendum 2026-12-01 — fixes and re-checks after the maintainer run
+
+After this plan, F1, F2, F3, F4 and F7 went through /gsd-debug (the maintainer chose "önce düzelt", translation: fix first), F5 and the Application part of PLAY-04 were re-run by the orchestrator, and the failed or unchecked cells of TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 were re-proved. Times are UTC. No code changed in this addendum; the commits below are the fixes that landed before it. All logs and probes named here exist under `target/` and were read for this addendum (no ERROR or panicked line in any of the re-check logs).
+
+### The fixes
+
+| Finding | Debug session (`.planning/debug/resolved/`) | Commits | What it was |
+|---|---|---|---|
+| F4 (A5, A6, TYPE-06) | app-arguments-dropped-on-use | `976ab81e` (fix), `5fae63e2` (docs) | `Fleet::adopt_job` refreshed a running renderer's stored assignment field by field and left the SucroseInfo `Arguments` out; a restart onto another theme now rebuilds the assignment through the same constructor as a fresh start |
+| F1 (E4, DESK-05) | mf-stretch-placement-wrong | `81c5f300` (fix), `20d7c18d` (docs: FEATURES Stretch Partial, D-048 amendment), `b8a49023` | the media engine in HWND mode drops the destination's left and top and keeps the aspect ratio; the player now moves its own child window to the fit destination. Fill moves to frame-server mode in plan 04-82 by the maintainer's decision ("3 seçenek yapalım o zaman", translation: let's do option 3 then) |
+| F2, F3 (E6, E7, PLAY-01, PLAY-05) | libvlc-loop-and-resume-black | `d0b3f36e` (fix, with the xtask libvlccore export guard and the runtime read-back guard), `edb81b39` (docs: D-044 and D-047 amendments approved), `de0745e5` | a Loop change during a pass now sets the repeat count of the playing input through libvlccore (read back), Loop on after the end plays a new media without a stop; libVLC plays in a child window under the held frame and the resumed picture is announced by the first time past the saved position |
+| F7 (test setup) | recreated-window-test-setup | `aae962c3` (test fix), `3f0c983a` (docs), `418000a0` | the assertion of `a_recreated_main_window_is_embedded_again` read the whole Service log, which joined the setup's first start; it now reads `common::last_start`. Real desktop: the test green 5/5, all 9 `single_app_service` desktop tests pass |
+
+### The re-checks
+
+**F4, A5 and A6 (maintainer, release build, Portal Use path, scratch data `target/round-e`, library `target/round-e-lib`; 2026-11-30 22:41-22:42Z).** Reply: "f4 tamam" (translation: F4 done).
+
+- A5: Service `theme used kind=Some(Application) transition=Restart` for `app-launcher` 22:41:59.514; `target/round-e-lib/Library/app-launcher/app-wallpaper.log` has `started pid=16272 cmdline="...\app-launcher\app_wallpaper.exe" "launcher"`, `launcher shown`, `launcher play clicked`; Renderer `application launcher clicked pid=16272` 22:41:59.852 and `application window embedded class=SucroseAppFixture hwnd=0x310c46 pid=16272 ... rect=[0, 0, 1920, 1080]` 22:42:00.808 (0.96 s later). The launcher path ran for the first time.
+- A6 sound: a Use of `app-sound` (22:42:18Z) started it with `"sound"`, the app logged `sound on`, the window was embedded at 22:42:19.642 (pid 22152); the audio probe read `role=application level=1.000 peak=0.049994 audible=0.049994`, `sessions=1 audible_sessions=1` (the orchestrator ran it as `xtask audio-probe --label a6-recheck`; its console output is quoted in the debug session, and the same session reads the same way in `target/round-e-probe/A6b-probe.txt`, label A6b, pid 22152).
+- A6 under the Heavy pause (same run, Focus rule on Pause, `target/round-e-probe/A6b-probe.txt`, 923 lines): Service `rule active condition=Focus action=Pause` 22:45:27.665 and 22:45:39.669, `rule recovered` 22:45:32.668 and 22:45:44.667; Renderer `audio level applied sessions=1 level=0.00` 22:45:27.675 and 22:45:39.678, `level=1.00` 22:45:32.677 and 22:45:44.678; the probe read `level=0.000 audible=0.000000` during both pauses (38 samples) and `level=1.000 audible=0.049994` otherwise (882 samples). Reply: "a6 tamam" (translation: A6 done).
+
+**F1, E4 (maintainer eye check, release build, 2026-11-30 23:36-23:41Z, stretch-square 720x720 on DISPLAY1).** Built-in player: None, Uniform and Uniform to Fill right; reply "evet doğru gördüm" (translation: yes, I saw them right). Fill still shows black bars like Uniform because HWND mode cannot stretch (D-048, amended 2026-12-01). The ignored test `each_stretch_mode_shows_the_video_where_the_fit_rectangles_put_it` checks the first three. **DESK-05 stays open: it completes with the 04-82 frame-server plan.**
+
+**F2, E6 and F3, E7 on libVLC (maintainer eye checks, release build; logs `target/vlc-eye/Log-eye1` and `Log-eye2`).**
+
+- Part B (Heavy resume, 2026-12-01 00:41-00:47Z, Log-eye1; last `held frame released engine="Vlc" after_ms=992`): "b sorun yok gibi. cefde de 1saniyelik resimi kabul ettiysek burada da edelim" (translation: B seems fine; if we accepted the 1-second still on CEF, accept it here too). The D-044 and D-047 amendments were approved by the maintainer at `edb81b39`.
+- Part A (Loop, 2026-12-01 01:38-01:44Z, Log-eye2): "a1 ok / a2 ok / a3 ok". Loop on after the end: `vlc first frame elapsed_ms=9` and `elapsed_ms=8` (the first run had 1125 to 1472 ms of black before the picture); mid-pass toggles logged `loop changed on the playing input, the pass plays on looping=false/true` and started no media.
+
+**F7.** Test-only change; real desktop runs recorded in the debug session (red 3/3 with the old assertion, green 5/5 after; the 9 `single_app_service` tests 9/9; `cargo xtask ci` passed). `a_recreated_main_window_is_embedded_again` is the 04-79 proof of TYPE-06's "main window recreated" part and now passes.
+
+**PLAY-04 on the Application (orchestrator, unattended, release build at HEAD `418000a0`, data `target/round-e-probe/u4`, logs `target/round-e-probe/u4/Log-play04`).** `app-sound` wallpaper, `VolumeSilent` on, sensitivity 2. The Service log has no `reason=silent` line before the outside source (the baseline was quiet, the Renderer applied `level=1.00` at 02:35:14.656). The outside source `app_wallpaper.exe sound` (minimized, pid 39248) started at 02:35:29.910 (orchestrator's record): `sound rules muted=true reason=silent volume=0` 02:35:31.736 (1.83 s) and Renderer `audio level applied sessions=1 level=0.00` 02:35:31.754; it stopped at 02:35:46.371: `sound rules muted=false volume=100` 02:35:47.871 (1.50 s) and `level=1.00` 02:35:47.880. The probe (`target/round-e-probe/play04-probe.txt`, started late because xtask recompiled) read `level=0.000 audible=0.000000` during the mute (58 samples) and `level=1.000 audible=0.049994` otherwise (106 samples). libVLC and Media Foundation were measured on 2026-11-30 (U4d rerun: 1.69 s and 1.78 s, 1.85 s and 2.30 s).
+
+**PERF-03, S5a on mpv (orchestrator and maintainer, release build at HEAD `418000a0`, data `target/s5-recheck`, logs `target/s5-recheck/Log-s5a`, the maintainer's long video "White Silk Samurai").** Bubbles.scr was started with `SC_SCREENSAVE` at 02:37:18.9; Service `rule active condition=ScreenSaver action=Pause monitors=["\\.\DISPLAY1"]` 02:37:20.243 and Renderer `pause changed paused=true level=Light` 02:37:20.243; the maintainer moved the mouse; `rule recovered condition=ScreenSaver` 02:37:34.242 and `pause changed paused=false level=Light` 02:37:34.242. Reply: "siyahlık yok, kaldığı yerden devam etti" (translation: no black, it continued from where it was). The earlier brief black was the 5 s clip's loop wrap, so **F5 is resolved** (it was not a defect). S5b on libVLC was confirmed on 2026-11-30 ("s5b ok, sorun yok", translation: S5b ok, no problem).
+
+### Cells changed by this addendum
+
+| Cell | Before | After |
+|---|---|---|
+| TYPE-06: real window handles, main window, Play!, timeout, fights, Arguments | **FAILED**: A5 never ran the launcher path and a Use dropped the Arguments (F4); `a_recreated_main_window_is_embedded_again` failed on its setup (F7) | A5 re-checked ("f4 tamam": `"launcher"`, Play! clicked, window embedded); F7 test fixed and green; U3 04-79 tests pass |
+| PLAY-01: loop on libVLC | **FAILED** (E6, F2) | pass (`d0b3f36e`, "a1 ok / a2 ok / a3 ok", `elapsed_ms=8`/`9`); the Media Foundation cell was already passed |
+| PLAY-02: global volume on the Application | A6 sound NOT checked (F4) | pass (level 1.000, audible 0.049994, level 0.000 under the Heavy and Focus pause, "a6 tamam") |
+| PLAY-04: sound only while other apps are silent, Application | NOT cleanly measured | pass (muted 1.83 s after the outside source started, unmuted 1.50 s after it stopped); libVLC and Media Foundation were already passed |
+| PLAY-05: engine-level pause on libVLC | **FAILED** after a Heavy resume (E7, F3) | pass (`d0b3f36e`, "b sorun yok gibi", the still picture of about a second accepted as on CEF); Media Foundation and the Application were already passed |
+| PERF-03: the screen saver | U3, U5, S5b passed, **S5a unresolved** (F5) | S5a on mpv with a long video: pass ("siyahlık yok, kaldığı yerden devam etti") |
+| DESK-05: stretch mapped per engine | **FAILED** on Media Foundation (F1) | None, Uniform and Uniform to Fill pass; **Fill still letterboxed (open, completes in 04-82)** |
+| PERF-02: sleep and user switch | not run | unchanged: waits for the maintainer's offline S7/S8 run |
+
+**Complete rule re-applied (case 1, cell by cell against the requirement text and the earlier proofs):**
+
+- **TYPE-06** (Per display, Duplicate and Span: U3, A1, A2, A3; handles, main window, Play!, timeout, fights, Arguments: U3, A5 after F4, F7 test): every cell passed.
+- **PLAY-01** (loop: mpv V5 and its addendum, built-in GIF loop tests, CEF and WebView2 `dc133c6a`, libVLC and Media Foundation U3 and E6 after F2; shuffle: web and YouTube calls only, proved by TYPE-05 in 04-39; an Application has no timeline): every cell passed.
+- **PLAY-02** (mpv V1 and `844f02cc`, `3c2c9a5f`; CEF V4; WebView2 U3; libVLC and Media Foundation U4b, U4c, E2; Application U3, U4b, U4c, A6 after F4): every cell passed.
+- **PLAY-04** (mpv, CEF and WebView2: the engine-independent governor path, 04-71 V3, observed with an unmute delay of 5-6 s at a 2 s scan period, which stays a finding for /gsd-verify-work and is not a failed cell; libVLC and Media Foundation U4d rerun; Application the run above): every cell passed.
+- **PLAY-05** (mpv H1 and CEF H3 after the 04-71 fixes, built-in GIF H2, WebView2 H4; libVLC U3 and E7 after F3, Media Foundation U3 and E7, Application U3 and A6): every cell passed.
+- **PERF-03** (U3, U5, S5a, S5b): every cell passed.
+
+So **TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 are listed in `requirements-completed`** (now ENG-04, ENG-05, TYPE-06, DESK-02, PLAY-01, PLAY-02, PLAY-03, PLAY-04, PLAY-05, PROP-05, WAPI-07, PERF-03). **DESK-05 stays open** (Fill on the built-in player, plan 04-82) and **PERF-02 stays open** (the offline S7/S8 runbook).
+
+**Still open for /gsd-verify-work, not part of any cell above:** F6 (the `embed_application: false` capability), the 1032 versus 1080 first placement height of stretch-square, the 04-75 gap (a Use between two libVLC or mpv themes keeps the previous values), and the carried items of 04-71 (CEF Heavy private bytes above Light, the unmute delay of V3, the first editor window 4 px off, the duplicate mousedown of 04-39 D13, the WebView2 4K VP9 software decode).
+
+**Line endings:** docs/FEATURES.md (`w/crlf`, no final newline) was edited byte-exactly in place and keeps both; this SUMMARY, REQUIREMENTS.md, STATE.md and deferred-items.md are `w/lf` and stay so. No `cargo fmt` ran, so nothing needed restoring.
 
 ## Self-Check: PASSED
 
