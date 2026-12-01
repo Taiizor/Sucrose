@@ -10,6 +10,8 @@ use sucrose_engine::{
 };
 use sucrose_ipc::protocol::{Assignment, PlaybackSettings};
 
+#[cfg(windows)]
+use crate::window::VideoWindow;
 use crate::{
     loader::{self, LoadError},
     player::Player,
@@ -25,12 +27,13 @@ pub struct VlcEngine {
     applier: VlcApplier,
 }
 
-/// Loads the bundled libVLC (only the renderer does) and starts the player embedded in the window `wid`. libVLC follows
-/// its parent window by itself; the returned [`SurfacePump`] only tells the player the surface's new size, which the
-/// stretch mode needs (DESK-05).
+/// Loads the bundled libVLC (only the renderer does) and starts the player in the surface window `wid`: on Windows in a
+/// child window of the surface ([`VideoWindow`]) that keeps libVLC's own windows below the frame the surface holds
+/// during a Heavy pause. libVLC follows its parent window by itself; the returned [`SurfacePump`] gives that window and
+/// the player the surface's new size, which the stretch mode needs (DESK-05). The calling thread must own the surface.
 ///
 /// # Errors
-/// When libVLC is missing or cannot play the file.
+/// When libVLC is missing, the window cannot be created or libVLC cannot play the file.
 pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> {
     let vlc = loader::load_default().map_err(load_failure)?;
     let [left, top, right, bottom] = assignment.rect;
@@ -38,7 +41,21 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
         u32::try_from(right.saturating_sub(left)).unwrap_or(0),
         u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
     );
-    let player = Player::open(vlc, Some(wid), &assignment.source, &assignment.settings, size, &[])?;
+    #[cfg(windows)]
+    let window = VideoWindow::create(wid, size)?;
+    #[cfg(windows)]
+    let target = window.handle();
+    #[cfg(not(windows))]
+    let target = wid;
+    let player = match Player::open(vlc, Some(target), &assignment.source, &assignment.settings, size, &[]) {
+        Ok(player) => player,
+        Err(error) => {
+            // The player is gone and nothing renders into the window any more.
+            #[cfg(windows)]
+            window.destroy();
+            return Err(error);
+        }
+    };
     let applier = VlcApplier;
     // The set's picture controls and speed go on once the player plays; volume and mute are the audio controller's (PROP-05).
     let set = start_set(
@@ -63,7 +80,11 @@ pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> 
     let engine = Arc::new(VlcEngine { player, applier });
     Ok(Started {
         engine: Arc::clone(&engine) as Arc<dyn Engine>,
-        pump: Some(Box::new(SizePump { engine })),
+        pump: Some(Box::new(SizePump {
+            engine,
+            #[cfg(windows)]
+            window,
+        })),
     })
 }
 
@@ -81,9 +102,13 @@ fn load_failure(error: LoadError) -> EngineError {
     }
 }
 
-/// The part of the engine the surface thread drives: the new size of the surface.
+/// The part of the engine the surface thread drives: the new size of the surface, for the window libVLC plays in and
+/// the stretch mode.
 struct SizePump {
     engine: Arc<VlcEngine>,
+    /// The window libVLC plays in; it goes with the surface, after the player (see [`VideoWindow`]).
+    #[cfg(windows)]
+    window: VideoWindow,
 }
 
 impl SurfacePump for SizePump {
@@ -99,6 +124,8 @@ impl SurfacePump for SizePump {
             u32::try_from(right.saturating_sub(left)).unwrap_or(0),
             u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
         );
+        #[cfg(windows)]
+        self.window.resize(size);
         self.engine.player.set_size(size);
     }
 
@@ -144,6 +171,18 @@ impl Engine for VlcEngine {
 
     fn clock(&self) -> Option<&dyn EngineClock> {
         Some(self)
+    }
+
+    /// After a Heavy pause libVLC creates its windows again, shows them black and then the start of the file until its
+    /// seek lands, and raises them above their siblings; so the held frame stays above the window libVLC plays in (as
+    /// for Media Foundation and CEF) and goes once libVLC plays past the saved position. On Windows only, where that
+    /// window exists.
+    fn held_frame_above(&self) -> bool {
+        cfg!(windows)
+    }
+
+    fn shows_resumed_picture(&self) -> bool {
+        self.player.has_started()
     }
 
     fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {

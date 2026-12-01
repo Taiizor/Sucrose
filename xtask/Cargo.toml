@@ -17,6 +17,7 @@ sevenz-rust2 = { workspace = true }
 sha2 = { workspace = true }
 sucrose-config = { workspace = true }
 sucrose-core = { workspace = true }
+sucrose-engine-vlc = { workspace = true }
 sucrose-platform = { workspace = true }
 sysinfo = { workspace = true }
 tar = { workspace = true }

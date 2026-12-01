@@ -6,7 +6,8 @@ use std::ffi::CString;
 use sucrose_core::settings::Stretch;
 
 /// How many times the media repeats when the wallpaper loops (the legacy `BuildMedia`): libVLC restarts the input itself,
-/// which avoids the blank window a restart after `EndReached` leaves. 65535 is libVLC's maximum.
+/// which avoids the blank window a restart after `EndReached` leaves. 65535 is libVLC's maximum. A Loop Mode change during
+/// a pass sets the same count (or 0) on the input that plays (`Player::set_loop`).
 pub const REPEAT: u32 = 65_535;
 
 /// The options of the libVLC instance. The first five keep the user's own VLC configuration, Lua scripts, network
@@ -52,6 +53,14 @@ pub fn media_options(looping: bool, hardware_decoding: bool) -> Vec<String> {
         ":avcodec-hw=none".to_owned()
     });
     options
+}
+
+/// The media option that makes a new input start at `position_ms` (libVLC's `:start-time`, in seconds): the input opens
+/// there, so its first picture is the one at that position and no seek follows. Only for a media without
+/// [`media_options`]'s repeat: libVLC sends every repeat back to the start time, not to the start of the file.
+#[must_use]
+pub fn start_option(position_ms: i64) -> String {
+    format!(":start-time={}.{:03}", position_ms / 1000, position_ms % 1000)
 }
 
 /// What the stretch mode sets on the player (DESK-05, engines.md section 3): the aspect ratio, the crop geometry and the
@@ -160,6 +169,14 @@ mod tests {
         assert_eq!(media_options(false, false), [":avcodec-hw=none"]);
         assert_eq!(media_options(false, true), [":avcodec-hw=any"]);
         assert_eq!(media_options(true, false), [":input-repeat=65535", ":avcodec-hw=none"]);
+    }
+
+    #[test]
+    fn the_start_option_gives_the_position_in_seconds_with_milliseconds() {
+        assert_eq!(start_option(2601), ":start-time=2.601");
+        assert_eq!(start_option(40), ":start-time=0.040");
+        assert_eq!(start_option(5000), ":start-time=5.000");
+        assert_eq!(start_option(61_005), ":start-time=61.005");
     }
 
     #[test]

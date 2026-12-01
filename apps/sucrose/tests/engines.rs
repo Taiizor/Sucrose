@@ -315,23 +315,41 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         action: FullScreenAction::Resume,
     }));
     wait_for_renderer_log(&service, "heavy resume position=", 20);
-    wait_for_renderer_log(&service, "vlc seek landed", 20);
+    wait_for_renderer_log(&service, "vlc plays past the held position", 20);
     wait_for_renderer_log(&service, "held frame released", 20);
     let logs = renderer_logs(&service);
     for line in logs.lines().filter(|line| {
-        line.contains("heavy resume") || line.contains("vlc seek landed") || line.contains("held frame released")
+        line.contains("held frame above")
+            || line.contains("heavy resume")
+            || line.contains("vlc plays past")
+            || line.contains("held frame released")
     }) {
         eprintln!("{NAME}: {line}");
     }
-    let landed = logs
-        .lines()
-        .rev()
-        .find(|line| line.contains("vlc seek landed"))
-        .expect("the seek line");
-    let reached = field_number(landed, "reached").expect("a reached position");
+    // libVLC creates its windows again on the resume and shows black and the start of the file until its seek lands
+    // (debug libvlc-loop-and-resume-black): the held frame is above the window libVLC plays in from the hold on, and
+    // goes only after libVLC reported a time past the saved position (its answer to the seek itself is that position).
     assert!(
-        (reached - paused).abs() <= 0.3,
-        "playback goes on within 0.3 s of {paused}, it came back at {reached}"
+        logs.contains("held frame above the engine engine=\"Vlc\""),
+        "the held frame stands above libVLC: {logs}"
+    );
+    let lines: Vec<&str> = logs.lines().collect();
+    let plays = lines
+        .iter()
+        .position(|line| line.contains("vlc plays past the held position"))
+        .expect("the line of the first time past the position");
+    let released = lines
+        .iter()
+        .position(|line| line.contains("held frame released"))
+        .expect("the release line");
+    assert!(
+        released > plays,
+        "the held frame goes after libVLC plays at the position: {logs}"
+    );
+    let at = field_number(lines[plays], "at").expect("the time libVLC reported");
+    assert!(
+        (-0.05..=0.6).contains(&(at - paused)),
+        "playback goes on from {paused}: the first time libVLC reported after the resume was {at}"
     );
 
     // A second pause after the resume captures a picture again.
@@ -357,6 +375,91 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         field_number(&second, "frame").is_some_and(|fraction| fraction >= 0.01),
         "the second held frame has a picture: {second}"
     );
+}
+
+/// Loop Mode changed through the Portal while the tone video plays on libVLC, in the real renderer (PLAY-01, debug
+/// libvlc-loop-and-resume-black): turned off during the pass, the repeat count of the input that plays is set and no new
+/// media starts (no further `vlc first frame`), and the pass plays to its end; turned on after the end, the video plays
+/// again from its start. On the maintainer's screen every one of these changes showed black before the fix (a new media,
+/// whose audio switch made libVLC destroy its video output). The picture itself is read in tests/window.rs of
+/// sucrose-engine-vlc; this follows the Portal's request through the service to the renderer's engine.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; debug libvlc-loop-and-resume-black runs it"]
+#[allow(clippy::print_stderr)]
+fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
+    const NAME: &str = "loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = tone_video_or_skip(NAME) else {
+        return;
+    };
+    let service = TestService::start(
+        "vlc-loop",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !libvlc_ready(&portal) {
+        skipped(
+            NAME,
+            "libVLC is not installed next to the executable (cargo xtask fetch-engines --engine libvlc)",
+        );
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    let slots = wait_for_engine_starts_on_every_slot(&service, 1).len();
+    let first_frames = |logs: &str| logs.lines().filter(|line| line.contains("vlc first frame")).count();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while first_frames(&renderer_logs(&service)) < slots {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "libVLC showed no picture on every slot"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let started = first_frames(&renderer_logs(&service));
+
+    // About 1.5 s into the 5 s pass.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(false)));
+    wait_for_renderer_log(&service, "loop changed on the playing input", 10);
+    // The pass plays out and ends; nothing builds a new media.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let logs = renderer_logs(&service);
+    assert_eq!(
+        first_frames(&logs),
+        started,
+        "no new media after Loop Mode was turned off during the pass: {logs}"
+    );
+    assert!(
+        !logs.contains("loop turned on after the end"),
+        "nothing replays the ended video"
+    );
+
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(true)));
+    wait_for_renderer_log(&service, "loop turned on after the end", 10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while first_frames(&renderer_logs(&service)) < started + slots {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the video did not play again on every slot"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let logs = renderer_logs(&service);
+    for line in logs.lines().filter(|line| {
+        line.contains("loop changed")
+            || line.contains("loop turned on")
+            || line.contains("vlc first frame")
+            || line.contains("setting changed")
+    }) {
+        eprintln!("{NAME}: {line}");
+    }
+    assert!(!logs.contains("ERROR"), "no error: {logs}");
 }
 
 /// A brightness change in the editor reaches a running libVLC video (PROP-05, PROP-02, D-06, D-20): the tone video plays on

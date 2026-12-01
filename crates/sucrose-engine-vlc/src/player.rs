@@ -25,9 +25,10 @@ use sucrose_ipc::protocol::PlaybackSettings;
 
 use crate::{
     loader::Vlc,
-    options::{instance_args, media_options, stretch_args, wrapped},
-    properties::Adjust,
+    options::{REPEAT, instance_args, media_options, start_option, stretch_args, wrapped},
+    properties::{Adjust, SPEED_MAX},
     sys,
+    vlccore::ChildrenWrite,
 };
 
 /// Everything a libVLC event callback and the clock thread share.
@@ -38,12 +39,24 @@ struct Shared {
     failed: AtomicBool,
     /// Set when the media ran to its end without looping.
     ended: AtomicBool,
-    /// Set while a seek to a saved position is pending: the first picture is announced only after it, so the held frame
-    /// and the clock never show the start of the file.
-    holding: AtomicBool,
+    /// While a new input is on its way to a position (a `:start-time` start, or a seek after a Heavy resume), that
+    /// position in milliseconds; -1 otherwise. The first picture is announced only once libVLC reports a time past it, a
+    /// wrap or the end: libVLC echoes a seek's time at once, through `get_time` and a time event, before any picture of
+    /// it is shown, and the new input may show the start of the file first. So the held frame and the clock never take
+    /// the start of the file, a black window or the echo for the picture.
+    hold_ms: AtomicI64,
     /// Set when libVLC reported a new track or started playing: the audio switch and the volume are applied again from
     /// the clock thread, because a volume set before the audio output exists is lost.
     audio_dirty: AtomicBool,
+    /// Set while the current input took over from one that played (a rebuilt media): its audio track is not switched
+    /// until it has its video output. libVLC answers a track switch by destroying the video output the old input left
+    /// for the new one (es_out's "clean up vout after user action"), and a new output's window is black until its first
+    /// picture (debug libvlc-loop-and-resume-black). A first start and a Heavy resume have no such output to lose.
+    audio_waits: AtomicBool,
+    /// Set once the current input has its video output (libVLC's vout event).
+    video_out: AtomicBool,
+    /// When the current input got its video output, in milliseconds since `base`; [`NOT_YET`] before.
+    video_out_ms: AtomicU64,
     /// The last playback time an event reported, in milliseconds; -1 before the first.
     last_ms: AtomicI64,
     /// The length of the media in milliseconds as an event reported it; 0 while unknown.
@@ -66,8 +79,11 @@ impl Shared {
             started: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
-            holding: AtomicBool::new(false),
+            hold_ms: AtomicI64::new(-1),
             audio_dirty: AtomicBool::new(false),
+            audio_waits: AtomicBool::new(false),
+            video_out: AtomicBool::new(false),
+            video_out_ms: AtomicU64::new(NOT_YET),
             last_ms: AtomicI64::new(-1),
             length_ms: AtomicI64::new(0),
             loop_gen: AtomicU32::new(0),
@@ -88,16 +104,65 @@ impl Shared {
         self.started.store(false, Ordering::Release);
         self.failed.store(false, Ordering::Release);
         self.ended.store(false, Ordering::Release);
-        self.holding.store(false, Ordering::Release);
+        self.hold_ms.store(-1, Ordering::Release);
+        self.audio_waits.store(false, Ordering::Release);
+        self.video_out.store(false, Ordering::Release);
+        self.video_out_ms.store(NOT_YET, Ordering::Release);
         self.last_ms.store(-1, Ordering::Release);
         self.length_ms.store(0, Ordering::Release);
         self.fps_bits.store(0, Ordering::Release);
         self.opened_ms.store(elapsed_ms(self.base), Ordering::Release);
     }
 
+    /// The input has its video output (libVLC's vout event): a pending audio switch can be applied now.
+    fn video_out(&self) {
+        self.video_out_at(elapsed_ms(self.base));
+    }
+
+    /// [`Shared::video_out`] at `at_ms` since `base`; only the first output of an input counts.
+    fn video_out_at(&self, at_ms: u64) {
+        let _ = self
+            .video_out_ms
+            .compare_exchange(NOT_YET, at_ms, Ordering::AcqRel, Ordering::Acquire);
+        self.video_out.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether the audio track may be switched: the input does not wait for its video output, or it has it, or it will
+    /// not get one (it showed a picture, ended or failed).
+    fn audio_ready(&self) -> bool {
+        !self.audio_waits.load(Ordering::Acquire)
+            || self.video_out.load(Ordering::Acquire)
+            || self.started.load(Ordering::Acquire)
+            || self.ended.load(Ordering::Acquire)
+            || self.failed.load(Ordering::Acquire)
+    }
+
+    /// The new input is on its way to `position_ms`: its first picture is announced once a time past it is reported.
+    fn hold(&self, position_ms: i64) {
+        self.hold_ms.store(position_ms, Ordering::Release);
+    }
+
+    /// The position the new input is on its way to, while its first picture is held back.
+    fn hold_target(&self) -> Option<i64> {
+        let target = self.hold_ms.load(Ordering::Acquire);
+        (target >= 0).then_some(target)
+    }
+
+    /// The input did not start after all: nothing is held back any more, and nothing is announced.
+    fn unhold(&self) {
+        self.hold_ms.store(-1, Ordering::Release);
+    }
+
+    /// The input plays at the held position (or ended there): announce its picture.
+    fn end_hold(&self) {
+        self.hold_ms.store(-1, Ordering::Release);
+        self.first_frame();
+    }
+
     /// The first picture is shown: log it once and wake the clock thread.
     fn first_frame(&self) {
-        if self.holding.load(Ordering::Acquire) {
+        if self.hold_ms.load(Ordering::Acquire) >= 0 {
             return;
         }
         if !self.started.swap(true, Ordering::AcqRel) {
@@ -111,18 +176,80 @@ impl Shared {
     }
 
     /// A time event: the first picture, or a wrap back to the start of the file. Events of one player arrive one at a
-    /// time on libVLC's input thread, so the previous reading is the one before.
+    /// time on libVLC's input thread, so the previous reading is the one before. While a position is held, only a time
+    /// past it (or a wrap, from a position near the end of a looping file) says the input plays there: libVLC sends a
+    /// seek's own time back at once, measured 150 to 260 ms before the picture at that time is shown, and libVLC's time
+    /// events come about every 250 ms, so the picture is announced shortly after it is on screen.
     fn time_changed(&self, now_ms: i64) {
-        if now_ms > 0 {
-            self.first_frame();
+        self.time_changed_at(now_ms, elapsed_ms(self.base));
+    }
+
+    /// [`Shared::time_changed`] at `at_ms` since `base`.
+    ///
+    /// After a Heavy resume libVLC can report the new input's own start (about 15 ms) once, right after its new video
+    /// output came and after the seek's echo, and then the time past the position (measured in the real renderer, debug
+    /// libvlc-loop-and-resume-black). From a held position past half the file that reading looks like a wrap, and it
+    /// released the held frame before libVLC played at the position. So while a position is held, a jump back counts as
+    /// the wrap only once the input can have played from the position to the end since its video output came, at the
+    /// fastest speed a property set may ask for; an earlier one is not a wrap and is not kept as the previous reading.
+    fn time_changed_at(&self, now_ms: i64, at_ms: u64) {
+        let held = self.hold_ms.load(Ordering::Acquire);
+        let length_ms = self.length_ms.load(Ordering::Acquire);
+        let previous = self.last_ms.load(Ordering::Acquire);
+        let wrap = wrapped(previous, now_ms, length_ms);
+        if held >= 0 && wrap && !self.can_have_played_to_the_end(held, length_ms, at_ms) {
+            tracing::info!(
+                target = seconds(held),
+                at = seconds(now_ms),
+                "vlc reported the start of the input before the held position, not a wrap"
+            );
+            return;
         }
-        let previous = self.last_ms.swap(now_ms, Ordering::AcqRel);
-        if wrapped(previous, now_ms, self.length_ms.load(Ordering::Acquire)) {
+        self.last_ms.store(now_ms, Ordering::Release);
+        if wrap {
             self.loop_gen.fetch_add(1, Ordering::AcqRel);
             self.wake();
         }
+        if held >= 0 {
+            if now_ms > held || wrap {
+                tracing::info!(
+                    target = seconds(held),
+                    at = seconds(now_ms),
+                    wrap,
+                    "vlc plays past the held position"
+                );
+                self.end_hold();
+            }
+        } else if now_ms > 0 {
+            self.first_frame();
+        }
+    }
+
+    /// Whether the input can have played from `held_ms` to the end of a file of `length_ms` by `at_ms`: it plays from
+    /// its video output on (libVLC buffers until then), at most at [`SPEED_MAX`].
+    fn can_have_played_to_the_end(&self, held_ms: i64, length_ms: i64, at_ms: u64) -> bool {
+        let since = self.video_out_ms.load(Ordering::Acquire);
+        if since == NOT_YET {
+            return false;
+        }
+        let played_ms = at_ms.saturating_sub(since) as f64 * SPEED_MAX;
+        played_ms >= length_ms.saturating_sub(held_ms).max(0) as f64
+    }
+
+    /// The media ran to its end: a held position is reached as far as it can be (the last picture is shown).
+    fn end_reached(&self) {
+        self.ended.store(true, Ordering::Release);
+        let held = self.hold_ms.load(Ordering::Acquire);
+        if held >= 0 {
+            tracing::info!(target = seconds(held), "vlc ended at the held position");
+            self.end_hold();
+        }
+        self.wake();
     }
 }
+
+/// [`Shared::video_out_ms`] before the input has its video output.
+const NOT_YET: u64 = u64::MAX;
 
 fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -158,6 +285,7 @@ unsafe extern "C" fn on_event(event: *const sys::libvlc_event_t, data: *mut c_vo
         sys::libvlc_event_e_libvlc_MediaPlayerVout => {
             // SAFETY: the union member that belongs to this event type is the one libVLC filled.
             if unsafe { event.u.media_player_vout.new_count } > 0 {
+                shared.video_out();
                 shared.first_frame();
             }
         }
@@ -177,10 +305,7 @@ unsafe extern "C" fn on_event(event: *const sys::libvlc_event_t, data: *mut c_vo
             shared.wake();
         }
         sys::libvlc_event_e_libvlc_MediaPlayerPaused => shared.wake(),
-        sys::libvlc_event_e_libvlc_MediaPlayerEndReached => {
-            shared.ended.store(true, Ordering::Release);
-            shared.wake();
-        }
+        sys::libvlc_event_e_libvlc_MediaPlayerEndReached => shared.end_reached(),
         sys::libvlc_event_e_libvlc_MediaPlayerEncounteredError => {
             shared.failed.store(true, Ordering::Release);
             shared.wake();
@@ -201,11 +326,75 @@ struct Released {
     position_ms: Option<i64>,
 }
 
+/// What one try of the libvlccore loop path came to ([`LoopControl::record`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopTry {
+    /// The input that plays took the repeat count: it reads back what was set.
+    Took,
+    /// It did not: the path is off from now on, and this try said so in the log.
+    TurnedOff,
+    /// It did not, and the path was off already.
+    Off,
+}
+
+/// Whether a Loop Mode change during a pass may set the repeat count of the input that plays through libvlccore (D-047,
+/// [`crate::vlccore`]). Off when the core library lacks the functions, and from the first count that does not read
+/// back; a change during a pass then builds a new media, as without the functions.
+struct LoopControl {
+    usable: AtomicBool,
+}
+
+impl LoopControl {
+    /// The path of a player whose core functions were resolved (`resolved`) or not.
+    fn new(resolved: bool) -> Self {
+        Self {
+            usable: AtomicBool::new(resolved),
+        }
+    }
+
+    /// Whether a change during a pass tries the path.
+    fn usable(&self) -> bool {
+        self.usable.load(Ordering::Acquire)
+    }
+
+    /// Takes the outcome of one try that asked for `asked` (`None`: no core functions). A count that did not hold turns the
+    /// path off for good, with one warning.
+    fn record(&self, write: Option<ChildrenWrite>, asked: i64) -> LoopTry {
+        if write.is_some_and(ChildrenWrite::took) {
+            return LoopTry::Took;
+        }
+        if self.usable.swap(false, Ordering::AcqRel) {
+            let (held, refused) = write.map_or((0, 0), |write| (write.held, write.refused));
+            tracing::warn!(
+                asked,
+                held,
+                refused,
+                "libvlccore loop control unavailable, Loop Mode changes rebuild the media"
+            );
+            LoopTry::TurnedOff
+        } else {
+            LoopTry::Off
+        }
+    }
+}
+
 /// What the commands change; every command holds the lock for its whole libVLC work, so changes apply in order.
 struct State {
     media: MediaPtr,
     source: CString,
+    /// Whether Loop Mode is on.
     looping: bool,
+    /// Whether the media the player holds repeats (`:input-repeat`): what an input opened from it again does (a Heavy
+    /// resume). A Loop Mode change during a pass sets the repeat of the input instead, so this can differ from `looping`.
+    media_loops: bool,
+    /// Whether the input that plays repeats: the repeat of its media, or the count set on the input since
+    /// ([`Player::set_input_repeat`]). It differs from `looping` only where that count could not be set: while Loop Mode
+    /// was turned on during a pass of an input that does not repeat, that pass plays to its end, and then the clock
+    /// thread plays a repeating media from the start ([`Player::wait_event`]).
+    input_loops: bool,
+    /// Whether the held media opens at a position (`:start-time`). libVLC sends every repeat of such an input back to
+    /// that position, so its repeat is never turned on, and a Heavy resume opens a new media.
+    starts_late: bool,
     hardware_decoding: bool,
     stretch: Stretch,
     /// The surface size in pixels, which the stretch arguments follow (DESK-05).
@@ -240,6 +429,8 @@ pub struct Player {
     state: Mutex<State>,
     /// Whether the wallpaper is paused (Light and Heavy alike).
     paused: AtomicBool,
+    /// Whether a Loop Mode change during a pass sets the repeat count of the input that plays.
+    loop_control: LoopControl,
 }
 
 // SAFETY: the raw pointers are libVLC objects that are only freed in `Drop`, and libVLC's player API may be called from
@@ -270,6 +461,7 @@ impl Player {
         let shared = Arc::new(Shared::new(wake));
         let source =
             CString::new(source).map_err(|_| start_failure("the wallpaper's file name holds a NUL character"))?;
+        let loop_control = LoopControl::new(vlc.core.is_some());
         let mut player = Self {
             vlc,
             instance: ptr::null_mut(),
@@ -283,6 +475,9 @@ impl Player {
                 media: MediaPtr(ptr::null_mut()),
                 source,
                 looping: settings.looping,
+                media_loops: settings.looping,
+                input_loops: settings.looping,
+                starts_late: false,
                 hardware_decoding: settings.hardware_decoding,
                 stretch: settings.stretch,
                 size,
@@ -293,6 +488,7 @@ impl Player {
                 set_speed: None,
             }),
             paused: AtomicBool::new(false),
+            loop_control,
         };
         let options = instance_args(extra);
         let argv: Vec<*const c_char> = options.iter().map(|option| option.as_ptr()).collect();
@@ -345,9 +541,11 @@ impl Player {
         }
         {
             let mut state = player.state.lock().unwrap_or_else(PoisonError::into_inner);
-            player.shared.reset();
             player.begin(&mut state, None)?;
         }
+        // Whether libvlccore's functions are there; the first count that does not read back turns the path off with a
+        // warning ([`LoopControl::record`]).
+        tracing::info!(available = player.loop_control.usable(), "libvlccore loop control");
         Ok(player)
     }
 
@@ -401,8 +599,9 @@ impl Player {
         }
     }
 
-    /// A new media of the state's file with the options of its loop and decoder settings.
-    fn new_media(&self, state: &State) -> Result<*mut sys::libvlc_media_t, EngineError> {
+    /// A new media of the state's file with the options of its loop and decoder settings, opening at `start_ms` when it
+    /// is given (only for a media that does not repeat, see [`crate::options::start_option`]).
+    fn new_media(&self, state: &State, start_ms: Option<i64>) -> Result<*mut sys::libvlc_media_t, EngineError> {
         // SAFETY: `instance` is live and `source` is a NUL-terminated UTF-8 path.
         let media = unsafe { self.vlc.api.libvlc_media_new_path(self.instance, state.source.as_ptr()) };
         if media.is_null() {
@@ -411,7 +610,11 @@ impl Player {
                 self.last_error()
             )));
         }
-        for option in media_options(state.looping, state.hardware_decoding) {
+        let start = start_ms.filter(|_| !state.looping).map(start_option);
+        for option in media_options(state.looping, state.hardware_decoding)
+            .into_iter()
+            .chain(start)
+        {
             let Ok(option) = CString::new(option) else {
                 continue;
             };
@@ -422,34 +625,41 @@ impl Player {
     }
 
     /// Plays the state's file from the start, or from `position_ms`, on the same player: the media is built again with the
-    /// current options (the loop count is fixed when a media is created), the stretch, the sound and a held pause carry
-    /// over. The old media stops first, so no event of it reaches the new one.
+    /// current options (the repeat count is fixed when a media is created), the stretch, the sound and a held pause carry
+    /// over. The player is not stopped first: `set_media` ends the old input (no event of it comes after the call) but
+    /// keeps libVLC's video output and its window, which go on showing the last picture until the new input's first one.
+    /// A stop destroys them, and the new window stayed black until a new video output showed its first picture (about
+    /// 1.3 s on the maintainer's machine; debug libvlc-loop-and-resume-black). A media that does not repeat opens at
+    /// the position (`:start-time`), so neither the start of the file nor a seek is seen; a repeating one starts at the
+    /// start and seeks there, because libVLC sends every repeat back to the start time.
     fn begin(&self, state: &mut State, position_ms: Option<i64>) -> Result<(), EngineError> {
-        // SAFETY: `player` is live for as long as `self`.
-        unsafe { self.vlc.api.libvlc_media_player_stop(self.player) };
-        self.shared.reset();
-        let media = self.new_media(state)?;
-        // SAFETY: `player` and `media` are live; the player takes its own reference to the media.
-        unsafe { self.vlc.api.libvlc_media_player_set_media(self.player, media) };
-        let old = std::mem::replace(&mut state.media, MediaPtr(media));
-        if !old.0.is_null() {
-            // SAFETY: the old media is live and released once; the player let go of it in `set_media`.
-            unsafe { self.vlc.api.libvlc_media_release(old.0) };
-        }
-        self.apply_stretch(state);
         let position_ms = position_ms.filter(|ms| *ms > 0);
-        self.shared.holding.store(position_ms.is_some(), Ordering::Release);
+        let start_ms = position_ms.filter(|_| !state.looping);
+        let follows_an_input = !state.media.0.is_null();
+        self.replace_media(state, start_ms)?;
+        state.input_loops = state.looping;
+        self.shared.reset();
+        self.shared.audio_waits.store(follows_an_input, Ordering::Release);
+        self.apply_stretch(state);
+        if let Some(ms) = position_ms {
+            self.shared.hold(ms);
+        }
         // SAFETY: `player` is live and has its media.
         if unsafe { self.vlc.api.libvlc_media_player_play(self.player) } != 0 {
-            self.shared.holding.store(false, Ordering::Release);
+            self.shared.unhold();
             return Err(start_failure(format!(
                 "libVLC could not start playing: {}",
                 self.last_error()
             )));
         }
-        self.apply_sound(state);
+        if self.shared.audio_ready() {
+            self.apply_sound(state);
+        } else {
+            // The clock thread applies it once the new input has its video output (`Shared::audio_waits`).
+            self.shared.audio_dirty.store(true, Ordering::Release);
+        }
         self.apply_set_speed(state);
-        if let Some(ms) = position_ms {
+        if let Some(ms) = position_ms.filter(|_| start_ms.is_none()) {
             self.seek_when_ready(ms);
         }
         if self.paused.load(Ordering::Acquire) {
@@ -457,6 +667,42 @@ impl Player {
             unsafe { self.vlc.api.libvlc_media_player_set_pause(self.player, 1) };
         }
         Ok(())
+    }
+
+    /// Gives the player a new media of the state's file with the current loop and decoder options, opening at `start_ms`
+    /// when it is given and the media does not repeat. `set_media` ends the old input; the new one starts with the next
+    /// play.
+    fn replace_media(&self, state: &mut State, start_ms: Option<i64>) -> Result<(), EngineError> {
+        let media = self.new_media(state, start_ms)?;
+        // SAFETY: `player` and `media` are live; the player takes its own reference to the media and ends the old input.
+        unsafe { self.vlc.api.libvlc_media_player_set_media(self.player, media) };
+        let old = std::mem::replace(&mut state.media, MediaPtr(media));
+        if !old.0.is_null() {
+            // SAFETY: the old media is live and released once; the player let go of it in `set_media`.
+            unsafe { self.vlc.api.libvlc_media_release(old.0) };
+        }
+        state.media_loops = state.looping;
+        state.starts_late = start_ms.is_some() && !state.looping;
+        Ok(())
+    }
+
+    /// Sets the repeat count of the input that plays now to what Loop Mode asks for: libVLC reads it at the end of every
+    /// pass, so the pass that plays goes on and only its end changes (`crate::vlccore`). Whether the input took it, read
+    /// back; when it did not (no core functions, no input, another value read back), the caller builds a new media
+    /// instead, and from the first such try on every change does ([`LoopControl`]).
+    fn set_input_repeat(&self, looping: bool) -> bool {
+        if !self.loop_control.usable() {
+            return false;
+        }
+        let count = i64::from(if looping { REPEAT } else { 0 });
+        let write = self.vlc.core.as_ref().map(|core| {
+            // SAFETY: `player` is live for as long as `self`. A `libvlc_media_player_t` begins with
+            // `VLC_COMMON_MEMBERS` (lib/media_player_internal.h of libVLC 3.0), so it is the VLC object its input is
+            // created under (`input_Create(p_mi, ...)` in lib/media_player.c); of its children only the input has an
+            // `input-repeat`.
+            unsafe { core.set_children_integer(self.player.cast(), c"input-repeat", count) }
+        });
+        self.loop_control.record(write, count) == LoopTry::Took
     }
 
     /// Sets the aspect ratio, the crop and the scale the stretch mode asks for on the surface's size (DESK-05).
@@ -520,8 +766,10 @@ impl Player {
         }
     }
 
-    /// Pauses or resumes. A Heavy pause remembers the position, stops the player (the decoder and the video output go) and
-    /// the resume plays again and seeks to it; no process is suspended (PLAY-05, D-22, D-044).
+    /// Pauses or resumes. A Heavy pause remembers the position, stops the player (the decoder, the video output and
+    /// libVLC's windows go) and the resume plays again and seeks to it; no process is suspended (PLAY-05, D-22, D-044).
+    /// libVLC's new windows show black and the start of the file before the seek lands, under the frame the surface holds
+    /// above the engine's window; the first frame is announced once libVLC plays past the position.
     ///
     /// # Errors
     /// When the resume cannot start playing again; the file stays released and the next resume tries again.
@@ -534,11 +782,7 @@ impl Player {
             }
             self.paused.store(true, Ordering::Release);
             if heavy && state.released.is_none() {
-                let position_ms = self
-                    .has_started()
-                    // SAFETY: `player` is live.
-                    .then(|| unsafe { self.vlc.api.libvlc_media_player_get_time(self.player) })
-                    .filter(|ms| *ms >= 0);
+                let position_ms = self.current_position_ms();
                 // SAFETY: `player` is live.
                 unsafe { self.vlc.api.libvlc_media_player_stop(self.player) };
                 self.shared.reset();
@@ -567,15 +811,23 @@ impl Player {
         Ok(())
     }
 
-    /// Plays the stopped media again and seeks to where the Heavy pause stopped it.
+    /// Plays the stopped media again and seeks to where the Heavy pause stopped it. A media whose repeat no longer matches
+    /// Loop Mode (it was changed on the input before the pause) or that opens at a position is built again first; the stop
+    /// left no video output to keep.
     fn resume_released(&self, state: &mut State, released: Released) -> Result<(), EngineError> {
+        if state.media_loops != state.looping || state.starts_late {
+            self.replace_media(state, None)?;
+        }
+        state.input_loops = state.media_loops;
         self.shared.reset();
         self.apply_stretch(state);
         let position_ms = released.position_ms.filter(|ms| *ms > 0);
-        self.shared.holding.store(position_ms.is_some(), Ordering::Release);
+        if let Some(ms) = position_ms {
+            self.shared.hold(ms);
+        }
         // SAFETY: `player` is live and still has its media.
         if unsafe { self.vlc.api.libvlc_media_player_play(self.player) } != 0 {
-            self.shared.holding.store(false, Ordering::Release);
+            self.shared.unhold();
             return Err(start_failure(format!(
                 "libVLC could not play again: {}",
                 self.last_error()
@@ -600,11 +852,14 @@ impl Player {
     }
 
     /// Seeks to `position_ms` once the input is playing: a seek asked for before that is lost, so the call waits (a few
-    /// hundred milliseconds in practice, three seconds at most) for the length to be known, seeks, waits for the time to
-    /// arrive, and only then announces the first picture, so the held frame never gives way to the start of the file.
+    /// hundred milliseconds in practice, three seconds at most) for the length to be known, then seeks. It does not
+    /// announce the first picture: libVLC answers the seek with its own time at once (`get_time` and a time event, in the
+    /// same millisecond as the call) while the new input still shows black or the start of the file, so the picture is
+    /// announced by the first time event past the position ([`Shared::time_changed`]).
     fn seek_when_ready(&self, position_ms: i64) {
         const STEP: Duration = Duration::from_millis(20);
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let asked = Instant::now();
+        let deadline = asked + Duration::from_secs(3);
         while Instant::now() < deadline {
             // SAFETY: `player` is live for as long as `self`.
             let (state, length) = unsafe {
@@ -616,31 +871,19 @@ impl Player {
             if state == sys::libvlc_state_t_libvlc_Playing && length > 0 {
                 break;
             }
+            // An error is a failed start (`start_failure`), and the end announces its last picture itself.
             if state == sys::libvlc_state_t_libvlc_Error || state == sys::libvlc_state_t_libvlc_Ended {
-                self.shared.holding.store(false, Ordering::Release);
                 return;
             }
             thread::sleep(STEP);
         }
         // SAFETY: `player` is live; the input is playing, so the seek is taken.
         unsafe { self.vlc.api.libvlc_media_player_set_time(self.player, position_ms) };
-        let arrival = Instant::now() + Duration::from_millis(1500);
-        let mut reached = -1;
-        while Instant::now() < arrival {
-            // SAFETY: `player` is live for as long as `self`.
-            reached = unsafe { self.vlc.api.libvlc_media_player_get_time(self.player) };
-            if reached >= position_ms - 250 {
-                break;
-            }
-            thread::sleep(STEP);
-        }
         tracing::info!(
             target = seconds(position_ms),
-            reached = seconds(reached),
-            "vlc seek landed"
+            waited_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "vlc seek asked"
         );
-        self.shared.holding.store(false, Ordering::Release);
-        self.shared.first_frame();
     }
 
     /// Mutes or unmutes the page: the audio track goes off or on again, whatever the role (the audio controller's mute of a
@@ -651,9 +894,10 @@ impl Player {
     pub fn set_page_mute(&self, muted: bool) -> Result<(), EngineError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.page_muted = muted;
-        if state.released.is_none() {
+        if state.released.is_none() && self.shared.audio_ready() {
             self.apply_sound(&state);
         }
+        // Applied again (or first) by the clock thread once the input has its tracks and its video output.
         self.shared.audio_dirty.store(true, Ordering::Release);
         Ok(())
     }
@@ -672,16 +916,27 @@ impl Player {
     pub fn set_audio(&self, on: bool) -> Result<(), EngineError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.audio_on = on;
-        if state.released.is_none() {
+        if state.released.is_none() && self.shared.audio_ready() {
             self.apply_sound(&state);
         }
-        // The track list may not exist yet: the next track or playing event applies it again.
+        // The track list may not exist yet, and a rebuilt input's video output may not either (`Shared::audio_waits`):
+        // the clock thread applies it again once they do.
         self.shared.audio_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
-    /// Sets the loop (PLAY-01). The repeat count is fixed when a media is created, so a change builds the media again and
-    /// plays on from the current position, or from the start after the end (the legacy `SetLoop`).
+    /// Sets the loop (PLAY-01). libVLC fixes an input's repeat when it creates the input from its media (`:input-repeat`),
+    /// so:
+    /// - during a pass, the repeat count of the input that plays is set ([`Player::set_input_repeat`]): turned off, the
+    ///   pass plays on to its end and its last picture stays; turned on, the pass wraps to the start when it ends. No new
+    ///   media, so nothing of the picture changes now;
+    /// - turned on after the end, a repeating media plays from the start at once (the legacy `SetLoop`);
+    /// - while a Heavy pause holds the player stopped, the media is built for the resume, which seeks in it.
+    ///
+    /// Where the input's count cannot be set, a change during a pass falls back to a new media: turned off, a media that
+    /// does not repeat opens where the pass is (`:start-time`); turned on, the pass plays out and the clock thread then
+    /// plays a repeating media from the start ([`Player::wait_event`]). No new media stops the player, so libVLC's last
+    /// picture stays until the new input's first one ([`Player::begin`]).
     ///
     /// # Errors
     /// When libVLC cannot play the rebuilt media.
@@ -692,25 +947,59 @@ impl Player {
         }
         state.looping = looping;
         if state.released.is_some() {
-            // The loop count lives in the media: build the new one now, the resume plays it from the kept position.
-            // A stopped player with a new media stays stopped until the resume plays it.
-            let media = self.new_media(&state)?;
-            // SAFETY: `player` and `media` are live.
-            unsafe { self.vlc.api.libvlc_media_player_set_media(self.player, media) };
-            let old = std::mem::replace(&mut state.media, MediaPtr(media));
-            if !old.0.is_null() {
-                // SAFETY: the old media is live and released once.
-                unsafe { self.vlc.api.libvlc_media_release(old.0) };
+            // A stopped player with a new media stays stopped until the resume plays it from the kept position.
+            if state.media_loops != looping {
+                self.replace_media(&mut state, None)?;
             }
             return Ok(());
         }
-        let position_ms = if self.shared.ended.load(Ordering::Acquire) {
-            None
-        } else {
-            // SAFETY: `player` is live.
-            Some(unsafe { self.vlc.api.libvlc_media_player_get_time(self.player) })
-        };
+        if self.shared.ended.load(Ordering::Acquire) {
+            if looping {
+                tracing::info!("loop turned on after the end, playing the video from its start");
+                return self.begin(&mut state, None);
+            }
+            return Ok(());
+        }
+        if state.input_loops == looping {
+            // Turned back before the pass that plays ended: the input already does what is asked.
+            return Ok(());
+        }
+        // An input that opened at a position repeats from that position, so its repeat is never turned on.
+        if !(looping && state.starts_late) && self.set_input_repeat(looping) {
+            state.input_loops = looping;
+            tracing::info!(looping, "loop changed on the playing input, the pass plays on");
+            return Ok(());
+        }
+        if looping {
+            tracing::info!("loop turned on during the pass, the video plays again from its start when the pass ends");
+            return Ok(());
+        }
+        let position_ms = self.current_position_ms();
         self.begin(&mut state, position_ms)
+    }
+
+    /// Where the input plays now in milliseconds: libVLC's time once the first picture was shown, before that the position
+    /// a start or seek is on its way to, or `None`.
+    fn current_position_ms(&self) -> Option<i64> {
+        if self.has_started() {
+            // SAFETY: `player` is live for as long as `self`.
+            let ms = unsafe { self.vlc.api.libvlc_media_player_get_time(self.player) };
+            return (ms >= 0).then_some(ms);
+        }
+        self.shared.hold_target()
+    }
+
+    /// The pass that played when Loop Mode was turned on has ended: a repeating media plays from the start. Runs on the
+    /// clock thread, because a libVLC callback must not call libVLC; the end's last picture stays until the new first one.
+    fn loop_after_the_pass(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.looping || state.input_loops || state.released.is_some() || !self.has_ended() {
+            return;
+        }
+        tracing::info!("the pass ended with Loop Mode on, playing the video again from its start");
+        if let Err(error) = self.begin(&mut state, None) {
+            tracing::warn!(%error, "the video cannot be played again from its start");
+        }
     }
 
     /// Sets how the picture is fitted to the surface (DESK-05).
@@ -942,7 +1231,8 @@ impl Player {
     }
 
     /// Waits up to `timeout` for something the clock cares about. Only the clock thread calls it; it also applies the
-    /// sound settings libVLC could not take before its tracks and audio output existed.
+    /// sound settings libVLC could not take before its tracks and audio output existed, and plays a repeating media from
+    /// the start once a pass ends that played when Loop Mode was turned on ([`Player::set_loop`]).
     pub fn wait_event(&self, timeout: Duration) -> bool {
         let woken = {
             let guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -960,11 +1250,15 @@ impl Player {
                 }
             }
         };
-        if self.shared.audio_dirty.swap(false, Ordering::AcqRel) {
+        // A rebuilt input's audio switch waits for its video output (`Shared::audio_waits`), whose event wakes this wait.
+        if self.shared.audio_ready() && self.shared.audio_dirty.swap(false, Ordering::AcqRel) {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.released.is_none() {
                 self.apply_sound(&state);
             }
+        }
+        if self.has_ended() {
+            self.loop_after_the_pass();
         }
         woken
     }
@@ -1053,17 +1347,236 @@ mod tests {
     }
 
     #[test]
+    fn a_held_position_is_announced_only_by_a_time_past_it_not_by_the_seek_echo_or_a_new_window() {
+        let (shared, events) = shared();
+        shared.length_ms.store(5000, Ordering::Release);
+        shared.hold(2101);
+
+        // libVLC's new window, its answer to the seek (the asked time itself) and a reading from before the seek.
+        shared.first_frame();
+        shared.time_changed(2101);
+        shared.time_changed(15);
+        assert!(
+            !shared.started.load(Ordering::Acquire),
+            "nothing so far says the picture is at 2.101 s"
+        );
+        assert_eq!(shared.hold_target(), Some(2101));
+        assert!(
+            events.try_recv().is_err(),
+            "the clock is not woken for a picture that is not there"
+        );
+
+        shared.time_changed(2297);
+
+        assert!(
+            shared.started.load(Ordering::Acquire),
+            "a time past the position announces the picture"
+        );
+        assert_eq!(shared.hold_target(), None);
+        assert!(events.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_held_position_near_the_end_of_a_looping_file_is_reached_by_the_wrap() {
+        let (shared, _events) = shared();
+        shared.length_ms.store(5000, Ordering::Release);
+        shared.hold(4928);
+        shared.time_changed_at(4928, 0);
+        shared.video_out_at(400);
+
+        // 72 ms were left at the position; libVLC reports about every 250 ms.
+        shared.time_changed_at(120, 650);
+
+        assert!(
+            shared.started.load(Ordering::Acquire),
+            "the input played past the end and wrapped"
+        );
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn the_start_of_the_input_reported_after_a_resume_seek_is_not_a_wrap() {
+        // The real renderer after a Heavy resume at 4.404 s of the 5 s tone clip (debug libvlc-loop-and-resume-black): the
+        // seek's echo, libVLC's new video output 588 ms later, at once a time of 15 ms (the input's own start), then the
+        // time past the position. The 15 ms looked like a wrap and released the held frame before the picture was there.
+        let (shared, events) = shared();
+        shared.length_ms.store(5000, Ordering::Release);
+        shared.hold(4404);
+        shared.time_changed_at(4404, 0);
+        shared.video_out_at(588);
+        while events.try_recv().is_ok() {}
+
+        shared.time_changed_at(15, 590);
+
+        assert!(
+            !shared.started.load(Ordering::Acquire),
+            "the start of the input is not the picture at 4.404 s"
+        );
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 0, "nor a wrap");
+        assert_eq!(shared.hold_target(), Some(4404));
+        assert!(events.try_recv().is_err(), "nothing wakes the clock");
+
+        shared.time_changed_at(4600, 840);
+
+        assert!(
+            shared.started.load(Ordering::Acquire),
+            "the time past the position announces the picture"
+        );
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 0);
+        assert_eq!(shared.hold_target(), None);
+    }
+
+    #[test]
+    fn a_jump_back_before_the_video_output_is_never_the_wrap_of_a_held_position() {
+        let (shared, _events) = shared();
+        shared.length_ms.store(5000, Ordering::Release);
+        shared.hold(2960);
+        shared.time_changed_at(2960, 0);
+
+        shared.time_changed_at(16, 5000);
+
+        assert!(!shared.started.load(Ordering::Acquire));
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_held_wrap_counts_from_the_time_the_input_can_have_played_to_the_end() {
+        // 72 ms are left at 4.928 s: at the fastest speed (5) that takes 14.4 ms of play from the video output on.
+        let held_at = |at_ms: u64| {
+            let (shared, _events) = shared();
+            shared.length_ms.store(5000, Ordering::Release);
+            shared.hold(4928);
+            shared.time_changed_at(4928, 0);
+            shared.video_out_at(100);
+            shared.time_changed_at(15, at_ms);
+            shared.loop_gen.load(Ordering::Acquire)
+        };
+
+        assert_eq!(held_at(114), 0, "14 ms of play at speed 5 reach 4.998 s");
+        assert_eq!(held_at(115), 1, "15 ms reach the end");
+        assert_eq!(held_at(101), 0);
+    }
+
+    #[test]
+    fn without_a_held_position_a_jump_back_is_a_wrap_at_once() {
+        let (shared, _events) = shared();
+        shared.length_ms.store(5000, Ordering::Release);
+        shared.time_changed_at(4600, 0);
+
+        shared.time_changed_at(15, 1);
+
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_held_position_is_reached_by_the_end_of_a_file_that_does_not_loop() {
+        let (shared, events) = shared();
+        shared.hold(4990);
+
+        shared.end_reached();
+
+        assert!(shared.started.load(Ordering::Acquire), "the last picture is shown");
+        assert!(shared.ended.load(Ordering::Acquire));
+        assert!(events.try_recv().is_ok());
+    }
+
+    #[test]
+    fn without_a_held_position_the_first_time_or_window_announces_the_picture() {
+        let (shared, _events) = shared();
+        shared.time_changed(0);
+        assert!(!shared.started.load(Ordering::Acquire), "time 0 is no picture yet");
+        shared.time_changed(150);
+        assert!(shared.started.load(Ordering::Acquire));
+
+        let (shared, _events) = self::shared();
+        shared.hold(3000);
+        shared.unhold();
+        shared.first_frame();
+        assert!(
+            shared.started.load(Ordering::Acquire),
+            "a start that was given up holds nothing back"
+        );
+    }
+
+    #[test]
+    fn without_the_core_functions_a_loop_change_builds_a_new_media() {
+        // The loader found a core library lacking one of the functions (`Vlc::core` is `None`).
+        let control = LoopControl::new(false);
+
+        assert!(!control.usable());
+        assert_eq!(control.record(None, 0), LoopTry::Off, "no second warning");
+    }
+
+    #[test]
+    fn a_count_that_does_not_read_back_turns_the_loop_path_off_for_good_with_one_warning() {
+        let control = LoopControl::new(true);
+        assert!(control.usable());
+        assert_eq!(
+            control.record(Some(ChildrenWrite { held: 1, refused: 0 }), 0),
+            LoopTry::Took
+        );
+        assert!(control.usable());
+
+        assert_eq!(
+            control.record(Some(ChildrenWrite { held: 0, refused: 1 }), 65_535),
+            LoopTry::TurnedOff,
+            "the input read back another count"
+        );
+        assert!(!control.usable(), "every later change builds a new media");
+        assert_eq!(
+            control.record(Some(ChildrenWrite { held: 0, refused: 0 }), 0),
+            LoopTry::Off,
+            "the warning is logged once"
+        );
+    }
+
+    #[test]
+    fn a_core_that_finds_no_input_with_the_count_turns_the_loop_path_off() {
+        let control = LoopControl::new(true);
+
+        assert_eq!(control.record(Some(ChildrenWrite::default()), 0), LoopTry::TurnedOff);
+        assert!(!control.usable());
+    }
+
+    #[test]
+    fn a_rebuilt_inputs_audio_switch_waits_for_its_video_output() {
+        let (shared, events) = shared();
+        assert!(shared.audio_ready(), "a first start switches the track at once");
+
+        shared.audio_waits.store(true, Ordering::Release);
+        assert!(
+            !shared.audio_ready(),
+            "a rebuilt input keeps the old video output first"
+        );
+        shared.video_out();
+        assert!(shared.audio_ready(), "its video output is taken");
+        assert!(events.try_recv().is_ok(), "the video output wakes the clock thread");
+
+        shared.reset();
+        shared.audio_waits.store(true, Ordering::Release);
+        shared.ended.store(true, Ordering::Release);
+        assert!(
+            shared.audio_ready(),
+            "an input that ended gets no video output any more"
+        );
+        shared.reset();
+        assert!(shared.audio_ready(), "a new media forgets the wait");
+    }
+
+    #[test]
     fn a_new_media_forgets_the_old_one_but_keeps_the_loop_count() {
         let (shared, _events) = shared();
         shared.length_ms.store(5000, Ordering::Release);
         shared.time_changed(4900);
         shared.time_changed(100);
         shared.ended.store(true, Ordering::Release);
+        shared.hold(1000);
 
         shared.reset();
 
         assert!(!shared.started.load(Ordering::Acquire));
         assert!(!shared.ended.load(Ordering::Acquire));
+        assert_eq!(shared.hold_target(), None);
         assert_eq!(shared.last_ms.load(Ordering::Acquire), -1);
         assert_eq!(shared.length_ms.load(Ordering::Acquire), 0);
         assert_eq!(shared.loop_gen.load(Ordering::Acquire), 1);

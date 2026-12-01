@@ -11,7 +11,7 @@ use std::fmt;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 
-use crate::sys;
+use crate::{sys, vlccore::Core};
 
 /// File names libVLC has on this OS, in the order they are tried in every folder.
 #[cfg(windows)]
@@ -49,6 +49,9 @@ pub struct Vlc {
     pub path: PathBuf,
     /// The version text `libvlc_get_version` reports, such as `3.0.24 Vetinari`.
     pub version: String,
+    /// libvlccore's variable functions, which change the loop of the input that plays; `None` when the core library
+    /// next to libVLC lacks one of them (logged once as a warning), and a Loop Mode change then builds a new media.
+    pub core: Option<Core>,
 }
 
 impl fmt::Debug for Vlc {
@@ -291,10 +294,24 @@ pub fn load(path: &Path) -> Result<Vlc, LoadError> {
         source,
     })?;
     tracing::info!(path = %path.display(), version = %version, "loaded libVLC");
+    // libVLC loaded its core from beside it already; this takes one more reference to the same module.
+    let core_path = path.with_file_name(CORE_NAME);
+    let core = match open(&core_path).map(Core::resolve) {
+        Ok(Ok(core)) => Some(core),
+        Ok(Err(error)) => {
+            tracing::warn!(path = %core_path.display(), %error, "libvlccore loop control unavailable, Loop Mode changes rebuild the media");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(path = %core_path.display(), %error, "libvlccore loop control unavailable, Loop Mode changes rebuild the media");
+            None
+        }
+    };
     Ok(Vlc {
         api,
         path: path.to_path_buf(),
         version,
+        core,
     })
 }
 

@@ -48,7 +48,17 @@ fn tone_video() -> PathBuf {
 }
 
 fn open(looping: bool) -> Player {
-    let vlc = loader::load(&fetched_dll()).unwrap_or_else(|error| panic!("{error} ({})", error.hint()));
+    open_with(looping, true)
+}
+
+/// `open`, optionally without libvlccore's variable functions: a Loop Mode change during a pass then builds a new media
+/// (the fallback of `Player::set_loop`).
+fn open_with(looping: bool, core: bool) -> Player {
+    let mut vlc = loader::load(&fetched_dll()).unwrap_or_else(|error| panic!("{error} ({})", error.hint()));
+    assert!(vlc.core.is_some(), "the fetched libvlccore has the variable functions");
+    if !core {
+        vlc.core = None;
+    }
     let settings = PlaybackSettings {
         looping,
         volume: 100,
@@ -101,8 +111,30 @@ fn without_the_loop_the_video_ends_and_the_loop_turned_on_plays_it_again_from_th
 
 #[test]
 #[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
-fn a_live_loop_change_plays_on_from_the_current_position() {
+fn a_loop_turned_off_during_the_pass_lets_the_same_input_play_out() {
     let player = open(true);
+    wait_until(12, "first frame", || player.has_started());
+    wait_until(12, "position past 2 s", || {
+        player.position_s().is_some_and(|p| p >= 2.0)
+    });
+
+    player.set_loop(false).expect("the loop can be turned off live");
+    // The repeat count of the input that plays was set: no new media, so its picture stays announced.
+    assert!(player.has_started(), "the input that plays was not replaced");
+    let position = player.position_s().expect("a position");
+    eprintln!("after the loop change at {position:.2} s");
+    assert!(
+        position >= 1.5,
+        "the video went on from where it was, not from 0: {position}"
+    );
+    wait_until(12, "end without the loop", || player.has_ended());
+    assert_eq!(player.loop_gen(), 0, "the pass ended instead of wrapping");
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn without_the_core_functions_a_loop_turned_off_during_the_pass_opens_a_new_media_at_the_position() {
+    let player = open_with(true, false);
     wait_until(12, "first frame", || player.has_started());
     wait_until(12, "position past 2 s", || {
         player.position_s().is_some_and(|p| p >= 2.0)
@@ -118,6 +150,68 @@ fn a_live_loop_change_plays_on_from_the_current_position() {
         "the video went on from where it was, not from 0: {position}"
     );
     wait_until(12, "end without the loop", || player.has_ended());
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_loop_turned_on_during_the_pass_wraps_the_same_input_at_its_end() {
+    let player = open(false);
+    wait_until(12, "position past 1 s", || {
+        player.position_s().is_some_and(|p| p >= 1.0)
+    });
+
+    player.set_loop(true).expect("the loop can be turned on while playing");
+
+    // No clock thread waits on this player, so nothing could play a new media: the input wraps by its own repeat.
+    let mut announced = true;
+    wait_until(12, "the wrap at the end of the pass", || {
+        announced &= player.has_started();
+        player.loop_gen() >= 1
+    });
+    eprintln!("wrapped, loop_gen {}", player.loop_gen());
+    assert!(announced, "the input that plays was never replaced");
+    assert!(!player.has_ended(), "a looping video does not end");
+    assert!(
+        player.position_s().is_some_and(|p| p < 2.0),
+        "it plays again from its start"
+    );
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn without_the_core_functions_a_loop_turned_on_during_the_pass_lets_it_play_out_and_then_loops_from_the_start() {
+    let player = open_with(false, false);
+    wait_until(12, "position past 1 s", || {
+        player.position_s().is_some_and(|p| p >= 1.0)
+    });
+    let before = player.position_s().expect("a position");
+
+    player.set_loop(true).expect("the loop can be turned on while playing");
+
+    // The pass plays on: no new media, so the first frame stays shown and the position keeps going.
+    assert!(player.has_started(), "the pass that plays was not replaced");
+    std::thread::sleep(Duration::from_millis(400));
+    let later = player.position_s().expect("a position");
+    assert!(
+        later > before + 0.2,
+        "the pass went on from {before:.2} s: {later:.2} s"
+    );
+    // The renderer's clock thread waits on the player; when the pass ends, that wait plays the video from the start
+    // with the repeat, which then wraps.
+    let mut restarted_from = None;
+    wait_until(20, "the loop after the pass", || {
+        player.wait_event(Duration::from_millis(50));
+        if restarted_from.is_none() && !player.has_ended() && player.position_s().is_some_and(|p| p < 1.0) {
+            restarted_from = player.position_s();
+        }
+        player.loop_gen() >= 1
+    });
+    eprintln!("played again from {restarted_from:?} s, loop_gen {}", player.loop_gen());
+    assert!(
+        restarted_from.is_some(),
+        "the video played again from its start after the pass"
+    );
+    assert!(!player.has_ended(), "a looping video does not end");
 }
 
 #[test]
@@ -144,6 +238,28 @@ fn a_heavy_pause_stops_the_player_and_the_resume_goes_on_from_its_position() {
         (1.2..3.5).contains(&position),
         "playback went on near 1.5 s: {position}"
     );
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_heavy_resume_after_a_loop_change_during_the_pass_keeps_the_new_loop() {
+    let player = open(true);
+    wait_until(12, "position past 1 s", || {
+        player.position_s().is_some_and(|p| p >= 1.0)
+    });
+    player
+        .set_loop(false)
+        .expect("the loop turned off on the playing input");
+    assert!(player.has_started(), "the input that plays was not replaced");
+
+    // The Heavy pause stops the input; the resume opens a new one, whose media must not repeat any more.
+    player.set_paused(true, false).expect("Light pause");
+    player.set_paused(true, true).expect("Heavy pause");
+    player.set_paused(false, true).expect("resume");
+    let wraps = player.loop_gen();
+
+    wait_until(12, "the end without the loop after the resume", || player.has_ended());
+    assert_eq!(player.loop_gen(), wraps, "the resumed video ended instead of wrapping");
 }
 
 #[test]
@@ -216,7 +332,8 @@ fn the_audio_track_follows_the_role_and_the_page_mute() {
 #[test]
 #[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
 fn the_property_sets_picture_and_speed_survive_a_rebuilt_media_and_a_new_source() {
-    let player = open(true);
+    // Without the core functions a loop change builds the media again.
+    let player = open_with(true, false);
     wait_until(12, "first frame", || player.has_started());
     player.set_adjust(Adjust::Brightness, 1.5).expect("the brightness");
     player.set_adjust(Adjust::Hue, -90.0).expect("the hue");

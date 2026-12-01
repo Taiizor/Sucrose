@@ -20,6 +20,7 @@ use std::time::Duration;
 use bzip2::read::BzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sucrose_engine_vlc::vlccore::SYMBOLS as VLC_CORE_SYMBOLS;
 
 /// The pin manifest, compiled in so the task works from any working directory.
 const MANIFEST: &str = include_str!("../engines.toml");
@@ -552,10 +553,113 @@ fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
         fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
     }
 
+    // A libVLC of another version may lack the libvlccore functions the player calls (D-047): refuse it before anything is
+    // placed, and check every placed copy too.
+    check_vlc_core_exports(&dist.join("libvlccore.dll"), pin)?;
     for folder in destinations(target_dir, &pin.arch, host) {
         place_vlc(&dist, &folder, pin)?;
+        check_vlc_core_exports(&folder.join("vlc").join("libvlccore.dll"), pin)?;
     }
     Ok(())
+}
+
+/// Checks that the libVLC core library `core` of `pin` exports every libvlccore function the player calls to change Loop
+/// Mode on the input that plays (D-047, `sucrose_engine_vlc::vlccore::SYMBOLS`). They are not libVLC's public API, so a
+/// new pin may lack them; the player would then rebuild the media at every Loop Mode change, which shows black. The file
+/// is read, never loaded.
+fn check_vlc_core_exports(core: &Path, pin: &Pin) -> Result<(), String> {
+    let image = fs::read(core).map_err(|e| format!("cannot read {}: {e}", core.display()))?;
+    let exports = pe_export_names(&image).map_err(|e| format!("{}: {e}", core.display()))?;
+    let missing = missing_exports(&exports, &VLC_CORE_SYMBOLS);
+    if missing.is_empty() {
+        println!(
+            "{}: {} exports the {} libvlccore functions the player calls",
+            pin.arch,
+            core.display(),
+            VLC_CORE_SYMBOLS.len()
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "the {} pin of {}: {} does not export {}, which the libVLC player calls to change Loop Mode on the playing \
+         input (D-047, crates/sucrose-engine-vlc/src/vlccore.rs); check that version's libvlccore API before pinning it",
+        pin.arch,
+        pin.describe(),
+        core.display(),
+        missing.join(", ")
+    ))
+}
+
+/// The names of `required` that `exports` lacks, in the order of `required`.
+fn missing_exports<'a>(exports: &[String], required: &[&'a str]) -> Vec<&'a str> {
+    required
+        .iter()
+        .copied()
+        .filter(|name| !exports.iter().any(|export| export == name))
+        .collect()
+}
+
+/// The names a PE image (a Windows DLL of any of the pinned architectures) exports, read from its export directory.
+fn pe_export_names(image: &[u8]) -> Result<Vec<String>, String> {
+    let bad = |what: &str| format!("not a PE image whose export table can be read ({what})");
+    let u16_at = |at: usize| {
+        let bytes = image.get(at..at.checked_add(2)?)?;
+        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+    };
+    let u32_at = |at: usize| {
+        let bytes = image.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    let index = |value: u32| usize::try_from(value).ok();
+    if image.get(..2) != Some(b"MZ".as_slice()) {
+        return Err(bad("no MZ header"));
+    }
+    let pe = u32_at(0x3c).and_then(index).ok_or_else(|| bad("a cut DOS header"))?;
+    if image.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0".as_slice()) {
+        return Err(bad("no PE signature"));
+    }
+    let coff = pe + 4;
+    let sections = u16_at(coff + 2).ok_or_else(|| bad("a cut COFF header"))?;
+    let optional_size = u16_at(coff + 16).ok_or_else(|| bad("a cut COFF header"))?;
+    let optional = coff + 20;
+    // PE32 (i686) and PE32+ (x86_64, aarch64) place the data directories at different offsets.
+    let (count_at, directories) = match u16_at(optional) {
+        Some(0x10b) => (optional + 92, optional + 96),
+        Some(0x20b) => (optional + 108, optional + 112),
+        _ => return Err(bad("an unknown optional header")),
+    };
+    let directory_count = u32_at(count_at).ok_or_else(|| bad("a cut optional header"))?;
+    let export_rva = u32_at(directories).ok_or_else(|| bad("a cut optional header"))?;
+    if directory_count == 0 || export_rva == 0 {
+        return Ok(Vec::new());
+    }
+    let table = optional + usize::from(optional_size);
+    // The file offset of an address of the loaded image, through the section that maps it.
+    let offset_of = |rva: u32| {
+        (0..usize::from(sections)).find_map(|section| {
+            let header = table.checked_add(section.checked_mul(40)?)?;
+            let virtual_size = u32_at(header + 8)?;
+            let address = u32_at(header + 12)?;
+            let raw_size = u32_at(header + 16)?;
+            let raw = u32_at(header + 20)?;
+            let into = rva.checked_sub(address)?;
+            (into < virtual_size.max(raw_size)).then(|| index(raw.checked_add(into)?))?
+        })
+    };
+    let export = offset_of(export_rva).ok_or_else(|| bad("an export directory outside every section"))?;
+    let count = u32_at(export + 24).ok_or_else(|| bad("a cut export directory"))?;
+    let names = u32_at(export + 32)
+        .and_then(offset_of)
+        .ok_or_else(|| bad("a name table outside every section"))?;
+    (0..index(count).ok_or_else(|| bad("too many names"))?)
+        .map(|at| {
+            let start = u32_at(names.checked_add(at.checked_mul(4)?)?).and_then(offset_of)?;
+            let rest = image.get(start..)?;
+            let name = &rest[..rest.iter().position(|byte| *byte == 0)?];
+            String::from_utf8(name.to_vec()).ok()
+        })
+        .collect::<Option<Vec<String>>>()
+        .ok_or_else(|| bad("an export name outside the image"))
 }
 
 /// Copies the DLLs and `plugins/` of `dist` into `<folder>/vlc`, replacing what was there. The folder is built beside
@@ -1881,5 +1985,143 @@ mod tests {
         assert_eq!(fs::read(placed.join("libvlc.dll")).expect("dll"), b"new lib");
         assert!(!placed.join("stale.txt").exists());
         assert!(!placed.join("plugins").join("codec").exists());
+    }
+
+    /// A minimal PE image (PE32+ when `wide`, else PE32) with one section at file offset 0x200 that holds an export
+    /// directory naming `names`.
+    fn pe_image(names: &[&str], wide: bool) -> Vec<u8> {
+        fn put(image: &mut [u8], at: usize, bytes: &[u8]) {
+            image[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        const RAW: usize = 0x200;
+        const RVA: u32 = 0x1000;
+        let mut image = vec![0_u8; RAW];
+        put(&mut image, 0, b"MZ");
+        let pe = 0x80_usize;
+        put(&mut image, 0x3c, &u32::try_from(pe).expect("small").to_le_bytes());
+        put(&mut image, pe, b"PE\0\0");
+        let coff = pe + 4;
+        put(&mut image, coff + 2, &1_u16.to_le_bytes());
+        let optional_size: u16 = if wide { 240 } else { 224 };
+        put(&mut image, coff + 16, &optional_size.to_le_bytes());
+        let optional = coff + 20;
+        let (magic, count_at, directories) = if wide {
+            (0x20b_u16, optional + 108, optional + 112)
+        } else {
+            (0x10b_u16, optional + 92, optional + 96)
+        };
+        put(&mut image, optional, &magic.to_le_bytes());
+        put(&mut image, count_at, &16_u32.to_le_bytes());
+
+        // The export directory (40 bytes), the name table, then the names.
+        let rva_of = |offset: usize| RVA + u32::try_from(offset).expect("small");
+        let table = 40;
+        let mut strings = Vec::new();
+        let mut name_rvas = Vec::new();
+        for name in names {
+            name_rvas.extend_from_slice(&rva_of(table + 4 * names.len() + strings.len()).to_le_bytes());
+            strings.extend_from_slice(name.as_bytes());
+            strings.push(0);
+        }
+        let mut data = vec![0_u8; table];
+        put(&mut data, 24, &u32::try_from(names.len()).expect("small").to_le_bytes());
+        put(&mut data, 32, &rva_of(table).to_le_bytes());
+        data.extend_from_slice(&name_rvas);
+        data.extend_from_slice(&strings);
+        let size = u32::try_from(data.len()).expect("small");
+
+        put(&mut image, directories, &RVA.to_le_bytes());
+        put(&mut image, directories + 4, &size.to_le_bytes());
+        let section = optional + usize::from(optional_size);
+        put(&mut image, section, b".edata");
+        put(&mut image, section + 8, &size.to_le_bytes());
+        put(&mut image, section + 12, &RVA.to_le_bytes());
+        put(&mut image, section + 16, &size.to_le_bytes());
+        put(
+            &mut image,
+            section + 20,
+            &u32::try_from(RAW).expect("small").to_le_bytes(),
+        );
+        image.extend_from_slice(&data);
+        image
+    }
+
+    #[test]
+    fn the_export_names_of_a_pe32_and_a_pe32_plus_image_are_read_without_loading_it() {
+        for wide in [true, false] {
+            let image = pe_image(&["var_Type", "libvlc_new"], wide);
+
+            assert_eq!(
+                pe_export_names(&image).expect("a PE image"),
+                ["var_Type", "libvlc_new"],
+                "wide={wide}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_pe_image_or_is_cut_is_refused() {
+        assert!(
+            pe_export_names(b"core").is_err(),
+            "the placeholder of the extraction tests"
+        );
+        let image = pe_image(&VLC_CORE_SYMBOLS, true);
+        assert!(pe_export_names(&image[..0x210]).is_err(), "a name table cut off");
+    }
+
+    #[test]
+    fn missing_exports_lists_every_required_name_the_image_lacks_in_order() {
+        let exports = vec!["var_Type".to_owned(), "vlc_list_release".to_owned()];
+
+        assert_eq!(
+            missing_exports(&exports, &VLC_CORE_SYMBOLS),
+            ["var_SetChecked", "var_GetChecked", "vlc_list_children"]
+        );
+        assert_eq!(missing_exports(&[], &["a"]), ["a"]);
+        assert!(missing_exports(&exports, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_libvlc_pin_whose_core_lacks_a_player_function_is_refused_with_the_names_and_the_pin() {
+        let scratch = Scratch::new("vlc-core-exports");
+        let pin = vlc_pin("x86_64");
+        let core = scratch.0.join("libvlccore.dll");
+        let mut names: Vec<&str> = VLC_CORE_SYMBOLS.to_vec();
+        names.retain(|name| *name != "var_GetChecked" && *name != "vlc_list_children");
+        names.push("libvlc_InternalInit");
+        fs::write(&core, pe_image(&names, true)).expect("write");
+
+        let error = check_vlc_core_exports(&core, &pin).expect_err("two functions are missing");
+
+        assert!(error.contains("var_GetChecked, vlc_list_children"), "{error}");
+        assert!(
+            error.contains("x86_64") && error.contains("3.0.24"),
+            "names the pin: {error}"
+        );
+        assert!(error.contains("D-047"), "{error}");
+
+        // Every function exported: accepted. One short of that: refused.
+        fs::write(&core, pe_image(&VLC_CORE_SYMBOLS, false)).expect("write");
+        check_vlc_core_exports(&core, &pin).expect("all of them are there");
+        fs::write(&core, pe_image(&VLC_CORE_SYMBOLS[..VLC_CORE_SYMBOLS.len() - 1], false)).expect("write");
+        let error = check_vlc_core_exports(&core, &pin).expect_err("the last one is missing");
+        assert!(error.contains("vlc_list_release"), "{error}");
+    }
+
+    #[test]
+    #[ignore = "reads the libVLC fetched with cargo xtask fetch-engines --engine libvlc --arch all"]
+    fn every_fetched_libvlccore_exports_the_functions_the_player_calls() {
+        let pins = parse_manifest(MANIFEST).expect("manifest parses");
+        let mut checked = 0;
+        for pin in pins.iter().filter(|pin| pin.is_libvlc()) {
+            let core = vlc_cache_dir(pin, &crate::target_dir())
+                .join("dist")
+                .join("libvlccore.dll");
+            if core.is_file() {
+                check_vlc_core_exports(&core, pin).expect("the pinned libvlccore exports them");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no libVLC was fetched");
     }
 }

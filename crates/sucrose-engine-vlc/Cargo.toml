@@ -16,12 +16,27 @@ sucrose-ipc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+# The window libVLC plays in, a child of the desktop surface (src/window.rs).
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 # Exposes Player::open_for_tests (dummy video and audio outputs, no window) to the crate's own tests only.
 test-support = []
 
 [dev-dependencies]
 sucrose-engine-vlc = { workspace = true, features = ["test-support"] }
+# The window test builds the renderer's assignment, whose web profile kind lives there (tests/window.rs).
+sucrose-engine-web = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The window test reads its own window back with PrintWindow (tests/window.rs).
+windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
 
 [lints]
 workspace = true
