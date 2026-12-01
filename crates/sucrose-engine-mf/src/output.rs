@@ -40,6 +40,10 @@ pub fn frame_texture_size(native: (u32, u32)) -> Option<(u32, u32)> {
 /// How long a paused, ended or released player waits for a command before it looks at the media engine again.
 pub const IDLE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The longest the worker waits for one vertical blank (T-04-179, 04-88): a display that delivers none cannot keep the
+/// player from stopping, and its pacing falls back to a short sleep.
+pub const VBLANK_WAIT_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// How the player's render loop waits for its next turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pace {
@@ -157,7 +161,8 @@ mod gpu {
         core::Interface,
     };
 
-    use super::{OutputFault, draw_rects, frame_texture_size};
+    use super::{OutputFault, VBLANK_WAIT_BOUND, draw_rects, frame_texture_size};
+    use crate::vblank::{BoundedWait, Wait};
 
     /// The swap chain's presentation model: the bitblt model draws into the window's own surface, which PrintWindow
     /// reads (the held frame of D-044); the flip models present through composition, as the rejected DirectComposition
@@ -250,8 +255,8 @@ mod gpu {
         /// The swap chain's back buffer as Direct2D's target.
         target: Option<ID2D1Bitmap1>,
         frame: Option<Frame>,
-        /// The output the window is on, for the wait for the vertical blank.
-        output: Option<IDXGIOutput>,
+        /// The wait for the vertical blank of the output the window is on, bounded by [`VBLANK_WAIT_BOUND`] (T-04-179).
+        waiter: Option<BoundedWait>,
     }
 
     /// The player's frame-server output: a Direct3D 11 device that the media engine shares through a DXGI device
@@ -266,7 +271,16 @@ mod gpu {
         size: (u32, u32),
         parts: Option<Parts>,
         vblank_warned: bool,
+        /// A vertical-blank wait timed out and no blank has come since: the timeout is logged once per stretch.
+        vblank_timed_out: bool,
     }
+
+    /// An output reference moved to the helper thread of a bounded wait.
+    struct SendOutput(IDXGIOutput);
+
+    // SAFETY: DXGI interfaces are free-threaded; the helper only calls `WaitForVBlank` on its own reference while the
+    // worker keeps the swap chain, and the reference is released when the helper's call returns (D-011).
+    unsafe impl Send for SendOutput {}
 
     fn create_device() -> Result<ID3D11Device, OutputError> {
         let mut device = None;
@@ -411,7 +425,7 @@ mod gpu {
                 context,
                 target: Some(target),
                 frame: None,
-                output: None,
+                waiter: None,
             })
         }
     }
@@ -449,6 +463,7 @@ mod gpu {
                 size,
                 parts: Some(parts),
                 vblank_warned: false,
+                vblank_timed_out: false,
             })
         }
 
@@ -590,20 +605,41 @@ mod gpu {
                 .map_err(|error| OutputError::of("Present", &error))
         }
 
-        /// Waits for the next vertical blank of the output the window is on; a window with no output, or a failed
-        /// wait, falls back to a short sleep (logged once).
+        /// Waits for the next vertical blank of the output the window is on, at most [`VBLANK_WAIT_BOUND`]: a helper
+        /// thread runs `WaitForVBlank`, so the worker (and `Player::shutdown`) never waits on a display that delivers
+        /// none (T-04-179). A window with no output, a failed wait or a timeout falls back to a short sleep (a timeout
+        /// is logged once); when a blank comes again the wait goes back to vertical blanks.
         pub fn wait_for_vblank(&mut self) {
             if let Some(parts) = self.parts.as_mut() {
-                if parts.output.is_none() {
+                if parts.waiter.is_none() {
                     // SAFETY: the swap chain is alive.
-                    parts.output = unsafe { parts.swap.GetContainingOutput() }.ok();
+                    parts.waiter = unsafe { parts.swap.GetContainingOutput() }.ok().map(|output| {
+                        let output = SendOutput(output);
+                        BoundedWait::new(move || {
+                            // SAFETY: the helper's output reference keeps the output alive for the call.
+                            unsafe { output.0.WaitForVBlank() }.is_ok()
+                        })
+                    });
                 }
-                if let Some(output) = &parts.output {
-                    // SAFETY: the output is alive.
-                    if unsafe { output.WaitForVBlank() }.is_ok() {
-                        return;
+                if let Some(waiter) = parts.waiter.as_mut() {
+                    match waiter.wait(VBLANK_WAIT_BOUND) {
+                        Wait::Blank => {
+                            self.vblank_timed_out = false;
+                            return;
+                        }
+                        Wait::TimedOut => {
+                            if !self.vblank_timed_out {
+                                self.vblank_timed_out = true;
+                                tracing::warn!(
+                                    bound_ms = VBLANK_WAIT_BOUND.as_millis(),
+                                    "the vertical blank did not come within 100 ms, the player paces its frames with a short sleep"
+                                );
+                            }
+                            thread::sleep(Duration::from_millis(4));
+                            return;
+                        }
+                        Wait::Failed => parts.waiter = None,
                     }
-                    parts.output = None;
                 }
             }
             if !self.vblank_warned {
@@ -639,7 +675,7 @@ mod gpu {
             // SAFETY: the bitmap was created for this context's device.
             unsafe { parts.context.SetTarget(&target) };
             parts.target = Some(target);
-            parts.output = None;
+            parts.waiter = None;
             self.size = surface;
             Ok(())
         }

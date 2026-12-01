@@ -1121,9 +1121,17 @@ mod imp {
             self.media.write().unwrap_or_else(PoisonError::into_inner).take();
             let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(worker) = worker {
+                let started = std::time::Instant::now();
                 drop(worker.commands);
                 if worker.thread.join().is_err() {
                     tracing::warn!("the media engine thread panicked");
+                }
+                // The vertical-blank wait is bounded (T-04-179), so the join is quick; a long one is worth a line.
+                if started.elapsed() > Duration::from_secs(1) {
+                    tracing::warn!(
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "the media engine thread took long to stop"
+                    );
                 }
             }
         }

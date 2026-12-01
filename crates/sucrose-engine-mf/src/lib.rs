@@ -15,6 +15,7 @@
 pub mod engine;
 pub mod output;
 pub mod player;
+pub mod vblank;
 
 /// Whether this build contains the built-in video player: only Windows has Media Foundation (D-002).
 pub const BUILT: bool = cfg!(windows);
