@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: executing
-stopped_at: Completed 04-84-PLAN.md
-last_updated: "2026-12-01T20:09:18.342Z"
+stopped_at: Completed 04-85-PLAN.md
+last_updated: "2026-12-01T20:29:20.393Z"
 last_activity: 2026-12-01
 last_activity_desc: Phase 04 execution started
-state_head: 31d2ee30ebd97944150bb6611ff4bcc4fc087fad
+state_head: baf6061f56722a05ded298df2fae88533ef37818
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 170
-  completed_plans: 163
+  completed_plans: 164
   percent: 38
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 ## Current Position
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 85 of 91
+Plan: 86 of 91
 Status: Ready to execute
 Last activity: 2026-12-01 — Phase 04 execution started
 Next step: Phase gates done on 2026-12-01: VALIDATION compliant, SECURITY threats_open 1 (T-04-110), REVIEW 2 critical and 26 warnings, UI 17/24, VERIFICATION gaps_found 5/7; all 46 Phase 4 requirements reverted to Pending. The gap closure round is planned (04-CONTEXT D-31 "Gap closure scope", maintainer decisions of 2026-12-01): 04-84 (mpv deny-list, T-04-110/WR-16, plus every option libmpv marks as taking a file path), 04-85 and 04-86 (the 04-75 Use gap: LoadSource carries the working copy, PROTOCOL_VERSION 17, mpv and libVLC apply the new theme's set without a restart; WR-01 working copies refreshed before every respawn; D-050), 04-87 (CR-01 payload-free drop log lines; CR-02 keeps the legacy InputType/InputDesktop model with tests and a FEATURES note; F6 embed_application true on Windows), 04-88 (Media Foundation WaitForVBlank bounded at 100 ms), 04-89 (FLAG-04-51: WebView2 theme pages take their level from a page script, msedgewebview2.exe sessions stay at full level; D-045 amendment confirmed), 04-90 (T-04-152 docs scrub extended to every planning and docs mention; COVERAGE SetMuted row), 04-91 (maintainer checkpoint, about 10 minutes: a Use between two mpv and two libVLC themes; the orchestrator runs the unattended parts). Next: /gsd-execute-phase 4 --gaps-only, then /gsd-secure-phase 04 and the phase re-verification. Still open for /gsd-verify-work 4: the 1032 versus 1080 first placement of stretch-square, the bare K1/K2 replies of 04-83, the carried findings (D13 occasional duplicate mousedown, CEF Heavy private bytes above Light, the first editor window 4 px off, D5 a); code review warnings WR-02..WR-15 and WR-17..WR-26 stay open in 04-REVIEW-DISPOSITION.md for a later round.
@@ -218,6 +218,7 @@ Progress: [████░░░░░░] 38%
 | Phase 04 P82 | 28 min | 3 tasks | 9 files |
 | Phase 04 P83 | 40 min | 3 tasks | 4 files |
 | Phase 04 P84 | 7 min | 2 tasks | 5 files |
+| Phase 04 P85 | 14 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -481,6 +482,7 @@ Recent decisions affecting current work:
 - [Phase 04]: 04-83: DESK-05 Complete by the rule (case 1): U4, K1, K2 and L1..L4 passed; the frame-server mode stays, its cost (one run each) is recorded against HWND mode and not tuned
 - [Phase 04]: Gap closure (2026-12-01): CR-02 keeps the legacy interaction model (InputType, InputDesktop) and its defaults, recorded as accepted for legacy parity; FLAG-04-51 moves the WebView2 theme-page level into a page script (D-045 amendment); the gap 2 route extends LoadSource (PROTOCOL_VERSION 17) instead of restarting the renderer
 - [Phase 04]: 04-84: libmpv removed options (listed but rejected as unknown) are counted, not failed, in the deny-list sweep; every other unreadable option fails it
+- [Phase 04]: 04-85: LoadSource (protocol 17) carries the new theme's working copy and folder; a Use in place replaces the running mpv property set and puts back what the previous set wrote
 
 ### Pending Todos
 
@@ -543,6 +545,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T20:09:04.985Z
-Stopped at: Completed 04-84-PLAN.md
+Last session: 2026-12-01T20:29:06.801Z
+Stopped at: Completed 04-85-PLAN.md
 Resume file: None
