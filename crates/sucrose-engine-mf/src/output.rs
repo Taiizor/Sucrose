@@ -49,6 +49,64 @@ pub enum Pace {
     Idle(std::time::Duration),
 }
 
+/// How the render loop waits for its next turn: an engine that plays is paced by the display, no engine, a paused or an
+/// ended one waits on commands (a play, resume, seek, load or stretch change wakes it at once).
+#[must_use]
+pub fn pace(engine: bool, paused: bool, ended: bool) -> Pace {
+    // Stub for the RED step: every turn waits for the display.
+    let _ = (engine, paused, ended);
+    Pace::VBlank
+}
+
+/// What a failed GPU call means for the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFault {
+    /// The device was removed or reset, or Direct2D wants its target made again: the output is rebuilt.
+    Lost,
+    /// Any other error: the frame is skipped.
+    Other,
+}
+
+impl OutputFault {
+    /// Tells a lost device (`DXGI_ERROR_DEVICE_REMOVED` 0x887A0005, `DXGI_ERROR_DEVICE_RESET` 0x887A0007,
+    /// `D2DERR_RECREATE_TARGET` 0x8899000C) from other errors, by HRESULT.
+    #[must_use]
+    pub fn of(hresult: u32) -> Self {
+        // Stub for the RED step.
+        let _ = hresult;
+        Self::Other
+    }
+}
+
+/// What to do about a lost device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// Make the output again and go on.
+    Rebuild,
+    /// Too many losses in a row: stop drawing and fail the renderer.
+    GiveUp,
+}
+
+/// Counts the devices lost in a row without a presented frame in between.
+#[derive(Debug, Default)]
+pub struct Losses {
+    in_a_row: u32,
+}
+
+impl Losses {
+    /// A device was lost: rebuild, or give up when this is the third loss in a row.
+    pub fn lost(&mut self) -> Recovery {
+        // Stub for the RED step.
+        self.in_a_row += 1;
+        Recovery::Rebuild
+    }
+
+    /// A frame was presented: the count starts again.
+    pub fn presented(&mut self) {
+        // Stub for the RED step.
+    }
+}
+
 #[cfg(windows)]
 pub use gpu::{OutputError, VideoOutput};
 
@@ -656,6 +714,43 @@ mod tests {
             assert_eq!(draw_rects(*stretch, (0, 540), (1920, 1080)), None, "{stretch:?}");
             assert_eq!(draw_rects(*stretch, (960, 0), (1920, 1080)), None, "{stretch:?}");
         }
+    }
+
+    #[test]
+    fn a_playing_video_is_paced_by_the_display_and_a_paused_or_ended_one_waits_for_commands() {
+        assert_eq!(pace(true, false, false), Pace::VBlank);
+        assert_eq!(pace(true, true, false), Pace::Idle(IDLE));
+        assert_eq!(pace(true, false, true), Pace::Idle(IDLE));
+        assert_eq!(pace(true, true, true), Pace::Idle(IDLE));
+        // No engine (released at Heavy, or not created yet) waits on commands whatever the flags say.
+        assert_eq!(pace(false, false, false), Pace::Idle(IDLE));
+        assert_eq!(IDLE, std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_lost_device_is_told_from_other_errors() {
+        assert_eq!(OutputFault::of(0x887A_0005), OutputFault::Lost, "DXGI_ERROR_DEVICE_REMOVED");
+        assert_eq!(OutputFault::of(0x887A_0007), OutputFault::Lost, "DXGI_ERROR_DEVICE_RESET");
+        assert_eq!(OutputFault::of(0x8899_000C), OutputFault::Lost, "D2DERR_RECREATE_TARGET");
+        assert_eq!(OutputFault::of(0x8000_4005), OutputFault::Other, "E_FAIL");
+        assert_eq!(OutputFault::of(0x887A_0001), OutputFault::Other, "DXGI_ERROR_INVALID_CALL");
+        assert_eq!(OutputFault::of(0), OutputFault::Other);
+    }
+
+    #[test]
+    fn the_third_loss_in_a_row_gives_up_and_a_presented_frame_starts_the_count_again() {
+        let mut losses = Losses::default();
+        assert_eq!(losses.lost(), Recovery::Rebuild);
+        assert_eq!(losses.lost(), Recovery::Rebuild);
+        assert_eq!(losses.lost(), Recovery::GiveUp);
+
+        let mut losses = Losses::default();
+        assert_eq!(losses.lost(), Recovery::Rebuild);
+        assert_eq!(losses.lost(), Recovery::Rebuild);
+        losses.presented();
+        assert_eq!(losses.lost(), Recovery::Rebuild, "a frame in between starts the count again");
+        assert_eq!(losses.lost(), Recovery::Rebuild);
+        assert_eq!(losses.lost(), Recovery::GiveUp);
     }
 
     #[test]
