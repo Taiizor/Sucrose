@@ -254,6 +254,8 @@ fn a_refused_name_stays_refused_with_another_case_a_list_suffix_or_an_options_pa
         "options/input-ipc-server",
         "file-local-options/log-file",
         "SCREENSHOT-DIRECTORY",
+        "LAVFI-Complex",
+        "file-local-options/dump-stats",
     ] {
         assert!(is_refused(name), "{name}");
     }
@@ -371,6 +373,79 @@ fn a_refused_name_is_never_written_and_is_reported() {
     assert!(player.written().is_empty());
     assert_eq!(applied.refused, ["input-ipc-server"]);
     assert_eq!(applied.written, 0);
+}
+
+/// One test per refused name: the list, `is_refused`, `mpv_commands`, and the applier at the start and live.
+macro_rules! refuses {
+    ($test:ident, $name:literal) => {
+        #[test]
+        fn $test() {
+            let name: &str = $name;
+            assert!(REFUSED_PROPERTIES.contains(&name), "{name} is in the list");
+            assert!(is_refused(name), "{name}");
+            let refused = mpv_commands(name, &checkbox(name, true)).expect_err(name);
+            assert_eq!(refused.name, name);
+
+            // Live: a change of the control.
+            let player = Recorder::new(&[]);
+            let applied = PropertyApplier::new(100).apply(&player, name, &checkbox(name, true));
+            assert!(player.written().is_empty(), "{name} was written live");
+            assert_eq!(applied.refused, [name]);
+            assert_eq!(applied.written, 0);
+
+            // Start: a set of one control.
+            let player = Recorder::new(&[]);
+            let mut set = builtin_set().clone();
+            set.list = vec![(name.to_owned(), checkbox(name, true))];
+            let applied = PropertyApplier::new(100).apply_set(&player, &set);
+            assert!(player.written().is_empty(), "{name} was written at the start");
+            assert_eq!(applied.refused, [name]);
+            assert!(applied.failed.is_empty(), "{applied:?}");
+        }
+    };
+}
+
+refuses!(refuses_vf, "vf");
+refuses!(refuses_af, "af");
+refuses!(refuses_lavfi_complex, "lavfi-complex");
+refuses!(refuses_dump_stats, "dump-stats");
+refuses!(refuses_screenshot_dir, "screenshot-dir");
+refuses!(refuses_watch_later_dir, "watch-later-dir");
+refuses!(refuses_input_file, "input-file");
+refuses!(refuses_sub_file, "sub-file");
+refuses!(refuses_sub_files, "sub-files");
+refuses!(refuses_audio_file, "audio-file");
+refuses!(refuses_audio_files, "audio-files");
+refuses!(refuses_external_file, "external-file");
+refuses!(refuses_external_files, "external-files");
+refuses!(refuses_profile, "profile");
+
+#[test]
+fn a_name_that_only_starts_with_a_refused_name_is_judged_by_its_own_entry() {
+    for name in ["video-zoom", "sub-file-paths", "vo-something", "profile-restore", "sub-files-x", "af-x"] {
+        assert!(!is_refused(name), "{name} is refused only by its own entry");
+    }
+    for name in ["vf-add", "options/sub-files-append", "AF-Remove", "external-files-set"] {
+        assert!(is_refused(name), "{name}");
+    }
+}
+
+#[test]
+fn an_empty_name_or_a_bare_suffix_is_not_listed_and_the_player_refuses_it() {
+    for name in ["", "-append", "-toggle", "options/"] {
+        assert!(!is_refused(name), "{name:?}");
+        assert!(!REFUSED_PROPERTIES.contains(&name), "{name:?}");
+        let player = Recorder::new(&["", "-append", "-toggle", "options/"]);
+        let applied = PropertyApplier::new(100).apply(&player, name, &checkbox(name, true));
+        assert!(player.written().is_empty(), "{name:?}");
+        assert!(applied.refused.is_empty(), "{name:?}");
+        assert_eq!(applied.written, 0);
+        assert_eq!(
+            applied.failed,
+            [(name.to_owned(), "property not found".to_owned())],
+            "{name:?}"
+        );
+    }
 }
 
 #[test]

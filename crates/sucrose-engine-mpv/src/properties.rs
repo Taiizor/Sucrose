@@ -18,8 +18,8 @@ use sucrose_core::properties::{
     Control, ControlKind, PROPERTIES_FILE, PropertiesError, SucroseProperties, parse_properties, read_properties,
 };
 
-/// The mpv properties a theme or a working copy can never set: they write files, load code or scripts, open a control
-/// channel or read more configuration. Compared in lower case, without a list suffix (`-append`, `-add`, `-pre`,
+/// The mpv properties a theme or a working copy can never set: they write files, read files, load code or scripts, open
+/// a control channel or read more configuration. Compared in lower case, without a list suffix (`-append`, `-add`, `-pre`,
 /// `-set`, `-clr`, `-remove`, `-toggle`) and without an `options/` path in front.
 pub const REFUSED_PROPERTIES: &[&str] = &[
     "stream-record",
@@ -40,6 +40,9 @@ pub const REFUSED_PROPERTIES: &[&str] = &[
     "include",
     "log-file",
     "watch-later-directory",
+    // The mpv 0.36+ names of the screenshot and watch-later directory options.
+    "screenshot-dir",
+    "watch-later-dir",
     "write-filename-in-watch-later-config",
     "save-position-on-quit",
     "use-filedir-conf",
@@ -58,6 +61,23 @@ pub const REFUSED_PROPERTIES: &[&str] = &[
     "vo-image-outdir",
     "ao",
     "terminal",
+    // Filters: libavfilter graphs can write files and the vapoursynth filter runs a script.
+    "vf",
+    "af",
+    "lavfi-complex",
+    // Writes a statistics file.
+    "dump-stats",
+    // Reads a file of input commands.
+    "input-file",
+    // Read local files; the singular forms are mpv's aliases of the plural lists, which is_refused does not map.
+    "sub-file",
+    "sub-files",
+    "audio-file",
+    "audio-files",
+    "external-file",
+    "external-files",
+    // Applies a configuration profile, which can hold any option above.
+    "profile",
 ];
 
 /// Properties the engine owns: the sound role (a follower of a Duplicate group stays silent, Phase 2 D-02) and the
