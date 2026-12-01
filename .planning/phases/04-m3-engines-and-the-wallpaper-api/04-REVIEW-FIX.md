@@ -1,6 +1,6 @@
 ---
 phase: 04-m3-engines-and-the-wallpaper-api
-fixed_at: 2026-12-01T23:17:36.181Z
+fixed_at: 2026-12-01T23:36:11.652Z
 review_path: .planning/phases/04-m3-engines-and-the-wallpaper-api/04-REVIEW.md
 iteration: 1
 findings_in_scope: 2
@@ -11,7 +11,7 @@ status: all_fixed
 
 # Phase 4: Code Review Fix Report
 
-**Fixed at:** 2026-12-01T23:17:36.181Z
+**Fixed at:** 2026-12-01T23:36:11.652Z
 **Source review:** .planning/phases/04-m3-engines-and-the-wallpaper-api/04-REVIEW.md
 **Iteration:** 1
 
@@ -20,30 +20,31 @@ status: all_fixed
 - Fixed: 2
 - Skipped: 0
 
-Verification ran in the main checkout (`use_worktrees` not used; no worktree was created), so the numbers are reproducible from the tree. IN-43..IN-46 are out of scope (`critical_warning`) and untouched.
+Out of scope and untouched: IN-47 and every other ledger finding.
 
 ## Fixed Issues
 
-### WR-27: The Hello catch-up sends `LoadSource` to renderers that cannot load a source in place
+### WR-29: A web renderer silently drops a settings difference that the Hello catch-up sends (WR-27 incomplete)
 
-**Files modified:** `apps/sucrose/src/service.rs`, `apps/sucrose/src/render.rs`
-**Commit:** 916112f3
-**Status:** fixed: requires human verification (logic change in a race window)
-**Applied fix:** The catch-up decision moved into a pure `hello_catch_up(sent, current)`. A source or settings difference (a Use) still sends `LoadSource`. A properties-only or theme_dir-only difference sends it only when `loads_in_place(sent.engine, current.engine)`, so a CEF or WebView2 renderer is never sent a message it answers with Unsupported. On the renderer side, a `LoadSource` for the source and settings it already plays skips `switch_source` (an mpv or libVLC video is not restarted) and only applies the property set and levels, and Unsupported from `load_source` for the source it already plays is a no-op instead of a failed start. A Use between two mpv or libVLC themes still reloads and applies the new set.
-**Tests added:** service `a_properties_only_difference_never_sends_load_source_to_a_web_renderer`, `a_properties_difference_reaches_a_player_and_a_use_reaches_every_engine`, `an_unchanged_assignment_and_a_moved_rectangle_send_the_right_catch_up`; render `a_load_source_for_what_plays_is_not_a_reload`, `unsupported_for_the_playing_source_is_a_no_op_and_for_another_source_a_failure`.
-**Tests run:** `cargo clippy -p sucrose --all-targets -- -D warnings` clean; `cargo test -p sucrose --bin sucrose` 693 passed, 0 failed, 2 ignored; the named load_source, working_copy, `a_copy_made_after_the_assignment_reaches_the_next_respawn` and loads_in_place tests pass.
+**Files modified:** `apps/sucrose/src/render.rs`
+**Commit:** 2431a37d
+**Status:** fixed: requires human verification (logic change in the LoadSource handling)
+**Applied fix:** `is_unsupported_for_playing_source` and its no-op arm are deleted. The LoadSource decision is now `load_in_place`: the same source with the same settings loads nothing (the WR-27 property-set-only case, which the service already keeps away from web renderers); every other load failure, including Unsupported from CEF or WebView2 for the same source with other settings, is returned and ends the renderer as a failed start, so the respawn plays the stored assignment with the new settings, as before WR-27. `played` is updated only after a load that worked. The live route was not taken: a page cannot take every changed field (hardware decoding) live.
+**Tests:** `a_web_engine_told_other_settings_for_its_page_fails_and_keeps_what_it_plays` (Unsupported with the same source and other settings is an error and `played` is unchanged; it fails if the no-op returns), `the_same_source_with_the_same_settings_loads_nothing`, `a_new_source_or_new_settings_load_and_are_remembered_only_when_the_engine_took_them`; the predicate test was replaced. The existing `a_load_source_for_what_plays_is_not_a_reload` and the 04-85, 04-86 and WR-27 tests stay green (`cargo test -p sucrose`: 695 passed, 0 failed, 2 ignored).
 
-### WR-28: The WebView2 page-volume shim leaves sounds at full level that its tracking does not reach
+### WR-30: The page-volume shim tracks every created media element and shadow root in lists that are never pruned between level changes (WR-28 fix)
 
-**Files modified:** `crates/sucrose-engine-web/src/pages/PageVolume.js`, `crates/sucrose-engine-web/tests/pages.rs`, `docs/FEATURES.md`, `docs/DECISIONS.md`
-**Commit:** 598dac9b
-**Status:** fixed: requires human verification (page script behavior; shadow and detached cases are covered by string checks, not a browser run)
-**Applied fix:** Elements are tracked when created or loading: `new Audio()` (patched constructor that still requires `new`), `document.createElement`, `HTMLMediaElement.prototype.load`, the `src` and `srcObject` setters, and `loadstart`/`play`/`playing`/`volumechange` capture listeners on the document and on every shadow root `attachShadow` made (closed ones too, the call returns the root). `applyToMedia` now walks the document, open shadow roots inside it, and the roots recorded from `attachShadow`. Remaining limits recorded in `docs/FEATURES.md` (Global volume row) and a new D-045 amendment in `docs/DECISIONS.md`: a closed shadow root the parser made from markup, a frame that blocks scripts, speech synthesis.
-**Tests added:** `the_page_volume_shim_tracks_media_when_it_is_created_or_loads_and_reaches_shadow_roots` in `crates/sucrose-engine-web/tests/pages.rs`.
-**Tests run:** `cargo clippy -p sucrose-engine-web --all-targets -- -D warnings` clean; `cargo test -p sucrose-engine-web` all passed (pages.rs 33 passed); script parse check with bun. Real WebView2 tests (output in `target/fix28-webview2.txt`), all 3 passed with ratio 0.30 and every session at level 1.00: `a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level`, `the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2`, `the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2`. `tasklist.exe` showed no sucrose process afterwards.
+**Files modified:** `crates/sucrose-engine-web/src/pages/PageVolume.js`, `crates/sucrose-engine-web/tests/pages.rs`
+**Commit:** f5510aac
+**Applied fix:** `track()` tests membership through a `WeakSet` (no linear scan). `tracked` and `roots` are filtered of dead weak references once their length passes a limit (256 at first, then twice what was left after the cleaning; `applyToMedia` resets the limits too). WR-28 behaviour (tracking on creation and load, shadow roots) is unchanged.
+**Tests:** new `the_page_volume_shim_keeps_its_tracking_lists_bounded` in `crates/sucrose-engine-web/tests/pages.rs` (string checks on the shim, as the other shim tests); `cargo test -p sucrose-engine-web` all green. The three real WebView2 tests (`a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level`, `the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2`, `the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2`) passed, 3 of 3; output in `target/wr30-webview2-tests.txt`; `tasklist.exe` showed no sucrose.exe or sucrose-portal.exe afterwards.
+
+## Verification
+
+Gates ran in the main checkout (no worktree): `cargo fmt --all`, `cargo clippy -p sucrose --all-targets -- -D warnings` and `-p sucrose-engine-web -p sucrose-engine-webview2`, `cargo test -p sucrose`, `cargo test -p sucrose-engine-web`. Line endings of the touched files stayed LF. No docs touched.
 
 ---
 
-_Fixed: 2026-12-01T23:17:36.181Z_
+_Fixed: 2026-12-01T23:36:11.652Z_
 _Fixer: Claude (gsd-code-fixer)_
 _Iteration: 1_
