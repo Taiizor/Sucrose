@@ -412,3 +412,41 @@ fn a_stretch_change_before_the_first_frame_while_paused_or_released_and_a_resize
         "the picture is not where the mode puts it: {wrong:#?}"
     );
 }
+
+/// The stop of the built-in player (T-04-179, 04-88): the worker's wait for a vertical blank is bounded, so each stop
+/// returns in time and the player starts again on the same surface. Shows a window of its own on the desktop, like the
+/// others, at the bottom of the z-order and never activated.
+#[test]
+#[ignore = "shows a window with a playing video on the desktop; plan 88 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_player_stops_and_starts_again_and_each_stop_returns_in_time() {
+    let Some(clip) = square_clip() else {
+        eprintln!("skipped: no square clip (target/mf-stretch/square240.mp4 or SUCROSE_TEST_SQUARE_VIDEO)");
+        return;
+    };
+    let top = Black::top_level();
+    let surface = Black::surface(&top);
+    let mut slow = Vec::new();
+    for cycle in 1..=3 {
+        let window = PlaybackWindow::create(surface.handle(), SURFACE.0, SURFACE.1).expect("the player's window");
+        let settings = PlaybackSettings {
+            stretch: Stretch::UniformToFill,
+            ..PlaybackSettings::default()
+        };
+        let player = Player::open(&window, &clip, &settings, SURFACE).expect("the player");
+        wait_for_first_frame(&player, &format!("cycle {cycle}"));
+        pump(&player, Duration::from_secs(2));
+        let stopping = Instant::now();
+        player.shutdown();
+        let elapsed = stopping.elapsed();
+        eprintln!("stop returned elapsed_ms={} cycle={cycle}", elapsed.as_millis());
+        if elapsed >= Duration::from_secs(2) {
+            slow.push(format!("cycle {cycle}: {elapsed:?}"));
+        }
+        drop(player);
+        drop(window);
+    }
+    drop(surface);
+    drop(top);
+    assert!(slow.is_empty(), "a stop took 2 s or more: {slow:?}");
+}
