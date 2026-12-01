@@ -13,11 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sucrose_core::settings::Stretch;
+use sucrose_core::{properties::parse_properties, settings::Stretch};
 use sucrose_engine_mpv::{
     config::{embedding_options, generated_options},
     loader::{self, Mpv},
     player::{OpenOptions, Player, PlayerEvent},
+    properties::{PropertyApplier, builtin_set},
 };
 use sucrose_ipc::protocol::PlaybackSettings;
 
@@ -554,5 +555,35 @@ fn the_playing_video_frame_rate_gives_a_30_fps_frame_period() {
     assert!(
         (period - 1.0 / 30.0).abs() < 1e-3,
         "frame period is {period} s, expected 1/30 s"
+    );
+}
+
+#[test]
+#[ignore = "needs cargo xtask fetch-engines"]
+fn a_second_set_replaces_the_values_of_the_first() {
+    let player = start(PlaybackSettings::default(), 120);
+    let first = parse_properties(
+        r#"{"PropertyList": {
+            "saturation": {"type": "slider", "text": "", "min": -100, "max": 100, "step": 1, "value": -100},
+            "brightness": {"type": "slider", "text": "", "min": -100, "max": 100, "step": 1, "value": 30}
+        }}"#,
+    )
+    .expect("the first set parses");
+    let applier = PropertyApplier::new(100);
+
+    let applied = applier.apply_set(&player, &first);
+    assert_eq!(applied.written, 2, "{applied:?}");
+    assert!((number_property(&player, "saturation") + 100.0).abs() < 1e-6);
+    assert!((number_property(&player, "brightness") - 30.0).abs() < 1e-6);
+    let replaced = applier.replace_set(&player, builtin_set());
+
+    assert!(replaced.failed.is_empty(), "{replaced:?}");
+    assert!(
+        number_property(&player, "saturation").abs() < 1e-6,
+        "saturation is back to 0"
+    );
+    assert!(
+        number_property(&player, "brightness").abs() < 1e-6,
+        "brightness is back to 0"
     );
 }

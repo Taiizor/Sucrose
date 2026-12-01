@@ -335,6 +335,7 @@ fn the_sets_volume_combines_with_the_wallpaper_volume_and_follows_a_new_global_l
         applied,
         Applied {
             written: 1,
+            restored: 0,
             failed: Vec::new(),
             refused: Vec::new()
         }

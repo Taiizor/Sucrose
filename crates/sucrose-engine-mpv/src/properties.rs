@@ -131,6 +131,8 @@ pub struct Refused {
 pub struct Applied {
     /// How many writes mpv took.
     pub written: usize,
+    /// How many names a set replacement put back to the value mpv reported before the applier first wrote them.
+    pub restored: usize,
     /// The writes mpv refused: the property name and mpv's message (never the value, it can be a password).
     pub failed: Vec<(String, String)>,
     /// The names that were refused and never set.
@@ -140,6 +142,7 @@ pub struct Applied {
 impl Applied {
     fn merge(&mut self, other: Self) {
         self.written += other.written;
+        self.restored += other.restored;
         self.failed.extend(other.failed);
         self.refused.extend(other.refused);
     }
@@ -153,6 +156,12 @@ pub trait PropertySink {
     /// # Errors
     /// mpv's description of why it refused (it never contains the value).
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
+
+    /// Reads one property as text, when the player can say. The default cannot, so nothing is put back for a name it
+    /// wrote.
+    fn get(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The legacy built-in mpv set with the D-06 `volume` slider right after `mute`.
@@ -301,25 +310,33 @@ pub fn control_from_json(key: &str, json: &str) -> Result<Control, String> {
 /// so a broken file never stops a wallpaper. A theme file with no control gives an empty set.
 #[must_use]
 pub fn start_set(working_copy: Option<&Path>, theme_dir: &Path) -> SucroseProperties {
+    start_set_reporting(working_copy, theme_dir).0
+}
+
+/// [`start_set`] that also says whether the set came from the working copy (`true`) or from the theme's file or the
+/// built-in set (`false`).
+#[must_use]
+pub fn start_set_reporting(working_copy: Option<&Path>, theme_dir: &Path) -> (SucroseProperties, bool) {
     if let Some(copy) = working_copy {
         match read_properties(copy) {
             Ok(properties) => {
                 tracing::info!("properties from working copy");
-                return properties;
+                return (properties, true);
             }
             Err(error) => {
                 tracing::warn!(%error, "the working copy of the mpv properties cannot be read, its source is used")
             }
         }
     }
-    match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
+    let set = match read_properties(&theme_dir.join(PROPERTIES_FILE)) {
         Ok(properties) => properties,
         Err(PropertiesError::Missing(_)) => builtin_set().clone(),
         Err(error) => {
             tracing::warn!(%error, "the theme's own property file cannot be read, the built-in mpv set is used");
             builtin_set().clone()
         }
-    }
+    };
+    (set, false)
 }
 
 /// The three levels the played volume is made of.
@@ -339,17 +356,24 @@ pub struct PropertyApplier {
     levels: Mutex<Levels>,
 }
 
+impl Levels {
+    /// The levels of a set that has not spoken yet: its volume is 100 and it is not muted.
+    fn fresh(global: u8) -> Self {
+        Self {
+            global: global.min(100),
+            set_volume: 100,
+            muted: false,
+        }
+    }
+}
+
 impl PropertyApplier {
     /// An applier for a wallpaper whose settings volume is `global`; the set's volume is 100 and unmuted until it says
     /// otherwise.
     #[must_use]
     pub fn new(global: u8) -> Self {
         Self {
-            levels: Mutex::new(Levels {
-                global: global.min(100),
-                set_volume: 100,
-                muted: false,
-            }),
+            levels: Mutex::new(Levels::fresh(global)),
         }
     }
 
@@ -369,46 +393,69 @@ impl PropertyApplier {
     /// Applies one control: a refused name is logged once and never set, a write mpv refuses is logged and reported and
     /// changes nothing else. `volume` and `mute` of the set combine with the wallpaper volume instead of replacing it.
     pub fn apply(&self, sink: &dyn PropertySink, key: &str, control: &Control) -> Applied {
-        let mut applied = Applied::default();
-        let commands = match mpv_commands(key, control) {
-            Ok(commands) => commands,
-            Err(refused) => {
-                tracing::warn!(property = %refused.name, "an mpv property that writes files, loads code or opens a channel is refused");
-                applied.refused.push(refused.name);
-                return applied;
-            }
-        };
         let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
-        match &control.kind {
-            ControlKind::Slider { min, max, value, .. } if key == "volume" => {
-                if let Some(value) = bounded(*value, *min, *max) {
-                    levels.set_volume = rounded_level(value);
-                }
-            }
-            ControlKind::Checkbox { value } if key == "mute" => levels.muted = *value,
-            _ => {}
-        }
-        for (name, value) in commands {
-            if key == "volume" && name == "volume" {
-                continue;
-            }
-            write(&mut applied, sink, &name, &value);
-        }
-        if key == "volume" || key == "mute" {
-            let level = effective_level(levels.global, levels.set_volume, levels.muted);
-            write(&mut applied, sink, "volume", &level.to_string());
-        }
-        applied
+        apply_locked(&mut levels, sink, key, control)
     }
 
     /// Applies every control of `set` in its order.
     pub fn apply_set(&self, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
-        let mut applied = Applied::default();
-        for (key, control) in &set.list {
-            applied.merge(self.apply(sink, key, control));
-        }
+        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        apply_set_locked(&mut levels, sink, set)
+    }
+
+    /// Replaces the running set with the next theme's, without a restart: the set's volume starts again from 100 and
+    /// unmuted, the new set is applied in its file order and the effective volume is written last. One lock covers the
+    /// whole run, so a live change waits for it and its writes never interleave with these.
+    pub fn replace_set(&self, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
+        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        *levels = Levels::fresh(levels.global);
+        let mut applied = apply_set_locked(&mut levels, sink, set);
+        let level = effective_level(levels.global, levels.set_volume, levels.muted);
+        write(&mut applied, sink, "volume", &level.to_string());
         applied
     }
+}
+
+/// Applies one control with the levels already locked.
+fn apply_locked(levels: &mut Levels, sink: &dyn PropertySink, key: &str, control: &Control) -> Applied {
+    let mut applied = Applied::default();
+    let commands = match mpv_commands(key, control) {
+        Ok(commands) => commands,
+        Err(refused) => {
+            tracing::warn!(property = %refused.name, "an mpv property that writes files, loads code or opens a channel is refused");
+            applied.refused.push(refused.name);
+            return applied;
+        }
+    };
+    match &control.kind {
+        ControlKind::Slider { min, max, value, .. } if key == "volume" => {
+            if let Some(value) = bounded(*value, *min, *max) {
+                levels.set_volume = rounded_level(value);
+            }
+        }
+        ControlKind::Checkbox { value } if key == "mute" => levels.muted = *value,
+        _ => {}
+    }
+    for (name, value) in commands {
+        if key == "volume" && name == "volume" {
+            continue;
+        }
+        write(&mut applied, sink, &name, &value);
+    }
+    if key == "volume" || key == "mute" {
+        let level = effective_level(levels.global, levels.set_volume, levels.muted);
+        write(&mut applied, sink, "volume", &level.to_string());
+    }
+    applied
+}
+
+/// Applies every control of `set` in its order with the levels already locked.
+fn apply_set_locked(levels: &mut Levels, sink: &dyn PropertySink, set: &SucroseProperties) -> Applied {
+    let mut applied = Applied::default();
+    for (key, control) in &set.list {
+        applied.merge(apply_locked(levels, sink, key, control));
+    }
+    applied
 }
 
 /// A number held in 0 to 100 as a level.

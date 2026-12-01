@@ -26,7 +26,7 @@ use crate::{
     config::{embedding_options, generated_options, shader_cache_options, user_config_path},
     loader::{self, LoadError},
     player::{OpenOptions, Player, PlayerError, PlayerEvent},
-    properties::{PropertyApplier, PropertySink, control_from_json, start_set},
+    properties::{PropertyApplier, PropertySink, control_from_json, start_set, start_set_reporting},
 };
 
 /// The engine's name in the log.
@@ -200,6 +200,22 @@ impl Engine for MpvEngine {
         Some(self)
     }
 
+    fn apply_theme_set(&self, working_copy: Option<&Path>, theme_dir: &Path) -> Result<(), EngineError> {
+        // The copy when it reads, else the theme's own file, else the built-in set: a theme without a copy gets defaults.
+        let (set, from_working_copy) = start_set_reporting(working_copy, theme_dir);
+        let applied = self.applier.replace_set(&self.player, &set);
+        tracing::info!(
+            controls = set.list.len(),
+            written = applied.written,
+            restored = applied.restored,
+            failed = applied.failed.len(),
+            refused = applied.refused.len(),
+            from_working_copy,
+            "theme set applied"
+        );
+        Ok(())
+    }
+
     fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {
         // The text can hold a password: it is never logged and never quoted in an error.
         let control = control_from_json(key, control_json).map_err(|_| EngineError::Start {
@@ -227,6 +243,10 @@ impl PropertySink for Player {
             PlayerError::Property { message, .. } => message,
             other => other.to_string(),
         })
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        self.get_property_string(name)
     }
 }
 

@@ -851,7 +851,12 @@ fn wait_for_close(
                     follow_clock(&tick, clock, sync, &mut following);
                 }
             }
-            Ok(ToRenderer::LoadSource { source, settings }) => {
+            Ok(ToRenderer::LoadSource {
+                source,
+                settings,
+                properties,
+                theme_dir,
+            }) => {
                 pause_level = PauseLevel::from(settings.pause);
                 if let Err(error) = switch_source(&source, &settings, engine, sync, &mut following) {
                     // The supervisor and its restart budget take over, as for any failed start (Phase 2 D-13).
@@ -868,6 +873,13 @@ fn wait_for_close(
                 // A controller that carries the volume (a web engine, libVLC) learns the new source's wallpaper volume.
                 if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
                     audio.set_global(settings.volume);
+                }
+                // The new theme's property set replaces the old one in the running engine, without a restart (D-31 gap 2).
+                // The paths are logged by the engine's own lines, never a value.
+                match engine.apply_theme_set(properties.as_deref().map(Path::new), Path::new(&theme_dir)) {
+                    Ok(()) => {}
+                    Err(EngineError::Unsupported { .. }) => tracing::debug!("no property set to apply"),
+                    Err(error) => tracing::warn!(%error, "the new theme's property set could not be applied"),
                 }
             }
             // Loop Mode: the follower's wrap detection and the engine follow at once (PLAY-01).
@@ -1346,6 +1358,8 @@ mod tests {
     fn a_new_source_before_the_assignment_waits_on_like_any_control_message() {
         let reply = judge_hello_reply(Ok(ToRenderer::LoadSource {
             source: "C:/clip.mp4".to_owned(),
+            properties: None,
+            theme_dir: "C:/themes/clip".to_owned(),
             settings: PlaybackSettings::default(),
         }));
 

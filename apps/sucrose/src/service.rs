@@ -3590,13 +3590,19 @@ fn read_connection(
                     send_to(renderers, slot, &ToRenderer::SetRect(current.rect));
                 }
                 // A Use (D-26) that came in the same gap: the renderer plays the theme it was assigned, not the new one.
-                if current.source != sent.source || current.settings != sent.settings {
+                if current.source != sent.source
+                    || current.settings != sent.settings
+                    || current.properties != sent.properties
+                    || current.theme_dir != sent.theme_dir
+                {
                     send_to(
                         renderers,
                         slot,
                         &ToRenderer::LoadSource {
                             source: current.source,
                             settings: current.settings,
+                            properties: current.properties,
+                            theme_dir: current.theme_dir,
                         },
                     );
                 }
@@ -6184,6 +6190,8 @@ impl Fleet {
         let message = ToRenderer::LoadSource {
             source: job.source.clone(),
             settings: self.playback_for(job),
+            properties: job.working_copy(),
+            theme_dir: job.theme_dir.clone(),
         };
         send_to(renderers, slot, &message)
     }
@@ -6228,6 +6236,8 @@ impl Fleet {
         let message = ToRenderer::LoadSource {
             source: job.source.clone(),
             settings: self.playback_for(&job),
+            properties: job.working_copy(),
+            theme_dir: job.theme_dir.clone(),
         };
         let folder = job.folder();
         self.adopt_job(job);
@@ -9129,6 +9139,8 @@ mod tests {
         let message = ToRenderer::LoadSource {
             source: used.source.clone(),
             settings: used.settings,
+            properties: used.working_copy(),
+            theme_dir: used.theme_dir.clone(),
         };
 
         let moved = fleet.retarget("D2", used, &renderers).expect("D2 has a renderer");
@@ -10332,6 +10344,8 @@ mod tests {
         let message = ToRenderer::LoadSource {
             source: job.source.clone(),
             settings: job.settings,
+            properties: job.working_copy(),
+            theme_dir: job.theme_dir.clone(),
         };
 
         fleet.put_everywhere(&job.folder(), &renderers);
@@ -10749,6 +10763,46 @@ mod tests {
 
         let slot = fleet.slots.slot_of("D1").expect("a slot");
         assert_eq!(lock_assignments(&fleet.assignments)[&slot].settings, expected);
+    }
+
+    /// D-31 gap 2: a Use in place hands the renderer the new theme's working copy (when the file exists) and folder.
+    #[test]
+    fn load_source_carries_the_new_themes_working_copy_and_folder() {
+        let monitors = [monitor_at("D1", true, [0, 0, 100, 100])];
+        let (mut fleet, renderers, logs) = recording_fleet(&monitors);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+        let dir = std::env::temp_dir().join(format!("sucrose-load-source-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let copy = dir.join("copy.json");
+        std::fs::write(&copy, "{}").expect("a working copy");
+        let mut with_copy = use_job("C:/themes/new/video.mp4");
+        with_copy.properties = Some(copy.clone());
+
+        fleet.put_everywhere(&with_copy.folder(), &renderers);
+        fleet.load_source(with_copy.clone(), &renderers);
+        // The copy file is gone: the same job now sends none.
+        std::fs::remove_file(&copy).expect("the copy is removed");
+        fleet.load_source(with_copy, &renderers);
+        let sent = sent_to(&renderers, &logs, slot);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let fields = |message: &ToRenderer| match message {
+            ToRenderer::LoadSource {
+                properties, theme_dir, ..
+            } => (properties.clone(), theme_dir.clone()),
+            other => panic!("not a LoadSource: {other:?}"),
+        };
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            fields(&sent[0]),
+            (copy.to_str().map(str::to_owned), "C:/themes/new".to_owned()),
+            "a job whose copy exists sends its path"
+        );
+        assert_eq!(
+            fields(&sent[1]),
+            (None, "C:/themes/new".to_owned()),
+            "one without a copy sends none, with the folder"
+        );
     }
 
     #[test]

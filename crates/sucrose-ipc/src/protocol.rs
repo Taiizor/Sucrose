@@ -16,7 +16,7 @@ use sucrose_engine_web::{args::Switch, profile::ProfileKind};
 use crate::portal::{Launch, PortalPage};
 
 /// Version of this protocol, sent in [`ToService::Hello`] so the service can refuse a renderer it cannot talk to.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// Messages from a renderer to the service.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -87,12 +87,18 @@ pub enum ToRenderer {
     Clock(ClockTick),
     /// Play this file instead of the current one, in the running renderer and without restarting it: the Portal's
     /// "Use" switched the wallpaper (D-26). `source` is the absolute path the service resolved after the theme gate;
-    /// `settings` are the playback settings to apply on the way.
+    /// `settings` are the playback settings to apply on the way. `properties` and `theme_dir` name the new theme's
+    /// property set so the running engine can show its values, or its defaults, without a restart (D-31 gap 2).
     LoadSource {
         /// The absolute path of the file to play.
         source: String,
         /// How to play it.
         settings: PlaybackSettings,
+        /// The new theme's working copy of its property file, when that file exists; `None` when the theme has no copy
+        /// yet and the engine falls back to the theme's own file or the built-in set.
+        properties: Option<String>,
+        /// The new theme's folder, for its own `SucroseProperties.json` and the built-in fallback.
+        theme_dir: String,
     },
     /// Show the developer tools (DevTools) of the web wallpaper this renderer plays: the Portal's Open DevTools button
     /// (D-13). A renderer whose engine has no developer tools answers in its log and does nothing else.
@@ -431,16 +437,20 @@ mod tests {
 
     #[test]
     fn load_source_keeps_its_wire_index_and_survives_the_wire() {
-        let message = ToRenderer::LoadSource {
-            source: "C:\\themes\\other.mp4".to_owned(),
-            settings: PlaybackSettings::default(),
-        };
+        for properties in [Some("C:\\data\\Properties\\abc.json".to_owned()), None] {
+            let message = ToRenderer::LoadSource {
+                source: "C:\\themes\\other.mp4".to_owned(),
+                settings: PlaybackSettings::default(),
+                properties,
+                theme_dir: "C:\\themes".to_owned(),
+            };
 
-        let bytes = postcard::to_stdvec(&message).expect("encode");
+            let bytes = postcard::to_stdvec(&message).expect("encode");
 
-        // Appended after Close (0), Assign (1), Pause (2), SetVolume (3), SetRect (4), SetRole (5) and Clock (6).
-        assert_eq!(bytes[0], 7);
-        assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+            // Appended after Close (0), Assign (1), Pause (2), SetVolume (3), SetRect (4), SetRole (5) and Clock (6).
+            assert_eq!(bytes[0], 7);
+            assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+        }
     }
 
     #[test]
@@ -723,10 +733,10 @@ mod tests {
     }
 
     #[test]
-    fn the_protocol_version_is_16_because_assignment_gained_arguments() {
+    fn the_protocol_version_is_17_because_load_source_gained_the_working_copy() {
         assert_eq!(
-            PROTOCOL_VERSION, 16,
-            "Assignment.arguments is a new field, which appending a variant cannot express"
+            PROTOCOL_VERSION, 17,
+            "LoadSource.properties and theme_dir are new fields, which appending a variant cannot express"
         );
     }
 

@@ -149,6 +149,20 @@ pub trait Engine: Send + Sync {
             what: "Property changes".to_owned(),
         })
     }
+    /// Replaces the running property set with the new theme's on a Use in place (D-26, D-31 gap 2): `working_copy` is the
+    /// new theme's working copy when that file exists, `theme_dir` its folder, so the engine can read the copy, else the
+    /// theme's own file, else its built-in set, and show the values or the defaults without a restart. Only an engine
+    /// with a property set implements it (mpv, libVLC); every other engine answers [`EngineError::Unsupported`], which the
+    /// renderer logs and changes nothing. An engine never logs a value: it can be a password.
+    fn apply_theme_set(
+        &self,
+        _working_copy: Option<&std::path::Path>,
+        _theme_dir: &std::path::Path,
+    ) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
+            what: "Replacing the property set".to_owned(),
+        })
+    }
     /// Hands the engine the shared time base of the group it plays in (D-043): the instant, as Unix milliseconds, that
     /// renderers of one theme on several monitors count their content position from. An engine that follows it shows
     /// the position the instant gives (a GIF by frame index, a page by its media time); mpv follows the master clock
