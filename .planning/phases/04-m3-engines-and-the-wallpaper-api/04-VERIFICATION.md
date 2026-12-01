@@ -1,6 +1,6 @@
 ---
 phase: 04-m3-engines-and-the-wallpaper-api
-verified: 2026-12-02T00:00:00Z
+verified: 2026-12-02T01:00:00Z
 status: human_needed
 score: 7/7 must-haves verified
 covered_files:
@@ -222,15 +222,15 @@ covered_files:
   - crates/sucrose-platform/src/input.rs
   - crates/sucrose-platform/src/lib.rs
   - crates/sucrose-platform/src/os_windows.rs
-covered_digest: "v4:sha256:7717454aae13e639954d35205461d06361f2e8b9d513058cfef515019cd6c5b7"
+  - docs/DECISIONS.md
+  - docs/FEATURES.md
+covered_digest: "v4:sha256:9eff2c0654741545b6cecf051d18e0112346a9836414e8430ec7ab3b10591eab"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: 5/7
-  gaps_closed:
-    - "T-04-110 / plan 04-50: the mpv deny-list now refuses vf, af, lavfi-complex, dump-stats, screenshot-dir, watch-later-dir and 33 more names (39 added in all, 04-84)"
-    - "04-75 / PROP-02, PROP-05: a Use between two mpv or libVLC themes applies the new theme's own property set (04-85, 04-86, PROTOCOL_VERSION 17, D-050)"
+  previous_status: human_needed
+  previous_score: 7/7
+  gaps_closed: []
   gaps_remaining: []
   regressions: []
 human_verification:
@@ -246,9 +246,9 @@ human_verification:
   - test: "Carried findings from 04-39, 04-56 and 04-71: D13 occasional duplicate mousedown on web pages; CEF Heavy private bytes above Light; first editor window 4 px off; D5 a (no video theme with sound was available)"
     expected: "Each either reproduced and filed for /gsd-debug, or accepted and recorded"
     why_human: "Recorded in the SUMMARYs as findings, not cells of any requirement; real windows, real memory and real sound cannot be proven by an automated check."
-  - test: "Decide on code review warnings WR-27 and WR-28 (both open, found by the incremental review of the gap round)"
-    expected: "Fix now (a small /gsd-quick each) or defer with the WR-02..WR-26 round"
-    why_human: "WR-27 (Hello catch-up sends LoadSource to CEF/WebView2 renderers when only the working copy path changed) and WR-28 (the WebView2 page-volume shim does not scale untracked sound sources) are real in the code but narrow; neither falsifies a roadmap criterion (see Warnings). Whether to close them before the phase is a maintainer call."
+  - test: "Optional, low priority: the in-place LoadSource catch-up of WR-27, WR-29 and WR-31 on a real renderer. Start a Web theme on CEF or WebView2, edit one of its properties at once (the first editor flush creates the working copy while the renderer starts), then read the renderer log"
+    expected: "No 'the new source cannot be loaded, the renderer exits as a failed start' line and no renderer restart; where the catch-up ran, the line 'the source already plays, only its property set is applied' appears. The same edit on an mpv video theme keeps the video running."
+    why_human: "The decision (hello_catch_up, load_in_place, needs_reload) is proven by unit tests, and the wiring in wait_for_close was read, but the race (a working copy appearing between the Hello reply and the writer registration) has no automated end-to-end test; WR-31 is marked 'requires human verification, logic change' in 04-REVIEW-FIX.md."
 ---
 
 # Phase 4: M3 - Engines and the wallpaper API Verification Report
@@ -256,9 +256,9 @@ human_verification:
 **Phase Goal:** Every wallpaper type plays on Windows on every engine that supports it, existing web wallpapers work unchanged with the C#-compatible JavaScript API, and display modes, property editing and the performance rules match or improve on the C# app.
 **Verified:** 2026-12-02
 **Status:** human_needed
-**Re-verification:** Yes - after gap closure round 04-84..04-91
+**Re-verification:** Yes - the 2026-12-02 report (commit 70fd11e6) was the baseline; the code review warnings WR-27 to WR-31 were fixed since (commits 916112f3, 598dac9b, 2431a37d, f5510aac, 09af7516)
 
-The two gaps of the 2026-12-01 report are closed in the code, not only in the SUMMARYs: the mpv deny-list holds the six missing names (39 names added in all, the file-path options found by a sweep of the pinned libmpv), and a Use between two mpv or libVLC themes now carries the new theme's working copy to the running renderer, which replaces the previous set. Both were re-run through unit tests in this verification. No truth is FAILED. The status is human_needed because five items need a maintainer decision or a real-desktop check (listed below); none of them is a code gap against a roadmap criterion.
+Files changed since the baseline: `apps/sucrose/src/render.rs`, `apps/sucrose/src/service.rs`, `crates/sucrose-engine-web/src/pages/PageVolume.js`, `crates/sucrose-engine-web/tests/pages.rs`, `docs/DECISIONS.md`, `docs/FEATURES.md` (plus planning docs). I read each diff and the resulting code, not the SUMMARYs. No truth regressed and no new gap was found. The two warnings that the baseline carried against truths 4 and 5 (WR-27, WR-28) are now fixed in the code. The status stays human_needed because the maintainer's pending UAT items (below) cannot be proven by an automated check.
 
 Note on mode: ROADMAP.md marks the phase `Mode: mvp`, but the goal is not a user story (same as phases 1 to 3), so the standard goal-backward method was used and no User Flow Coverage table applies.
 
@@ -268,17 +268,17 @@ Note on mode: ROADMAP.md marks the phase `Mode: mvp`, but the goal is not a user
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | SC1: GIF/APNG/WebP, Web, URL, YouTube, Application and Video themes can be set; built-in GIF and Video play with no engine installed; WebView2, CEF, libmpv, libVLC detected with install hints; engine per type with a reported fallback | VERIFIED (regression check) | Unchanged since the previous report except `apps/sucrose/src/render.rs` and `service.rs`, which still construct all engines; `Capabilities::embed_application` is now `true` in `os_windows.rs:82` with a test at :469 (F6 fixed, 04-87). 04-91 U4 proved the Application path on the release build. |
-| 2 | SC2: web wallpapers unchanged on WebView2 and CEF with the legacy payloads; a page cannot read outside its theme folder | VERIFIED (regression check) | `origin::resolve` and `serve::plan` untouched by the round. The only web-engine change is the WebView2 page-volume script (PageVolume.js, 04-89); engine-web `page_volume` tests pass (4 passed). SEC-02 re-audited in 04-SECURITY.md (verified, threats_open 0). |
-| 3 | SC3: per display, spanned or duplicated, different wallpaper per monitor, working area or bounds, stretch mode, every engine | VERIFIED | Placement code untouched; the MF bounded vertical-blank wait (04-88) keeps the frame-server stretch path (DESK-05); `vblank` tests pass (6 passed) and the real-monitor stop and start test is recorded (232, 224, 223 ms). The 1032 versus 1080 first rectangle and the bare K1/K2 replies stay human items. |
-| 4 | SC4: all ten control types edit the running wallpaper immediately; restore defaults; developer mode and port; web arguments | VERIFIED (regression check) | Editor, `RestoreProperties`, `DeveloperPort` and `WebArguments` paths unchanged. The round touched the Portal only to remove payloads from dropped-request log lines (`PortalRequest::kind`, 04-87, CR-01); the three capture tests are in `apps/sucrose-portal/src/ipc.rs`. WR-27 (below) concerns a narrow start-up race of this path, a warning. |
-| 5 | SC5: every performance condition runs Close/Pause/Resume with legacy timings; pausing never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine | VERIFIED (with warning WR-28) | `RuleCondition` (sucrose-core/src/settings.rs:405) unchanged; grep for `SuspendThread`, `NtSuspendProcess`, `DebugActiveProcess` in crates, apps, xtask finds nothing. WebView2 volume (PLAY-02) now comes from a page script with every session at full level: 04-89 e2e tests and 04-91 U5 (peak ratio 0.30 at level 30) are recorded. Sound sources the script does not track (shadow-root autoplay, detached Audio with autoplay, sandboxed frames, speech synthesis) play at full level (WR-28, open): usual pages are scaled, edge cases are not. |
-| 6 | Plan 04-50 / T-04-110: mpv property names that write files, load code or open a channel are refused at start and live | VERIFIED | `REFUSED_PROPERTIES` (crates/sucrose-engine-mpv/src/properties.rs:28-125) now holds vf, af, lavfi-complex, dump-stats, screenshot-dir, watch-later-dir, input-file, sub-file(s), audio-file(s), external-file(s), profile, audio and 24 file-path options; `is_refused` strips `options/` paths and list suffixes and compares lower case; `mpv_commands` returns `Refused` before any write. `cargo test -p sucrose-engine-mpv --test properties`: 67 passed, 0 failed (one `refuses_*` test per name, macro-generated, so the plan's literal `fn refuses_vf` pattern does not match but the test exists). The ignored sweep (`tests/deny_list.rs`, 888 options of libmpv 0.42.0) is recorded as passed in 04-84 and 04-91. |
-| 7 | Plan 04-75 / PROP-02, PROP-05: a Use between two libVLC or mpv themes applies the new theme's property values | VERIFIED | `ToRenderer::LoadSource` carries `properties` and `theme_dir` (protocol.rs:92-102, PROTOCOL_VERSION 17, wire test passes). The service fills them in load_slot, load_source and the Hello catch-up (test `load_source_carries_the_new_themes_working_copy_and_folder` passes). The renderer calls `engine.apply_theme_set` after `switch_source` (render.rs:902); mpv (engine.rs:203) and libVLC (engine.rs:188) implement it, every other engine keeps the Unsupported default and logs at debug. mpv put-back tests and libVLC `replacing_the_vlc_set_puts_the_picture_and_the_speed_back_before_the_new_set` pass (vlc properties 12 passed). Real-engine ignored tests `a_use_between_two_mpv_themes...` and `..._vlc_themes...` exist and are recorded passing (04-91 u2c.log, 3 passed), plus the maintainer's K1 and K2 Uses with 18 `theme set applied from_working_copy=true` log lines and no engine restart between Uses. |
+| 1 | SC1: GIF/APNG/WebP, Web, URL, YouTube, Application and Video themes can be set; built-in GIF and Video play with no engine installed; WebView2, CEF, libmpv, libVLC detected with install hints; engine per type with a reported fallback | VERIFIED (regression check) | Engine crates, detection and fallback code untouched since the baseline. The render.rs change only alters how a `LoadSource` is applied to an already running renderer. |
+| 2 | SC2: web wallpapers unchanged on WebView2 and CEF with the legacy payloads; a page cannot read outside its theme folder | VERIFIED (regression check) | `origin::resolve` and `serve::plan` untouched. PageVolume.js changed (WR-28/WR-30) but only scales media volume; it adds no network or file access and no new message channel other than the existing postMessage level. 04-SECURITY.md verified, threats_open 0 (orchestrator gate). |
+| 3 | SC3: per display, spanned or duplicated, different wallpaper per monitor, working area or bounds, stretch mode, every engine | VERIFIED (regression check) | Placement and stretch code untouched. The pending stretch-square and K1/K2 items stay human items. |
+| 4 | SC4: all ten control types edit the running wallpaper immediately; restore defaults; developer mode and port; web arguments | VERIFIED | `ApplyProperty` arm of `wait_for_close` unchanged. WR-27 is fixed: `hello_catch_up` (service.rs:3534-3545) sends `LoadSource` for a properties-only or theme_dir-only difference only when `loads_in_place(sent.engine, current.engine)` (mpv to mpv, libVLC); a CEF or WebView2 renderer gets none, so the first editor flush no longer makes it exit as a failed start. Tests `a_properties_only_difference_never_sends_load_source_to_a_web_renderer`, `a_properties_difference_reaches_a_player_and_a_use_reaches_every_engine`, `an_unchanged_assignment_and_a_moved_rectangle_send_the_right_catch_up` pass (run by me). |
+| 5 | SC5: every performance condition runs Close/Pause/Resume with legacy timings; pausing never suspends processes; volume, loop, shuffle and the two sound rules apply to every engine | VERIFIED | Rule code untouched; no `SuspendThread`/`NtSuspendProcess`/`DebugActiveProcess` anywhere (baseline grep, no changed file adds one). WR-28 and WR-30 fixed in PageVolume.js: media is tracked when created or loading (`new Audio()`, `createElement`, `load()`, `src`/`srcObject` setters, loadstart/play/playing/volumechange on the document and on every shadow root `attachShadow` made), the level walk enters open shadow roots, `WeakSet` membership and weak lists pruned as they double (`PRUNE_FROM` 256). Tests `the_page_volume_shim_tracks_media_when_...` and `..._keeps_its_tracking_lists_bounded` pass (6 of 6 page_volume tests, run by me); these assert script text. The behaviour (peak ratio 0.30 at level 30, sessions at 1.00) rests on the three real WebView2 page-volume tests recorded by the fixer after each fix; they are `--ignored` desktop tests and I did not run them. Remaining limits (a parser-made closed shadow root, a script-blocking frame, speechSynthesis) are recorded in docs/DECISIONS.md D-045 (amendment 2026-12-02) and docs/FEATURES.md. |
+| 6 | Plan 04-50 / T-04-110: mpv property names that write files, load code or open a channel are refused at start and live | VERIFIED (regression check) | `crates/sucrose-engine-mpv/src/properties.rs` and its tests untouched since the baseline (67 passed there). |
+| 7 | Plan 04-75 / PROP-02, PROP-05: a Use between two libVLC or mpv themes applies the new theme's property values | VERIFIED | Re-checked against the WR-27/29/31 rewrite, the riskiest change for this truth. `wait_for_close` still calls `switch_source` for a different source or a looping/stretch/hardware_decoding difference (`needs_reload`, render.rs:1002-1006; `is_playing` requires the same source), and `engine.apply_theme_set` (render.rs:922) still runs after every `LoadSource`, in the `AlreadyPlaying` and `Loaded` cases alike. `a_looping_stretch_or_hardware_decoding_difference_reloads` and `a_new_source_or_new_settings_load_and_are_remembered_only_when_the_engine_took_them` pass (run by me), as does `load_source_carries_the_new_themes_working_copy_and_folder`. A failed load on CEF/WebView2 (`Unsupported`) is still returned as an error so the renderer exits as a failed start and the respawn plays the stored assignment (WR-29); `played` is not changed by a failed load. A volume or pause difference alone is applied live (`apply_volume`, pause_level set before the load) and is not a reload (WR-31). |
 
 **Score:** 7/7 truths verified (0 present, behavior-unverified)
 
-The state-transition truth 7 has a passing named unit test per engine and a recorded real-engine run, so it is not PRESENT_BEHAVIOR_UNVERIFIED.
+Truth 7 and the Hello catch-up are state transitions; each has named unit tests that I ran, so none is PRESENT_BEHAVIOR_UNVERIFIED. The one path with no end-to-end run (the catch-up race on a real renderer) is listed as an optional human item rather than counted as unverified, because the decision logic is covered and the wiring was read.
 
 ### Deferred Items
 
@@ -288,39 +288,34 @@ None. Phases 5 to 8 (store, tray, update, parity sign-off) do not cover the open
 
 | Id | Where | What | Why it does not block |
 |----|-------|------|-----------------------|
-| WR-27 | service.rs:3604-3620, render.rs:867-885 | The Hello catch-up compares `properties`/`theme_dir` too; if a working copy appears between the Hello reply and the writer registration (the first editor flush of a Web theme while its renderer starts), a LoadSource with the unchanged source goes to a CEF or WebView2 renderer, whose `load_source` is Unsupported; `wait_for_close` then reports a failed start and the supervisor restarts it (restart budget). I read the code and the race is real. | Narrow window; the supervisor restarts the renderer from the refreshed copy, so the wallpaper converges. No roadmap criterion is falsified. Recommended small fix: gate the properties/theme_dir comparison on engines that load in place, or treat Unsupported with an equal source as a no-op. |
-| WR-28 | PageVolume.js:72-123 | The WebView2 shim scales only tracked media elements; partial levels do not reach shadow-root autoplay, detached autoplay Audio, sandboxed frames or speech synthesis. Level 0 and mute still silence the page. | The D-045 amendment was confirmed by the maintainer and the usual paths are proven e2e (peak ratio 0.30). Record the remaining gaps in FEATURES or harden the shim. |
-| WR-02..WR-26 | 04-REVIEW-DISPOSITION.md | 25 open warnings deferred to a later round by the maintainer (robustness, logging, bounds, CI timeouts, install-dialog exit, etc.). | None maps to a roadmap truth; CR-01 and WR-01 and WR-16 confirmed fixed, CR-02 kept for legacy parity by decision. |
+| WR-27, WR-28, WR-29, WR-30, WR-31 | render.rs, service.rs, PageVolume.js | Fixed (this verification read the code and ran the named tests). | Closed. The final incremental review found 0 critical, 0 warning (IN-49, IN-50 info). |
+| WR-02..WR-26 | 04-REVIEW-DISPOSITION.md | 25 open warnings deferred to a later round by the maintainer (robustness, logging, bounds, CI timeouts, install-dialog exit, etc.). Ledger per the disposition: 72 of 81 findings open, almost all info. | None maps to a roadmap truth; CR-01, WR-01, WR-16 and WR-27..WR-31 are fixed, CR-02 kept for legacy parity by decision. |
+| IN-47, IN-48, IN-49, IN-50 | PageVolume.js, tests/pages.rs, render.rs | Info: patched `Audio` breaks `class X extends Audio`; the WR-30 test asserts source text; `played` does not follow `SetLoop`/`SetStretch`; a doc comment is not reflowed. | Info only. IN-49 is the one to remember: a later `LoadSource` after a live `SetLoop`/`SetStretch` compares with the older value and may reload once instead of treating the source as already playing; a reload is the safe direction. |
 
 ### Required Artifacts
 
-`verify.artifacts` over all 91 PLAN files: 88 pass. The three that report an issue are stale patterns, not stubs: 04-77 (`crates/sucrose-engine-mf/src/engine.rs` pattern "heavy", case-sensitive; the file has `PauseLevel::Heavy`), 04-78 (`PROTOCOL_VERSION: u16 = 16`, now 17 by design of 04-85) and 04-84 (`fn refuses_vf` is produced by the `refuses!` macro at tests/properties.rs:410). All other artifacts exist, are substantive and are wired.
+All artifacts of the baseline still exist; the six changed files are substantive and wired: `hello_catch_up` is called from `read_connection` (service.rs:3629), `load_in_place`/`apply_volume`/`Played` are used by `wait_for_close`, the page-volume script is registered by `Host::set_page_volume` (baseline wiring, unchanged). The three stale-pattern notes of the baseline (04-77, 04-78, 04-84) still apply and are not stubs.
 
 ### Key Link Verification
 
-`verify.key-links` over all 91 plans: the same five plans as in the previous report report an unmatched pattern (04-06, 04-24, 04-25, 04-65, 04-66); each was traced by hand in the previous report and the code they point to is untouched. The gap plans 84 to 91 all verify.
+`LoadSource` from the service (`load_slot`, `load_source`, Hello catch-up) to the renderer (`wait_for_close`) to the engine (`switch_source`, `apply_theme_set`) is wired in both directions; `SetVolume` and the `LoadSource` volume now share `apply_volume`. The five plans whose `verify.key-links` patterns do not match (04-06, 04-24, 04-25, 04-65, 04-66) were traced by hand in the baseline and their code is untouched.
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |----------|------|--------|-----------|--------|
-| LoadSource.properties | the new theme's working copy path | `refresh_working_copies` and `load_slot` read the job's real copy; `start_set_reporting` reads the file (log: `from_working_copy=true`) | yes | FLOWING |
-| Page volume on WebView2 | wallpaper level 0..100 | `Host::set_page_volume` registers the shim with the current level; audio controller `VolumeAt::PageScript` | yes | FLOWING |
-| mpv deny-list | refused names | static list checked by `is_refused` before every write | n/a | VERIFIED by tests |
+| `played` in `wait_for_close` | source and settings in force | the assignment at start, `SetVolume`, each accepted `LoadSource` | yes | FLOWING |
+| Page volume factor | wallpaper level 0..100 | `Host::set_page_volume` registers the shim with the current level; `window.__SucrosePageVolume.set` on a change | yes | FLOWING |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| mpv deny-list and set replacement | `cargo test -p sucrose-engine-mpv --test properties` | 67 passed, 0 failed | PASS |
-| libVLC set replacement | `cargo test -p sucrose-engine-vlc --test properties` | 12 passed | PASS |
-| LoadSource wire format | `cargo test -p sucrose-ipc load_source` | 2 passed | PASS |
-| Service carries the copy | `cargo test -p sucrose --bin sucrose load_source_carries` | 1 passed | PASS |
-| WebView2 page-volume script | `cargo test -p sucrose-engine-web --test pages page_volume` | 4 passed | PASS |
-| Bounded vertical-blank wait | `cargo test -p sucrose-engine-mf --lib vblank` | 6 passed | PASS |
-| Full workspace (orchestrator, same HEAD) | `cargo test --workspace --no-fail-fast` | 70 suites, 2581 passed, 0 failed, 116 ignored | PASS (not re-run by me) |
+| Renderer in-place load decisions (WR-27/29/31) and Hello catch-up | `cargo test -p sucrose --bin sucrose -- a_load_source a_web_engine_told the_same_source a_volume_or_pause a_looping_stretch a_new_source a_properties an_unchanged_assignment load_source_carries` | 11 passed, 0 failed | PASS |
+| Page-volume shim | `cargo test -p sucrose-engine-web --test pages page_volume` | 6 passed, 0 failed | PASS |
+| Full workspace (orchestrator, same HEAD) | `cargo test --workspace --no-fail-fast` | 70 suites, 2592 passed, 0 failed, 116 ignored; fmt and clippy clean | PASS (not re-run by me) |
 
-The `--ignored` desktop and real-engine tests were not run (instructed not to start sucrose.exe or the Portal); their results rest on the SUMMARYs and the maintainer's recorded checks in 04-91.
+The `--ignored` desktop and real-engine tests (including the three WebView2 page-volume tests) were not run: the verifier may not start sucrose.exe or the Portal.
 
 ### Probe Execution
 
@@ -328,35 +323,35 @@ Step 7c: SKIPPED (no `scripts/*/tests/probe-*.sh`; the project's automation is `
 
 ### Requirements Coverage
 
-All 46 roadmap IDs appear in at least one PLAN's `requirements` and in a SUMMARY's `requirements-completed`; none is orphaned. The traceability table of REQUIREMENTS.md still reads "Gaps Found" for 37 of the 46 (reverted by commit bdc6583c after the first report); only TYPE-04, TYPE-06, ENG-05, DESK-05, PLAY-02, WAPI-07, PROP-01, PROP-02 and PROP-05 read Complete. The orchestrator should mark the rest Complete when it closes the phase.
+All 46 roadmap IDs appear in at least one PLAN's `requirements`; no other requirement maps to Phase 4 in REQUIREMENTS.md, so none is orphaned. The traceability table still reads "Gaps Found" for 37 of the 46; only TYPE-04, TYPE-06, ENG-05, DESK-05, PLAY-02, WAPI-07, PROP-01, PROP-02 and PROP-05 read Complete. The orchestrator should mark the rest Complete when it closes the phase.
 
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
-| TYPE-02..06 | SATISFIED | engines wired; 04-20/37/56/81/91 checks; TYPE-06 Application capability and U4 |
-| ENG-02..07 | SATISFIED | engine crates, detection and fallback; 04-88 bounded blank wait for ENG-05 |
-| DESK-02..05 | SATISFIED (DESK-05 with human items) | placement code, frame-server stretch, K1 log destinations |
-| PLAY-01..05 | SATISFIED | loop/shuffle, volume (WebView2 via page script, WR-28 edge), no process suspension |
-| PERF-01..04, 06..09 | SATISFIED | 15 rule conditions, governor, offline S7/S8 evidence, no ping-first bug |
-| WAPI-01..10 | SATISFIED | JS API on both web engines, audio, now-playing, input (CR-02 kept for parity by decision) |
+| TYPE-02..06 | SATISFIED | engines wired; truth 1 |
+| ENG-02..07 | SATISFIED | engine crates, detection and fallback |
+| DESK-02..05 | SATISFIED (DESK-05 with human items) | placement code, frame-server stretch; pending UAT 1 and 2 |
+| PLAY-01..05 | SATISFIED | loop/shuffle, volume (WebView2 via page script, residuals recorded), no process suspension |
+| PERF-01..04, 06..09 | SATISFIED | rule conditions, governor, no process suspension |
+| WAPI-01..10 | SATISFIED | JS API on both web engines (CR-02 kept for parity by decision) |
 | PROP-01..05 | SATISFIED | editor, working copies, live apply, Use applies the new set (truth 7), deny-list (truth 6) |
-| FMT-03, FMT-07 | SATISFIED | fixture tests for the two JSON models and storage compatibility |
+| FMT-03, FMT-07 | SATISFIED | fixture tests |
 | SEC-02 | SATISFIED | origin resolver, 04-SECURITY.md verified |
 
 ### Anti-Patterns Found
 
-None blocking. Grep for TBD, FIXME, XXX, TODO, HACK, `todo!(` and `unimplemented!(` over the 36 source files changed since the first report returns nothing. No process-suspension API anywhere. Process notes (not code): 04-86 Task 2 has no recorded RED commit; STATE.md mentions one theme title outside the scope of the 04-90 scrub (listed in 04-90-SUMMARY).
+None. Grep for TBD, FIXME, XXX, TODO, HACK, `todo!(` and `unimplemented!(` over render.rs, service.rs, PageVolume.js and tests/pages.rs returns nothing. No process-suspension API.
 
 ### Human Verification Required
 
-1. **Stretch-square first placement.** Test: Use stretch-square on DISPLAY1 and read the "wallpaper placed" lines. Expected: one rectangle covering the chosen area, no earlier 1032-high rectangle. Why human: observed once in 04-81, unexplained, needs a real desktop.
-2. **04-83 K1/K2 described replies.** Test: re-confirm the four stretch modes and the Heavy pause with Fill. Expected: None centred, Fill stretched, Uniform with bars, Uniform to Fill covering; Heavy keeps the picture. Why human: the replies were bare; logs support them.
-3. **F-91-1.** Test: Use between two libVLC themes. Expected: decide to accept about 1 to 2 s of black or file it for /gsd-debug. Why human: visual and a product judgment; seamlessness is not a roadmap criterion.
-4. **Carried findings** (D13 duplicate mousedown, CEF Heavy bytes above Light, first editor window 4 px off, D5 a). Expected: reproduce and file, or accept and record. Why human: real windows, memory and sound.
-5. **WR-27 and WR-28.** Expected: fix now or defer. Why human: narrow real defects that do not falsify a criterion; scheduling is a maintainer call.
+1. **Stretch-square first placement.** Use stretch-square on DISPLAY1 and read the "wallpaper placed" lines. Expected: one rectangle, no earlier 1032-high rectangle.
+2. **04-83 K1/K2 described replies.** Re-confirm the four stretch modes and the Heavy pause with Fill.
+3. **F-91-1.** Use between two libVLC themes: accept about 1 to 2 s of black or file it.
+4. **Carried findings** (D13 duplicate mousedown, CEF Heavy bytes above Light, first editor window 4 px off, D5 a).
+5. **Optional: catch-up on a real renderer** (new item, WR-27/29/31): see frontmatter. The old item "decide on WR-27 and WR-28" is answered by the fixes and is not listed.
 
 ### Gaps Summary
 
-No gaps. Both gaps of the previous report are closed and re-tested. Remaining work is five human items; WR-27 is the one worth a small fix before the next phase because its trigger (the first edit of a Web theme's properties while its renderer starts) is an ordinary action, although the supervisor recovers from it.
+No gaps. The WR-27 to WR-31 fixes are in the code and their named tests pass; truths 4, 5 and 7 hold against the new code. The remaining work is four pending maintainer checks plus one optional real-renderer check.
 
 ---
 
