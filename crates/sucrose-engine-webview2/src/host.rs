@@ -43,6 +43,9 @@ pub struct HostStart {
     /// A script that runs in every new document before the page's own scripts: the time base shim of a Web or Url page
     /// that is part of a theme group (D-04). `None` for a single wallpaper and for a generated page.
     pub document_start_script: Option<String>,
+    /// The page volume shim (D-045, FLAG-04-51) with the level the renderer starts at, registered for every new document and
+    /// frame of a theme's own page (Web or Url); `None` for a generated page, which applies the volume itself.
+    pub page_volume_shim: Option<String>,
 }
 
 /// Why WebView2 did not start.
@@ -241,7 +244,7 @@ pub fn input_widget<W: Copy>(surface: W, children: impl Fn(W) -> Vec<W>, class: 
 #[cfg(windows)]
 mod imp {
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         path::{Path, PathBuf},
         rc::Rc,
         sync::{Arc, mpsc},
@@ -760,6 +763,9 @@ mod imp {
         /// The Chromium widget input is posted to, 0 until found (after the first navigation, and again when a post
         /// fails). Shared with the navigation handler, which looks it up once the page exists.
         target: Rc<Cell<isize>>,
+        /// The ids WebView2 gave the page volume shim registrations that still stand: the newest level's registration
+        /// replaces the older ones, which are removed (D-045).
+        volume_scripts: Rc<RefCell<Vec<String>>>,
         /// Whether this host set COM up on its thread and so owes the matching `CoUninitialize`.
         com: bool,
     }
@@ -797,6 +803,7 @@ mod imp {
                 scale: Cell::new(1.0),
                 parent: HWND(parent as usize as *mut std::ffi::c_void),
                 target: Rc::new(Cell::new(0)),
+                volume_scripts: Rc::new(RefCell::new(Vec::new())),
                 com: true,
             };
             host.open(parent, rect, url, start)?;
@@ -1036,9 +1043,19 @@ mod imp {
                 // The time base shim goes in before the first navigation, so it runs before the page's own scripts. A shim
                 // that cannot be registered leaves the page unsynced, never unshown (best effort).
                 if let Some(script) = &start.document_start_script
-                    && let Err(error) = add_document_script(&webview, script)
+                    && let Err(error) = add_document_script(&webview, script, "registering the time base script")
                 {
                     tracing::warn!(%error, "the time base script could not be registered, the page is not synced");
+                }
+                // The page volume shim goes in the same way, so a document or frame starts at the level of the start. A shim
+                // that cannot be registered leaves the page at full volume, never unshown (best effort).
+                if let Some(script) = &start.page_volume_shim {
+                    match add_document_script(&webview, script, "registering the page volume script") {
+                        Ok(id) => self.volume_scripts.borrow_mut().push(id),
+                        Err(error) => {
+                            tracing::warn!(%error, "the page volume script could not be registered, the page plays at full volume");
+                        }
+                    }
                 }
 
                 let target = wide(url);
@@ -1213,6 +1230,43 @@ mod imp {
             }
         }
 
+        /// Applies a new page volume (D-045, FLAG-04-51): runs `script` in the main document, which passes the level to its
+        /// frames, and registers `shim` (the page volume shim with the new level) for every document and frame that starts
+        /// later; the registrations of the older levels are removed. The registration is answered later, on this thread's
+        /// message loop, so the call never waits.
+        pub fn set_page_volume(&self, script: &str, shim: &str) {
+            let Some(webview) = &self.webview else {
+                return;
+            };
+            run_script(webview, script, "page volume");
+            let source = wide(shim);
+            let ids = Rc::clone(&self.volume_scripts);
+            let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |code, id| {
+                match code {
+                    Ok(()) => ids.borrow_mut().push(id),
+                    Err(error) => tracing::warn!(%error, "the page volume script could not be registered again"),
+                }
+                Ok(())
+            }));
+            // SAFETY: `source` is NUL-terminated and outlives the call, which copies it; the handler is a COM object the
+            // call keeps its own reference to; the webview belongs to this thread.
+            let registered = unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(source.as_ptr()), &handler) };
+            if let Err(error) = registered {
+                tracing::warn!(%error, "the page volume script could not be registered again");
+                return;
+            }
+            // The registrations answered so far are older than the one just asked for.
+            let older: Vec<String> = self.volume_scripts.borrow_mut().drain(..).collect();
+            for id in older {
+                let id = wide(&id);
+                // SAFETY: `id` is NUL-terminated and outlives the call; the webview belongs to this thread. An id that is
+                // gone already only makes the call fail.
+                if let Err(error) = unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(id.as_ptr())) } {
+                    tracing::debug!(%error, "an older page volume script was not removed");
+                }
+            }
+        }
+
         /// Closes the controller, releases the webview and the controller, waits (bounded) for WebView2's browser process
         /// to exit, then releases the environment: the profile folder is free for the next renderer only after that
         /// (04-37 D10). Call it before the surface is dropped. Nothing is posted to any window: the controller is a child of the desktop
@@ -1287,18 +1341,18 @@ mod imp {
     /// Registers `script` to run in every document the webview creates from now on, before the page's own scripts, and waits
     /// (pumping messages) until WebView2 has taken it, so the navigation that follows is certain to run it. The page gets
     /// no way back: the script has no host object and no message channel.
-    fn add_document_script(webview: &ICoreWebView2, script: &str) -> Result<(), HostError> {
+    fn add_document_script(webview: &ICoreWebView2, script: &str, what: &'static str) -> Result<String, HostError> {
         let source = wide(script);
         let (sender, receiver) = mpsc::channel();
-        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |code, _id| {
-            let _ = sender.send(code);
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |code, id| {
+            let _ = sender.send(code.map(|()| id));
             Ok(())
         }));
         // SAFETY: `source` is NUL-terminated and outlives the call, which copies it; the handler is a COM object the
         // call keeps its own reference to; the webview belongs to this thread.
         unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(source.as_ptr()), &handler) }
             .map_err(|error| HostError::Setup(error.to_string()))?;
-        wait_for(&receiver, "registering the time base script")?.map_err(|error| HostError::Setup(error.to_string()))
+        wait_for(&receiver, what)?.map_err(|error| HostError::Setup(error.to_string()))
     }
 
     /// Starts `script` in the main frame of `webview`. WebView2 runs scripts in the order they were started on this
@@ -1385,6 +1439,9 @@ mod stub {
 
         /// Nothing to run a script in.
         pub fn execute_script(&self, _script: &str) {}
+
+        /// Nothing to apply a page volume to.
+        pub fn set_page_volume(&self, _script: &str, _shim: &str) {}
 
         /// Nothing to close.
         pub fn close(self) {}

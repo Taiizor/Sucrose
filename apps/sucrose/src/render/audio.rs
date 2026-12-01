@@ -11,6 +11,9 @@
 //! Application wallpaper runs plays through its own audio sessions, which sit in this renderer's process tree: its
 //! controller gives them the global volume as the master, level 0 for a follower of a Duplicate group, for a global volume
 //! of 0 (which is how the two sound rules silence) and while the wallpaper is paused, and never mutes a session (PLAY-02..05).
+//! A WebView2 theme page takes its level from Sucrose's page script instead ([`VolumeAt::PageScript`], FLAG-04-51): the
+//! sessions belong to the `msedgewebview2.exe` that other WebView2 applications share, so they stay at full level and a
+//! renderer killed with its service leaves no lowered level behind.
 
 use std::{
     sync::{
@@ -25,6 +28,29 @@ use std::{
 use sucrose_engine::Engine;
 use sucrose_engine_web::pages::{SucroseLevels, apply_sucrose_change};
 use sucrose_platform::{Platform, PlatformError};
+
+/// Where the 0..100 level (the wallpaper volume times the Sucrose set's or the global volume) is applied (D-045).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeAt {
+    /// On the audio sessions of this renderer's process tree: CEF's theme pages, whose sessions belong to `sucrose.exe`
+    /// alone, libVLC and Media Foundation. The engine is told the volume the user hears.
+    Sessions,
+    /// In a generated Gif, Video or YouTube page, which applies the volume itself: the sessions stay at full level and the
+    /// engine is told the global volume.
+    GeneratedPage,
+    /// In the page script of a WebView2 theme page (FLAG-04-51): its sessions belong to the `msedgewebview2.exe` the other
+    /// WebView2 applications share and a killed renderer can restore nothing, so they stay at full level. The engine is
+    /// told the volume the user hears, which the page script applies as the factor of the page and its frames and which
+    /// a theme reads as `VolumeLevel`.
+    PageScript,
+}
+
+impl VolumeAt {
+    /// Whether the sessions of the renderer are kept at full level because the page applies the level.
+    const fn sessions_at_full_level(self) -> bool {
+        !matches!(self, Self::Sessions)
+    }
+}
 
 /// What the controller asks of the audio sessions and of the page for one state of the settings, the set and the role.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,18 +74,18 @@ fn set_volume_of(set: Option<SucroseLevels>) -> f64 {
 /// What the audio of this renderer is to be, as the page's mute and the sessions' level.
 ///
 /// `global` is the wallpaper volume of the settings (0 to 100), `set` the values of the Sucrose set when the theme has one,
-/// `follower` whether another renderer of the group plays the sound, `page_applies` whether the page applies the volume
-/// itself (a generated Gif, Video or YouTube page does, so the volume is not applied twice). The page is muted for a
+/// `follower` whether another renderer of the group plays the sound, `at` where the level is applied (a generated Gif, Video
+/// or YouTube page and a WebView2 theme page apply it in the page, so the volume is not applied twice). The page is muted for a
 /// follower, a global volume of 0, a muted set and a set volume of 0; a muted page gets no session level. Otherwise the
 /// sessions get the global volume times the set's volume, full volume included: a session does not start at full volume
 /// but at the level Windows kept for the executable. A page that applies the volume itself has its sessions at full
 /// volume.
 #[must_use]
-pub fn audio_state(global: u8, set: Option<SucroseLevels>, follower: bool, page_applies: bool) -> AudioState {
+pub fn audio_state(global: u8, set: Option<SucroseLevels>, follower: bool, at: VolumeAt) -> AudioState {
     let global = global.min(100);
     let volume = set_volume_of(set);
     let muted = follower || global == 0 || set.is_some_and(|set| set.muted) || volume <= 0.0;
-    let level = if page_applies {
+    let level = if at.sessions_at_full_level() {
         1.0
     } else {
         f64::from(global) / 100.0 * volume / 100.0
@@ -71,9 +97,9 @@ pub fn audio_state(global: u8, set: Option<SucroseLevels>, follower: bool, page_
 /// The volume the engine is told (0 to 100), which a theme page reads as `VolumeLevel`: what the user hears, 0 while the
 /// page is silenced. A page that applies the volume itself is told the global volume, as before: it is silenced by its own
 /// audio flag.
-fn engine_volume(global: u8, set: Option<SucroseLevels>, state: AudioState, page_applies: bool) -> u8 {
+fn engine_volume(global: u8, set: Option<SucroseLevels>, state: AudioState, at: VolumeAt) -> u8 {
     let global = global.min(100);
-    if page_applies {
+    if at == VolumeAt::GeneratedPage {
         return global;
     }
     if state.muted {
@@ -174,9 +200,9 @@ pub struct AudioController {
     /// The process whose tree is changed: this renderer, never a value that came over IPC (T-04-112).
     root: u32,
     period: Duration,
-    /// Whether the page applies the volume itself (a generated page, or a player): the sessions are kept at full volume and
-    /// the engine gets the global volume.
-    page_applies: bool,
+    /// Where the level is applied: a page that applies it itself (a generated page, a WebView2 theme page, or a player) has
+    /// its sessions kept at full volume.
+    at: VolumeAt,
     /// Whether the engine's mute and volume are this controller's (a web engine); `false` for a player's controller.
     drives_engine: bool,
     /// Whether the engine takes the changes of the set's other controls (libVLC's picture and speed): the controller only
@@ -206,14 +232,14 @@ impl AudioController {
         period: Duration,
         global: u8,
         set: Option<SucroseLevels>,
-        page_applies: bool,
+        at: VolumeAt,
     ) -> Self {
         let controller = Self {
             platform,
             engine: Mutex::new(Some(engine)),
             root,
             period,
-            page_applies,
+            at,
             drives_engine: true,
             engine_set: false,
             application: false,
@@ -246,7 +272,7 @@ impl AudioController {
             engine: Mutex::new(None),
             root,
             period,
-            page_applies: true,
+            at: VolumeAt::GeneratedPage,
             drives_engine: false,
             engine_set: false,
             application: false,
@@ -277,7 +303,7 @@ impl AudioController {
             engine: Mutex::new(None),
             root,
             period,
-            page_applies: true,
+            at: VolumeAt::GeneratedPage,
             drives_engine: false,
             engine_set: false,
             application: true,
@@ -407,7 +433,7 @@ impl AudioController {
         }
         let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
         let wanted = *self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = audio_state(wanted.global, wanted.set, wanted.follower, self.page_applies);
+        let state = audio_state(wanted.global, wanted.set, wanted.follower, self.at);
         let engine = self.engine.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(engine) = engine {
             if state.muted != applied.muted {
@@ -417,7 +443,7 @@ impl AudioController {
                     Err(error) => tracing::debug!(%error, muted = state.muted, "the page cannot be muted"),
                 }
             }
-            let volume = engine_volume(wanted.global, wanted.set, state, self.page_applies);
+            let volume = engine_volume(wanted.global, wanted.set, state, self.at);
             if volume != applied.volume {
                 applied.volume = volume;
                 if let Err(error) = engine.set_volume(volume) {
@@ -590,68 +616,98 @@ mod tests {
     #[test]
     fn the_session_level_is_the_wallpaper_volume_times_the_sets_volume() {
         assert_eq!(
-            audio_state(100, levels(50.0, false), false, false),
+            audio_state(100, levels(50.0, false), false, VolumeAt::Sessions),
             state(Some(0.5), false)
         );
         assert_eq!(
-            audio_state(50, levels(50.0, false), false, false),
+            audio_state(50, levels(50.0, false), false, VolumeAt::Sessions),
             state(Some(0.25), false)
         );
         assert_eq!(
-            audio_state(40, levels(100.0, false), false, false),
+            audio_state(40, levels(100.0, false), false, VolumeAt::Sessions),
             state(Some(0.4), false)
         );
-        assert_eq!(audio_state(50, None, false, false), state(Some(0.5), false));
+        assert_eq!(
+            audio_state(50, None, false, VolumeAt::Sessions),
+            state(Some(0.5), false)
+        );
     }
 
     #[test]
     fn silence_is_a_page_mute_and_never_a_session_level() {
         // Every mute rule: a level of 0 (global or set), the set's mute, a follower.
-        assert_eq!(audio_state(0, None, false, false), state(None, true));
-        assert_eq!(audio_state(100, levels(0.0, false), false, false), state(None, true));
-        assert_eq!(audio_state(100, levels(100.0, true), false, false), state(None, true));
-        assert_eq!(audio_state(80, levels(30.0, true), false, false), state(None, true));
-        assert_eq!(audio_state(100, None, true, false), state(None, true));
-        assert_eq!(audio_state(100, levels(100.0, false), true, false), state(None, true));
-        assert_eq!(audio_state(0, levels(50.0, false), true, false), state(None, true));
+        assert_eq!(audio_state(0, None, false, VolumeAt::Sessions), state(None, true));
+        assert_eq!(
+            audio_state(100, levels(0.0, false), false, VolumeAt::Sessions),
+            state(None, true)
+        );
+        assert_eq!(
+            audio_state(100, levels(100.0, true), false, VolumeAt::Sessions),
+            state(None, true)
+        );
+        assert_eq!(
+            audio_state(80, levels(30.0, true), false, VolumeAt::Sessions),
+            state(None, true)
+        );
+        assert_eq!(audio_state(100, None, true, VolumeAt::Sessions), state(None, true));
+        assert_eq!(
+            audio_state(100, levels(100.0, false), true, VolumeAt::Sessions),
+            state(None, true)
+        );
+        assert_eq!(
+            audio_state(0, levels(50.0, false), true, VolumeAt::Sessions),
+            state(None, true)
+        );
     }
 
     #[test]
     fn a_generated_page_gets_full_volume_on_its_sessions_and_the_same_mute_rules() {
         // The page applies the volume itself; its sessions only have to be at full volume, whatever Windows kept.
-        assert_eq!(audio_state(50, None, false, true), state(Some(1.0), false));
-        assert_eq!(audio_state(100, None, false, true), state(Some(1.0), false));
-        assert_eq!(audio_state(0, None, false, true), state(None, true));
-        assert_eq!(audio_state(100, None, true, true), state(None, true));
+        assert_eq!(
+            audio_state(50, None, false, VolumeAt::GeneratedPage),
+            state(Some(1.0), false)
+        );
+        assert_eq!(
+            audio_state(100, None, false, VolumeAt::GeneratedPage),
+            state(Some(1.0), false)
+        );
+        assert_eq!(audio_state(0, None, false, VolumeAt::GeneratedPage), state(None, true));
+        assert_eq!(audio_state(100, None, true, VolumeAt::GeneratedPage), state(None, true));
     }
 
     #[test]
     fn full_volume_that_is_not_silenced_is_a_session_level_too() {
         // Windows starts a session at the level it kept for the executable, which a killed renderer can have left low.
         assert_eq!(
-            audio_state(100, levels(100.0, false), false, false),
+            audio_state(100, levels(100.0, false), false, VolumeAt::Sessions),
             state(Some(1.0), false)
         );
         assert_eq!(
-            audio_state(100, Some(SucroseLevels::default()), false, false),
+            audio_state(100, Some(SucroseLevels::default()), false, VolumeAt::Sessions),
             state(Some(1.0), false)
         );
-        assert_eq!(audio_state(100, None, false, false), state(Some(1.0), false));
+        assert_eq!(
+            audio_state(100, None, false, VolumeAt::Sessions),
+            state(Some(1.0), false)
+        );
     }
 
     #[test]
     fn a_volume_outside_the_range_is_held_to_it_and_a_global_above_100_counts_as_100() {
         assert_eq!(
-            audio_state(100, levels(250.0, false), false, false),
+            audio_state(100, levels(250.0, false), false, VolumeAt::Sessions),
             state(Some(1.0), false)
         );
-        assert_eq!(audio_state(100, levels(-5.0, false), false, false), state(None, true));
         assert_eq!(
-            audio_state(200, levels(50.0, false), false, false),
+            audio_state(100, levels(-5.0, false), false, VolumeAt::Sessions),
+            state(None, true)
+        );
+        assert_eq!(
+            audio_state(200, levels(50.0, false), false, VolumeAt::Sessions),
             state(Some(0.5), false)
         );
         assert_eq!(
-            audio_state(100, levels(f64::NAN, false), false, false),
+            audio_state(100, levels(f64::NAN, false), false, VolumeAt::Sessions),
             state(None, true),
             "not a number is silence"
         );
@@ -659,22 +715,15 @@ mod tests {
 
     #[test]
     fn the_engine_volume_is_what_the_user_hears_and_zero_while_silenced() {
-        let volume = |global, set, follower, page_applies| {
-            engine_volume(
-                global,
-                set,
-                audio_state(global, set, follower, page_applies),
-                page_applies,
-            )
-        };
-        assert_eq!(volume(80, None, false, false), 80);
-        assert_eq!(volume(50, levels(50.0, false), false, false), 25);
-        assert_eq!(volume(80, levels(50.0, true), false, false), 0);
-        assert_eq!(volume(80, None, true, false), 0);
-        assert_eq!(volume(0, None, false, false), 0);
-        assert_eq!(volume(200, None, false, false), 100);
+        let volume = |global, set, follower, at| engine_volume(global, set, audio_state(global, set, follower, at), at);
+        assert_eq!(volume(80, None, false, VolumeAt::Sessions), 80);
+        assert_eq!(volume(50, levels(50.0, false), false, VolumeAt::Sessions), 25);
+        assert_eq!(volume(80, levels(50.0, true), false, VolumeAt::Sessions), 0);
+        assert_eq!(volume(80, None, true, VolumeAt::Sessions), 0);
+        assert_eq!(volume(0, None, false, VolumeAt::Sessions), 0);
+        assert_eq!(volume(200, None, false, VolumeAt::Sessions), 100);
         assert_eq!(
-            volume(80, None, true, true),
+            volume(80, None, true, VolumeAt::GeneratedPage),
             80,
             "a generated page is silenced by its own audio flag"
         );
@@ -785,7 +834,7 @@ mod tests {
         page: &Arc<Page>,
         global: u8,
         set: Option<SucroseLevels>,
-        page_applies: bool,
+        at: VolumeAt,
     ) -> AudioController {
         AudioController::new(
             Arc::clone(recorder) as Arc<dyn Platform>,
@@ -794,7 +843,7 @@ mod tests {
             PERIOD,
             global,
             set,
-            page_applies,
+            at,
         )
     }
 
@@ -804,7 +853,7 @@ mod tests {
         global: u8,
         set: Option<SucroseLevels>,
     ) -> AudioController {
-        controller_for(recorder, page, global, set, false)
+        controller_for(recorder, page, global, set, VolumeAt::Sessions)
     }
 
     /// Waits up to two seconds for `done` to hold of the recorded calls.
@@ -1071,7 +1120,7 @@ mod tests {
     fn a_generated_page_keeps_its_own_volume_and_gets_the_global_volume_and_the_mute_rules() {
         let recorder = Recorder::new(1, false);
         let page = Arc::new(Page::default());
-        let audio = controller_for(&recorder, &page, 100, None, true);
+        let audio = controller_for(&recorder, &page, 100, None, VolumeAt::GeneratedPage);
 
         audio.set_global(60);
         audio.set_follower(true);
@@ -1087,6 +1136,90 @@ mod tests {
         assert_eq!(page.volumes(), [60, 0], "the engine gets the global volume, as before");
         assert_eq!(page.mutes(), [true, false, true]);
         audio.stop();
+    }
+
+    #[test]
+    fn a_page_script_keeps_the_sessions_at_full_level_and_the_mute_rules() {
+        // The page script applies the level; the sessions of the shared WebView2 Runtime executable only have to be at full level.
+        for global in [100, 30] {
+            assert_eq!(
+                audio_state(global, levels(50.0, false), false, VolumeAt::PageScript),
+                state(Some(1.0), false)
+            );
+        }
+        assert_eq!(
+            audio_state(0, None, false, VolumeAt::PageScript),
+            state(None, true),
+            "the page is muted at 0"
+        );
+        assert_eq!(
+            audio_state(100, None, true, VolumeAt::PageScript),
+            state(None, true),
+            "a follower is muted"
+        );
+        assert_eq!(
+            audio_state(100, levels(100.0, true), false, VolumeAt::PageScript),
+            state(None, true),
+            "a muted set is muted"
+        );
+        assert_eq!(
+            audio_state(100, levels(0.0, false), false, VolumeAt::PageScript),
+            state(None, true),
+            "a set volume of 0 is muted"
+        );
+    }
+
+    #[test]
+    fn the_page_script_keeps_the_sessions_at_full_level_and_tells_the_engine_the_heard_volume() {
+        let volume = |global, set, follower| {
+            engine_volume(
+                global,
+                set,
+                audio_state(global, set, follower, VolumeAt::PageScript),
+                VolumeAt::PageScript,
+            )
+        };
+        assert_eq!(
+            volume(100, None, false),
+            100,
+            "the factor is 1 at 100: the media are not touched"
+        );
+        assert_eq!(volume(30, None, false), 30);
+        assert_eq!(
+            volume(80, levels(50.0, false), false),
+            40,
+            "the global volume times the set's"
+        );
+        assert_eq!(volume(0, None, false), 0);
+        assert_eq!(
+            volume(80, None, true),
+            0,
+            "a follower has the factor 0 as well as the page mute"
+        );
+        assert_eq!(volume(80, levels(50.0, true), false), 0);
+
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller_for(&recorder, &page, 100, None, VolumeAt::PageScript);
+        audio.set_global(30);
+        audio.set_follower(true);
+        audio.set_follower(false);
+        audio.set_global(100);
+        settle();
+
+        let calls = recorder.calls();
+        assert!(
+            !calls.is_empty() && calls.iter().all(|call| *call == (4242, 1.0, false)),
+            "no session is ever set below full level: {calls:?}"
+        );
+        assert_eq!(
+            page.volumes(),
+            [30, 0, 30, 100],
+            "the engine is told the volume the user hears"
+        );
+        assert_eq!(page.mutes(), [true, false]);
+        audio.stop();
+        assert!(recorder.calls().iter().all(|call| *call == (4242, 1.0, false)));
     }
 
     #[test]
@@ -1157,7 +1290,14 @@ mod tests {
     fn a_players_set_calls_its_mute_mute_and_hands_everything_else_to_the_engine() {
         let recorder = Recorder::new(1, false);
         let page = Arc::new(Page::default());
-        let audio = controller_for(&recorder, &page, 100, Some(SucroseLevels::default()), false).with_engine_set();
+        let audio = controller_for(
+            &recorder,
+            &page,
+            100,
+            Some(SucroseLevels::default()),
+            VolumeAt::Sessions,
+        )
+        .with_engine_set();
         let web = controller(&recorder, &page, 100, Some(SucroseLevels::default()));
 
         assert!(audio.engine_set() && !web.engine_set());

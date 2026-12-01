@@ -42,7 +42,7 @@ mod app;
 mod audio;
 mod heavy;
 
-use self::audio::{AudioController, REAPPLY};
+use self::audio::{AudioController, REAPPLY, VolumeAt};
 use self::heavy::{Heavy, Step};
 
 /// Exit code for "the desktop surface could not be attached", reported to the service like any other start failure.
@@ -66,6 +66,17 @@ const EXIT_SURFACE_LOST: u8 = crate::supervisor::SURFACE_LOST;
 
 /// The name of Sucrose's own property set in `Assignment::properties_kind` (the end of its working copy's file name).
 const SUCROSE_KIND: &str = "Sucrose";
+
+/// Where the level of a web renderer is applied (D-045, FLAG-04-51): a generated page applies it itself, a WebView2 theme page
+/// (Web or Url) takes it from Sucrose's page script, so the sessions of the shared `msedgewebview2.exe` are never lowered, and
+/// CEF's sessions, which belong to this process alone, carry it.
+fn volume_at(id: EngineId, generated: bool) -> VolumeAt {
+    match (id, generated) {
+        (_, true) => VolumeAt::GeneratedPage,
+        (EngineId::WebView2, false) => VolumeAt::PageScript,
+        _ => VolumeAt::Sessions,
+    }
+}
 
 /// The values the Sucrose set starts with: the working copy's when there is one and it can be read, else the set as shipped.
 /// An unreadable copy is reported once and the shipped values play (T-04-108 for this set).
@@ -240,7 +251,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // The reader thread takes the connection; an engine that fails while it runs reports through this handle after the loop.
     let failure_writer = connection.try_clone().ok();
     // A web engine's page mute, volume and audio sessions are the audio controller's; a generated page (Gif, Video,
-    // YouTube) applies the volume in the page, so its sessions are only kept at full volume. libVLC's and Media Foundation's
+    // YouTube) applies the volume in the page, so its sessions are only kept at full volume, and so is a WebView2 theme
+    // page, which takes its level from Sucrose's page script because its sessions belong to the msedgewebview2.exe other
+    // WebView2 applications share (D-045, FLAG-04-51). libVLC's and Media Foundation's
     // volume is their session's level, so the controller carries it (below). mpv applies the volume in its
     // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
     // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
@@ -253,7 +266,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             REAPPLY,
             assignment.settings.volume,
             start_levels,
-            GeneratedPage::for_kind(assignment.kind).is_some(),
+            volume_at(id, GeneratedPage::for_kind(assignment.kind).is_some()),
         )))
     } else if id == EngineId::Vlc {
         // libVLC's volume is the Windows audio session's level (measured in plan 04-74), so the controller carries the
@@ -273,7 +286,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 REAPPLY,
                 assignment.settings.volume,
                 Some(SucroseLevels { volume, muted }),
-                false,
+                VolumeAt::Sessions,
             )
             .with_engine_set(),
         );
@@ -291,7 +304,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             REAPPLY,
             assignment.settings.volume,
             None,
-            false,
+            VolumeAt::Sessions,
         ));
         controller.set_follower(true);
         Some(controller)
@@ -1220,6 +1233,14 @@ fn connect_with_retry(endpoint: &str) -> Result<Connection, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_webview2_theme_page_applies_its_level_in_the_page_and_cef_and_generated_pages_keep_theirs() {
+        assert_eq!(volume_at(EngineId::WebView2, false), VolumeAt::PageScript);
+        assert_eq!(volume_at(EngineId::Cef, false), VolumeAt::Sessions);
+        assert_eq!(volume_at(EngineId::WebView2, true), VolumeAt::GeneratedPage);
+        assert_eq!(volume_at(EngineId::Cef, true), VolumeAt::GeneratedPage);
+    }
 
     fn audio_text() -> String {
         r#"{"State":true,"Title":"Song","Data":[0.5],"ThumbnailString":"","PlaybackState":"Playing"}"#.to_owned()

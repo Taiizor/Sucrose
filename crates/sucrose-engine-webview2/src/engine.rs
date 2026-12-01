@@ -318,6 +318,11 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             page::page_calls(page_kind, &calls_dir, status, &calls_state, &complaints)
         }),
         document_start_script: page::document_start_script(page_kind, assignment.time_base),
+        // A theme's own page (Web, Url) takes the volume from Sucrose's page script, so the sessions of the shared
+        // WebView2 Runtime stay at full level (D-045, FLAG-04-51); a generated page applies the volume itself.
+        page_volume_shim: generated
+            .is_none()
+            .then(|| pages::page_volume_shim(assignment.settings.volume)),
         // The first finished main-frame load is the first frame the user can see.
         on_loaded: Arc::new(move |_url, status| {
             if !told.swap(true, Ordering::SeqCst) {
@@ -653,8 +658,13 @@ impl WebView2Pump {
                 // `VolumeLevel` follows the volume the user hears (PLAY-02).
                 Command::Volume(_) | Command::Audio(_) => {
                     if page::volume_reruns_compatible(self.generated) {
-                        if matches!(command, Command::Volume(_)) {
+                        if let Command::Volume(level) = command {
                             data_pushed = true;
+                            // The level is applied inside the page and its frames, whatever the pause: the page's
+                            // sessions stay at full level (D-045, FLAG-04-51).
+                            self.host
+                                .set_page_volume(&pages::page_volume_script(level), &pages::page_volume_shim(level));
+                            tracing::info!(level, "page volume applied");
                         }
                     } else if self.pause.volume_now() {
                         self.run(&page::volume_call(&self.state));

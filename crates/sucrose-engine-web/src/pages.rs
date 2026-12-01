@@ -384,6 +384,37 @@ pub fn volume_script(level: u8) -> String {
     format!("SucroseVolume({});", level.min(100))
 }
 
+/// The page script of a WebView2 theme page (Web or URL) that applies the wallpaper volume inside the page and in every
+/// frame (D-045, FLAG-04-51): its sessions belong to the shared WebView2 Runtime executable and stay at full level. Use
+/// [`page_volume_shim`] for the text with a starting level.
+pub const PAGE_VOLUME_SHIM: &str = include_str!("pages/PageVolume.js");
+
+/// The placeholder of [`PAGE_VOLUME_SHIM`] that holds the starting factor.
+const PAGE_VOLUME_FACTOR: &str = "__SUCROSE_PAGE_VOLUME_FACTOR__";
+
+/// The factor (0..=1) of a level (0..=100), as the text the page scripts carry; a level above 100 counts as 100.
+fn page_volume_factor(level: u8) -> String {
+    let factor = f64::from(level.min(100)) / 100.0;
+    format!("{factor}")
+}
+
+/// [`PAGE_VOLUME_SHIM`] with `level` (0..=100) as its starting factor: the script a document-created registration runs
+/// in every new document and frame, so one that starts later begins at the current level.
+#[must_use]
+pub fn page_volume_shim(level: u8) -> String {
+    PAGE_VOLUME_SHIM.replace(PAGE_VOLUME_FACTOR, &page_volume_factor(level))
+}
+
+/// The script that sets the page factor to `level` (0..=100) in the documents that exist; the shim passes it to every
+/// child frame. A page without the shim is left alone.
+#[must_use]
+pub fn page_volume_script(level: u8) -> String {
+    format!(
+        "try{{window.__SucrosePageVolume&&window.__SucrosePageVolume.set({});}}catch(e){{}}",
+        page_volume_factor(level)
+    )
+}
+
 /// The script that sets whether the media loops. The Gif and Video pages answer `SucroseLoopMode(<bool>)`, as the legacy GIF
 /// page does; the YouTube page answers the legacy `setLoop(<bool>)`, which it forces to false for a single video.
 #[must_use]

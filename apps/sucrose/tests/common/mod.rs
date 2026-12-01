@@ -114,6 +114,12 @@ impl TestService {
         Self::spawn_on(dir, None)
     }
 
+    /// The process id of the service, the root of the process tree a measurement reads (its renderers and their web
+    /// engine processes).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Stops this service and starts a new one on the same data folder, as a restart of Sucrose would.
     pub fn restart(self) -> Self {
         let dir = self.dir.clone();

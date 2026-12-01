@@ -17,9 +17,10 @@ use sucrose_engine_web::{
     js::{self, KIND_ENGINE, KIND_PROPERTY, sync_shim_script, time_base_call},
     page::{Complaints, PageKind, PageState, document_start_script, page_calls},
     pages::{
-        GeneratedPage, PageError, SucroseLevels, apply_sucrose_change, builtin_set, effective_volume,
-        engine_volume_level, ensure_file, ensure_file_with, ensure_written, generated_url, loop_script, prepare_in,
-        shuffle_script, stretch_script, sucrose_levels, sucrose_set, volume_script,
+        GeneratedPage, PAGE_VOLUME_SHIM, PageError, SucroseLevels, apply_sucrose_change, builtin_set, effective_volume,
+        engine_volume_level, ensure_file, ensure_file_with, ensure_written, generated_url, loop_script,
+        page_volume_script, page_volume_shim, prepare_in, shuffle_script, stretch_script, sucrose_levels, sucrose_set,
+        volume_script,
     },
 };
 
@@ -600,6 +601,47 @@ fn the_youtube_engine_scripts_are_the_legacy_calls() {
     );
     assert_eq!(shuffle_script(GeneratedPage::Gif, true), None);
     assert_eq!(volume_script(35), "SucroseVolume(35);");
+}
+
+#[test]
+fn the_page_volume_script_holds_the_level_to_0_100() {
+    assert_eq!(
+        page_volume_script(30),
+        "try{window.__SucrosePageVolume&&window.__SucrosePageVolume.set(0.3);}catch(e){}"
+    );
+    assert!(page_volume_script(100).contains(".set(1);"), "the factor is 1 at 100");
+    assert!(page_volume_script(0).contains(".set(0);"), "the factor is 0 at 0");
+    assert_eq!(
+        page_volume_script(250),
+        page_volume_script(100),
+        "a level above 100 counts as 100"
+    );
+}
+
+#[test]
+fn the_page_volume_shim_starts_at_its_level_and_defines_one_hidden_name() {
+    assert!(PAGE_VOLUME_SHIM.contains("__SUCROSE_PAGE_VOLUME_FACTOR__"));
+    let shim = page_volume_shim(30);
+    assert!(shim.contains("var START = 0.3;"), "the starting factor");
+    assert!(
+        !shim.contains("__SUCROSE_PAGE_VOLUME_FACTOR__"),
+        "no placeholder is left"
+    );
+    assert!(page_volume_shim(100).contains("var START = 1;"));
+    assert!(page_volume_shim(0).contains("var START = 0;"));
+    assert!(page_volume_shim(200).contains("var START = 1;"));
+    // One name only, hidden from enumeration and from assignment.
+    assert_eq!(shim.matches("Object.defineProperty(window, NAME").count(), 1);
+    assert!(
+        shim.contains("enumerable: false") && shim.contains("writable: false") && shim.contains("configurable: false")
+    );
+    assert!(shim.contains("'__SucrosePageVolume'"));
+    // A frame takes a level only from its parent window and holds it to 0..1; the top document answers a frame that asks.
+    assert!(shim.contains("event.source === window.parent"));
+    assert!(shim.contains("__SucrosePageVolumeAsk"));
+    // Web Audio of an offline context is not routed, and the page's own volume is read back.
+    assert!(shim.contains("OfflineAudioContext"));
+    assert!(shim.contains("pageVolumes.get(this)"));
 }
 
 #[test]

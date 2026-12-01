@@ -2895,12 +2895,203 @@ fn the_applied_audio_level_is_read_from_the_renderer_log() {
     );
 }
 
+/// What the audio sessions of a service's process tree (its renderers and their web engine processes) read over a window,
+/// without changing anything (sound is measured, never judged by ear).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TreeAudio {
+    /// The most sessions one reading found.
+    sessions: usize,
+    /// The lowest session volume of any reading, 1.0 when no session was read.
+    min_level: f32,
+    /// The highest peak of any session stream in any reading.
+    max_peak: f32,
+    /// Whether any reading found a muted session.
+    muted: bool,
+}
+
+/// Reads the audio sessions of the process tree of `service` every 100 ms for `window`.
+fn read_tree_audio(service: &TestService, window: std::time::Duration) -> TreeAudio {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new().expect("the process list can be read");
+    let mut audio = TreeAudio {
+        sessions: 0,
+        min_level: 1.0,
+        max_peak: 0.0,
+        muted: false,
+    };
+    let until = std::time::Instant::now() + window;
+    loop {
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let pairs: Vec<(u32, u32)> = system
+            .processes()
+            .values()
+            .map(|process| (process.pid().as_u32(), process.parent().map_or(0, Pid::as_u32)))
+            .collect();
+        let tree = sucrose_platform::audio::descendants(service.pid(), &pairs);
+        let sessions = sucrose_platform::audio_session_levels(&tree).expect("the audio sessions can be read");
+        audio.sessions = audio.sessions.max(sessions.len());
+        for session in &sessions {
+            audio.min_level = audio.min_level.min(session.level);
+            audio.max_peak = audio.max_peak.max(session.peak);
+            audio.muted |= session.muted;
+        }
+        if std::time::Instant::now() >= until {
+            return audio;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The peak a quiet tone has to reach before a reading of it counts (the fixtures play at a gain of about 0.02).
+const TONE_PEAK: f32 = 0.003;
+
+/// Waits up to 30 s for the tone to be heard in the process tree of `service`, then reads two seconds of it.
+fn read_tone(service: &TestService) -> TreeAudio {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while read_tree_audio(service, std::time::Duration::from_millis(500)).max_peak < TONE_PEAK {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tone is never heard in the process tree of the service"
+        );
+    }
+    read_tree_audio(service, std::time::Duration::from_secs(2))
+}
+
+/// A WebView2 page plays at `level` while its sessions stay at full level (D-045, FLAG-04-51): the sessions of
+/// `msedgewebview2.exe` are never lowered or muted, and the peak of the stream is `level` percent of the peak at 100.
+#[allow(clippy::print_stderr)]
+fn assert_page_volume_follows(test: &str, level: u8, before: TreeAudio, after: TreeAudio) {
+    let ratio = after.max_peak / before.max_peak;
+    eprintln!(
+        "{test}: sessions={} level at 100: min {:.2}, level at {level}: min {:.2}, peak at 100={:.4}, peak at {level}={:.4}, ratio={ratio:.2}",
+        after.sessions, before.min_level, after.min_level, before.max_peak, after.max_peak
+    );
+    assert!(
+        before.sessions >= 1 && after.sessions >= 1,
+        "the tone has audio sessions"
+    );
+    assert!(
+        before.min_level >= 0.99 && after.min_level >= 0.99,
+        "every session stays at full level: {before:?} {after:?}"
+    );
+    assert!(
+        !before.muted && !after.muted,
+        "no session is ever muted: {before:?} {after:?}"
+    );
+    let wanted = f32::from(level) / 100.0;
+    assert!(
+        (wanted - 0.1..=wanted + 0.1).contains(&ratio),
+        "the peak at {level} is about {wanted} of the peak at 100: {before:?} {after:?}"
+    );
+}
+
+/// The engine of the first start line of every slot is WebView2; says so and returns `false` when another engine played.
+#[allow(clippy::print_stderr)]
+fn webview2_played(test: &str, service: &TestService) -> bool {
+    let first = wait_for_engine_starts_on_every_slot(service, 1);
+    for line in first.values().filter_map(|log| starts(log).first().copied()) {
+        eprintln!("{test}: {line}");
+    }
+    if first
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains("engine=\"WebView2"))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return false;
+    }
+    true
+}
+
+/// The Sucrose volume of a Web theme without its own file reaches a WebView2 page as the page's own volume (FLAG-04-51,
+/// D-045): the `fixture` plays a quiet tone, the editor changes the set's `volume` to 30 and the peak of the tone falls to
+/// about a third of its peak at 100 while every session of the tree stays at level 1.00 and none is muted; the renderer logs
+/// `page volume applied level=30`. It plays a real, quiet sound on the desktop, so it runs on purpose.
+fn a_webview2_page_plays_at_the_set_volume(test: &str, scratch: &str, fixture: &str) {
+    if !service_runs(test) {
+        return;
+    }
+    let service = TestService::start(scratch, &json!({ "Engine": { "Web": "WebViewLive" } }));
+    copy_web_fixture(&service, fixture);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || !webview2_is_ready(&report) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, fixture), UseOutcome::Applied);
+    if !webview2_played(test, &service) {
+        return;
+    }
+    let before = read_tone(&service);
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: fixture.to_owned(),
+    });
+    let (view, _document) = open_properties(&portal, fixture);
+    assert_eq!(view.kind, "Sucrose");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: fixture.to_owned(),
+        key: "volume".to_owned(),
+        control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
+    });
+    wait_for_copy(
+        &service.dir.join("Properties").join(format!("{fixture}Sucrose")),
+        "\"value\": 30",
+        5,
+    );
+    wait_for_renderer_log(&service, "page volume applied level=30", 20);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
+
+    assert_page_volume_follows(test, 30, before, after);
+    assert!(
+        !renderer_logs(&service).contains("audio level applied sessions=1 level=0.30"),
+        "no session was set to the level"
+    );
+    portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+}
+
+/// The global wallpaper volume reaches a WebView2 page of a theme with properties of its own as the page's volume: the
+/// `tone-props` fixture starts at a WallpaperVolume of 100, a change to 30 lowers the peak to about a third while every
+/// session stays at level 1.00 and none is muted. `false` when WebView2 did not play here.
+fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool {
+    let service = TestService::start(
+        &format!("{scratch}-follow"),
+        &json!({ "Engine": { "Web": "WebViewLive", "WallpaperVolume": 100 } }),
+    );
+    copy_web_fixture(&service, "tone-props");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || !webview2_is_ready(&report) {
+        skipped(test, "the engine is not installed here");
+        return false;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-props"), UseOutcome::Applied);
+    if !webview2_played(test, &service) {
+        return false;
+    }
+    let before = read_tone(&service);
+    portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(30)));
+    wait_for_renderer_log(&service, "page volume applied level=30", 20);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
+    assert_page_volume_follows(test, 30, before, after);
+    portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+    true
+}
+
 /// The Sucrose volume of a Web theme without its own file reaches the audio sessions of the renderer (PROP-05, D-06): the
 /// `tone` fixture plays a quiet WebAudio tone, the editor opens it as `Sucrose`, a ChangeProperty of `volume` 50 is kept in
 /// `Properties/toneSucrose` (the theme folder gets no file) and every renderer logs `audio level applied` with at least one
 /// session at level 0.50 (the wallpaper volume is 100). It plays a real, quiet sound on the desktop, so it runs on purpose.
 fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engine_setting: &str, engine_name: &str) {
     if !service_runs(test) {
+        return;
+    }
+    // WebView2 theme pages take the level from Sucrose's page script and keep their sessions at full level (FLAG-04-51).
+    if engine_name == "WebView2" {
+        a_webview2_page_plays_at_the_set_volume(test, scratch, "tone");
         return;
     }
     let service = TestService::start(scratch, &json!({ "Engine": { "Web": engine_setting } }));
@@ -3030,12 +3221,13 @@ fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessio
     );
 }
 
-/// The Sucrose volume of a Web theme without its file reaches the audio sessions on WebView2 (PROP-05, D-06).
+/// The Sucrose volume of a Web theme without its file reaches the page on WebView2 (PROP-05, D-06, FLAG-04-51): the tone
+/// plays at the set's volume and the sessions stay at full level.
 #[test]
-#[ignore = "plays a sound on WebView2 from a scratch data folder; plan 51 runs it"]
-fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_webview2() {
+#[ignore = "plays a sound on WebView2 from a scratch data folder; plan 89 runs it"]
+fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2() {
     the_sucrose_volume_reaches_the_audio_sessions(
-        "the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_webview2",
+        "the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2",
         "sucrose-volume-webview2",
         "WebViewLive",
         "WebView2",
@@ -3067,8 +3259,12 @@ fn the_global_volume_reaches_a_theme_with_properties(
         }
         true
     };
+    // WebView2 applies the volume in the page and keeps its sessions at full level (FLAG-04-51).
+    if engine_name == "WebView2" && !a_webview2_page_follows_the_global_volume(test, scratch) {
+        return;
+    }
     // A volume of 50: the master's sessions are at 0.50, a follower's page is muted.
-    {
+    if engine_name != "WebView2" {
         let service = TestService::start(
             scratch,
             &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 50 } }),
