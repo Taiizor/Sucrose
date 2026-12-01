@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: CR-01
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Dropped requests are logged with their full Debug payload, which includes passwordbox values"
   - id: CR-02
     severity: critical
-    disposition: open
+    disposition: skipped
     title: "Keystrokes typed in any application reach Web and URL wallpaper pages by default"
   - id: WR-01
     severity: warning
@@ -283,7 +283,7 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 68
+open: 66
 total: 70
 recorded: 2026-12-01T18:21:52.244Z
 ---
@@ -292,8 +292,8 @@ recorded: 2026-12-01T18:21:52.244Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | open | - |
-| CR-02 | critical | open | - |
+| CR-01 | critical | fixed | 04-87 |
+| CR-02 | critical | skipped | accepted for legacy parity (maintainer 2026-12-01, 04-CONTEXT D-31; FEATURES Mouse/keyboard forwarding) |
 | WR-01 | warning | fixed | 04-86 |
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
