@@ -9,6 +9,7 @@
 // An element is tracked when it is created or starts to load, not only when it plays: through new Audio(), createElement,
 // load(), the src and srcObject setters, and the loadstart, play, playing and volumechange events (on the document and on
 // every shadow root attachShadow made, open or closed). The factor is also applied to the elements an open shadow root holds.
+// The lists behind this (tracked elements, shadow roots) hold weak references and are cleaned of dead ones as they double.
 // Not reached: a shadow root the parser made from markup in closed mode, a frame that blocks scripts, speechSynthesis.
 (function () {
   'use strict';
@@ -48,6 +49,8 @@
     : undefined;
   var pageVolumes = new WeakMap();
   var tracked = [];
+  // Membership is a WeakSet, not a scan of `tracked`; the list only remembers whom to walk when the level changes.
+  var trackedSet = new WeakSet();
   var nativeGet = mediaDescriptor && mediaDescriptor.get;
   var nativeSet = mediaDescriptor && mediaDescriptor.set;
 
@@ -65,12 +68,25 @@
     }
   }
 
+  // The lists of weak references are cleaned of dead entries once they have doubled since the last cleaning, so a page that
+  // creates many elements or shadow roots keeps them bounded between level changes.
+  var PRUNE_FROM = 256;
+  var trackedPruneAt = PRUNE_FROM;
+  var rootsPruneAt = PRUNE_FROM;
+
+  function alive(ref) {
+    return ref.deref() !== undefined;
+  }
+
   function track(element) {
-    if (!nativeSet || tracked.some(function (ref) { return ref.deref() === element; })) {
-      applyToElement(element);
-      return;
+    if (nativeSet && !trackedSet.has(element)) {
+      trackedSet.add(element);
+      tracked.push(wrap(element));
+      if (tracked.length > trackedPruneAt) {
+        tracked = tracked.filter(alive);
+        trackedPruneAt = Math.max(PRUNE_FROM, tracked.length * 2);
+      }
     }
-    tracked.push(wrap(element));
     applyToElement(element);
   }
 
@@ -117,6 +133,8 @@
       return Boolean(root);
     });
     seen.forEach(applyToElement);
+    trackedPruneAt = Math.max(PRUNE_FROM, tracked.length * 2);
+    rootsPruneAt = Math.max(PRUNE_FROM, roots.length * 2);
   }
 
   if (mediaDescriptor && nativeGet && nativeSet) {
@@ -204,6 +222,10 @@
         var root = nativeAttach.apply(this, arguments);
         try {
           roots.push(wrap(root));
+          if (roots.length > rootsPruneAt) {
+            roots = roots.filter(alive);
+            rootsPruneAt = Math.max(PRUNE_FROM, roots.length * 2);
+          }
           listen(root);
         } catch (error) {
           // A root that refuses a listener is still found through an open shadowRoot.

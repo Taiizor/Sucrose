@@ -666,6 +666,27 @@ fn the_page_volume_shim_tracks_media_when_it_is_created_or_loads_and_reaches_sha
     assert!(shim.contains("Please use the 'new' operator."));
 }
 
+/// WR-30: membership of the tracked elements is a WeakSet and both weak lists are pruned of dead references as they grow, so a
+/// page that creates many Audio elements or shadow roots does not grow them without bound.
+#[test]
+fn the_page_volume_shim_keeps_its_tracking_lists_bounded() {
+    let shim = page_volume_shim(30);
+    // No linear scan: a WeakSet answers whether an element is tracked already.
+    assert!(shim.contains("var trackedSet = new WeakSet();"));
+    assert!(shim.contains("!trackedSet.has(element)"));
+    assert!(shim.contains("trackedSet.add(element);"));
+    assert!(!shim.contains("tracked.some("), "no scan of the whole list per call");
+    // Both lists drop dead references once they passed a limit that doubles with what is left.
+    assert!(shim.contains("tracked = tracked.filter(alive);"));
+    assert!(shim.contains("roots = roots.filter(alive);"));
+    assert!(shim.contains("trackedPruneAt = Math.max(PRUNE_FROM, tracked.length * 2);"));
+    assert!(shim.contains("rootsPruneAt = Math.max(PRUNE_FROM, roots.length * 2);"));
+    // The element is still scaled whether or not it was new.
+    let track = shim.split("function track(element)").nth(1).expect("track exists");
+    let track = track.split("\n  }\n").next().expect("track ends");
+    assert!(track.contains("applyToElement(element);"));
+}
+
 #[test]
 fn a_youtube_page_gets_the_set_then_volume_loop_shuffle_and_stretch_and_takes_no_input() {
     let theme = Scratch::new();
