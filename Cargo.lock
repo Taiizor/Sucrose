@@ -7267,6 +7267,7 @@ dependencies = [
  "sucrose-log",
  "sucrose-platform",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

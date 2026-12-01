@@ -210,6 +210,39 @@ pub enum PortalRequest {
     GetAdapters,
 }
 
+impl PortalRequest {
+    /// The name of the request's variant and nothing else: the only part of a request a log line may print, because
+    /// a request can carry a secret (a passwordbox value inside [`PortalRequest::ChangeProperty`]).
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Use { .. } => "Use",
+            Self::Change(..) => "Change",
+            Self::SetStartup(..) => "SetStartup",
+            Self::RefreshStartup => "RefreshStartup",
+            Self::MaintainLibrary => "MaintainLibrary",
+            Self::MoveLibrary { .. } => "MoveLibrary",
+            Self::DetectEngines => "DetectEngines",
+            Self::SnoozeFallback { .. } => "SnoozeFallback",
+            Self::GetArguments { .. } => "GetArguments",
+            Self::RestartWallpapers { .. } => "RestartWallpapers",
+            Self::OpenDevTools { .. } => "OpenDevTools",
+            Self::InstallPrerequisite { .. } => "InstallPrerequisite",
+            Self::CancelInstall => "CancelInstall",
+            Self::RemoveWallpaper { .. } => "RemoveWallpaper",
+            Self::OpenProperties { .. } => "OpenProperties",
+            Self::ChangeProperty { .. } => "ChangeProperty",
+            Self::CloseProperties { .. } => "CloseProperties",
+            Self::RestoreProperties { .. } => "RestoreProperties",
+            Self::DeletePropertyCopy { .. } => "DeletePropertyCopy",
+            Self::AddPropertyFile { .. } => "AddPropertyFile",
+            Self::DeletePropertyFile { .. } => "DeletePropertyFile",
+            Self::EditorClosed => "EditorClosed",
+            Self::GetAdapters => "GetAdapters",
+        }
+    }
+}
+
 /// Messages from the service to the Portal.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum PortalEvent {

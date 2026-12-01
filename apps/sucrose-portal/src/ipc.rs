@@ -152,9 +152,12 @@ impl ServiceLink {
     pub fn send(&self, request: PortalRequest) {
         match self.requests.try_send(request) {
             Ok(()) => {}
-            Err(TrySendError::Full(request)) => tracing::warn!(?request, "the request queue is full, dropped"),
+            // Only the variant name is logged: a request can hold a secret (a passwordbox value, CR-01).
+            Err(TrySendError::Full(request)) => {
+                tracing::warn!(request = request.kind(), "the request queue is full, dropped");
+            }
             Err(TrySendError::Disconnected(request)) => {
-                tracing::warn!(?request, "the writer thread is gone, dropped");
+                tracing::warn!(request = request.kind(), "the writer thread is gone, dropped");
             }
         }
     }
@@ -188,7 +191,10 @@ fn write_requests(queue: &Receiver<PortalRequest>, slot: &Slot) {
                     *guard = None;
                 }
             }
-            None => tracing::warn!(?request, "the service is not connected, request dropped"),
+            None => tracing::warn!(
+                request = request.kind(),
+                "the service is not connected, request dropped"
+            ),
         }
     }
 }
@@ -481,6 +487,159 @@ mod tests {
         assert_eq!(
             next_state(ConnectionState::Connecting, &already),
             ConnectionState::Connecting
+        );
+    }
+
+    /// A buffer the test subscriber writes the log into.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Everything `run` logs, one line per event, without colors or time stamps.
+    fn captured(run: impl FnOnce()) -> String {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The editor's request for a passwordbox that now holds `secret`.
+    fn password_request(secret: &str) -> (PortalRequest, String) {
+        let control = serde_json::json!({
+            "Type": "passwordbox",
+            "Header": "Password",
+            "Value": secret,
+        })
+        .to_string();
+        let request = PortalRequest::ChangeProperty {
+            folder: "Theme".to_owned(),
+            key: "secret".to_owned(),
+            control: control.clone(),
+        };
+        (request, control)
+    }
+
+    /// The secrets of the edge cases: empty, one character, and non-ASCII letters with a quote and a backslash.
+    const SECRETS: [&str; 3] = ["", "q", "Şifre ğüşiöç \"quote\" back\\slash"];
+
+    /// `secret` as JSON text with every non-ASCII character as a `\u` escape, in lower and upper case hex.
+    fn unicode_escaped(secret: &str) -> [String; 2] {
+        let mut lower = String::new();
+        let mut upper = String::new();
+        for letter in secret.chars() {
+            match letter {
+                '"' => {
+                    lower.push_str("\\\"");
+                    upper.push_str("\\\"");
+                }
+                '\\' => {
+                    lower.push_str("\\\\");
+                    upper.push_str("\\\\");
+                }
+                letter if letter.is_ascii() => {
+                    lower.push(letter);
+                    upper.push(letter);
+                }
+                letter => {
+                    lower.push_str(&format!("\\u{:04x}", u32::from(letter)));
+                    upper.push_str(&format!("\\u{:04X}", u32::from(letter)));
+                }
+            }
+        }
+        [lower, upper]
+    }
+
+    /// Sends the passwordbox request of every edge-case secret through `drop_request` and checks the log: it names
+    /// the request and the drop, does not depend on the value, and holds the value in no form.
+    fn assert_dropped_without_the_value(drop_request: impl Fn(PortalRequest), drop_text: &str) {
+        let mut first: Option<String> = None;
+        for secret in SECRETS {
+            let (request, control) = password_request(secret);
+            let log = captured(|| drop_request(request));
+            assert!(log.contains("ChangeProperty"), "the request is not named: {log}");
+            assert!(log.contains(drop_text), "the drop is not named: {log}");
+            assert!(!log.contains(&control), "the control text is in the log: {log}");
+            assert!(!log.contains("passwordbox"), "the control type is in the log: {log}");
+            if secret.chars().count() > 1 {
+                let json = serde_json::to_string(secret).unwrap_or_default();
+                let [lower, upper] = unicode_escaped(secret);
+                let forms = [
+                    secret.to_owned(),
+                    json.trim_matches('"').to_owned(),
+                    lower,
+                    upper,
+                    format!("{secret:?}").trim_matches('"').to_owned(),
+                    format!("{control:?}"),
+                ];
+                for form in forms {
+                    assert!(!log.contains(&form), "the secret appears as {form:?}: {log}");
+                }
+            }
+            // The line is the same for every value: it cannot depend on it.
+            match &first {
+                None => first = Some(log),
+                Some(first) => assert_eq!(&log, first),
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_request_with_a_passwordbox_logs_no_value_when_the_writer_is_gone() {
+        assert_dropped_without_the_value(
+            |request| {
+                let (link, queue) = ServiceLink::recording();
+                drop(queue);
+                link.send(request);
+            },
+            "the writer thread is gone, dropped",
+        );
+    }
+
+    #[test]
+    fn a_dropped_request_with_a_passwordbox_logs_no_value_when_the_queue_is_full() {
+        assert_dropped_without_the_value(
+            |request| {
+                let (link, _queue) = ServiceLink::recording();
+                for _ in 0..REQUEST_QUEUE {
+                    link.send(PortalRequest::RefreshStartup);
+                }
+                link.send(request);
+            },
+            "the request queue is full, dropped",
+        );
+    }
+
+    #[test]
+    fn a_dropped_request_with_a_passwordbox_logs_no_value_when_the_service_is_not_connected() {
+        assert_dropped_without_the_value(
+            |request| {
+                let (requests, queue) = bounded(REQUEST_QUEUE);
+                assert!(requests.send(request).is_ok(), "the queue has room");
+                drop(requests);
+                let slot: Slot = Arc::new(Mutex::new(None));
+                write_requests(&queue, &slot);
+            },
+            "the service is not connected, request dropped",
         );
     }
 }
