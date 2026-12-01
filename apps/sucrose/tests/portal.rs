@@ -3078,6 +3078,24 @@ fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool 
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
     assert_page_volume_follows(test, 30, before, after);
     portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+    drop(portal);
+    drop(service);
+
+    // A document that starts later begins at the current level: a renderer that starts at 30 plays at 30 from its first
+    // sound, because the document-created script carries the level of the start (the last level wins).
+    let late = TestService::start(
+        &format!("{scratch}-late"),
+        &json!({ "Engine": { "Web": "WebViewLive", "WallpaperVolume": 30 } }),
+    );
+    copy_web_fixture(&late, "tone-props");
+    let (mut late_portal, _) = PortalClient::hello(&late, None);
+    assert_eq!(use_theme(&mut late_portal, "tone-props"), UseOutcome::Applied);
+    if !webview2_played(test, &late) {
+        return false;
+    }
+    let started_at_30 = read_tone(&late);
+    assert_page_volume_follows(test, 30, before, started_at_30);
+    late_portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
     true
 }
 
@@ -3207,6 +3225,19 @@ fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engi
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+}
+
+/// The Sucrose volume reaches an `<audio>` element inside a frame on WebView2 (FLAG-04-51, D-045): the `tone-frame` fixture
+/// plays its tone from the frame only, the editor changes the set's volume to 30, and the peak falls to about a third of its
+/// peak at 100 while every session stays at level 1.00 and none is muted.
+#[test]
+#[ignore = "plays a sound on WebView2 from a scratch data folder; plan 89 runs it"]
+fn a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level() {
+    a_webview2_page_plays_at_the_set_volume(
+        "a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level",
+        "sucrose-volume-frame-webview2",
+        "tone-frame",
+    );
 }
 
 /// The Sucrose volume of a Web theme without its file reaches the audio sessions on CEF (PROP-05, D-06).

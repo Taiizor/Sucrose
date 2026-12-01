@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sucrose fixture: tone-frame (frame)</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #101418; color: #e6edf3; overflow: hidden; }
+  body { font-family: "Segoe UI", sans-serif; display: flex; align-items: center; justify-content: center; }
+  h1 { font-size: 3vw; }
+</style>
+</head>
+<body>
+<h1 id="state">Sucrose fixture: tone-frame (starting)</h1>
+<script>
+  // A 440 Hz sine at a very low amplitude (about -34 dB, like the tone fixture) in a mono 16-bit WAV built here, played in a
+  // loop by an <audio> element: no binary file and no network. One second holds whole cycles, so the loop has no click.
+  var state = document.getElementById("state");
+  try {
+    var rate = 22050;
+    var samples = rate;
+    var bytes = new Uint8Array(44 + samples * 2);
+    var view = new DataView(bytes.buffer);
+    var text = function (offset, value) {
+      for (var i = 0; i < value.length; i += 1) { view.setUint8(offset + i, value.charCodeAt(i)); }
+    };
+    text(0, "RIFF"); view.setUint32(4, 36 + samples * 2, true); text(8, "WAVE");
+    text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, "data"); view.setUint32(40, samples * 2, true);
+    for (var n = 0; n < samples; n += 1) {
+      view.setInt16(44 + n * 2, Math.round(Math.sin(2 * Math.PI * 440 * n / rate) * 0.02 * 32767), true);
+    }
+    var audio = document.createElement("audio");
+    audio.loop = true;
+    audio.src = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    document.body.appendChild(audio);
+    var start = function () {
+      var promise = audio.play();
+      if (promise && promise.catch) { promise.catch(function (error) { state.textContent = "Sucrose fixture: tone-frame (" + error + ")"; }); }
+    };
+    audio.addEventListener("playing", function () { state.textContent = "Sucrose fixture: tone-frame (playing)"; });
+    start();
+  } catch (error) {
+    state.textContent = "Sucrose fixture: tone-frame (no audio: " + error + ")";
+  }
+</script>
+</body>
+</html>
