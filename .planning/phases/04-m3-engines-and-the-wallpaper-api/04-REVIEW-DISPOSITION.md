@@ -3,6 +3,14 @@ phase: 04
 review: 04-REVIEW.md
 titles: json
 findings:
+  - id: IN-49
+    severity: info
+    disposition: open
+    title: "`played` follows `SetVolume` but not `SetLoop` or `SetStretch`"
+  - id: IN-50
+    severity: info
+    disposition: open
+    title: "Doc comment of `load_in_place` not reflowed; a failed live volume is recorded as in force"
   - id: WR-31
     severity: warning
     disposition: fixed
@@ -327,17 +335,19 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 72
-total: 81
-recorded: 2026-12-01T23:43:46.246Z
+open: 74
+total: 83
+recorded: 2026-12-01T23:45:57.628Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-31 | warning | fixed | 04-REVIEW-FIX.md |
-| IN-48 | info | open | - |
+| IN-49 | info | open | - |
+| IN-50 | info | open | - |
+| WR-31 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
+| IN-48 | info | open | - (not in the current review) |
 | WR-29 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | WR-30 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | IN-47 | info | open | - (not in the current review) |
