@@ -1739,3 +1739,111 @@ fn a_heavy_pause_hides_the_application_behind_its_picture() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+/// The `from_working_copy` field of every `theme set applied` line of `log`, in log order.
+fn theme_set_sources(log: &str) -> Vec<bool> {
+    log.lines()
+        .filter(|line| line.contains("theme set applied"))
+        .filter_map(|line| {
+            let value = line.split("from_working_copy=").nth(1)?;
+            Some(value.starts_with("true"))
+        })
+        .collect()
+}
+
+/// A Use between two mpv themes shows the second theme's property set in the running renderer, without a restart
+/// (D-26, D-31 gap 2): the renderer starts once, loads three sources in place and logs one `theme set applied` line per
+/// Use, read from the working copy (`from_working_copy=true`) for the theme that has one and from the theme's own file or
+/// the built-in set (`false`) for the theme that has none. Plan 85 runs it; plan 91 records it again.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 85 runs it"]
+#[allow(clippy::print_stderr)]
+fn a_use_between_two_mpv_themes_applies_the_second_themes_set() {
+    const NAME: &str = "a_use_between_two_mpv_themes_applies_the_second_themes_set";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = h264_video_file() else {
+        skipped(
+            NAME,
+            "no H.264 video: make target/tone-h264/tone.mp4 with ffmpeg (plan 76) or set SUCROSE_TEST_H264_VIDEO",
+        );
+        return;
+    };
+    let service = TestService::start(
+        "mpv-use-set",
+        &json!({
+            "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "gap-a", &video);
+    write_video_theme(&service, "gap-b", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !(report.playable.contains(&WallpaperType::Video) && engine_ready(&report, EngineType::MpvPlayerLive)) {
+        skipped(NAME, "libmpv is not next to the executable (cargo xtask fetch-engines)");
+        return;
+    }
+
+    // gap-b plays first and has no working copy; gap-a gets one while it is not playing.
+    assert_eq!(use_theme(&mut portal, "gap-b"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Mpv\""), "mpv plays on slot {slot}: {log}");
+    }
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "gap-a".to_owned(),
+    });
+    let (view, _document) = open_properties(&portal, "gap-a");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "gap-a".to_owned(),
+        key: "saturation".to_owned(),
+        control: json!({"type": "slider", "text": "Saturation", "min": -100, "max": 100, "step": 1, "value": -100})
+            .to_string(),
+    });
+    let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
+    wait_for_copy(&copy, "\"value\": -100", 5);
+
+    // gap-a (has its copy), gap-b (none), gap-a again: each Use loads in place and replaces the set.
+    for (theme, applied) in [("gap-a", 1), ("gap-b", 2), ("gap-a", 3)] {
+        assert_eq!(use_theme(&mut portal, theme), UseOutcome::Applied);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !renderer_logs_by_slot(&service)
+            .values()
+            .all(|log| theme_set_sources(log).len() >= applied)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no slot logged {applied} theme set line(s) after Use {theme}: {:?}",
+                renderer_logs_by_slot(&service)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    for (slot, log) in &renderer_logs_by_slot(&service) {
+        assert_eq!(
+            starts(log).len(),
+            1,
+            "the renderer of slot {slot} was not started again: {log}"
+        );
+        assert_eq!(
+            log.matches("source loaded").count(),
+            3,
+            "three sources loaded in place on slot {slot}: {log}"
+        );
+        assert_eq!(
+            theme_set_sources(log),
+            [true, false, true],
+            "the set came from the working copy, the theme's file or the built-in set, the working copy again: {log}"
+        );
+        for line in log.lines().filter(|line| line.contains("theme set applied")) {
+            eprintln!("{NAME}: slot {slot}: {line}");
+        }
+        assert!(
+            !log.contains("panicked") && !log.contains("ERROR"),
+            "no panic and no error on slot {slot}: {log}"
+        );
+    }
+}
