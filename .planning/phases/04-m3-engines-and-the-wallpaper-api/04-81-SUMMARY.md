@@ -35,7 +35,8 @@ key-decisions:
   - "Requirements are marked by the Complete rule cell by cell: a requirement with one failed or unchecked cell stays out of requirements-completed even when the rest of its steps passed (TYPE-06, DESK-05, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03)"
   - "The Application row of the measurement is written by hand because the row tool refuses a result without a GPU adapter, as in 04-71"
   - "Addendum (2026-12-01): after the F1-F7 fixes and re-checks TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 are Complete by the rule (case 1, every cell passed); DESK-05 stays open for the 04-82 frame-server plan (Fill) and PERF-02 for the offline S7/S8 run"
-requirements-completed: [ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07, TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03]
+  - "Addendum (2026-12-01, PERF-02): the maintainer's offline S7 (sleep) and S8 (user switch) run passed the runbook's checks (all checks passed) and both of the maintainer's notes, so PERF-02 is Complete by the runbook's rule (case 1); lock and log out had passed in 04-71"
+requirements-completed: [ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07, TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03, PERF-02]
 coverage:
   - id: D1
     description: "libVLC and the built-in player (Media Foundation) play the maintainer's videos on his desktop; libVLC is pinned, verified, placed and loaded"
@@ -389,8 +390,56 @@ So **TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05 and PERF-03 are listed in `requ
 
 **Line endings:** docs/FEATURES.md (`w/crlf`, no final newline) was edited byte-exactly in place and keeps both; this SUMMARY, REQUIREMENTS.md, STATE.md and deferred-items.md are `w/lf` and stay so. No `cargo fmt` ran, so nothing needed restoring.
 
+## Addendum 2026-12-01 — PERF-02 after the offline S7/S8 run
+
+The maintainer ran S7 (sleep) and S8 (user switch) offline on 2026-12-01 from `04-81-S7-S8-RUNBOOK.md` in native PowerShell (release `target\release\sucrose.exe --no-portal`, SUCROSE_DATA_DIR `target\round-e-s78`, SUCROSE_LOG debug). No AI agent ran during the sleep and the user switch: Claude Code sat idle and the orchestrator only read logs between the steps. Times are UTC (local is UTC+3). No code changed in this addendum.
+
+### The build and the settings
+
+`target\release\sucrose.exe` was built 2026-12-01 07:40 +03 from `5ba6f15a` (the 04-83 U1 build). The runbook named `77e74e69` and says a rebuild keeps the run valid when its commit is noted. HEAD later moved to `cc32f3f3` through CI-only commits (`8befbea8`, the codeql-action bump, and two merges); the diff `5ba6f15a..HEAD` over `crates`, `apps`, `xtask`, `Cargo.toml` and `Cargo.lock` is empty, so the build is code-identical to HEAD.
+
+Settings read back from `target/round-e-s78/Setting/Sucrose.json`: SleepPerformance Close, ConsolePerformance Close, SessionPerformance Close, LockPerformance Resume, every other *Performance key Resume, PausePerformanceType Light, DisplayScreenType PerDisplay, Library.Selected `qSf16gVIs0Alul6c2Y33YxTjx`.
+
+### What the logs show (UTC)
+
+Logs: `target/round-e-s78/Log/Service.2026-12-01.log` and `Renderer-0.2026-12-01.log` (both exist and are non-empty). Lines are trimmed to the fields that matter.
+
+| Step | Service log | Renderer log |
+|---|---|---|
+| S0 start | 17:04:54.215997Z `wallpaper placed monitor=\\.\DISPLAY1 theme="qSf16gVIs0Alul6c2Y33YxTjx" rect=[0, 0, 1920, 1080]`; the maintainer's S0 throw-check printed nothing (passed) | 17:04:55.448899Z `engine started engine="Mpv"` |
+| S7 sleep, suspend | 17:06:03.977652Z `power change event=Suspend`; 17:06:03.977999Z `rule active condition=Sleep action=Close monitors=["\\.\DISPLAY1"]`; 17:06:03.982053Z `tray shows the rule tooltip=Closed: Sleep Mode` | 17:06:03.978105Z `the service asked this renderer to close` |
+| S7 sleep, resume | 17:06:55.651887Z `power change event=Resume`; 17:06:55.651924Z `rule recovered condition=Sleep`; 17:06:55.655500Z `tray restored`; 17:06:55.655676Z `power change event=Resume` (second notification); 17:06:56.786127Z `a renderer exited pid=13516 slot=0 status=exit code: 0`; 17:06:56.786357Z `a renderer the service closed has ended slot=0`; 17:06:56.792278Z `renderer spawned pid=6692 slot=0`; 17:06:56.797494Z `starting a renderer the service had closed slot=0`; 17:06:58.384804Z `a renderer shows its first frame slot=0` (2.7 s after the resume) | 17:06:56.752150Z `the renderer stopped` (1.1 s after the resume: the PC suspended before the close finished, and a sleep action is only queued to the renderers so the suspend is not delayed); 17:06:58.027790Z `engine started engine="Mpv"` (new pid 6692 replacing 13516) |
+| S8 user switch, away | 17:08:02.440616Z `session change event=ConsoleDisconnected`; 17:08:02.440644Z `rule active condition=Console action=Close monitors=["\\.\DISPLAY1"]`; 17:08:02.551247Z `tray shows the rule tooltip=Closed: User Switch`; 17:08:02.709777Z `a renderer exited pid=6692 slot=0 status=exit code: 0`; 17:08:03.959976Z `session change event=Locked`; 17:08:04.394294Z and 17:08:04.903183Z `the display configuration is not available status=5` (only a `WinDisc` device was identified); 17:08:04.903460Z `the monitor is gone, closing its renderer slot=0 monitor=\\.\DISPLAY1 told=false` | 17:08:02.440731Z `the service asked this renderer to close`; 17:08:02.684084Z `the renderer stopped` |
+| S8 user switch, back | 17:08:21.492593Z `session change event=ConsoleConnected`; 17:08:21.492620Z `rule recovered condition=Console`; 17:08:21.893475Z `tray restored`; 17:08:21.926493Z `session change event=Unlocked`; 17:08:24.949241Z `wallpaper placed monitor=\\.\DISPLAY1 theme="qSf16gVIs0Alul6c2Y33YxTjx" rect=[0, 0, 1920, 1080]` (DISPLAY1 and DISPLAY9, the virtual display, identified again, 3.5 s after `rule recovered condition=Console`; Per display, the theme is assigned to DISPLAY1 only); 17:08:24.957874Z `renderer spawned pid=7704 slot=0`; 17:08:25.536509Z `a renderer shows its first frame slot=0` | 17:08:25.188913Z `engine started engine="Mpv"` (pid 7704) |
+
+Lock is Resume in these settings (first in the rule order, D-25), so the `Locked` and `Unlocked` events of S8 took no action. After the user switch the wallpaper came back through the monitor change once Windows reported the displays again. There are two WARN lines, `libmpv: client removed during hook handling prefix=cplayer`, at 17:06:58.027932Z and 17:08:25.189111Z, right after each restart; this mpv message is already recorded in the 02-14, 04-56 and 04-81 SUMMARYs and is not a defect. There is no ERROR and no panicked line in either log.
+
+### Stop and checks
+
+The maintainer ran `Stop-Process -Name sucrose -Force`; `Get-Process sucrose` printed nothing and `tasklist` shows 0 sucrose.exe. The runbook's check block, run verbatim by the orchestrator through pwsh.exe from the repository root after the stop (the maintainer had asked what the check block was), printed exactly `all checks passed` (exit 0). This quick task's WSL-side re-run of the same seven checks on the same logs (quick 261201-s20) also passed, with 3 engine started lines, both logs present and non-empty, and no ERROR or panicked line.
+
+### The maintainer's notes (verbatim, with translations)
+
+- S7: "uykuya alıp çıktım. sorun yok gibi video devam ediyor, siyahlık falan da görmedim" — translation: "I put it to sleep and came back. No problem it seems, the video continues, I did not see any black or anything."
+- S8: "kullanıcı değiştirip geri geldim, duvar kâğıdı oynuyor. sadece uykuya göre duvar kağıdının kapanmış olduğunu ve tekrar açıldığını gördüm" — translation: "I switched user and came back, the wallpaper plays. Only, compared with sleep, I saw that the wallpaper had closed and opened again." Expected: Console = Close closes the wallpaper while the session is away and restarts it on return; during sleep the screen was off, so the close was not visible.
+- Approval: asked "Addendum'u şimdi yazıp commit edeyim mi?", the maintainer answered "evet, addendum'u yaz" — translation: "yes, write the addendum".
+
+### Cells changed by this addendum
+
+| Cell | Before | After |
+|---|---|---|
+| PERF-02: session lock | passed in 04-71 S6 (Close at the lock, recovered on unlock) | unchanged |
+| PERF-02: log out | proven by the message and fleet tests of 04-59, accepted in 04-71 | unchanged |
+| PERF-02: sleep, S7 | not run | pass: Sleep rule active at the suspend, recovered at the resume, renderer restarted, the maintainer saw the video continue with no black |
+| PERF-02: user switch, S8 | not run | pass: Console rule active at the disconnect, recovered at the reconnect, wallpaper placed and started again, the maintainer saw it close and open again as Close does |
+
+**Complete rule re-applied (case 1):** the runbook's rule reads "both checks and both notes pass, then PERF-02 is listed as complete; otherwise the failure is recorded verbatim and flagged for /gsd-debug. Lock and log out already passed in 04-71." Both checks and both notes pass, so PERF-02 is listed in `requirements-completed` (now ENG-04, ENG-05, DESK-02, PLAY-03, PROP-05, WAPI-07, TYPE-06, PLAY-01, PLAY-02, PLAY-04, PLAY-05, PERF-03, PERF-02). The PERF-02 bullet of "Outcome by the Complete rule" and the PERF-02 row of the first addendum's cells table stay as written (history); this addendum states the outcome. Every requirement 04-81 left open is now Complete (DESK-05 through 04-83).
+
+**Line endings:** docs/FEATURES.md (`w/crlf`, no final newline) was edited in place and keeps both; this SUMMARY, REQUIREMENTS.md and STATE.md are `w/lf` and stay so.
+
 ## Self-Check: PASSED
 
 - FOUND: the runbook, docs/MEASUREMENTS.md, docs/FEATURES.md, target/measure/round-e-app.json
 - FOUND: 8c905b2b and 7a5519ef are ancestors of HEAD
 - Acceptance: the runbook has the `condition=Sleep` and `condition=Console` patterns and no WSL path (checked in Task 1); docs/MEASUREMENTS.md holds "Round E engines, reading the numbers"; requirements-completed lists only IDs of the plan's map and never PERF-02; the SUMMARY contains "PERF-02 completes through a SUMMARY addendum after the maintainer's offline S7/S8 run".
+- Addendum (2026-12-01, PERF-02) checked: target/round-e-s78/Log holds the Service and Renderer logs of 2026-12-01, both non-empty; the runbook's seven checks re-run with grep pass (3 engine started lines, no ERROR or panicked line); the build 5ba6f15a is code-identical to HEAD; the Task 3 acceptance line above held at the plan's close and PERF-02 is now listed through this addendum; the addendum is docs-only.
