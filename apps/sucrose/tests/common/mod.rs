@@ -681,6 +681,16 @@ pub fn service_log(service: &TestService) -> String {
     files.into_iter().map(|(_, text)| text).collect()
 }
 
+/// The part of the Service log `log` the last service start wrote: from its `the service is starting` line on. A test
+/// whose service was restarted reads only the service it is about this way. The whole log when it holds no such line.
+pub fn last_start(log: &str) -> &str {
+    let Some(at) = log.rfind("the service is starting") else {
+        return log;
+    };
+    let line = log[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    &log[line..]
+}
+
 /// Waits until the service log holds `needle`, up to `seconds`, and returns the log.
 pub fn wait_for_service_log(service: &TestService, needle: &str, seconds: u64) -> String {
     let deadline = Instant::now() + Duration::from_secs(seconds);

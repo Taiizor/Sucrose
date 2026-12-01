@@ -6,11 +6,11 @@ mod common;
 
 use common::{
     PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
-    field_number, h264_video_file, kill_process, log_instant, log_span, monitor_rect, monitor_slots, monitors_union,
-    open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log, service_runs, skipped,
-    starts, tone_video_file, use_theme, wait_for_copy, wait_for_embedded, wait_for_engine_starts_on_every_slot,
-    wait_for_engines, wait_for_renderer_log, wait_for_service_log, wait_for_window_rect, wait_until_gone,
-    write_app_theme, write_video_theme,
+    field_number, h264_video_file, kill_process, last_start, log_instant, log_span, monitor_rect, monitor_slots,
+    monitors_union, open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log,
+    service_runs, skipped, starts, tone_video_file, use_theme, wait_for_copy, wait_for_embedded,
+    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, wait_for_service_log,
+    wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -50,7 +50,9 @@ fn assignment(monitor: &sucrose_platform::MonitorInfo, theme: &str) -> serde_jso
 
 /// A service that plays the Application theme `theme` (a copy of the test app run with `arguments`) on the first monitor
 /// only, so that one program writes its log in the theme folder. The service is started again after the theme was written,
-/// as a restart of Sucrose would, and the program starts at once.
+/// as a restart of Sucrose would, and the program starts at once. The first start selects a theme whose folder is not
+/// written yet, so it logs `no wallpaper:`; it is restarted only after it logged that, so every run has the same setup.
+/// Read the log of the service the test is about with [`last_start`].
 fn single_app_service(name: &str, theme: &str, exe: &std::path::Path, arguments: Option<&str>) -> TestService {
     single_app_service_with(name, theme, exe, arguments, &json!({}))
 }
@@ -96,6 +98,7 @@ fn single_app_service_ruled(
             "Backgroundog": rules,
         }),
     );
+    wait_for_service_log(&service, "no wallpaper, the service waits in the tray", 10);
     write_app_theme(&service, theme, exe, arguments);
     service.restart()
 }
@@ -1341,10 +1344,33 @@ fn a_recreated_main_window_is_embedded_again() {
     );
     let monitor = monitor_rect(&again.monitor).expect("the monitor is connected");
     assert_embedded_fills(NAME, again, monitor);
+    // The first start of the setup selected the theme before its folder was written and logged `no wallpaper:`.
+    let log = service_log(&service);
+    let restarted = last_start(&log);
     assert!(
-        !service_log(&service).contains("no wallpaper:"),
-        "no failure is reported: {}",
-        service_log(&service)
+        !restarted.contains("no wallpaper:"),
+        "no failure is reported by the service that plays the theme: {restarted}"
+    );
+}
+
+/// [`last_start`] keeps only the start a restarted test service is about: the `no wallpaper:` line of the first start of
+/// [`single_app_service`] (its theme folder was not written yet) is left out, and a log of one start is kept whole.
+#[test]
+fn the_log_of_the_last_start_leaves_out_the_starts_before_it() {
+    let first = "2026-11-30T19:56:13.324189Z  INFO sucrose: the service is starting open_portal=false pid=33128\n\
+                 2026-11-30T19:56:13.353972Z  WARN sucrose::service: no wallpaper, the service waits in the tray status=Sucrose — no wallpaper: The folder of the selected theme app-recreate does not exist.\n";
+    let second = "2026-11-30T19:56:13.385281Z  INFO sucrose: the service is starting open_portal=false pid=17760\n\
+                  2026-11-30T19:56:14.580487Z  INFO sucrose::service: wallpaper status status=Sucrose — playing Sucrose fixture: app-recreate\n";
+    let both = format!("{first}{second}");
+    assert_eq!(last_start(&both), second);
+    assert!(!last_start(&both).contains("no wallpaper:"));
+    assert_eq!(last_start(first), first, "one start is kept whole");
+    assert_eq!(last_start(""), "");
+    let no_marker = "2026-11-30T19:56:13.353972Z  WARN sucrose::service: no wallpaper\n";
+    assert_eq!(
+        last_start(no_marker),
+        no_marker,
+        "a log without a start line is kept whole"
     );
 }
 
