@@ -30,7 +30,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
+- [x] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
 
 ### Engines
 
@@ -38,7 +38,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **ENG-02**: The WebView2 engine hosts Web, URL and YouTube wallpapers with the C#-compatible JavaScript API
 - [ ] **ENG-03**: The CEF engine hosts the same wallpapers with the same JavaScript API
 - [ ] **ENG-04**: The libVLC engine plays video when libVLC is installed
-- [ ] **ENG-05**: The built-in OS video engine (Media Foundation on Windows) plays video with no engine installed (D-006)
+- [x] **ENG-05**: The built-in OS video engine (Media Foundation on Windows) plays video with no engine installed (D-006)
 - [ ] **ENG-06**: Sucrose detects the engines and prerequisites it needs (bundled engine binaries present and loadable, WebView2 Runtime version, VC++ Redist for CEF) and shows install or repair hints; the WebView2 Runtime and VC++ Redist are user-side downloads (D-028)
 - [ ] **ENG-07**: User can choose, per wallpaper type, which installed engine plays it (legacy `Engine.json` keys Gif/Url/Web/Video/YouTube/Application). If the chosen engine is not installed, Sucrose falls back to the built-in engine or another installed one and tells the user (D-006, D-028)
 
@@ -48,7 +48,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
 - [ ] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
+- [x] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
 - [ ] **DESK-08**: User can toggle hiding the desktop icons (Win ✅ · mac ? · Linux ?)
@@ -60,7 +60,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 ### Playback and sound
 
 - [ ] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
 - [ ] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [ ] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
 - [ ] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
@@ -93,10 +93,10 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 ### Properties editor (legacy Sucrose.Property, `services.md` §6, `formats.md` §3)
 
 - [x] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
-- [ ] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
+- [x] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
 - [ ] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
 - [ ] **PROP-04**: User can restore defaults, refresh, and delete the property copy
-- [ ] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
+- [x] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
 
 ### Library (`portal.md` §2)
 
@@ -239,19 +239,19 @@ Which phases cover which requirements. Filled during roadmap creation.
 | TYPE-03 | Phase 4 | Gaps Found |
 | TYPE-04 | Phase 4 | Complete |
 | TYPE-05 | Phase 4 | Gaps Found |
-| TYPE-06 | Phase 4 | Gaps Found |
+| TYPE-06 | Phase 4 | Complete |
 | ENG-01 | Phase 2 | Complete |
 | ENG-02 | Phase 4 | Gaps Found |
 | ENG-03 | Phase 4 | Gaps Found |
 | ENG-04 | Phase 4 | Gaps Found |
-| ENG-05 | Phase 4 | Gaps Found |
+| ENG-05 | Phase 4 | Complete |
 | ENG-06 | Phase 4 | Gaps Found |
 | ENG-07 | Phase 4 | Gaps Found |
 | DESK-01 | Phase 2 | Complete |
 | DESK-02 | Phase 4 | Gaps Found |
 | DESK-03 | Phase 4 | Gaps Found |
 | DESK-04 | Phase 4 | Gaps Found |
-| DESK-05 | Phase 4 | Gaps Found |
+| DESK-05 | Phase 4 | Complete |
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
 | DESK-08 | Phase 5 | Pending |
@@ -260,7 +260,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-11 | Phase 5 | Pending |
 | DESK-12 | Phase 2 | Complete |
 | PLAY-01 | Phase 4 | Gaps Found |
-| PLAY-02 | Phase 4 | Gaps Found |
+| PLAY-02 | Phase 4 | Complete |
 | PLAY-03 | Phase 4 | Gaps Found |
 | PLAY-04 | Phase 4 | Gaps Found |
 | PLAY-05 | Phase 4 | Gaps Found |
@@ -284,10 +284,10 @@ Which phases cover which requirements. Filled during roadmap creation.
 | WAPI-09 | Phase 4 | Gaps Found |
 | WAPI-10 | Phase 4 | Gaps Found |
 | PROP-01 | Phase 4 | Complete |
-| PROP-02 | Phase 4 | Gaps Found |
+| PROP-02 | Phase 4 | Complete |
 | PROP-03 | Phase 4 | Gaps Found |
 | PROP-04 | Phase 4 | Gaps Found |
-| PROP-05 | Phase 4 | Gaps Found |
+| PROP-05 | Phase 4 | Complete |
 | LIB-01 | Phase 3 | Complete |
 | LIB-02 | Phase 3 | Complete |
 | LIB-03 | Phase 3 | Complete |
