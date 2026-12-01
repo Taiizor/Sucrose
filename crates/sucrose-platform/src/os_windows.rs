@@ -79,6 +79,7 @@ impl Platform for Current {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             desktop_wallpaper: true,
+            embed_application: true,
             fullscreen_detection: true,
             autostart: true,
             gpu_preference: true,
@@ -87,7 +88,6 @@ impl Platform for Current {
             audio_session_volume: true,
             other_audio_detection: true,
             performance_signals: true,
-            ..Capabilities::default()
         }
     }
 
@@ -462,6 +462,11 @@ mod tests {
             ),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn windows_reports_that_it_can_embed_an_application() {
+        assert!(Current.capabilities().embed_application);
     }
 
     #[test]

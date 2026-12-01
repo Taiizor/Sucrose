@@ -189,7 +189,8 @@ pub enum LoopEnd {
 pub struct Capabilities {
     /// A surface behind the desktop icons can host a wallpaper.
     pub desktop_wallpaper: bool,
-    /// Another application's window can be embedded (Application wallpapers).
+    /// Another application's window can be embedded behind the desktop icons (Application wallpapers): true on Windows
+    /// (D-049); macOS and Linux report false until they have an embedder.
     pub embed_application: bool,
     /// Fullscreen applications can be detected.
     pub fullscreen_detection: bool,
@@ -597,6 +598,14 @@ mod tests {
     #[test]
     fn current_matches_the_build_target() {
         assert_eq!(super::current().name(), std::env::consts::OS);
+    }
+
+    #[test]
+    fn no_capability_is_claimed_by_default() {
+        let text = format!("{:?}", super::Capabilities::default());
+
+        assert!(!text.contains("true"), "{text}");
+        assert!(!super::Capabilities::default().embed_application);
     }
 
     #[cfg(not(target_os = "windows"))]
