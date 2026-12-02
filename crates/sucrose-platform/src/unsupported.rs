@@ -116,6 +116,12 @@ pub(crate) fn primary_button() -> MouseButton {
     MouseButton::Left
 }
 
+/// Whether a press lands on the desktop. No desktop surface exists on this OS: always true, so nothing is kept from a
+/// page.
+pub(crate) fn press_lands_on_desktop(_at: (i32, i32)) -> bool {
+    true
+}
+
 /// Starts and stops the timers of an [`EventLoop`]. Not available on this OS.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopTimers;

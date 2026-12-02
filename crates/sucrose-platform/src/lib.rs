@@ -466,6 +466,14 @@ pub fn primary_button() -> input::MouseButton {
     imp::primary_button()
 }
 
+/// Whether the window under the cursor at `at` (physical pixels on the virtual screen) belongs to the desktop: its root
+/// window is the shell's `Progman` or `WorkerW` (see [`input::PressGate`], `InputDesktop`). True where the OS has no
+/// desktop surface, so nothing is kept from a page there.
+#[must_use]
+pub fn press_lands_on_desktop(at: (i32, i32)) -> bool {
+    imp::press_lands_on_desktop(at)
+}
+
 /// Repaints the desktop after the last wallpaper surface is gone, so no frame of the wallpaper is left behind.
 pub fn refresh_desktop() {
     imp::refresh_desktop();

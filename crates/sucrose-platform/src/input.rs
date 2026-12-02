@@ -249,6 +249,16 @@ pub fn is_desktop_class(class_name: &str) -> bool {
     matches!(class_name, "Progman" | "WorkerW" | "SHELLDLL_DefView")
 }
 
+/// Whether a window whose root window (its top-level ancestor through the parents, `GetAncestor` with `GA_ROOT`) has the
+/// class `root_class` belongs to the desktop: `Progman` or `WorkerW`, the shell windows that hold the desktop icons and
+/// the wallpaper in every desktop layout. The taskbars (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`), Start, the flyouts,
+/// menus and every program have a root of their own, also where a window inside them has a `WorkerW` parent (the button
+/// list of a secondary taskbar), so only the root's class is asked.
+#[must_use]
+pub fn is_desktop_root(root_class: &str) -> bool {
+    matches!(root_class, "Progman" | "WorkerW")
+}
+
 /// The devices raw input has to be registered for under `input_type`: `(mouse, keyboard)`. `Close` registers nothing.
 #[must_use]
 pub fn devices(input_type: InputType) -> (bool, bool) {
@@ -334,6 +344,77 @@ pub fn should_post(event: &InputEvent, page_has_keyboard_focus: impl FnOnce() ->
     match event {
         InputEvent::Key { .. } => !page_has_keyboard_focus(),
         _ => true,
+    }
+}
+
+/// Keeps a button press that another window receives, and its release, from the page while `InputDesktop` is on (debug
+/// session taskbar-click-reaches-page, D14; the maintainer's choice of 2026-12-02). The foreground check of
+/// [`should_forward`] only says that the desktop is in front: a click on the taskbar, Start, a menu or another window over
+/// the monitor is still that window's click, and a posted copy made the page react to it as well. So with
+/// `InputDesktop` on a press is forwarded only when the window under the cursor belongs to the desktop (its root window,
+/// see [`is_desktop_root`]); the release of a press kept back is kept back too, and the release of a forwarded press is
+/// left to [`should_forward`] as before, wherever it ends, so this rule never leaves a button down in the page. With
+/// `InputDesktop` off every click is forwarded, as in the legacy app. Moves, the wheel, keys and the focus click are never
+/// kept back here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressGate {
+    /// `InputDesktop`: the window under the cursor decides whether a press is forwarded.
+    desktop_only: bool,
+    /// The buttons (left, right, middle) whose press was kept back and whose release has not come yet.
+    kept_back: [bool; 3],
+}
+
+impl PressGate {
+    /// A gate for a renderer whose `InputDesktop` setting is `desktop_only`.
+    #[must_use]
+    pub fn new(desktop_only: bool) -> Self {
+        Self {
+            desktop_only,
+            kept_back: [false; 3],
+        }
+    }
+
+    /// Whether `event`, which [`should_forward`] answered `forwarded` for, is still forwarded. `on_desktop` tells whether
+    /// the window under the cursor at a position belongs to the desktop; it is asked only for a forwarded press while
+    /// `InputDesktop` is on.
+    #[must_use]
+    pub fn forwards(
+        &mut self,
+        event: &InputEvent,
+        forwarded: bool,
+        on_desktop: impl FnOnce((i32, i32)) -> bool,
+    ) -> bool {
+        match *event {
+            InputEvent::Button {
+                button,
+                down: true,
+                x,
+                y,
+            } => {
+                let kept_back = forwarded && self.desktop_only && !on_desktop((x, y));
+                self.kept_back[button_slot(button)] = kept_back;
+                forwarded && !kept_back
+            }
+            InputEvent::Button {
+                button, down: false, ..
+            } => {
+                let kept_back = std::mem::take(&mut self.kept_back[button_slot(button)]);
+                forwarded && !kept_back
+            }
+            InputEvent::MouseMove { .. }
+            | InputEvent::Wheel { .. }
+            | InputEvent::Key { .. }
+            | InputEvent::FocusClick => forwarded,
+        }
+    }
+}
+
+/// The index of `button` in [`PressGate`]'s list.
+fn button_slot(button: MouseButton) -> usize {
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
     }
 }
 
@@ -771,6 +852,154 @@ mod tests {
         assert!(is_desktop_class("SHELLDLL_DefView"));
         assert!(!is_desktop_class("Chrome_WidgetWin_1"));
         assert!(!is_desktop_class(""));
+    }
+
+    #[test]
+    fn only_a_window_whose_root_is_progman_or_workerw_belongs_to_the_desktop() {
+        // The roots the read-only hit test found on the maintainer's desktop (24H2 layout): the icons view and the
+        // wallpaper under Progman; the classic layout's top-level WorkerW.
+        assert!(is_desktop_root("Progman"));
+        assert!(is_desktop_root("WorkerW"));
+        // The primary and the secondary taskbar (the secondary taskbar's button list has a WorkerW parent, but its root
+        // is Shell_SecondaryTrayWnd), a menu, Start and the flyouts, a browser, no window at all.
+        for root in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "#32768",
+            "Windows.UI.Core.CoreWindow",
+            "Chrome_WidgetWin_1",
+            "SHELLDLL_DefView",
+            "",
+        ] {
+            assert!(!is_desktop_root(root), "{root}");
+        }
+    }
+
+    const LEFT_DOWN: InputEvent = InputEvent::Button {
+        button: MouseButton::Left,
+        down: true,
+        x: 1144,
+        y: 1048,
+    };
+    const LEFT_UP: InputEvent = InputEvent::Button {
+        button: MouseButton::Left,
+        down: false,
+        x: 1144,
+        y: 1048,
+    };
+
+    /// `on_desktop` for an event the gate must not hit-test.
+    fn never_asked(at: (i32, i32)) -> bool {
+        panic!("the window under the cursor was asked at {at:?}")
+    }
+
+    #[test]
+    fn with_input_desktop_off_every_click_is_forwarded_and_nothing_is_hit_tested() {
+        let mut gate = PressGate::new(false);
+
+        for event in [
+            LEFT_DOWN,
+            LEFT_UP,
+            button(MouseButton::Right, true),
+            button(MouseButton::Right, false),
+        ] {
+            assert!(gate.forwards(&event, true, never_asked), "{event:?}");
+            assert!(
+                !gate.forwards(&event, false, never_asked),
+                "{event:?} that should_forward dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn with_input_desktop_on_a_press_over_another_window_and_its_release_are_kept_back() {
+        let mut gate = PressGate::new(true);
+        let mut asked = Vec::new();
+
+        assert!(!gate.forwards(&LEFT_DOWN, true, |at| {
+            asked.push(at);
+            false
+        }));
+        assert!(
+            !gate.forwards(&LEFT_UP, true, never_asked),
+            "the release follows its press"
+        );
+        assert_eq!(
+            asked,
+            [(1144, 1048)],
+            "the press is hit-tested once, at its own position"
+        );
+    }
+
+    #[test]
+    fn with_input_desktop_on_a_press_on_the_desktop_is_forwarded_and_its_release_wherever_it_ends() {
+        let mut gate = PressGate::new(true);
+
+        assert!(gate.forwards(&LEFT_DOWN, true, |_| true));
+        // The release is never hit-tested: a drag from the desktop that ends over the taskbar still lets the page see
+        // the button come up.
+        assert!(gate.forwards(&LEFT_UP, true, never_asked));
+        assert!(
+            !gate.forwards(&LEFT_UP, false, never_asked),
+            "a release should_forward drops stays dropped"
+        );
+    }
+
+    #[test]
+    fn a_kept_back_click_does_not_keep_back_the_next_one() {
+        let mut gate = PressGate::new(true);
+        let _ = gate.forwards(&LEFT_DOWN, true, |_| false);
+        let _ = gate.forwards(&LEFT_UP, true, never_asked);
+
+        assert!(gate.forwards(&LEFT_DOWN, true, |_| true));
+        assert!(gate.forwards(&LEFT_UP, true, never_asked));
+    }
+
+    #[test]
+    fn a_new_press_of_the_same_button_replaces_a_kept_back_one_whose_release_was_lost() {
+        let mut gate = PressGate::new(true);
+        let _ = gate.forwards(&LEFT_DOWN, true, |_| false);
+
+        assert!(gate.forwards(&LEFT_DOWN, true, |_| true));
+        assert!(gate.forwards(&LEFT_UP, true, never_asked));
+    }
+
+    #[test]
+    fn each_button_keeps_its_own_press() {
+        let mut gate = PressGate::new(true);
+        let _ = gate.forwards(&LEFT_DOWN, true, |_| false);
+
+        assert!(gate.forwards(&button(MouseButton::Right, true), true, |_| true));
+        assert!(gate.forwards(&button(MouseButton::Right, false), true, never_asked));
+        assert!(!gate.forwards(&button(MouseButton::Middle, true), true, |_| false));
+        assert!(
+            !gate.forwards(&LEFT_UP, true, never_asked),
+            "the left press was kept back"
+        );
+        assert!(!gate.forwards(&button(MouseButton::Middle, false), true, never_asked));
+    }
+
+    #[test]
+    fn a_press_should_forward_dropped_is_not_hit_tested_and_leaves_its_release_to_should_forward() {
+        let mut gate = PressGate::new(true);
+
+        assert!(!gate.forwards(&LEFT_DOWN, false, never_asked));
+        assert!(gate.forwards(&LEFT_UP, true, never_asked), "as before the gate existed");
+    }
+
+    #[test]
+    fn moves_the_wheel_keys_and_the_focus_click_pass_the_gate_even_during_a_kept_back_click() {
+        let mut gate = PressGate::new(true);
+        let _ = gate.forwards(&LEFT_DOWN, true, |_| false);
+
+        for event in [MOUSE_EVENT, WHEEL_EVENT, KEY_EVENT, InputEvent::FocusClick] {
+            assert!(gate.forwards(&event, true, never_asked), "{event:?}");
+            assert!(!gate.forwards(&event, false, never_asked), "{event:?}");
+        }
+        assert!(
+            !gate.forwards(&LEFT_UP, true, never_asked),
+            "the click is still kept back"
+        );
     }
 
     #[test]

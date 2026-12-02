@@ -1,11 +1,12 @@
 //! Whether the shell has read the real press of a mouse button yet, for a renderer that posts its own copy of the press
-//! to a page inside its desktop surface (see [`ShellPress`], debug session web-duplicate-mousedown).
+//! to a page inside its desktop surface (see [`ShellPress`], debug session web-duplicate-mousedown), and whether a press
+//! lands on the desktop at all (see [`PressGate`](crate::input::PressGate), debug session taskbar-click-reaches-page).
 //!
 //! The surface is a child window of the shell, so Windows attaches the renderer's input queue (and that of a browser
 //! widget embedded in the surface) to the shell's desktop thread: one input queue, one synchronous key state and one
 //! mouse capture. The synchronous state of a button (`GetKeyState`) changes when a thread of that queue reads the
-//! button's message, so the renderer's thread sees when the shell has taken the real press. Only key state and window
-//! ownership are read; no input is made, read or removed.
+//! button's message, so the renderer's thread sees when the shell has taken the real press. Only key state, window
+//! ownership and window classes are read; no input is made, read or removed.
 
 use std::{
     mem::size_of,
@@ -17,13 +18,14 @@ use windows::Win32::{
     UI::{
         Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
         WindowsAndMessaging::{
-            GA_PARENT, GUITHREADINFO, GetAncestor, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, MSG,
-            PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, SM_SWAPBUTTON, WindowFromPoint,
+            GA_PARENT, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetGUIThreadInfo, GetSystemMetrics,
+            GetWindowThreadProcessId, MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, SM_SWAPBUTTON,
+            WindowFromPoint,
         },
     },
 };
 
-use crate::input::{MouseButton, ShellPress};
+use crate::input::{MouseButton, ShellPress, is_desktop_root};
 
 /// How long the wait sleeps between two looks at the key state.
 const LOOK_EVERY: Duration = Duration::from_micros(200);
@@ -89,6 +91,36 @@ fn press_goes_to_shell(surface: HWND, at: (i32, i32)) -> bool {
 /// thread and no window holds the capture.
 fn shares_press(shell_thread: u32, capture_held: bool, target_thread: u32) -> bool {
     shell_thread != 0 && !capture_held && target_thread == shell_thread
+}
+
+/// Whether the window under the cursor at `at` (physical pixels on the virtual screen) belongs to the desktop: its root
+/// window is one of the shell's desktop windows ([`is_desktop_root`]). Only the window tree and class names are read.
+pub(crate) fn press_lands_on_desktop(at: (i32, i32)) -> bool {
+    let (x, y) = at;
+    // SAFETY: a read-only hit test of a screen point; it returns a handle or null.
+    let target = unsafe { WindowFromPoint(POINT { x, y }) };
+    root_class(target).is_some_and(|class| is_desktop_root(&class))
+}
+
+/// The class name of the root window of `window` (`GA_ROOT`: the top-level window reached through the parents, never
+/// the owners), or `None` for a null handle or a window that is gone.
+fn root_class(window: HWND) -> Option<String> {
+    if window.is_invalid() {
+        return None;
+    }
+    // SAFETY: any handle value is accepted; a window that is gone gives null.
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    if root.is_invalid() {
+        return None;
+    }
+    let mut class = [0_u16; 256];
+    // SAFETY: the slice is writable for its whole length, which is what the call is told; it returns the number of
+    // UTF-16 units copied, without the terminating NUL, or 0 on failure (a window that is gone).
+    let copied = unsafe { GetClassNameW(root, &mut class) };
+    let copied = usize::try_from(copied)
+        .ok()
+        .filter(|len| *len > 0 && *len <= class.len())?;
+    Some(String::from_utf16_lossy(&class[..copied]))
 }
 
 /// The physical button whose messages are the left-button ones (`WM_LBUTTONDOWN`, `WM_LBUTTONUP`): the right button
@@ -177,25 +209,33 @@ mod tests {
 
     use windows::{
         Win32::{
-            Foundation::{LPARAM, WPARAM},
-            UI::WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, SMTO_NORMAL, SendMessageTimeoutW, WINDOW_EX_STYLE, WM_NULL, WS_CHILD,
-                WS_POPUP,
+            Foundation::{LPARAM, RECT, WPARAM},
+            UI::{
+                HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, FindWindowExW, GetWindowRect, SMTO_NORMAL, SendMessageTimeoutW,
+                    WINDOW_EX_STYLE, WM_NULL, WS_CHILD, WS_POPUP,
+                },
             },
         },
-        core::w,
+        core::{PCWSTR, w},
     };
 
     use super::*;
 
     /// A hidden window of the built-in STATIC class (no window procedure of ours), a child of `parent` when given.
     fn static_window(parent: Option<HWND>) -> HWND {
+        system_window(w!("STATIC"), parent)
+    }
+
+    /// A hidden window of the built-in `class` (no window procedure of ours), a child of `parent` when given.
+    fn system_window(class: PCWSTR, parent: Option<HWND>) -> HWND {
         let style = if parent.is_some() { WS_CHILD } else { WS_POPUP };
         // SAFETY: a system class and literal strings; no menu, instance or creation data; nothing is shown.
         unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                w!("STATIC"),
+                class,
                 None,
                 style,
                 0,
@@ -209,6 +249,72 @@ mod tests {
             )
         }
         .expect("a STATIC window")
+    }
+
+    #[test]
+    fn the_root_class_is_read_from_the_top_level_ancestor_through_the_parents() {
+        // Hidden windows of this thread only; nothing is sent to any window.
+        let root = system_window(w!("BUTTON"), None);
+        let child = static_window(Some(root));
+        let grandchild = static_window(Some(child));
+        let classes = [grandchild, child, root].map(root_class);
+        for window in [grandchild, child, root] {
+            // SAFETY: a window created above by this thread.
+            let _ = unsafe { DestroyWindow(window) };
+        }
+
+        for class in classes {
+            assert!(
+                class
+                    .as_deref()
+                    .is_some_and(|class| class.eq_ignore_ascii_case("Button")),
+                "{class:?}"
+            );
+        }
+        assert_eq!(root_class(HWND::default()), None, "a null handle");
+        assert_eq!(root_class(grandchild), None, "a window that is gone");
+    }
+
+    #[test]
+    #[ignore = "reads the real taskbars of this desktop (read-only: no input is made and nothing is sent to any window)"]
+    fn no_point_of_a_visible_taskbar_lands_on_the_desktop() {
+        // Physical pixels, as the renderer (per-monitor aware) reads them; this thread only.
+        // SAFETY: a predefined awareness context; it changes only the calling thread.
+        let _ = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let mut taskbars = Vec::new();
+        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            let mut after = None;
+            // SAFETY: a literal class name and a null title, which matches any; the handles come from the OS.
+            while let Ok(found) = unsafe { FindWindowExW(None, after, class, PCWSTR::null()) } {
+                if found.is_invalid() {
+                    break;
+                }
+                taskbars.push(found);
+                after = Some(found);
+            }
+        }
+        assert!(!taskbars.is_empty(), "no taskbar on this desktop");
+
+        for taskbar in taskbars {
+            let mut rect = RECT::default();
+            // SAFETY: `rect` is a valid out pointer; a window that is gone only makes the call fail.
+            unsafe { GetWindowRect(taskbar, &mut rect) }.expect("the taskbar's rectangle");
+            let middle = (rect.top + rect.bottom) / 2;
+            for at in [
+                (rect.left + 8, middle),
+                ((rect.left + rect.right) / 2, middle),
+                (rect.right - 8, middle),
+            ] {
+                let (x, y) = at;
+                // SAFETY: a read-only hit test of a screen point.
+                let target = unsafe { WindowFromPoint(POINT { x, y }) };
+                assert!(
+                    !press_lands_on_desktop(at),
+                    "{at:?} in {rect:?}: root {:?}",
+                    root_class(target)
+                );
+            }
+        }
     }
 
     #[test]
