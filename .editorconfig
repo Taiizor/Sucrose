@@ -35,7 +35,7 @@ dotnet_style_prefer_simplified_interpolation = true:suggestion
 dotnet_style_prefer_compound_assignment = true:suggestion
 dotnet_style_prefer_inferred_anonymous_type_member_names = true:suggestion
 dotnet_style_namespace_match_folder = true:suggestion
-end_of_line = crlf
+end_of_line = lf
 dotnet_style_operator_placement_when_wrapping = beginning_of_line
 
 # Xml files

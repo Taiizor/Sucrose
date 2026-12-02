@@ -315,6 +315,13 @@ When you make or change a decision, add an entry here in the same change.
 - Why: the new theme shows its own values or its defaults, the player keeps playing without a black frame, and no engine invents a value it never had: a name with no earlier value is reported as failed and left alone.
 - Consequences: WR-01 is fixed in the same change: the service refreshes the working copy of every stored assignment (`Fleet::refresh_working_copies`) after the property host wrote, restored or deleted a copy and right before every respawn (the supervisor's restart after an exit, a shell restart, a closed renderer coming back, a stopped renderer revived by a Use), so a respawned renderer starts from the current copy. No value is logged by any of this: a control can hold a password. The maintainer's check on mpv and libVLC is plan 04-91.
 
+## D-051: Every text file is checked out with LF
+- Status: Accepted (2026-12-02), the maintainer's decision in debug session ci-windows-pages-crlf ("make the project LF, permanently"). Rated reversible: one attribute line; the index already held LF, so no file content changed.
+- Context: `.gitattributes` had `* text=auto` without `eol`, so every checkout took its platform default: the GitHub Windows runners (and any Windows git with `core.autocrlf=true`) wrote CRLF, Linux and macOS wrote LF. Two `sucrose-engine-web` pages tests that search an `include_str!` page for `\n`-based patterns failed only on the Windows runners (CI run 46933384474), and the pages the engine embeds and writes differed in bytes by checkout. `.editorconfig` asked editors for CRLF while `cargo fmt` through the Windows toolchain and the GSD tools wrote LF, so edited files had to be put back to CRLF by hand.
+- Decision: `* text=auto eol=lf` in `.gitattributes` and `end_of_line = lf` in `.editorconfig`: every text file is LF in the repository and in every working copy, on every OS and whatever `core.autocrlf` says. Binary files are not touched. The legacy `src/` tree is included: only its working-copy line endings changed, its content stays read-only.
+- Why: one byte form everywhere, so a test, a hash or an embedded page behaves the same on Windows, macOS, Linux and CI, and no file needs its CRLF restored after a tool wrote LF. The C#-compatible files the app writes at run time (CRLF JSON like Newtonsoft, D-007) are output, not checkout, and keep their CRLF.
+- Consequences: an existing clone shows `w/crlf` in `git ls-files --eol` until those files are checked out again (`git checkout-index -f` on them); new text files are LF (CLAUDE.md Conventions). No `.bat` or `.cmd` file is tracked; cmd.exe needs CRLF for those, so one added later gets its own `eol=crlf` line.
+
 ---
 
 ## Open questions

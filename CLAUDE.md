@@ -60,6 +60,7 @@ The GPUI experiment is a separate Cargo project: `cd exp/GPUI/Sucrose.Portal && 
 
 - Rust edition 2024, stable toolchain pinned in `rust-toolchain.toml`; code must pass `rustfmt` and `clippy -D warnings`.
 - Code, comments, docs and commit messages in English.
+- Text files are LF everywhere (`.gitattributes` `eol=lf`, `.editorconfig`, D-051); do not write CRLF.
 - Language-specific rules load from `.claude/rules/` when you open matching files (Rust, platform/FFI, UI, Cargo manifests, docs).
 
 ## Keeping the docs true
