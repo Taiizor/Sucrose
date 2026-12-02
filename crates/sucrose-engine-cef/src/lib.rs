@@ -13,14 +13,23 @@ pub mod scheme;
 
 use std::ffi::OsString;
 
-/// Whether this build contains CEF: only Windows on x86_64 and aarch64 has a pinned dist (D-028), so the service
-/// offers CEF on those targets only.
-pub const BUILT: bool = cfg!(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")));
+/// Whether this build contains CEF: every Windows architecture with a pinned dist (D-028) has it, x86, x86_64 and
+/// aarch64 (x86 through the patched `cef` of D-052), so the service offers CEF on those targets only.
+pub const BUILT: bool = cfg!(all(
+    windows,
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+));
 
-/// Whether this is a Windows target without a CEF build (x86): the availability report calls that a missing
-/// architecture, while the other systems simply do not include CEF yet.
-pub const NO_BUILD_FOR_ARCHITECTURE: bool =
-    cfg!(all(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))));
+/// Whether this is a Windows target on none of the three architectures (no pinned dist covers it): the availability
+/// report calls that a missing architecture, while the other systems simply do not include CEF yet.
+pub const NO_BUILD_FOR_ARCHITECTURE: bool = cfg!(all(
+    windows,
+    not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64"
+    ))
+));
 
 /// The CEF version of the pinned dist (`xtask/engines.toml`), without the commit and Chromium suffix.
 pub const CEF_VERSION: &str = "156.0.31";
@@ -48,7 +57,7 @@ pub fn run_if_subprocess() -> Option<i32> {
     subprocess::run()
 }
 
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 mod subprocess {
     use cef::{args::Args, *};
 
@@ -77,8 +86,8 @@ mod subprocess {
     }
 }
 
-/// Targets without a CEF build (x86 Windows, other systems): there are no CEF subprocesses, so nothing is routed.
-#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+/// Targets without a CEF build (other systems and other Windows architectures): there are no CEF subprocesses, so nothing is routed.
+#[cfg(not(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))))]
 mod subprocess {
     pub(super) fn run() -> Option<i32> {
         None

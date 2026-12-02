@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+))]
 use std::sync::{Mutex, PoisonError};
 pub use sucrose_engine_web::keys::{KeyAction, key_action};
 use sucrose_engine_web::{
@@ -27,7 +30,7 @@ pub const MAX_PUMP_DELAY_MS: u32 = 33;
 /// Why the CEF engine did not start. Every variant is a value for the renderer to report, never a panic (T-04-07).
 #[derive(Debug, thiserror::Error)]
 pub enum CefError {
-    /// This build or this OS has no CEF engine (Windows x86, other systems).
+    /// This build or this OS has no CEF engine (a Windows architecture without a pinned dist, other systems).
     #[error("CEF is not available on this system")]
     Unsupported,
     /// `libcef.dll` (or a file it needs) is missing or cannot be loaded.
@@ -60,7 +63,10 @@ pub type PageCallsCallback = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Syn
 #[derive(Debug)]
 pub struct Repainted {
     /// The DevTools message id of the evaluation that waits for the frames, 0 while none is pending.
-    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(any(
+        test,
+        all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
     pending: std::sync::atomic::AtomicI32,
     shown: std::sync::atomic::AtomicBool,
 }
@@ -69,7 +75,10 @@ impl Default for Repainted {
     /// A page that was never hidden shows its picture.
     fn default() -> Self {
         Self {
-            #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+            #[cfg(any(
+                test,
+                all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+            ))]
             pending: std::sync::atomic::AtomicI32::new(0),
             shown: std::sync::atomic::AtomicBool::new(true),
         }
@@ -84,7 +93,10 @@ impl Repainted {
     }
 
     /// The page was hidden: it shows nothing of its own until it is shown and has painted again.
-    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(any(
+        test,
+        all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
     fn clear(&self) {
         self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
         self.shown.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -92,7 +104,10 @@ impl Repainted {
 
     /// The page was shown again and its frames were asked for under the DevTools message `id`; an id of 0 means CEF
     /// refused the call, and without an answer to wait for the page counts as shown.
-    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(any(
+        test,
+        all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
     fn wait_for(&self, id: i32) {
         if id == 0 {
             self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -104,7 +119,10 @@ impl Repainted {
 
     /// DevTools answered the message `id`, a success or not: when it is the pending evaluation, the page has had its
     /// frames (or cannot have them, which waits no longer either). `true` when it was.
-    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(any(
+        test,
+        all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
     fn answered(&self, id: i32) -> bool {
         let ordering = std::sync::atomic::Ordering::SeqCst;
         let pending = id != 0 && self.pending.compare_exchange(id, 0, ordering, ordering).is_ok();
@@ -346,13 +364,19 @@ pub fn set_focus_answer(popup: bool, request: FocusRequest) -> i32 {
 pub const INSPECT_COMMAND_ID: i32 = 26500;
 
 /// The pump requests CEF made, kept until the surface thread serves them.
-#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+))]
 struct Pump {
     requested: Mutex<Option<i64>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(any(
+    test,
+    all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))
+))]
 impl Pump {
     /// CEF wants a pump call in `delay_ms` (any thread): remember the soonest and wake the surface thread.
     fn schedule(&self, delay_ms: i64) {
@@ -372,7 +396,7 @@ impl Pump {
     }
 }
 
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 mod imp {
     use std::{
         cell::{Cell, RefCell},
@@ -530,12 +554,14 @@ mod imp {
     /// the style has no use here.
     fn drop_sizing_frame(widget: HWND) {
         // SAFETY: reads a style of a window of this thread's browser; 0 for a window that is gone.
-        let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) };
+        let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) } as u32;
         let Some(without) = without_sizing_frame(style) else {
             return;
         };
+        // SetWindowLongPtrW takes isize on 64-bit Windows and is SetWindowLongW with i32 on 32-bit Windows, so the cast
+        // follows the pointer width; GWL_STYLE keeps the same 32 bits either way.
         // SAFETY: changes a style of a window of this thread's browser; the return value is the old style.
-        let _ = unsafe { SetWindowLongPtrW(widget, GWL_STYLE, without) };
+        let _ = unsafe { SetWindowLongPtrW(widget, GWL_STYLE, without as _) };
         // SAFETY: plain handle and flags; only the frame is recalculated (no move, size, z-order or activation).
         let changed = unsafe {
             SetWindowPos(
@@ -554,8 +580,8 @@ mod imp {
     }
 
     /// `style` without `WS_THICKFRAME`, or `None` when it has none.
-    fn without_sizing_frame(style: isize) -> Option<isize> {
-        let frame = WS_THICKFRAME.0 as isize;
+    fn without_sizing_frame(style: u32) -> Option<u32> {
+        let frame = WS_THICKFRAME.0;
         (style & frame != 0).then_some(style & !frame)
     }
 
@@ -1692,7 +1718,7 @@ mod imp {
 
             let after = non_client_size(widget).expect("the test window has a size");
             // SAFETY: reads a style of the test window.
-            let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) };
+            let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) } as u32;
             // SAFETY: destroys the test windows this thread made; the child goes with its parent.
             unsafe { DestroyWindow(parent) }.expect("the test window can be destroyed");
             assert!(
@@ -1700,8 +1726,8 @@ mod imp {
                 "a WS_THICKFRAME child starts with a sizing frame: {before:?}"
             );
             assert_eq!(after, (0, 0), "no non-client frame is left");
-            assert_eq!(style & WS_THICKFRAME.0 as isize, 0);
-            assert_ne!(style & WS_VISIBLE.0 as isize, 0, "nothing else of the style changes");
+            assert_eq!(style & WS_THICKFRAME.0, 0);
+            assert_ne!(style & WS_VISIBLE.0, 0, "nothing else of the style changes");
         }
 
         // Plain STATIC windows stand in for the browser window and Chromium's widget; the parent is never shown, so
@@ -1752,7 +1778,7 @@ mod imp {
             let window = child(top, w!("sucrose test browser window"));
             let widget = child(window, w!("sucrose test widget"));
             // SAFETY: reads a style of a test window.
-            let visible = |hwnd: HWND| unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_VISIBLE.0 as isize != 0;
+            let visible = |hwnd: HWND| unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0;
 
             set_shown(window, Some(widget), false);
             let hidden = (visible(window), visible(widget));
@@ -1792,8 +1818,8 @@ mod imp {
     }
 }
 
-/// Targets without a CEF build (Windows x86, other systems): starting reports [`CefError::Unsupported`].
-#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+/// Targets without a CEF build (other systems and other Windows architectures): starting reports [`CefError::Unsupported`].
+#[cfg(not(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
     use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS, Repainted};
 

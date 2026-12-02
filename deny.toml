@@ -37,3 +37,5 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# D-052: the patched cef of the Taiizor/cef-rs fork (root [patch.crates-io]); unknown-git stays deny for every other source.
+allow-git = ["https://github.com/Taiizor/cef-rs"]

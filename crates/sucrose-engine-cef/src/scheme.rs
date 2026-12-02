@@ -9,7 +9,7 @@
 //! the handler to skip to that byte, and fails the request when the handler cannot. The planner has already opened the
 //! file at the range start, so the skip only confirms the position (or moves forward when the stream starts earlier).
 
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 mod imp {
     use std::{
         fs::File,
@@ -430,7 +430,7 @@ mod imp {
 }
 
 /// Targets without a CEF build have no browser to register with.
-#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
     use std::path::PathBuf;
 

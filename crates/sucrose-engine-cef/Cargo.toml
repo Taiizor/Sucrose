@@ -18,7 +18,7 @@ sucrose-platform = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-[target.'cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+[target.'cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 cef = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
