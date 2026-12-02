@@ -4,10 +4,10 @@ current_phase: 5
 current_phase_name: M4 — Product features
 status: planning
 stopped_at: Phase 04 complete, ready to plan Phase 5
-last_updated: "2026-12-02T23:00:09.911Z"
+last_updated: "2026-12-02T23:44:34.385Z"
 last_activity: 2026-12-03
-last_activity_desc: "Completed quick task 261203-1st: CEF on Windows x86 through the patched cef fork (D-052)"
-state_head: b6e5f8e11e719ba76805cddf41087d6542a0e517
+last_activity_desc: "Completed quick task 261203-2uy: upstream cef-rs PR branch pushed to the fork, PR not opened"
+state_head: df9121cf3a9a0b8400f0f527c3783ac08a6115b1
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 5 — M4 — Product features
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-03 - Completed quick task 261203-1st: CEF on Windows x86 via the patched Taiizor/cef-rs fork ([patch.crates-io] 66dbfff9, deny allow-git), x86 VC++ key in the 32-bit view, CI i686 job with CEF, D-052; x64 and i686 suites 2628/0
+Last activity: 2026-12-03 - Completed quick task 261203-2uy: Prepare the upstream cef-rs PR branch feat/windows-x86-stdcall on Taiizor/cef-rs (ef9da370): 32-bit Windows stdcall port on dev 158, tests_shared example fix, windows-x86 CI job; PR draft for review, no PR opened
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is red (see Blockers/Concerns): fix the AppProcess re-export for Linux and macOS with /gsd-quick and the two Windows runner tests with /gsd-debug before /gsd-ship or a push that is expected to be green. Then /gsd-discuss-phase 5 (M4 — Product features).
 
 Progress: [█████░░░░░] 50%
@@ -559,6 +559,7 @@ Recent decisions affecting current work:
 | 261203-12b | Port 32-bit Windows (stdcall) support into the cef-rs fork Taiizor/cef-rs at cef-v156.7.0+156.0.31 (branch sucrose/cef-v156.7.0-i686, 66dbfff9): i686 wrappers complete, other targets byte-identical, i686 lib test passes | 2026-12-03 | 1a3762f7 | [261203-12b-port-32-bit-windows-stdcall-support-into](./quick/261203-12b-port-32-bit-windows-stdcall-support-into/) |
 | 261203-1st | CEF on Windows x86 via the patched Taiizor/cef-rs fork ([patch.crates-io] 66dbfff9, deny allow-git), x86 VC++ key in the 32-bit view, CI i686 job with CEF, D-052; x64 and i686 suites 2628/0 | 2026-12-03 | 47d5d295 | [261203-1st-build-cef-for-windows-x86-with-the-patch](./quick/261203-1st-build-cef-for-windows-x86-with-the-patch/) |
 | 16 | Correct the tanso license note: tanso is Apache-2.0 OR MIT like cef-rs, no license obstacle to the upstream cef-rs PR (D-052 correction line, 261203-12b SUMMARY) | 2026-12-03 | b6e5f8e1 | — |
+| 261203-2uy | Prepare the upstream cef-rs PR branch feat/windows-x86-stdcall on Taiizor/cef-rs (ef9da370): 32-bit Windows stdcall port on dev 158, tests_shared example fix, windows-x86 CI job; PR draft for review, no PR opened | 2026-12-03 | df9121cf | [261203-2uy-prepare-the-upstream-cef-rs-pr-branch-in](./quick/261203-2uy-prepare-the-upstream-cef-rs-pr-branch-in/) |
 
 ## Deferred Items
 
