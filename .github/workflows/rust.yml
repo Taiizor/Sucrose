@@ -39,11 +39,27 @@ jobs:
       - run: cargo fmt --all --check
 
   check:
-    name: check (${{ matrix.os }})
+    name: check (${{ matrix.os }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        include:
+          - os: windows-latest
+            arch: x86_64
+            cef: true
+          # D-027: Windows x86 is built and tested on the x64 runner, in a job of its own so it runs in parallel with x86_64.
+          - os: windows-latest
+            arch: i686
+            target: i686-pc-windows-msvc
+          - os: windows-11-arm
+            arch: aarch64
+            cef: true
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+          - os: macos-latest
+            arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -80,9 +96,16 @@ jobs:
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The action's key already has the job id, runner OS and arch but not the cargo target, so only the i686 job sets one;
+          # the empty value keeps the native jobs' existing keys and their warm caches.
+          key: ${{ matrix.target }}
+      - name: Add the cargo target
+        if: matrix.target
+        run: rustup target add ${{ matrix.target }}
       # D-32: every build reads the pinned CEF dist through CEF_PATH (.cargo/config.toml); no build script downloads CEF.
       - name: Check CMake and Ninja (cef-dll-sys builds the CEF wrapper with them)
-        if: runner.os == 'Windows'
+        if: matrix.cef
         shell: pwsh
         run: |
           foreach ($tool in 'cmake', 'ninja') {
@@ -93,26 +116,52 @@ jobs:
           }
           cmake --version
           ninja --version
-      - uses: actions/cache@v4
-        if: runner.os == 'Windows'
+      # Restore below the rust-cache step: on a partial match rust-cache pre-cleans target/ and would delete a restored dist with old file times.
+      - name: Restore the pinned CEF
+        id: cef-cache
+        if: matrix.cef
+        uses: actions/cache/restore@v6
         with:
-          path: target/engines/cef
-          key: cef-${{ runner.arch }}-${{ hashFiles('xtask/engines.toml') }}
+          path: |
+            target/engines/cef
+            !target/engines/cef/downloads
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
       - name: Fetch the pinned CEF
-        if: runner.os == 'Windows'
+        if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'
         run: cargo xtask fetch-engines --engine cef
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: rustup target add i686-pc-windows-msvc
-        if: matrix.os == 'windows-latest'
-      - run: cargo clippy --workspace --all-targets --target i686-pc-windows-msvc -- -D warnings
-        if: matrix.os == 'windows-latest'
-      - run: cargo test --workspace --target i686-pc-windows-msvc
-        if: matrix.os == 'windows-latest'
+      # Saved right after a successful fetch (only a verified dist) and before clippy and the tests, so their failure does not lose it.
+      - name: Save the pinned CEF
+        if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/engines/cef
+            !target/engines/cef/downloads
+          key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+      # --keep-going lints every crate a compile error does not block, so one red run lists all errors.
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --workspace --all-targets --keep-going ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- -D warnings
+      # Runs after a lint failure too (the dependencies still get built), but not after a failed or skipped setup step.
+      - name: Build the tests
+        id: test-build
+        if: ${{ !cancelled() && (steps.clippy.outcome == 'success' || steps.clippy.outcome == 'failure') }}
+        run: cargo test --workspace --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      # rust-cache's post step runs on success() or env.CACHE_ON_FAILURE == 'true', and its main step exported false.
+      # Switching it on only once every dependency is built means a failed run saves a complete cache, while a run that
+      # fails or is cancelled earlier saves nothing (rust-cache never re-saves an exact-hit key, so a partial cache would
+      # otherwise stay until Cargo.lock, a Cargo.toml, the toolchain or .cargo/config.toml changes).
+      - name: Save the Rust cache even if a later step fails
+        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+      - name: Test
+        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        run: cargo test --workspace ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - run: rustup target add x86_64-apple-darwin
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
 
   deny:
     runs-on: ubuntu-latest
