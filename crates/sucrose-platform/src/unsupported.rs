@@ -20,6 +20,13 @@ use crate::{
 #[derive(Debug)]
 pub struct DesktopSurface;
 
+// The native type releases its OS resource when dropped, and callers drop it on purpose (the engine before the
+// surface, the tray before the settings are saved). The stub owns nothing, but has a Drop too, so that code that
+// drops it explicitly (clippy::drop_non_drop) builds on every OS.
+impl Drop for DesktopSurface {
+    fn drop(&mut self) {}
+}
+
 impl DesktopSurface {
     /// Always fails on this OS.
     pub fn attach(_rect: RectPx) -> Result<Self, PlatformError> {
@@ -165,6 +172,13 @@ impl LoopProxy {
 /// The notification-area icon. Not available on this OS.
 #[derive(Debug)]
 pub struct Tray;
+
+// The native type releases its OS resource when dropped, and callers drop it on purpose (the engine before the
+// surface, the tray before the settings are saved). The stub owns nothing, but has a Drop too, so that code that
+// drops it explicitly (clippy::drop_non_drop) builds on every OS.
+impl Drop for Tray {
+    fn drop(&mut self) {}
+}
 
 impl Tray {
     /// Always fails on this OS.
