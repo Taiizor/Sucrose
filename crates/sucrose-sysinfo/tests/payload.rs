@@ -2,6 +2,7 @@
 //! same keys in the same order with the same kinds of value, so a page written against the C# payload reads the same
 //! names. The tests that read the machine run on Windows; other systems report the providers as unsupported.
 
+#[cfg(windows)]
 use std::{thread, time::Duration};
 
 use serde_json::Value;
@@ -78,6 +79,7 @@ const BATTERY_KEYS: [&str; 22] = [
     "EstimatedChargeRemaining",
 ];
 /// The fields of the legacy `CoreSensor` struct, in declaration order (Newtonsoft writes fields that way).
+#[cfg(windows)]
 const CORE_KEYS: [&str; 7] = ["Index", "IsMax", "IsMin", "Now", "Name", "TypeText", "Type"];
 
 fn keys(value: &Value) -> Vec<&str> {
@@ -89,6 +91,7 @@ fn keys(value: &Value) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(windows)]
 fn load(value: &Value, key: &str) -> f64 {
     let number = value[key]
         .as_f64()

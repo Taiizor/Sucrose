@@ -97,6 +97,7 @@ pub const STATUS_SUCCESS: i32 = 0;
 /// The status of an echo that got no answer in time.
 pub const STATUS_TIMED_OUT: i32 = 11010;
 /// The status of an echo that could not be sent at all.
+#[cfg(windows)]
 pub const STATUS_UNKNOWN: i32 = -1;
 
 /// The legacy default time to live of an echo (Skylark `PingManage.Ttl`).

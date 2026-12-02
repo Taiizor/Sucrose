@@ -28,6 +28,7 @@ const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg_attr(not(windows), allow(dead_code))]
 const COBALT_BUILD: u32 = 22000;
 /// The crop of the legacy thumbnail: left, top, width, height.
+#[cfg(any(windows, test))]
 const CROP: (u32, u32, u32, u32) = (34, 1, 233, 233);
 /// The largest album art that is read: bigger is ignored, so a misbehaving player cannot make the service hold megabytes.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -39,14 +40,19 @@ const ART_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 /// hub checks at compile time that this is not above that blob cap, and art that would be longer is made smaller to fit.
 pub const THUMBNAIL_TEXT_MAX: usize = 2 * 1024 * 1024;
 /// The JPEG quality of opaque art that is made smaller.
+#[cfg(any(windows, test))]
 const ART_JPEG_QUALITY: u8 = 90;
 /// Art is never scaled down below this many pixels on its longer side.
+#[cfg(any(windows, test))]
 const ART_MIN_SIDE: u32 = 64;
 /// How many times art is encoded while it is made to fit.
+#[cfg(any(windows, test))]
 const ART_ATTEMPTS: u32 = 8;
 /// The most pixels a side of the art may have for it to be decoded.
+#[cfg(any(windows, test))]
 const ART_DECODE_SIDE: u32 = 8192;
 /// The most memory the decoder may allocate for one art.
+#[cfg(any(windows, test))]
 const ART_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
 /// What the worker thread is told.
@@ -206,6 +212,7 @@ pub fn media_unavailable() -> Map<String, Value> {
 }
 
 /// Standard base64 with padding, as .NET's `Convert.ToBase64String`.
+#[cfg(any(windows, test))]
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -229,6 +236,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// The crop of the legacy `Thumbnail.CropImage`: the rectangle of `CROP` as a PNG of exactly that size, transparent where the
 /// source does not reach (what GDI+ draws).
+#[cfg(any(windows, test))]
 fn crop_png(source: &image::RgbaImage) -> Option<Vec<u8>> {
     let (left, top, width, height) = CROP;
     let mut canvas = image::RgbaImage::new(width, height);
@@ -247,6 +255,7 @@ fn crop_png(source: &image::RgbaImage) -> Option<Vec<u8>> {
 }
 
 /// Decodes untrusted art within `ART_DECODE_SIDE` and `ART_DECODE_ALLOC`; art beyond them, or that cannot be read, gives `None`.
+#[cfg(any(windows, test))]
 fn decode_art(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -260,11 +269,13 @@ fn decode_art(bytes: &[u8]) -> Option<image::DynamicImage> {
 }
 
 /// The length of the base64 text of `bytes` encoded bytes.
+#[cfg(any(windows, test))]
 fn text_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
 
 /// Art made to fit: the encoded bytes, the sides and how many encodes it took.
+#[cfg(any(windows, test))]
 struct Fitted {
     bytes: Vec<u8>,
     width: u32,
@@ -273,6 +284,7 @@ struct Fitted {
 }
 
 /// Encodes `image` as a JPEG of `ART_JPEG_QUALITY`.
+#[cfg(any(windows, test))]
 fn encode_jpeg(image: &image::DynamicImage) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, ART_JPEG_QUALITY);
@@ -281,6 +293,7 @@ fn encode_jpeg(image: &image::DynamicImage) -> Option<Vec<u8>> {
 }
 
 /// Encodes `image` as a PNG that keeps its alpha, as small as the encoder can make it.
+#[cfg(any(windows, test))]
 fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new_with_quality(
@@ -295,6 +308,7 @@ fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
 /// Re-encodes the art until its base64 text is at most `max_text` long: first at its own size, then with both sides scaled
 /// down together (always from the decoded original, so the aspect ratio holds). `None` when the art cannot be decoded, or does
 /// not fit within `ART_ATTEMPTS` encodes and `ART_MIN_SIDE`.
+#[cfg(any(windows, test))]
 fn fit_art(payload: &[u8], max_text: usize) -> Option<Fitted> {
     use image::GenericImageView;
 
@@ -342,12 +356,14 @@ fn fit_art(payload: &[u8], max_text: usize) -> Option<Fitted> {
 /// The legacy `Thumbnail.Create`: the base64 of the art. Unless the system is Cobalt, art whose pixel (0, 0) is transparent is
 /// cropped to 233 x 233 at (34, 1) and re-encoded as PNG first. Art that cannot be decoded goes out as it is. Art whose text
 /// would be over `THUMBNAIL_TEXT_MAX` is made smaller to fit.
+#[cfg(any(windows, test))]
 pub(crate) fn thumbnail_text(bytes: &[u8], cobalt: bool) -> String {
     thumbnail_text_within(bytes, cobalt, THUMBNAIL_TEXT_MAX)
 }
 
 /// `thumbnail_text` with its own text limit: the legacy text when it fits, the art made to fit when it does not, and an
 /// empty text (with a warning) when it cannot be made to fit.
+#[cfg(any(windows, test))]
 pub(crate) fn thumbnail_text_within(bytes: &[u8], cobalt: bool, max_text: usize) -> String {
     let mut cropped = None;
     if !cobalt && let Some(decoded) = decode_art(bytes) {

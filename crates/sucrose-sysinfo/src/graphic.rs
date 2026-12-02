@@ -18,6 +18,7 @@ const VENDOR_NVIDIA: u32 = 0x10DE;
 pub const VENDOR_MICROSOFT: u32 = 0x1414;
 
 /// The suffix of a GPU Engine instance that belongs to a 3D engine.
+#[cfg(any(windows, test))]
 const ENGINE_3D: &str = "engtype_3d";
 
 /// A graphics adapter as the load and the payload need it: what the OS calls it, the LUID in the form PDH uses in its
@@ -59,6 +60,7 @@ pub fn resolve_adapter(stored: &str, adapters: &[GraphicTarget]) -> Option<(Grap
 }
 
 /// Whether `instance` is a 3D engine instance of the adapter with `luid` (both compared ignoring ASCII case).
+#[cfg(any(windows, test))]
 fn is_3d_of(instance: &str, luid: &str) -> bool {
     let instance = instance.to_ascii_lowercase();
     instance.ends_with(ENGINE_3D) && instance.contains(&luid.to_ascii_lowercase())
@@ -66,6 +68,7 @@ fn is_3d_of(instance: &str, luid: &str) -> bool {
 
 /// The load of the adapter with `luid`: the sum of the values of its 3D engine instances, clamped to 0..=100.
 /// Instances of other adapters and of other engine types do not count; no matching instance is a load of 0.
+#[cfg(any(windows, test))]
 pub(crate) fn summed_load<S: AsRef<str>>(instances: impl IntoIterator<Item = (S, f64)>, luid: &str) -> f32 {
     let total: f64 = instances
         .into_iter()

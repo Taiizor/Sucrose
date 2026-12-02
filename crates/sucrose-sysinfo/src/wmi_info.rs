@@ -151,12 +151,6 @@ pub(crate) fn processor_info() -> Result<ProcessorInfo, SysInfoError> {
     })
 }
 
-/// The name and the core and thread counts of the first processor.
-#[cfg(not(windows))]
-pub(crate) fn processor_info() -> Result<ProcessorInfo, SysInfoError> {
-    Err(SysInfoError::Unsupported("the processor information"))
-}
-
 #[cfg(windows)]
 fn read_bios() -> Result<BiosInfo, SysInfoError> {
     let row = query::first_instance(
