@@ -3,6 +3,14 @@ phase: 04
 review: 04-REVIEW.md
 titles: json
 findings:
+  - id: IN-51
+    severity: info
+    disposition: open
+    title: "Wall-clock bounds in two press.rs tests can fail under load"
+  - id: IN-52
+    severity: info
+    disposition: open
+    title: "A forwarded press under InputDesktop is hit-tested twice"
   - id: IN-49
     severity: info
     disposition: open
@@ -335,17 +343,19 @@ findings:
     severity: info
     disposition: open
     title: "`embed` can leave the program's window hidden when `SetParent` fails"
-open: 74
-total: 83
-recorded: 2026-12-01T23:45:57.628Z
+open: 76
+total: 85
+recorded: 2026-12-02T14:43:13.082Z
 ---
 
 # Phase 04: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| IN-49 | info | open | - |
-| IN-50 | info | open | - |
+| IN-51 | info | open | - |
+| IN-52 | info | open | - |
+| IN-49 | info | open | - (not in the current review) |
+| IN-50 | info | open | - (not in the current review) |
 | WR-31 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
 | IN-48 | info | open | - (not in the current review) |
 | WR-29 | warning | fixed | 04-REVIEW-FIX.md (not in the current review) |
