@@ -4,10 +4,10 @@ current_phase: 5
 current_phase_name: M4 — Product features
 status: planning
 stopped_at: Phase 04 complete, ready to plan Phase 5
-last_updated: "2026-12-02T20:07:32.719Z"
+last_updated: "2026-12-02T21:30:02.690Z"
 last_activity: 2026-12-02
-last_activity_desc: "Completed quick task 261202-vo0: CI split windows-latest x86_64/i686 and warm caches"
-state_head: 5906b4f4c41fbd3469166ec0d860cc6c162421c9
+last_activity_desc: "Completed quick task 261202-x4n: Windows x86 build fixed (CEF on x86 follows in 261203-0mu)"
+state_head: 9c94966448d5e7b91e96af9535545d8ffb360cbb
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 5 — M4 — Product features
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-02 - Completed quick task 261202-vo0: CI: split windows-latest into parallel x86_64 and i686 jobs; keep the Rust and CEF caches warm (restore/save split, save after a successful test build)
+Last activity: 2026-12-02 - Completed quick task 261202-x4n: Fix the Windows x86 (i686) build: pointer-width SetWindowLongPtrW casts in sucrose-platform and a 32-bit-safe gpu test; workspace i686 clippy clean, i686 tests green except two CEF portal tests handed to 261203-0mu
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is red (see Blockers/Concerns): fix the AppProcess re-export for Linux and macOS with /gsd-quick and the two Windows runner tests with /gsd-debug before /gsd-ship or a push that is expected to be green. Then /gsd-discuss-phase 5 (M4 — Product features).
 
 Progress: [█████░░░░░] 50%
@@ -555,6 +555,7 @@ Recent decisions affecting current work:
 | 261201-s20 | 04-81 addendum: PERF-02 Complete after the maintainer's offline S7/S8 run | 2026-12-01 | a7c52a47 | [261201-s20-write-the-04-81-summary-addendum-that-ma](./quick/261201-s20-write-the-04-81-summary-addendum-that-ma/) |
 | 261202-p5l | W-1: Linux and macOS build fixed (AppProcess re-export, cfg gates in sysinfo/cef, stub Drops); Linux clippy and tests green in Docker, macOS cross clippy for 14 crates | 2026-12-02 | 0def693e | [261202-p5l-fix-the-linux-and-macos-build-of-sucrose](./quick/261202-p5l-fix-the-linux-and-macos-build-of-sucrose/) |
 | 261202-vo0 | CI: split windows-latest into parallel x86_64 and i686 jobs; keep the Rust and CEF caches warm (restore/save split, save after a successful test build) | 2026-12-02 | 5906b4f4 | [261202-vo0-ci-split-the-windows-latest-job-of-githu](./quick/261202-vo0-ci-split-the-windows-latest-job-of-githu/) |
+| 261202-x4n | Fix the Windows x86 (i686) build: pointer-width SetWindowLongPtrW casts in sucrose-platform and a 32-bit-safe gpu test; workspace i686 clippy clean, i686 tests green except two CEF portal tests handed to 261203-0mu | 2026-12-03 | 9c949664 | [261202-x4n-fix-the-windows-x86-i686-pc-windows-msvc](./quick/261202-x4n-fix-the-windows-x86-i686-pc-windows-msvc/) |
 
 ## Deferred Items
 
