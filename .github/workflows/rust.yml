@@ -48,9 +48,11 @@ jobs:
             arch: x86_64
             cef: true
           # D-027: Windows x86 is built and tested on the x64 runner, in a job of its own so it runs in parallel with x86_64.
+          # It builds and tests CEF too, from the patched cef fork (D-052).
           - os: windows-latest
             arch: i686
             target: i686-pc-windows-msvc
+            cef: true
           - os: windows-11-arm
             arch: aarch64
             cef: true
@@ -125,10 +127,10 @@ jobs:
           path: |
             target/engines/cef
             !target/engines/cef/downloads
-          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
+          key: cef-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
       - name: Fetch the pinned CEF
         if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'
-        run: cargo xtask fetch-engines --engine cef
+        run: cargo xtask fetch-engines --engine cef --arch ${{ matrix.arch }}
       # Saved right after a successful fetch (only a verified dist) and before clippy and the tests, so their failure does not lose it.
       - name: Save the pinned CEF
         if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'

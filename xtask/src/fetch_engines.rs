@@ -856,7 +856,7 @@ pub fn cef_fetched(target_dir: &Path) -> bool {
 
 fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
     // The architectures the cef dependency is enabled for (crates/sucrose-engine-cef/Cargo.toml).
-    if !matches!(arch, "x86_64" | "aarch64") {
+    if !matches!(arch, "i686" | "x86_64" | "aarch64") {
         return true;
     }
     parse_manifest(MANIFEST).is_ok_and(|pins| {
@@ -1620,7 +1620,11 @@ mod tests {
         let scratch = Scratch::new("cef-fetched");
         assert!(!dist_fetched(&scratch.0, "x86_64"));
         assert!(!dist_fetched(&scratch.0, "aarch64"));
-        assert!(dist_fetched(&scratch.0, "i686"), "x86 builds no CEF");
+        assert!(!dist_fetched(&scratch.0, "i686"));
+        assert!(
+            dist_fetched(&scratch.0, "arm64ec"),
+            "a target without a CEF build counts as fetched"
+        );
         let dist = cef_dist_dir(&cef_pin("x86_64"), &scratch.0);
         fs::create_dir_all(&dist).expect("create");
         assert!(
@@ -1630,6 +1634,11 @@ mod tests {
         fs::write(dist.join("archive.json"), b"{}").expect("write");
         assert!(dist_fetched(&scratch.0, "x86_64"));
         assert!(!dist_fetched(&scratch.0, "aarch64"));
+        assert!(!dist_fetched(&scratch.0, "i686"));
+        let x86 = cef_dist_dir(&cef_pin("i686"), &scratch.0);
+        fs::create_dir_all(&x86).expect("create");
+        fs::write(x86.join("archive.json"), b"{}").expect("write");
+        assert!(dist_fetched(&scratch.0, "i686"));
     }
 
     #[test]
