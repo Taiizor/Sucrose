@@ -8132,19 +8132,41 @@ mod tests {
     }
 
     /// Everything the service sent to the renderer of `slot` so far: a Close goes through the same queue behind it and
-    /// is waited for, so nothing queued earlier can still be on its way; the Close itself is left out.
+    /// is waited for, so nothing queued earlier can still be on its way; the Close itself is left out, and taken out of
+    /// the log, so a later call for the same slot waits for its own Close instead of stopping at this one.
     fn sent_to(renderers: &SharedRenderers, logs: &SentLogs, slot: u8) -> Vec<ToRenderer> {
         assert!(send_to(renderers, slot, &ToRenderer::Close), "the sentinel is queued");
         let log = &logs[&slot];
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let written = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            if written.last() == Some(&ToRenderer::Close) {
-                return written[..written.len() - 1].to_vec();
+            {
+                let mut written = log.lock().unwrap_or_else(PoisonError::into_inner);
+                if written.last() == Some(&ToRenderer::Close) {
+                    written.pop();
+                    return written.clone();
+                }
             }
             assert!(Instant::now() < deadline, "the messages were not written");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn sent_to_leaves_no_sentinel_behind_so_a_second_check_of_a_slot_sees_only_what_was_sent() {
+        let (fleet, renderers, logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 100, 100])]);
+        let slot = fleet.slots.slot_of("D1").expect("a slot");
+
+        assert_eq!(sent_to(&renderers, &logs, slot), [], "nothing was sent yet");
+        assert!(
+            logs[&slot].lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+            "the sentinel was taken out of the log"
+        );
+        assert!(send_to(&renderers, slot, &ToRenderer::SetLoop(true)));
+        assert_eq!(
+            sent_to(&renderers, &logs, slot),
+            [ToRenderer::SetLoop(true)],
+            "the second check waits for its own sentinel and finds no earlier one"
+        );
     }
 
     fn text_of(length: usize) -> String {
