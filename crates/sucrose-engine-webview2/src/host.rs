@@ -264,13 +264,14 @@ mod imp {
         DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS, COREWEBVIEW2_COLOR, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-            COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-            ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_14, ICoreWebView2Controller,
-            ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment5,
-            ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationCompletedEventArgs,
-            ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings2, ICoreWebView2Settings3,
-            ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
+            COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+            COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
+            ICoreWebView2_14, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Controller3,
+            ICoreWebView2Environment, ICoreWebView2Environment5, ICoreWebView2EnvironmentOptions,
+            ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationCompletedEventArgs2,
+            ICoreWebView2Settings2, ICoreWebView2Settings3, ICoreWebView2WebResourceRequest,
+            ICoreWebView2WebResourceRequestedEventArgs,
         },
         NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
         WebResourceRequestedEventHandler, take_pwstr,
@@ -1121,6 +1122,18 @@ mod imp {
             posted.is_ok()
         }
 
+        /// Moves the keyboard focus into the page (`MoveFocus`, programmatic): WebView2 focuses its browser widget and the
+        /// element of the page that had the focus before. Called after a click the desktop handled (D15).
+        pub fn focus(&self) {
+            let Some(controller) = &self.controller else {
+                return;
+            };
+            // SAFETY: the controller belongs to this thread; the call only passes a plain value.
+            if let Err(error) = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) } {
+                tracing::warn!(%error, "cannot move the keyboard focus into the WebView2 page");
+            }
+        }
+
         /// Turns the mouse wheel by `delta` (120 per notch) at `(x, y)` of the page through the DevTools protocol, as the
         /// legacy WebView engine does. The position is relative to the surface, in physical pixels.
         pub fn send_mouse_wheel(&self, x: i32, y: i32, delta: i32) {
@@ -1420,6 +1433,9 @@ mod stub {
 
         /// No page to turn.
         pub fn send_mouse_wheel(&self, _x: i32, _y: i32, _delta: i32) {}
+
+        /// No page to focus.
+        pub fn focus(&self) {}
 
         /// Nothing to show the tools of.
         pub fn open_devtools(&self) -> Result<(), HostError> {

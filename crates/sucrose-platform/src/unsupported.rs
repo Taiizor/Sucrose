@@ -111,6 +111,11 @@ pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     None
 }
 
+/// The primary mouse button. The swapped-buttons setting is not read on this OS: the left button.
+pub(crate) fn primary_button() -> MouseButton {
+    MouseButton::Left
+}
+
 /// Starts and stops the timers of an [`EventLoop`]. Not available on this OS.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopTimers;

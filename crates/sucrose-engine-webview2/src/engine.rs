@@ -72,6 +72,8 @@ enum Command {
     MouseMove,
     /// One input event the renderer's filters let through.
     Input(InputEvent),
+    /// The keyboard focus goes back to the page after a click the desktop handled (D15).
+    Focus,
 }
 
 /// The newest mouse move not yet handed to the page: a mouse moves a thousand times a second, so moves are coalesced in
@@ -565,6 +567,12 @@ impl Engine for WebView2Engine {
         }
     }
 
+    /// Queues the focus behind the input before it (the posted release), so the page gets the release first. WebView2's
+    /// browser does not take the focus back at the release itself, as CEF's does (D15).
+    fn focus_page(&self) {
+        self.queue(Command::Focus);
+    }
+
     /// Keeps the newest snapshot of each group and queues one push for the surface thread. A text that is not JSON is
     /// dropped with a log line and the group keeps its last value.
     fn push_data(&self, data: Vec<(DataGroup, String)>) {
@@ -600,11 +608,19 @@ impl WebView2Pump {
                     self.post_input(&event);
                     continue;
                 }
+                // A held page (Heavy pause) is invisible and suspended: it gets the focus with the next click after
+                // the resume. The renderer logs the request.
+                Command::Focus => {
+                    if !self.pause.is_held() {
+                        self.host.focus();
+                    }
+                    continue;
+                }
                 _ => {}
             }
             tracing::debug!(?command, "queued command reached the WebView2 thread");
             match command {
-                Command::Data | Command::MouseMove | Command::Input(_) => {}
+                Command::Data | Command::MouseMove | Command::Input(_) | Command::Focus => {}
                 Command::Property => self.apply_properties(),
                 Command::PageMute(muted) => self.host.set_muted(muted),
                 Command::OpenDevTools => {
@@ -795,6 +811,8 @@ impl SurfacePump for WebView2Pump {
 mod tests {
     use std::sync::atomic::AtomicU8;
 
+    use sucrose_platform::input::MouseButton;
+
     use super::*;
 
     /// An engine handle whose pump side is the returned receiver and whose wakes are counted, so the queue can be looked
@@ -980,6 +998,33 @@ mod tests {
 
         assert_eq!(queue.try_iter().collect::<Vec<_>>(), [Command::Input(key)]);
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_focus_is_queued_behind_the_release_before_it() {
+        let (engine, queue, wakes) = handle(8);
+        let release = InputEvent::Button {
+            button: MouseButton::Left,
+            down: false,
+            x: 3,
+            y: 4,
+        };
+        let moved = InputEvent::MouseMove { x: 3, y: 4 };
+
+        engine.forward_input(&moved);
+        engine.forward_input(&release);
+        engine.focus_page();
+
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [
+                Command::MouseMove,
+                Command::Input(moved),
+                Command::Input(release),
+                Command::Focus
+            ]
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 3);
     }
 
     #[test]

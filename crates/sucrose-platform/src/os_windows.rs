@@ -69,6 +69,7 @@ pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
 pub use job::RendererJob;
 pub(crate) use memory::memory_detail;
+pub(crate) use press::primary_button;
 pub(crate) use raw_input::cursor_position;
 pub(crate) use refresh::refresh_desktop;
 pub use surface::DesktopSurface;

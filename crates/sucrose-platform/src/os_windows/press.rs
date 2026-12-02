@@ -42,9 +42,7 @@ pub(super) fn wait_for_shell_press(surface: HWND, button: MouseButton, at: (i32,
     if !press_goes_to_shell(surface, at) {
         return ShellPress::NotShared;
     }
-    // SAFETY: a plain query of a system metric; it takes and keeps nothing.
-    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-    let vk = button_vk(button, swapped);
+    let vk = button_vk(button, buttons_swapped());
     let first = key_state(vk);
     match wait_answering_sent(limit, LOOK_EVERY, || press_read(first, key_state(vk))) {
         (true, waited) => ShellPress::Read { waited },
@@ -91,6 +89,24 @@ fn press_goes_to_shell(surface: HWND, at: (i32, i32)) -> bool {
 /// thread and no window holds the capture.
 fn shares_press(shell_thread: u32, capture_held: bool, target_thread: u32) -> bool {
     shell_thread != 0 && !capture_held && target_thread == shell_thread
+}
+
+/// The physical button whose messages are the left-button ones (`WM_LBUTTONDOWN`, `WM_LBUTTONUP`): the right button
+/// while the buttons are swapped in the mouse settings, the left one otherwise.
+pub(crate) fn primary_button() -> MouseButton {
+    primary_for(buttons_swapped())
+}
+
+/// Whether the mouse buttons are swapped in the mouse settings (`SM_SWAPBUTTON`).
+fn buttons_swapped() -> bool {
+    // SAFETY: a plain query of a system metric; it takes and keeps nothing.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) };
+    swapped != 0
+}
+
+/// The rule of [`primary_button`] on the swapped-buttons setting.
+fn primary_for(swapped: bool) -> MouseButton {
+    if swapped { MouseButton::Right } else { MouseButton::Left }
 }
 
 /// The virtual key whose synchronous state follows the message the real press of `button` becomes. Raw input names
@@ -223,6 +239,19 @@ mod tests {
         assert_eq!(button_vk(MouseButton::Left, true), VK_RBUTTON.0);
         assert_eq!(button_vk(MouseButton::Right, true), VK_LBUTTON.0);
         assert_eq!(button_vk(MouseButton::Middle, true), VK_MBUTTON.0);
+    }
+
+    #[test]
+    fn the_primary_button_is_the_one_that_sends_the_left_button_messages() {
+        assert_eq!(primary_for(false), MouseButton::Left);
+        assert_eq!(primary_for(true), MouseButton::Right);
+        for swapped in [false, true] {
+            assert_eq!(
+                button_vk(primary_for(swapped), swapped),
+                VK_LBUTTON.0,
+                "swapped: {swapped}"
+            );
+        }
     }
 
     #[test]

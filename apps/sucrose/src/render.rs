@@ -31,8 +31,8 @@ use sucrose_ipc::{
 use sucrose_platform::{
     DesktopSurface, DpiAwareness, EventLoop, Flow, LoopEnd, LoopEvent, LoopProxy, PlacementVerdict, Platform, RectPx,
     input::{
-        InputEvent, InputFilter, SHELL_PRESS_LIMIT, ShellPress, cursor_inside, devices, held_press, is_desktop_class,
-        should_forward, should_post,
+        InputEvent, InputFilter, KeyboardBack, SHELL_PRESS_LIMIT, ShellPress, cursor_inside, devices, held_press,
+        is_desktop_class, should_forward, should_post,
     },
     monotonic_ns,
 };
@@ -432,6 +432,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let mut focus_click_due = input_filter.input_type == InputType::OnlyKeyboard;
     // Whether the page's window had the keyboard focus at the last key, only to log when that changes.
     let mut page_focus_seen = None;
+    // Gives the page the keyboard back once a click the shell handled is over (D15).
+    let mut keyboard_back = KeyboardBack::default();
     // A wake means a new rectangle or, for an engine with a pump, queued commands: the surface is moved here because
     // only this thread may touch it, and the pump is the only thing that calls an engine bound to this thread. The
     // loop ends when the reader thread asks for it, or when Windows destroys the surface (the surface posts the quit
@@ -479,7 +481,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                     }
                     focused
                 };
-                if should_forward(&input_filter, &event, inside, desktop) && should_post(&event, has_focus) {
+                let posted = should_forward(&input_filter, &event, inside, desktop) && should_post(&event, has_focus);
+                let mut shell_press = None;
+                if posted {
                     if focus_click_due && matches!(event, InputEvent::Key { .. }) {
                         focus_click_due = false;
                         engine.forward_input(&InputEvent::FocusClick);
@@ -488,9 +492,18 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                     // the surface shares the shell's input queue, and a page that took the mouse capture for a copy
                     // posted first got the real press as well (D13, debug session web-duplicate-mousedown).
                     if let Some((button, at)) = held_press(&event) {
-                        log_shell_press(surface.wait_for_shell_press(button, at, SHELL_PRESS_LIMIT));
+                        let press = surface.wait_for_shell_press(button, at, SHELL_PRESS_LIMIT);
+                        log_shell_press(press);
+                        shell_press = Some(press);
                     }
                     engine.forward_input(&event);
+                }
+                // The shell handles a press it has read like a click on the desktop, and its icons window takes the
+                // keyboard focus the surface shares; the keyboard goes back to the page at the release (D15, debug
+                // session click-focus-goes-to-desktop), after the posted release.
+                if keyboard_back.after(&event, posted, shell_press, sucrose_platform::primary_button) {
+                    tracing::debug!("the page gets the keyboard focus back after a click the desktop handled");
+                    engine.focus_page();
                 }
             }
             Flow::Continue

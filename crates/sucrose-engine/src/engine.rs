@@ -180,6 +180,12 @@ pub trait Engine: Send + Sync {
     /// a web engine has a page to give it to; every other engine ignores it. It never blocks and never logs the event
     /// (T-04-45).
     fn forward_input(&self, _event: &InputEvent) {}
+    /// Gives the page the keyboard focus back after a click the desktop handled (debug session
+    /// click-focus-goes-to-desktop, D15): the renderer asks for it at the release of the primary button when the shell
+    /// had read the press, so its icons window took the keyboard of the input state the surface shares. Only an engine
+    /// whose browser does not take the focus back by itself at that release implements it (WebView2); CEF's browser
+    /// focuses its widget when it handles the posted release, and an engine without a page ignores it. It never blocks.
+    fn focus_page(&self) {}
     /// Why this engine can no longer show its wallpaper after it started, once it knows (an Application program that
     /// ended or keeps moving its window). The renderer then ends as a failed start, so the restart budget applies and the
     /// service shows the reason (D-22). Engines that cannot fail this way return `None`.

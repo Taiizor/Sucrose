@@ -380,6 +380,66 @@ pub fn held_press(event: &InputEvent) -> Option<(MouseButton, (i32, i32))> {
     }
 }
 
+/// Whether a renderer gives its page the keyboard focus back once a click is over (debug session
+/// click-focus-goes-to-desktop, D15). The shell handles a press it has read ([`ShellPress::Read`], or
+/// [`ShellPress::TimedOut`]: it reads it later) like a click on a desktop without a wallpaper: its icons window takes
+/// the keyboard focus of the input state the desktop surface shares, so real keys would go to the desktop icons and not
+/// to the page. When the primary button of such a press (the one whose messages are the left-button ones) is released
+/// and that release was posted to the page, the page gets the keyboard back; the shell still handles the press itself
+/// (icons, the selection box). The secondary button is left alone: its release opens the desktop's context menu, which
+/// needs the keyboard. A press the shell never saw ([`ShellPress::NotShared`]: the taskbar, another program) gave it
+/// nothing to take.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KeyboardBack {
+    /// The primary button while a press of it that the shell took is held.
+    shell_click: Option<MouseButton>,
+}
+
+impl KeyboardBack {
+    /// Notes one input event the renderer received and answers whether the page gets the keyboard focus now (after the
+    /// event was handed to the engine). `posted` is whether the renderer posted `event` to the page, `shell` what
+    /// came of waiting for the shell before a posted press (`None` for anything else), and `primary` names the button
+    /// whose messages are the left-button ones (the swapped-buttons setting followed); it is only asked for a press.
+    #[must_use]
+    pub fn after(
+        &mut self,
+        event: &InputEvent,
+        posted: bool,
+        shell: Option<ShellPress>,
+        primary: impl FnOnce() -> MouseButton,
+    ) -> bool {
+        match *event {
+            InputEvent::Button { button, down: true, .. } => {
+                self.pressed(button, primary(), shell);
+                false
+            }
+            InputEvent::Button {
+                button, down: false, ..
+            } => self.released(button, posted),
+            _ => false,
+        }
+    }
+
+    /// Notes a press of `button`. Only a press of the primary button changes anything: it is noted when the shell
+    /// took it, and it replaces an earlier one either way.
+    fn pressed(&mut self, button: MouseButton, primary: MouseButton, shell: Option<ShellPress>) {
+        if button == primary {
+            let taken = matches!(shell, Some(ShellPress::Read { .. } | ShellPress::TimedOut { .. }));
+            self.shell_click = taken.then_some(button);
+        }
+    }
+
+    /// Whether the page gets the keyboard focus at the release of `button`. The release of the noted press ends the
+    /// click either way.
+    fn released(&mut self, button: MouseButton, posted: bool) -> bool {
+        if self.shell_click != Some(button) {
+            return false;
+        }
+        self.shell_click = None;
+        posted
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +827,130 @@ mod tests {
     #[test]
     fn a_held_press_waits_at_most_fifty_milliseconds() {
         assert_eq!(SHELL_PRESS_LIMIT, Duration::from_millis(50));
+    }
+
+    const READ: ShellPress = ShellPress::Read {
+        waited: Duration::from_millis(2),
+    };
+    const TIMED_OUT: ShellPress = ShellPress::TimedOut {
+        waited: Duration::from_millis(50),
+    };
+
+    fn button(button: MouseButton, down: bool) -> InputEvent {
+        InputEvent::Button {
+            button,
+            down,
+            x: 3,
+            y: 4,
+        }
+    }
+
+    /// Hands a press of `which` to `back` (posted, with `shell`) while `primary` is the primary button.
+    fn press(back: &mut KeyboardBack, which: MouseButton, primary: MouseButton, shell: Option<ShellPress>) -> bool {
+        back.after(&button(which, true), shell.is_some(), shell, || primary)
+    }
+
+    /// Hands a release of `which` to `back`.
+    fn release(back: &mut KeyboardBack, which: MouseButton, posted: bool) -> bool {
+        back.after(&button(which, false), posted, None, || {
+            panic!("the primary button is only asked at a press")
+        })
+    }
+
+    #[test]
+    fn the_page_gets_the_keyboard_back_at_the_release_of_a_primary_click_the_shell_took() {
+        for shell in [READ, TIMED_OUT] {
+            let mut back = KeyboardBack::default();
+
+            assert!(
+                !press(&mut back, MouseButton::Left, MouseButton::Left, Some(shell)),
+                "not at the press"
+            );
+            assert!(release(&mut back, MouseButton::Left, true), "{shell:?}");
+            assert!(!release(&mut back, MouseButton::Left, true), "one release per click");
+        }
+    }
+
+    #[test]
+    fn a_press_the_shell_never_saw_or_that_was_not_posted_leaves_the_keyboard_where_it_is() {
+        for shell in [Some(ShellPress::NotShared), None] {
+            let mut back = KeyboardBack::default();
+
+            let _ = press(&mut back, MouseButton::Left, MouseButton::Left, shell);
+
+            assert!(!release(&mut back, MouseButton::Left, true), "{shell:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_that_was_not_posted_ends_the_click_without_moving_the_keyboard() {
+        let mut back = KeyboardBack::default();
+        let _ = press(&mut back, MouseButton::Left, MouseButton::Left, Some(READ));
+
+        assert!(!release(&mut back, MouseButton::Left, false));
+        assert!(!release(&mut back, MouseButton::Left, true), "the click is over");
+    }
+
+    #[test]
+    fn the_secondary_and_middle_buttons_keep_the_keyboard_with_the_desktop() {
+        let mut back = KeyboardBack::default();
+
+        for which in [MouseButton::Right, MouseButton::Middle] {
+            let _ = press(&mut back, which, MouseButton::Left, Some(READ));
+
+            assert!(!release(&mut back, which, true), "{which:?}");
+        }
+    }
+
+    #[test]
+    fn with_swapped_buttons_the_physical_right_button_is_the_primary_one() {
+        let mut back = KeyboardBack::default();
+
+        let _ = press(&mut back, MouseButton::Left, MouseButton::Right, Some(READ));
+        assert!(
+            !release(&mut back, MouseButton::Left, true),
+            "the left button opens the context menu"
+        );
+
+        let _ = press(&mut back, MouseButton::Right, MouseButton::Right, Some(READ));
+        assert!(release(&mut back, MouseButton::Right, true));
+    }
+
+    #[test]
+    fn another_button_released_during_a_click_does_not_end_it() {
+        let mut back = KeyboardBack::default();
+        let _ = press(&mut back, MouseButton::Left, MouseButton::Left, Some(READ));
+        let _ = press(&mut back, MouseButton::Right, MouseButton::Left, Some(READ));
+
+        assert!(!release(&mut back, MouseButton::Right, true));
+        assert!(release(&mut back, MouseButton::Left, true));
+    }
+
+    #[test]
+    fn a_new_primary_press_replaces_the_noted_one() {
+        let mut back = KeyboardBack::default();
+        let _ = press(&mut back, MouseButton::Left, MouseButton::Left, Some(READ));
+        let _ = press(
+            &mut back,
+            MouseButton::Left,
+            MouseButton::Left,
+            Some(ShellPress::NotShared),
+        );
+
+        assert!(!release(&mut back, MouseButton::Left, true));
+    }
+
+    #[test]
+    fn moves_the_wheel_and_keys_never_move_the_keyboard_and_never_ask_for_the_primary_button() {
+        let mut back = KeyboardBack::default();
+        let _ = press(&mut back, MouseButton::Left, MouseButton::Left, Some(READ));
+
+        for event in [MOUSE_EVENT, WHEEL_EVENT, KEY_EVENT, InputEvent::FocusClick] {
+            assert!(
+                !back.after(&event, true, None, || panic!("asked for {event:?}")),
+                "{event:?}"
+            );
+        }
+        assert!(release(&mut back, MouseButton::Left, true), "the click is still on");
     }
 }

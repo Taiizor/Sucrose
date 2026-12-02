@@ -459,6 +459,13 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     imp::cursor_position()
 }
 
+/// The physical mouse button whose messages are the left-button ones: the right button while the buttons are swapped in
+/// the mouse settings, else (and where the OS cannot tell) the left one.
+#[must_use]
+pub fn primary_button() -> input::MouseButton {
+    imp::primary_button()
+}
+
 /// Repaints the desktop after the last wallpaper surface is gone, so no frame of the wallpaper is left behind.
 pub fn refresh_desktop() {
     imp::refresh_desktop();
