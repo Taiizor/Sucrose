@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 04
-current_phase_name: M3 — Engines and the wallpaper API
-status: verifying
-stopped_at: Completed 04-91-PLAN.md
-last_updated: "2026-12-02T00:29:25.719Z"
+current_phase: 5
+current_phase_name: M4 — Product features
+status: planning
+stopped_at: Phase 04 complete, ready to plan Phase 5
+last_updated: "2026-12-02T14:53:34.566Z"
 last_activity: 2026-12-02
-last_activity_desc: Phase 04 UAT complete (6/6), four findings for /gsd-debug
-state_head: 7bbc094400099a02d9555862a9c1d5807ed3e150
+last_activity_desc: Phase 04 complete, transitioned to Phase 5
+state_head: 5a55c3f6a0eff0b675b9e8b322444bb0db789aea
 progress:
   total_phases: 8
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 170
   completed_plans: 170
-  percent: 38
+  percent: 50
 ---
 
 # Project State
@@ -27,18 +27,18 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 ## Current Position
 
-Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
-Plan: 91 of 91
-Status: UAT complete (04-UAT.md 6/6 passed, 2026-12-02); 04-VERIFICATION.md is stale (docs/FEATURES.md changed after the verifier), the phase is not closed
-Last activity: 2026-12-02 — /gsd-debug taskbar-click-reaches-page resolved: D14 fixed (ad6d2a68: with InputDesktop on a press reaches the page only when the window under the cursor belongs to the desktop, its release with it; ec5e4a56: with InputDesktop on a release reaches the page only when its press did), three maintainer runs on the release builds (both engines, then CEF with presses held over 1 s after a taskbar click): no taskbar click and no lone release reached the page, D13 and D15 still clean; new open item for /gsd-quick: sucrose-platform does not build for Linux or macOS (AppProcess re-export missing since 723b3a35)
+Phase: 5 — M4 — Product features
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-02 — Phase 04 complete, transitioned to Phase 5
 Next step: /gsd-verify-work 4 finished on 2026-12-02 with 6 of 6 tests passed on the release build of 09af7516 (scratch target/uat-04, logs in target/uat-04-logs). The maintainer accepted F-91-1 (libVLC black on a Use in place), the CEF Heavy private bytes above Light and D5 a (machine proofs), and chose /gsd-debug for four findings in deferred-items.md: D13 (occasional duplicate mousedown on web pages; resolved 2026-12-02 by debug session web-duplicate-mousedown: the renderer posted its copy of a press before the shell's desktop thread had read the real press in their shared input queue, Chromium's widget took the capture for the copy and got the real press too; a forwarded press now waits until the shell has read it, at most 50 ms, f32f21d6; maintainer run on the release build: 0 duplicates in 41 desktop clicks on CEF and WebView2, waits 1.07-4.25 ms, no timeout), the first property editor window 4 px off (reproduced; resolved 2026-12-02 by debug session first-editor-window-4px-off: Platform::place_client puts the editor's client area on its corner before the first frame, FRAME_SHIFT removed, maintainer check passed with five editor opens all agree=true, 59ee006b), the first CEF start on a fresh profile showing 5-12 s of black (resolved 2026-12-02 by debug session cef-first-start-black-delay, diagnose only: every CEF process of a start waits idle while the active antivirus works on the CEF files, about 7 s when its verdicts are not cached and about 1 s warm on the NVIDIA dGPU, and the picture stays black until Chromium's first paint; a fresh profile also delays page loaded; not the profile contents, shader caches, first-run work or WPAD; accepted without a code change, maintainer verdict F, documented in the FEATURES.md Web row, 84477b91), and the Portal `ERROR : Geçersiz pencere işleci. (0x80070578)` after a Use while a property window was open (upstream: zed-industries/zed#66369, longbridge/gpui-kit#3795; resolved 2026-12-02 by debug session portal-invalid-hwnd-on-use: race (C) on a manual editor close, accepted, no code change, fa91f1e6). The maintainer chose to debug these first and close the phase afterwards. The D13 session opened two findings in deferred-items.md: D14 (a click on the taskbar also reaches a Web wallpaper while the desktop is the foreground window; pre-existing; resolved 2026-12-02 by debug session taskbar-click-reaches-page, the maintainer's choices A2 and option A: with InputDesktop on a press is forwarded only when the window under the cursor has a desktop root (Progman or WorkerW) and a release only when its press was, ad6d2a68 and ec5e4a56; with it off every click is forwarded as in the legacy app; maintainer runs on the release builds: the taskbar clicks kept from the page on both engines, no lone release, also with presses held 3.8-4.1 s right after a taskbar click on CEF, D13 and D15 still clean) and D15 (since the D13 fix the shell's icons window takes the focus and the capture back after each forwarded press, so the page gets a blur after each press; resolved 2026-12-02 by debug session click-focus-goes-to-desktop, the maintainer's option B: the desktop keeps handling the press, and at the posted release of the primary button the renderer gives the page the keyboard back, WebView2 MoveFocus, 9635f8ac; maintainer run on the release build: the shared keyboard focus inside the surface after 7 of 7 forwarded clicks and drags per engine, each key once, D13 still clean; the predicted selection box during drags was not seen, not settled). The D14 session found that sucrose-platform does not build for Linux or macOS since 723b3a35 (AppProcess is re-exported by lib.rs but missing from the unsupported re-export lists of os_linux.rs and os_macos.rs; deferred-items.md), for /gsd-quick. Next: /gsd-execute-phase 04 (resume at the gates: VERIFICATION.md is stale, the verifier re-runs), then the phase transition.
 
-Progress: [████░░░░░░] 38%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 79
+- Total plans completed: 170
 - Average duration: -
 - Total execution time: -
 
@@ -49,6 +49,7 @@ Progress: [████░░░░░░] 38%
 | 1 | 0 | - | - |
 | 02 | 29 | - | - |
 | 03 | 50 | - | - |
+| 04 | 91 | - | - |
 
 *Updated after each plan completion*
 **Per-Plan Metrics:**
@@ -562,5 +563,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-01T22:27:24.113Z
-Stopped at: Completed 04-91-PLAN.md
+Stopped at: Phase 04 complete, ready to plan Phase 5
 Resume file: None

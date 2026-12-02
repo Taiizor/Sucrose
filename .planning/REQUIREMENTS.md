@@ -26,28 +26,28 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 ### Wallpaper types
 
 - [x] **TYPE-01**: User can set a Video theme as the desktop wallpaper (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-02**: User can set a GIF theme, drawn by Sucrose's built-in renderer, which also plays APNG and WebP (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
+- [x] **TYPE-02**: User can set a GIF theme, drawn by Sucrose's built-in renderer, which also plays APNG and WebP (Win ✅ · mac ✅ · Linux ✅)
+- [x] **TYPE-03**: User can set a Web theme (local HTML) on a web engine: WebView2/CEF on Windows, WKWebView/CEF on macOS, WebKitGTK/CEF on Linux (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-04**: User can set a URL wallpaper; it receives forwarded input (its Sucrose mute and volume set is part of PROP-05, D-06) (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
+- [x] **TYPE-05**: User can set a YouTube wallpaper (IFrame API page, no API key) with playlist, shuffle, loop and hidden player UI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **TYPE-06**: User can set an Application wallpaper that embeds another app's window, with one process per assigned monitor in Per display, one per monitor in Duplicate and one over the union in Span, with real window handles (legacy bugs fixed) (Win ✅ · mac ❌ · Linux ⚠️ X11 only)
 
 ### Engines
 
 - [x] **ENG-01**: The libmpv engine ships inside the Sucrose package, is loaded at runtime, embeds into the desktop surface, and supports hardware decoding, loop, pause and volume (D-013, D-028)
-- [ ] **ENG-02**: The WebView2 engine hosts Web, URL and YouTube wallpapers with the C#-compatible JavaScript API
-- [ ] **ENG-03**: The CEF engine hosts the same wallpapers with the same JavaScript API
-- [ ] **ENG-04**: The libVLC engine plays video when libVLC is installed
+- [x] **ENG-02**: The WebView2 engine hosts Web, URL and YouTube wallpapers with the C#-compatible JavaScript API
+- [x] **ENG-03**: The CEF engine hosts the same wallpapers with the same JavaScript API
+- [x] **ENG-04**: The libVLC engine plays video when libVLC is installed
 - [x] **ENG-05**: The built-in OS video engine (Media Foundation on Windows) plays video with no engine installed (D-006)
-- [ ] **ENG-06**: Sucrose detects the engines and prerequisites it needs (bundled engine binaries present and loadable, WebView2 Runtime version, VC++ Redist for CEF) and shows install or repair hints; the WebView2 Runtime and VC++ Redist are user-side downloads (D-028)
-- [ ] **ENG-07**: User can choose, per wallpaper type, which installed engine plays it (legacy `Engine.json` keys Gif/Url/Web/Video/YouTube/Application). If the chosen engine is not installed, Sucrose falls back to the built-in engine or another installed one and tells the user (D-006, D-028)
+- [x] **ENG-06**: Sucrose detects the engines and prerequisites it needs (bundled engine binaries present and loadable, WebView2 Runtime version, VC++ Redist for CEF) and shows install or repair hints; the WebView2 Runtime and VC++ Redist are user-side downloads (D-028)
+- [x] **ENG-07**: User can choose, per wallpaper type, which installed engine plays it (legacy `Engine.json` keys Gif/Url/Web/Video/YouTube/Application). If the chosen engine is not installed, Sucrose falls back to the built-in engine or another installed one and tells the user (D-006, D-028)
 
 ### Desktop and display
 
 - [x] **DESK-01**: The wallpaper renders on a surface behind the desktop icons; on Windows through Progman/WorkerW including the 24H2 hierarchy (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-02**: User can show a wallpaper per display, spanned across displays or duplicated; duplicate works for every engine (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-03**: **New:** user can put a different wallpaper on each monitor, one renderer per monitor (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **DESK-04**: User can choose the working area or the full display bounds (Win ✅ · mac ✅ · Linux ⚠️)
 - [x] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
@@ -59,43 +59,43 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Playback and sound
 
-- [ ] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-01**: User can loop and shuffle playback (Win ✅ · mac ✅ · Linux ✅)
 - [x] **PLAY-02**: User can set a global wallpaper volume (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
-- [ ] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
-- [ ] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PLAY-03**: User can limit sound to when the desktop is focused (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **PLAY-04**: User can limit sound to when other apps are silent (legacy scans every process's audio session every N seconds) (Win ✅ · mac ? · Linux ⚠️ PipeWire)
+- [x] **PLAY-05**: User can pause and resume wallpapers through engine-level pause (page visibility, CDP, WebView2 TrySuspend) instead of the legacy debugger-attach and `NtSuspendProcess` hacks (Win ✅ · mac ✅ · Linux ✅)
 
 ### Performance rules (legacy Backgroundog, `services.md` §1.1)
 
-- [ ] **PERF-01**: User can set Close, Pause or Resume per condition; a condition triggers after 5 consecutive 1 s polls and recovers after 3 (some immediately), with Light and Heavy pause
-- [ ] **PERF-02**: Session lock, sleep, user switch and log out trigger the configured action (default Close) (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **PERF-03**: The screen saver triggers the configured action (default Pause) (Win ✅ · mac ✅ · Linux ⚠️)
-- [ ] **PERF-04**: The desktop losing focus (Focus) triggers the configured action (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **PERF-01**: User can set Close, Pause or Resume per condition; a condition triggers after 5 consecutive 1 s polls and recovers after 3 (some immediately), with Light and Heavy pause
+- [x] **PERF-02**: Session lock, sleep, user switch and log out trigger the configured action (default Close) (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **PERF-03**: The screen saver triggers the configured action (default Pause) (Win ✅ · mac ✅ · Linux ⚠️)
+- [x] **PERF-04**: The desktop losing focus (Focus) triggers the configured action (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [x] **PERF-05**: A fullscreen app triggers the configured action (Win ✅ · mac ✅ · Linux ⚠️ Wayland)
-- [ ] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-07**: Network ping, upload and download thresholds trigger the configured action, without the legacy bug that checks ping first even at threshold 0 (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-08**: Battery level and battery saver trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **PERF-09**: Remote desktop and virtual machine/emulator sessions trigger the configured action, detected through OS session APIs where possible instead of process-name lists (Win ✅ · mac ? · Linux ?)
+- [x] **PERF-06**: CPU, memory and per-adapter GPU usage thresholds trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-07**: Network ping, upload and download thresholds trigger the configured action, without the legacy bug that checks ping first even at threshold 0 (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-08**: Battery level and battery saver trigger the configured action (Win ✅ · mac ✅ · Linux ✅)
+- [x] **PERF-09**: Remote desktop and virtual machine/emulator sessions trigger the configured action, detected through OS session APIs where possible instead of process-name lists (Win ✅ · mac ? · Linux ?)
 
 ### Web wallpaper API (`engines.md` §6–7)
 
-- [ ] **WAPI-01**: Web wallpapers receive `PropertyListener` property calls, including `filedropdown` file lists, formatted by the strings in `SucroseProperties.json` (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-02**: `SucroseCompatible.json` templates (16 keys) work, keeping legacy `True`/`False` booleans and indented JSON (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-03**: Web wallpapers receive date, CPU, memory, GPU, network, storage and battery data with the legacy payload keys (`formats.md` §5, `engines.md` §6b) (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-04**: Web wallpapers receive BIOS and motherboard data (Win ✅ · mac ⚠️ · Linux ⚠️)
-- [ ] **WAPI-05**: Web wallpapers receive the audio spectrum: 128 logarithmic bands, left/right/mono (`services.md` §1.2) (Win ✅ · mac ⚠️ permission · Linux ✅)
-- [ ] **WAPI-06**: Web wallpapers receive now-playing data (media session with thumbnail) (Win ✅ · mac ❌/⚠️ · Linux ✅ MPRIS)
+- [x] **WAPI-01**: Web wallpapers receive `PropertyListener` property calls, including `filedropdown` file lists, formatted by the strings in `SucroseProperties.json` (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-02**: `SucroseCompatible.json` templates (16 keys) work, keeping legacy `True`/`False` booleans and indented JSON (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-03**: Web wallpapers receive date, CPU, memory, GPU, network, storage and battery data with the legacy payload keys (`formats.md` §5, `engines.md` §6b) (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-04**: Web wallpapers receive BIOS and motherboard data (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **WAPI-05**: Web wallpapers receive the audio spectrum: 128 logarithmic bands, left/right/mono (`services.md` §1.2) (Win ✅ · mac ⚠️ permission · Linux ✅)
+- [x] **WAPI-06**: Web wallpapers receive now-playing data (media session with thumbnail) (Win ✅ · mac ❌/⚠️ · Linux ✅ MPRIS)
 - [x] **WAPI-07**: Mouse and keyboard input is forwarded to Web, URL and Application wallpapers (Win ✅ · mac ⚠️ · Linux ⚠️ X11 / ❌ most Wayland)
-- [ ] **WAPI-08**: GIF, Video and YouTube themes can run as generated pages in web engines, with their property keys (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-09**: User can turn on developer mode with a remote debugging port (Win ✅ · mac ✅ · Linux ✅)
-- [ ] **WAPI-10**: **New:** user can add, remove and reset web engine arguments (Chromium switches) in the UI; legacy switches stay the defaults (D-021) (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-08**: GIF, Video and YouTube themes can run as generated pages in web engines, with their property keys (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-09**: User can turn on developer mode with a remote debugging port (Win ✅ · mac ✅ · Linux ✅)
+- [x] **WAPI-10**: **New:** user can add, remove and reset web engine arguments (Chromium switches) in the UI; legacy switches stay the defaults (D-021) (Win ✅ · mac ✅ · Linux ✅)
 
 ### Properties editor (legacy Sucrose.Property, `services.md` §6, `formats.md` §3)
 
 - [x] **PROP-01**: The properties editor offers label, button, slider, textbox, checkbox, dropdown, numberbox, passwordbox, filedropdown and colorpicker controls
 - [x] **PROP-02**: Property changes apply live to the running wallpaper over IPC (replacing legacy watcher files)
-- [ ] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
-- [ ] **PROP-04**: User can restore defaults, refresh, and delete the property copy
+- [x] **PROP-03**: Property texts appear in the user's language (`PropertyLocalization`)
+- [x] **PROP-04**: User can restore defaults, refresh, and delete the property copy
 - [x] **PROP-05**: Built-in property sets exist for web pages (with a volume next to mute, D-06), mpv (raw mpv property names) and VLC, plus a Sucrose mute + volume set for URL wallpapers and Web themes without their own file (D-06)
 
 ### Library (`portal.md` §2)
@@ -159,17 +159,17 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 - [x] **FMT-01**: Legacy `Setting/*.json` files (14 files, `Properties` wrapper, enums by name) migrate to the new settings format on first run, `Donate.json` (D-023) and the documented exclusions excluded, proven with fixtures
 - [x] **FMT-02**: `SucroseInfo.json` is read and written compatibly, proven with fixtures from real themes
-- [ ] **FMT-03**: `SucroseProperties.json` and `SucroseCompatible.json` are read and written compatibly, proven with fixtures
+- [x] **FMT-03**: `SucroseProperties.json` and `SucroseCompatible.json` are read and written compatibly, proven with fixtures
 - [ ] **FMT-04**: Theme archives are validated with the legacy rules (`formats.md` §3)
 - [ ] **FMT-05**: The store protocol and cache layout stay compatible (D-022, `formats.md` §4)
 - [x] **FMT-06**: The data folder layout (`Setting`, `Log`, `Cache`, `Library`, `Showcase`) and 25-character theme folder names stay the same (`formats.md` §2)
-- [ ] **FMT-07**: The web wallpaper JavaScript API stays compatible (`engines.md` §6), proven with fixture pages
+- [x] **FMT-07**: The web wallpaper JavaScript API stays compatible (`engines.md` §6), proven with fixture pages
 - [x] **FMT-08**: The selected theme and library location of an existing C# install are read from the legacy `Library.json` and `General.json` (read-only until FMT-01)
 
 ### Security
 
 - [ ] **SEC-01**: TLS certificate validation stays on for every connection, with SSL2/SSL3 disabled (D-017)
-- [ ] **SEC-02**: Local file serving for web wallpapers rejects paths outside the theme folder (D-017)
+- [x] **SEC-02**: Local file serving for web wallpapers rejects paths outside the theme folder (D-017)
 
 ### Measurements
 
@@ -235,22 +235,22 @@ Which phases cover which requirements. Filled during roadmap creation.
 | ARCH-04 | Phase 3 | Complete |
 | ARCH-05 | Phase 3 | Complete |
 | TYPE-01 | Phase 2 | Complete |
-| TYPE-02 | Phase 4 | Gaps Found |
-| TYPE-03 | Phase 4 | Gaps Found |
+| TYPE-02 | Phase 4 | Complete |
+| TYPE-03 | Phase 4 | Complete |
 | TYPE-04 | Phase 4 | Complete |
-| TYPE-05 | Phase 4 | Gaps Found |
+| TYPE-05 | Phase 4 | Complete |
 | TYPE-06 | Phase 4 | Complete |
 | ENG-01 | Phase 2 | Complete |
-| ENG-02 | Phase 4 | Gaps Found |
-| ENG-03 | Phase 4 | Gaps Found |
-| ENG-04 | Phase 4 | Gaps Found |
+| ENG-02 | Phase 4 | Complete |
+| ENG-03 | Phase 4 | Complete |
+| ENG-04 | Phase 4 | Complete |
 | ENG-05 | Phase 4 | Complete |
-| ENG-06 | Phase 4 | Gaps Found |
-| ENG-07 | Phase 4 | Gaps Found |
+| ENG-06 | Phase 4 | Complete |
+| ENG-07 | Phase 4 | Complete |
 | DESK-01 | Phase 2 | Complete |
-| DESK-02 | Phase 4 | Gaps Found |
-| DESK-03 | Phase 4 | Gaps Found |
-| DESK-04 | Phase 4 | Gaps Found |
+| DESK-02 | Phase 4 | Complete |
+| DESK-03 | Phase 4 | Complete |
+| DESK-04 | Phase 4 | Complete |
 | DESK-05 | Phase 4 | Complete |
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
@@ -259,34 +259,34 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-10 | Phase 5 | Pending |
 | DESK-11 | Phase 5 | Pending |
 | DESK-12 | Phase 2 | Complete |
-| PLAY-01 | Phase 4 | Gaps Found |
+| PLAY-01 | Phase 4 | Complete |
 | PLAY-02 | Phase 4 | Complete |
-| PLAY-03 | Phase 4 | Gaps Found |
-| PLAY-04 | Phase 4 | Gaps Found |
-| PLAY-05 | Phase 4 | Gaps Found |
-| PERF-01 | Phase 4 | Gaps Found |
-| PERF-02 | Phase 4 | Gaps Found |
-| PERF-03 | Phase 4 | Gaps Found |
-| PERF-04 | Phase 4 | Gaps Found |
+| PLAY-03 | Phase 4 | Complete |
+| PLAY-04 | Phase 4 | Complete |
+| PLAY-05 | Phase 4 | Complete |
+| PERF-01 | Phase 4 | Complete |
+| PERF-02 | Phase 4 | Complete |
+| PERF-03 | Phase 4 | Complete |
+| PERF-04 | Phase 4 | Complete |
 | PERF-05 | Phase 2 | Complete |
-| PERF-06 | Phase 4 | Gaps Found |
-| PERF-07 | Phase 4 | Gaps Found |
-| PERF-08 | Phase 4 | Gaps Found |
-| PERF-09 | Phase 4 | Gaps Found |
-| WAPI-01 | Phase 4 | Gaps Found |
-| WAPI-02 | Phase 4 | Gaps Found |
-| WAPI-03 | Phase 4 | Gaps Found |
-| WAPI-04 | Phase 4 | Gaps Found |
-| WAPI-05 | Phase 4 | Gaps Found |
-| WAPI-06 | Phase 4 | Gaps Found |
+| PERF-06 | Phase 4 | Complete |
+| PERF-07 | Phase 4 | Complete |
+| PERF-08 | Phase 4 | Complete |
+| PERF-09 | Phase 4 | Complete |
+| WAPI-01 | Phase 4 | Complete |
+| WAPI-02 | Phase 4 | Complete |
+| WAPI-03 | Phase 4 | Complete |
+| WAPI-04 | Phase 4 | Complete |
+| WAPI-05 | Phase 4 | Complete |
+| WAPI-06 | Phase 4 | Complete |
 | WAPI-07 | Phase 4 | Complete |
-| WAPI-08 | Phase 4 | Gaps Found |
-| WAPI-09 | Phase 4 | Gaps Found |
-| WAPI-10 | Phase 4 | Gaps Found |
+| WAPI-08 | Phase 4 | Complete |
+| WAPI-09 | Phase 4 | Complete |
+| WAPI-10 | Phase 4 | Complete |
 | PROP-01 | Phase 4 | Complete |
 | PROP-02 | Phase 4 | Complete |
-| PROP-03 | Phase 4 | Gaps Found |
-| PROP-04 | Phase 4 | Gaps Found |
+| PROP-03 | Phase 4 | Complete |
+| PROP-04 | Phase 4 | Complete |
 | PROP-05 | Phase 4 | Complete |
 | LIB-01 | Phase 3 | Complete |
 | LIB-02 | Phase 3 | Complete |
@@ -329,14 +329,14 @@ Which phases cover which requirements. Filled during roadmap creation.
 | SVC-08 | Phase 5 | Pending |
 | FMT-01 | Phase 3 | Complete |
 | FMT-02 | Phase 2 | Complete |
-| FMT-03 | Phase 4 | Gaps Found |
+| FMT-03 | Phase 4 | Complete |
 | FMT-04 | Phase 5 | Pending |
 | FMT-05 | Phase 5 | Pending |
 | FMT-06 | Phase 3 | Complete |
-| FMT-07 | Phase 4 | Gaps Found |
+| FMT-07 | Phase 4 | Complete |
 | FMT-08 | Phase 2 | Complete |
 | SEC-01 | Phase 5 | Pending |
-| SEC-02 | Phase 4 | Gaps Found |
+| SEC-02 | Phase 4 | Complete |
 | MEAS-01 | Phase 2 | Complete |
 | MEAS-02 | Phase 8 | Pending |
 | MAC-01 | Phase 6 | Pending |
