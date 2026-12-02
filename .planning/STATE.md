@@ -4,9 +4,9 @@ current_phase: 04
 current_phase_name: M3 — Engines and the wallpaper API
 status: verifying
 stopped_at: Completed 04-91-PLAN.md
-last_updated: "2026-12-01T22:27:38.701Z"
-last_activity: 2026-12-01
-last_activity_desc: Phase 04 execution started
+last_updated: "2026-12-02T00:29:25.719Z"
+last_activity: 2026-12-02
+last_activity_desc: Phase 04 UAT complete (6/6), four findings for /gsd-debug
 state_head: 7bbc094400099a02d9555862a9c1d5807ed3e150
 progress:
   total_phases: 8
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-11-25)
 
 Phase: 04 (M3 — Engines and the wallpaper API) — EXECUTING
 Plan: 91 of 91
-Status: Phase verified with human items pending (04-VERIFICATION.md human_needed, 7/7; 04-UAT.md has 5 pending tests)
-Last activity: 2026-12-02 — Code review warnings WR-27..WR-31 fixed and the Phase 04 gates re-run
-Next step: On 2026-12-02 the Phase 04 gates ran after the gap closure round, then again after the maintainer had the new review warnings fixed. Fix rounds through /gsd-code-review 04 --fix, each re-reviewed incrementally: WR-27 (916112f3) and WR-28 (598dac9b), then WR-29 (2431a37d) and WR-30 (f5510aac), then WR-31 (09af7516). The final review found 0 warnings (IN-49, IN-50 info). Ledger 04-REVIEW-DISPOSITION.md: 72 of 81 open; WR-02..WR-26 stay deferred to a later round. The Hello catch-up now sends nothing to CEF/WebView2 for a properties-only or theme_dir-only difference, keeps mpv/libVLC playing, applies volume/pause live, and leaves a looping/stretch/hardware_decoding difference on a web renderer as a failed start so the respawn plays it. The WebView2 page-volume shim tracks media on creation/load and in shadow roots with bounded lists; its remaining limits are in docs/FEATURES.md and the D-045 amendment. Security stays verified (threats_open 0). Regression gate: `cargo test --workspace --no-fail-fast` 70 suites, 2592 passed, 0 failed, 116 ignored; fmt and workspace clippy are clean. Verifier (f8a0285d): human_needed, 7/7, no gaps, no regressions. Next: /gsd-verify-work 4 for the five pending tests in 04-UAT.md (dc99c248): the 1032 versus 1080 first placement of stretch-square, the bare K1/K2 replies of 04-83, F-91-1 (a libVLC Use shows about 1-2 s of black), the carried findings (D13 duplicate mousedown, CEF Heavy private bytes above Light, first editor window 4 px off, D5 a), and an optional real-renderer check of the WR-27/29/31 catch-up. Test 5 (the WR-27/WR-28 decision) is recorded as pass because the maintainer chose to fix them. REQUIREMENTS.md still shows 37 of the 46 Phase 4 IDs as not Complete; they are marked when the phase closes. Also open: 04-86 Task 2 has no recorded RED commit (TDD mode is off, advisory), and the 04-21 theme title in 8 planning files outside 04-90's scrub scope (a maintainer decision).
+Status: UAT complete (04-UAT.md 6/6 passed, 2026-12-02); 04-VERIFICATION.md is stale (docs/FEATURES.md changed after the verifier), the phase is not closed
+Last activity: 2026-12-02 — /gsd-verify-work 4: UAT 6/6 passed (f80b928f), decisions on the carried findings recorded (431acf38)
+Next step: /gsd-verify-work 4 finished on 2026-12-02 with 6 of 6 tests passed on the release build of 09af7516 (scratch target/uat-04, logs in target/uat-04-logs). The maintainer accepted F-91-1 (libVLC black on a Use in place), the CEF Heavy private bytes above Light and D5 a (machine proofs), and chose /gsd-debug for four findings, all open in deferred-items.md: D13 (occasional duplicate mousedown on web pages), the first property editor window 4 px off (reproduced), the first CEF start on a fresh profile showing 5-12 s of black, and the Portal `ERROR : Geçersiz pencere işleci. (0x80070578)` after a Use while a property window was open (upstream: zed-industries/zed#66369, longbridge/gpui-kit#3795). The maintainer chose to debug these first and close the phase afterwards. Next: /gsd-debug for each of the four findings, then /gsd-execute-phase 04 (resume at the gates: VERIFICATION.md is stale, the verifier re-runs), then the phase transition.
 
 Progress: [████░░░░░░] 38%
 
