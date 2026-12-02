@@ -30,7 +30,10 @@ use sucrose_ipc::{
 };
 use sucrose_platform::{
     DesktopSurface, DpiAwareness, EventLoop, Flow, LoopEnd, LoopEvent, LoopProxy, PlacementVerdict, Platform, RectPx,
-    input::{InputEvent, InputFilter, cursor_inside, devices, is_desktop_class, should_forward, should_post},
+    input::{
+        InputEvent, InputFilter, SHELL_PRESS_LIMIT, ShellPress, cursor_inside, devices, held_press, is_desktop_class,
+        should_forward, should_post,
+    },
     monotonic_ns,
 };
 
@@ -481,6 +484,12 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                         focus_click_due = false;
                         engine.forward_input(&InputEvent::FocusClick);
                     }
+                    // A press is posted only once the shell has read the real one (at most SHELL_PRESS_LIMIT later):
+                    // the surface shares the shell's input queue, and a page that took the mouse capture for a copy
+                    // posted first got the real press as well (D13, debug session web-duplicate-mousedown).
+                    if let Some((button, at)) = held_press(&event) {
+                        log_shell_press(surface.wait_for_shell_press(button, at, SHELL_PRESS_LIMIT));
+                    }
                     engine.forward_input(&event);
                 }
             }
@@ -536,6 +545,17 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     }
     tracing::info!("the renderer stopped");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Logs how a forwarded press waited for the shell, at debug level; never the button or the position.
+fn log_shell_press(press: ShellPress) {
+    match press {
+        ShellPress::NotShared => tracing::debug!("press posted at once, the shell does not share it"),
+        ShellPress::Read { waited } => tracing::debug!(?waited, "press posted after the shell read it"),
+        ShellPress::TimedOut { waited } => {
+            tracing::debug!(?waited, "the shell did not read the press in time, it is posted anyway");
+        }
+    }
 }
 
 /// How long the answer to "is the desktop in front" is kept, as in the legacy app (it re-checks every second).

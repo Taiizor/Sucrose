@@ -47,10 +47,11 @@ use windows::{
     core::{BOOL, HRESULT, PCWSTR, w},
 };
 
-use super::{event_loop::wait_pumping, foreground::keyboard_focus_within, os_error};
+use super::{event_loop::wait_pumping, foreground::keyboard_focus_within, os_error, press};
 use crate::{
     Placement, PlatformError, RectPx,
     geometry::{PlacementVerdict, placement_verdict},
+    input::{MouseButton, ShellPress},
     layout::{self, DEFVIEW_CLASS, DesktopLayout, RaisedOrder, ShellSnapshot, SiblingKind, WORKERW_CLASS, WindowNode},
 };
 
@@ -1137,6 +1138,15 @@ impl DesktopSurface {
     /// gets the desktop's real keystrokes while the desktop is in front.
     pub fn has_keyboard_focus(&self) -> bool {
         keyboard_focus_within(self.hwnd)
+    }
+
+    /// Waits at most `limit` until the shell has read the real press of `button` that the user made at `at` (physical
+    /// pixels of the virtual desktop), so that a copy posted to a page inside this surface comes after it (see
+    /// [`ShellPress`]). Only a press on a window of the shell's desktop thread, which shares its input queue with the
+    /// surface, is waited for, and only while no window holds the mouse capture; messages other threads send to this
+    /// thread are answered during the wait, and nothing posted is dispatched.
+    pub fn wait_for_shell_press(&self, button: MouseButton, at: (i32, i32), limit: Duration) -> ShellPress {
+        press::wait_for_shell_press(self.hwnd, button, at, limit)
     }
 
     /// One attach attempt. `last_resort` is only set for the attempt after the deadline: it attaches in the raised

@@ -4,6 +4,8 @@
 //! Nothing here touches the OS, so it is built and tested on every platform. The Windows side (RawInput registration and
 //! decoding) lives in `os_windows/raw_input.rs` and only produces [`InputEvent`]s.
 
+use std::time::Duration;
+
 use sucrose_core::settings::InputType;
 
 /// `WM_MOUSEMOVE`.
@@ -325,12 +327,56 @@ pub fn should_forward(filter: &InputFilter, event: &InputEvent, cursor_inside: b
 /// window has the keyboard focus of the window the user works in (`page_has_keyboard_focus`, only asked for a key):
 /// the desktop surface shares the input state of the shell's desktop thread, so Windows then delivers the real key to
 /// the page itself, and posting it as well would make the page see every key twice. Mouse events are always posted:
-/// a real click on the desktop goes to the shell's icons window, never to the page.
+/// a real click on the desktop goes to the shell's icons window; a press is only posted once the shell has read the
+/// real one (see [`ShellPress`]).
 #[must_use]
 pub fn should_post(event: &InputEvent, page_has_keyboard_focus: impl FnOnce() -> bool) -> bool {
     match event {
         InputEvent::Key { .. } => !page_has_keyboard_focus(),
         _ => true,
+    }
+}
+
+/// The longest a renderer holds a button press until the shell has read the real one (see [`ShellPress`]). After it
+/// the press is posted anyway, as it was before the wait existed.
+pub const SHELL_PRESS_LIMIT: Duration = Duration::from_millis(50);
+
+/// What came of waiting for the shell to read the real press of a mouse button before a renderer posts its own copy
+/// to the page (debug session web-duplicate-mousedown, D13). The desktop surface is a child window of the shell, so
+/// the shell's desktop thread, the renderer and a browser embedded in the surface share one input queue and one mouse
+/// capture. A copy posted while the real press was still unread made the browser take the capture, and Windows then
+/// handed the real press to the browser as well: the page saw one click as two presses (the second with `detail` 2)
+/// and a `dblclick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellPress {
+    /// The real press goes to a window that does not share the surface's input queue (another program, the taskbar)
+    /// or to the window that holds the mouse capture: there is no race, the copy is posted at once.
+    NotShared,
+    /// The shell had read the real press after `waited` (zero when it had read it before the first look).
+    Read {
+        /// How long the press was held.
+        waited: Duration,
+    },
+    /// The shell had not read the real press within the limit; the copy is posted anyway.
+    TimedOut {
+        /// How long the press was held.
+        waited: Duration,
+    },
+}
+
+/// The button and the cursor position of `event` when it is a press that a renderer holds until the shell has read
+/// the real one (see [`ShellPress`]): every button press from the OS. Releases, moves, the wheel, keys and the
+/// renderer's own focus click are posted at once.
+#[must_use]
+pub fn held_press(event: &InputEvent) -> Option<(MouseButton, (i32, i32))> {
+    match *event {
+        InputEvent::Button {
+            button,
+            down: true,
+            x,
+            y,
+        } => Some((button, (x, y))),
+        _ => None,
     }
 }
 
@@ -692,5 +738,34 @@ mod tests {
 
         assert!(should_forward(&MOUSE_KEYBOARD, &moved, true, true));
         assert!(!should_forward(&MOUSE_KEYBOARD, &moved, false, true));
+    }
+
+    #[test]
+    fn every_button_press_waits_for_the_shell_and_nothing_else_does() {
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            let press = InputEvent::Button {
+                button,
+                down: true,
+                x: 3,
+                y: -4,
+            };
+            let release = InputEvent::Button {
+                button,
+                down: false,
+                x: 3,
+                y: -4,
+            };
+
+            assert_eq!(held_press(&press), Some((button, (3, -4))), "{press:?}");
+            assert_eq!(held_press(&release), None, "{release:?} is posted at once");
+        }
+        for event in [MOUSE_EVENT, WHEEL_EVENT, KEY_EVENT, InputEvent::FocusClick] {
+            assert_eq!(held_press(&event), None, "{event:?} is posted at once");
+        }
+    }
+
+    #[test]
+    fn a_held_press_waits_at_most_fifty_milliseconds() {
+        assert_eq!(SHELL_PRESS_LIMIT, Duration::from_millis(50));
     }
 }

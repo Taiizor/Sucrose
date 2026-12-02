@@ -13,7 +13,7 @@ use crate::{
     TrayLabels,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
-    input::InputEvent,
+    input::{InputEvent, MouseButton, ShellPress},
 };
 
 /// A surface behind the desktop icons. Not available on this OS.
@@ -34,6 +34,11 @@ impl DesktopSurface {
     /// Never true: no surface exists on this OS.
     pub fn has_keyboard_focus(&self) -> bool {
         false
+    }
+
+    /// Returns at once: no surface exists on this OS, so no press is shared with a shell.
+    pub fn wait_for_shell_press(&self, _button: MouseButton, _at: (i32, i32), _limit: Duration) -> ShellPress {
+        ShellPress::NotShared
     }
 
     /// Always fails on this OS.
