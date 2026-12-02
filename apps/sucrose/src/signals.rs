@@ -688,7 +688,10 @@ fn run(
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{Arc, Mutex, PoisonError},
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicU32, Ordering},
+        },
         time::{Duration, Instant},
     };
 
@@ -700,6 +703,24 @@ mod tests {
     };
 
     const FAST: Duration = Duration::from_millis(10);
+
+    /// How long a test waits for the worker. A starved runner stretches each FAST tick many times over, so the
+    /// tests wait for what they count instead of counting inside a fixed window.
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Polls `done` until it holds or PATIENCE has passed, and says whether it held.
+    fn eventually(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if done() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     type Names = Arc<Mutex<Result<Vec<String>, String>>>;
 
@@ -714,20 +735,36 @@ mod tests {
     }
 
     fn worker(wants: Wants, names: &Names) -> SignalWorker {
+        counted_worker(wants, names).0
+    }
+
+    /// `worker`, and how many times it has read the list so far.
+    fn counted_worker(wants: Wants, names: &Names) -> (SignalWorker, Arc<AtomicU32>) {
         let names = Arc::clone(names);
-        SignalWorker::spawn(
+        let reads = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&reads);
+        let worker = SignalWorker::spawn(
             wants,
             FAST,
             1,
             Sources {
                 names: Some(Box::new(move || {
+                    // Release: a test that sees this read also sees what the passes before it published.
+                    counted.fetch_add(1, Ordering::Release);
                     names.lock().unwrap_or_else(PoisonError::into_inner).clone()
                 })),
                 loads: None,
                 power: None,
                 network: None,
             },
-        )
+        );
+        (worker, reads)
+    }
+
+    /// Waits until the worker has finished a whole pass (it has begun the next one), so an absence asserted next
+    /// was looked for and is not merely not reached yet.
+    fn a_pass_finished(reads: &AtomicU32) -> bool {
+        eventually(|| reads.load(Ordering::Acquire) >= 2)
     }
 
     fn both() -> Wants {
@@ -739,14 +776,7 @@ mod tests {
     }
 
     fn wait_for(worker: &SignalWorker, wanted: SlowSignals) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if worker.latest() == wanted {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        false
+        eventually(|| worker.latest() == wanted)
     }
 
     #[test]
@@ -830,8 +860,8 @@ mod tests {
     #[test]
     fn an_empty_list_matches_nothing() {
         let list = names(&[]);
-        let worker = worker(both(), &list);
-        std::thread::sleep(Duration::from_millis(60));
+        let (worker, reads) = counted_worker(both(), &list);
+        assert!(a_pass_finished(&reads), "the worker never finished a pass");
         assert_eq!(worker.latest(), SlowSignals::default());
     }
 
@@ -1068,9 +1098,11 @@ mod tests {
                 network: None,
             },
         );
-        std::thread::sleep(Duration::from_millis(200));
+        let count = || *reads.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(eventually(|| count().1 >= 6), "loads {}", count().1);
         drop(worker);
-        let (names, loads) = *reads.lock().unwrap_or_else(PoisonError::into_inner);
+        // Counted after the join, so every pass is whole; the ratio is per pass and needs no clock.
+        let (names, loads) = count();
         assert!(loads >= 6, "loads {loads}");
         assert!(names >= 2 && names * 2 <= loads + 3, "names {names} loads {loads}");
     }
@@ -1134,8 +1166,8 @@ mod tests {
     #[test]
     fn a_worker_without_a_network_source_never_reports_a_sample() {
         let list = names(&["explorer.exe"]);
-        let worker = worker(both(), &list);
-        std::thread::sleep(Duration::from_millis(60));
+        let (worker, reads) = counted_worker(both(), &list);
+        assert!(a_pass_finished(&reads), "the worker never finished a pass");
         assert_eq!(worker.latest().network, None);
     }
 
@@ -1147,8 +1179,8 @@ mod tests {
             *counted.lock().unwrap_or_else(PoisonError::into_inner) += 1;
             Some(traffic(Some(5), 1.0, 2.0))
         }));
-        std::thread::sleep(Duration::from_millis(200));
+        let read = || *reads.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(eventually(|| read() >= 6), "reads {}", read());
         drop(worker);
-        assert!(*reads.lock().unwrap_or_else(PoisonError::into_inner) >= 6);
     }
 }
