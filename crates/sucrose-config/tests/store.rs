@@ -4,7 +4,7 @@
 //! Every test works in its own folder under the target folder, never in a real data folder.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -293,7 +293,7 @@ fn file_names(dir: &Path) -> Vec<String> {
 #[cfg(windows)]
 #[test]
 fn an_unreadable_settings_file_is_never_overwritten() {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
 
     let setting = scratch("locked-setting");
     let legacy = legacy_copy("locked-legacy");
@@ -356,7 +356,7 @@ fn a_settings_file_that_cannot_be_read_as_a_file_is_unreadable_not_corrupt() {
 #[cfg(windows)]
 #[test]
 fn an_unreadable_backup_with_a_corrupt_settings_file_is_never_migrated_over() {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
 
     let setting = scratch("locked-backup-setting");
     let legacy = legacy_copy("locked-backup-legacy");

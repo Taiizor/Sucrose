@@ -5,7 +5,6 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     sync::mpsc,
     thread,
-    time::Duration,
 };
 
 use sucrose_ipc::{
@@ -133,6 +132,8 @@ fn a_second_handle_can_send_while_the_first_waits_for_a_message() {
 #[cfg(windows)]
 #[test]
 fn a_disconnected_connection_wakes_a_blocked_reader() {
+    use std::time::Duration;
+
     let name = unique_name();
     let listener = Listener::bind(&name, None).expect("bind");
     let accepting = thread::spawn(move || listener.accept().expect("accept"));
