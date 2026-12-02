@@ -352,15 +352,17 @@ pub fn should_post(event: &InputEvent, page_has_keyboard_focus: impl FnOnce() ->
 /// [`should_forward`] only says that the desktop is in front: a click on the taskbar, Start, a menu or another window over
 /// the monitor is still that window's click, and a posted copy made the page react to it as well. So with
 /// `InputDesktop` on a press is forwarded only when the window under the cursor belongs to the desktop (its root window,
-/// see [`is_desktop_root`]); the release of a press kept back is kept back too, and the release of a forwarded press is
-/// left to [`should_forward`] as before, wherever it ends, so this rule never leaves a button down in the page. With
-/// `InputDesktop` off every click is forwarded, as in the legacy app. Moves, the wheel, keys and the focus click are never
-/// kept back here.
+/// see [`is_desktop_root`]), and a release only when its press was: the release of a press kept back here, or of one
+/// that [`should_forward`] dropped, is kept back too. The foreground answer of [`should_forward`] is kept for up to a
+/// second, so it can turn to the desktop between a press and its release (a click that brings the desktop to the front),
+/// and the page then got a release without its press. The release of a forwarded press is never kept back here; it is
+/// left to [`should_forward`], wherever it ends. With `InputDesktop` off every click is forwarded, as in the legacy app,
+/// the release of a press that was dropped included. Moves, the wheel, keys and the focus click are never kept back here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PressGate {
     /// `InputDesktop`: the window under the cursor decides whether a press is forwarded.
     desktop_only: bool,
-    /// The buttons (left, right, middle) whose press was kept back and whose release has not come yet.
+    /// The buttons (left, right, middle) whose press was not forwarded and whose release has not come yet.
     kept_back: [bool; 3],
 }
 
@@ -391,7 +393,8 @@ impl PressGate {
                 x,
                 y,
             } => {
-                let kept_back = forwarded && self.desktop_only && !on_desktop((x, y));
+                // With InputDesktop on, a release goes to the page only when its press did.
+                let kept_back = self.desktop_only && !(forwarded && on_desktop((x, y)));
                 self.kept_back[button_slot(button)] = kept_back;
                 forwarded && !kept_back
             }
@@ -980,11 +983,32 @@ mod tests {
     }
 
     #[test]
-    fn a_press_should_forward_dropped_is_not_hit_tested_and_leaves_its_release_to_should_forward() {
+    fn with_input_desktop_on_a_press_should_forward_dropped_is_not_hit_tested_and_its_release_is_kept_back_too() {
+        // The foreground answer is kept for up to a second and can turn to the desktop during the hold; the page then
+        // got a release without its press (maintainer run of 2026-12-02, one per engine).
         let mut gate = PressGate::new(true);
 
         assert!(!gate.forwards(&LEFT_DOWN, false, never_asked));
-        assert!(gate.forwards(&LEFT_UP, true, never_asked), "as before the gate existed");
+        assert!(
+            !gate.forwards(&LEFT_UP, true, never_asked),
+            "a release reaches the page only if its press did"
+        );
+        assert!(
+            gate.forwards(&LEFT_DOWN, true, |_| true),
+            "the next click is not kept back"
+        );
+        assert!(gate.forwards(&LEFT_UP, true, never_asked));
+    }
+
+    #[test]
+    fn with_input_desktop_off_the_release_of_a_press_should_forward_dropped_is_still_forwarded() {
+        let mut gate = PressGate::new(false);
+
+        assert!(!gate.forwards(&LEFT_DOWN, false, never_asked));
+        assert!(
+            gate.forwards(&LEFT_UP, true, never_asked),
+            "every click is forwarded as in the legacy app"
+        );
     }
 
     #[test]
