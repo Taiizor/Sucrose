@@ -1,13 +1,17 @@
 //! The Visual C++ Redistributable CEF needs, read from the registry the way the legacy app does (D-15, ENG-06):
 //! `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\{x86,x64,ARM64}` with the values `Installed` (a DWORD)
 //! and `Version` (text such as `v14.44.35211.00`). Only read; nothing is written.
+//!
+//! The runtimes do not all register in the same registry view on 64-bit Windows (seen with `reg.exe /reg:64` and
+//! `/reg:32` on the maintainer's machine): x64 and ARM64 in the 64-bit view, the x86 Redistributable only in the
+//! 32-bit view (`WOW6432Node`). Each runtime is therefore read from the view it registers in.
 
 use windows::{
     Win32::{
         Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS},
         System::Registry::{
-            HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
-            REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+            HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ,
+            REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
         },
     },
     core::PCWSTR,
@@ -22,6 +26,15 @@ fn runtime_key(arch: Arch) -> Option<&'static str> {
         Arch::X64 => Some(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"),
         Arch::Arm64 => Some(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\ARM64"),
         Arch::Other => None,
+    }
+}
+
+/// The registry view the runtime of `arch` registers in on 64-bit Windows: the x86 Redistributable only in the 32-bit
+/// view, x64 and ARM64 in the 64-bit view. The flag is ignored on 32-bit Windows, which has one view.
+fn registry_view(arch: Arch) -> REG_SAM_FLAGS {
+    match arch {
+        Arch::X86 => KEY_WOW64_32KEY,
+        Arch::X64 | Arch::Arm64 | Arch::Other => KEY_WOW64_64KEY,
     }
 }
 
@@ -95,8 +108,8 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
-/// Reads the Visual C++ runtime of `arch` through the 64-bit registry view, whatever the process is. A runtime that has
-/// no key is reported as not installed; a processor without a runtime key has no answer.
+/// Reads the Visual C++ runtime of `arch` through the registry view it registers in (`registry_view`), whatever the
+/// process is. A runtime that has no key is reported as not installed; a processor without a runtime key has no answer.
 pub(crate) fn vc_redist(arch: Arch) -> Option<VcRedist> {
     let subkey = wide(runtime_key(arch)?);
     let mut handle = HKEY::default();
@@ -106,7 +119,7 @@ pub(crate) fn vc_redist(arch: Arch) -> Option<VcRedist> {
             HKEY_LOCAL_MACHINE,
             PCWSTR(subkey.as_ptr()),
             None,
-            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            KEY_QUERY_VALUE | registry_view(arch),
             &raw mut handle,
         )
     };
@@ -138,6 +151,14 @@ mod tests {
         assert!(runtime_key(Arch::X64).is_some_and(|key| key.ends_with(r"\x64")));
         assert!(runtime_key(Arch::Arm64).is_some_and(|key| key.ends_with(r"\ARM64")));
         assert_eq!(runtime_key(Arch::Other), None);
+    }
+
+    #[test]
+    fn the_x86_runtime_is_read_from_the_32_bit_view_and_the_others_from_the_64_bit_view() {
+        assert_eq!(registry_view(Arch::X86), KEY_WOW64_32KEY);
+        assert_eq!(registry_view(Arch::X64), KEY_WOW64_64KEY);
+        assert_eq!(registry_view(Arch::Arm64), KEY_WOW64_64KEY);
+        assert_eq!(registry_view(Arch::Other), KEY_WOW64_64KEY);
     }
 
     #[test]
