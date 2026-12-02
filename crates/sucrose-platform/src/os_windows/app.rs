@@ -774,7 +774,8 @@ fn window_long(hwnd: HWND, index: windows::Win32::UI::WindowsAndMessaging::WINDO
 
 fn set_window_long(hwnd: HWND, index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX, value: u32) {
     // SAFETY: changes a style of a window handle; the return value is the old value, which is not needed.
-    let _ = unsafe { SetWindowLongPtrW(hwnd, index, value as isize) };
+    // SetWindowLongPtrW takes isize on 64-bit Windows and is SetWindowLongW, which takes i32, on 32-bit Windows, so the cast follows the pointer width.
+    let _ = unsafe { SetWindowLongPtrW(hwnd, index, value as _) };
 }
 
 /// The size of the surface's client area, else the size of `rect`, never below one pixel.

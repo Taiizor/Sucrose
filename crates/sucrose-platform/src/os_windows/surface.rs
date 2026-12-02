@@ -712,7 +712,8 @@ fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> u32 {
 
 fn set_window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: u32) {
     // SAFETY: changes a style of a window this process owns. The return value is the old value, which is not needed.
-    let _ = unsafe { SetWindowLongPtrW(hwnd, index, value as isize) };
+    // SetWindowLongPtrW takes isize on 64-bit Windows and is SetWindowLongW, which takes i32, on 32-bit Windows, so the cast follows the pointer width.
+    let _ = unsafe { SetWindowLongPtrW(hwnd, index, value as _) };
 }
 
 fn window_rect(hwnd: HWND) -> Option<RectPx> {

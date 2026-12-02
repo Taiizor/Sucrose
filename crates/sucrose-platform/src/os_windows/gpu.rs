@@ -382,11 +382,12 @@ mod tests {
             HighPart: 0,
         };
 
-        let adapter = adapter_info(&description, luid, 4 * 1024 * 1024 * 1024, 0x10DE);
+        // 3 GiB: DXGI reports the dedicated memory as SIZE_T (usize), so the value must fit in 32 bits for the i686 build.
+        let adapter = adapter_info(&description, luid, 3 * 1024 * 1024 * 1024, 0x10DE);
 
         assert_eq!(adapter.name, "Test GPU");
         assert_eq!(adapter.luid, "0x00000000_0x0000A1B2");
-        assert_eq!(adapter.dedicated_video_memory_mb, 4096);
+        assert_eq!(adapter.dedicated_video_memory_mb, 3072);
         assert_eq!(adapter.vendor_id, 0x10DE);
     }
 
