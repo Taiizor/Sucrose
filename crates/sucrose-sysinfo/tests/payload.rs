@@ -13,6 +13,8 @@ use sucrose_sysinfo::{
     network_unavailable, processor_unavailable, read_power_sources, storage_snapshot, storage_unavailable,
     storage_units,
 };
+#[cfg(windows)]
+use sucrose_sysinfo::{GraphicTarget, SysInfoError, resolve_adapter};
 
 /// The keys of the legacy `Data.cs` objects, in the order it writes them.
 const MEMORY_KEYS: [&str; 9] = [
@@ -89,6 +91,24 @@ fn keys(value: &Value) -> Vec<&str> {
         .keys()
         .map(String::as_str)
         .collect()
+}
+
+/// Whether this machine has an adapter the Graphic group measures: the one `resolve_adapter` picks from the adapters the
+/// platform lists, as the service and the data hub do (the same mapping as the service's `graphic_targets`). Only then
+/// must the GPU Engine counters open: the product never opens them without one, and a machine with only Microsoft's
+/// software renderer (a GPU-less CI runner) may not publish them, since their instances come from WDDM 2 drivers.
+#[cfg(windows)]
+fn measures_an_adapter() -> bool {
+    let adapters: Vec<GraphicTarget> = sucrose_platform::current()
+        .gpu_adapters()
+        .into_iter()
+        .map(|adapter| GraphicTarget {
+            name: adapter.name,
+            luid: adapter.luid,
+            vendor_id: adapter.vendor_id,
+        })
+        .collect();
+    resolve_adapter("", &adapters).is_some()
 }
 
 #[cfg(windows)]
@@ -320,8 +340,19 @@ fn the_second_processor_sample_has_the_legacy_keys_and_consistent_figures() {
 #[cfg(windows)]
 #[test]
 fn the_graphic_group_has_the_legacy_keys_and_value_types() {
+    let measured = measures_an_adapter();
     // A LUID no adapter has: the counter lists nothing for it, so the load is 0 and the group still has its shape.
-    let mut sampler = GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x10DE).expect("the GPU counters open");
+    let mut sampler = match GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x10DE) {
+        Ok(sampler) => sampler,
+        Err(error) => {
+            assert!(
+                !measured,
+                "the GPU counters open on a machine with an adapter to measure: {error}"
+            );
+            assert!(matches!(error, SysInfoError::Os { .. }), "{error:?}");
+            return;
+        }
+    };
     thread::sleep(Duration::from_millis(300));
 
     let value = sampler.sample();
@@ -330,22 +361,45 @@ fn the_graphic_group_has_the_legacy_keys_and_value_types() {
     let now = load(&value, "Now");
     let max = load(&value, "Max");
     let min = load(&value, "Min");
-    assert!(min <= now && now <= max, "Min {min} <= Now {now} <= Max {max}");
     assert_eq!(value["Name"], "Test GPU");
     assert_eq!(value["Manufacturer"], "NVIDIA");
-    assert_eq!(value["State"], true);
     assert!(value["Name"].is_string() && value["Manufacturer"].is_string() && value["State"].is_boolean());
+    if measured || value["State"] == true {
+        assert_eq!(value["State"], true);
+        assert!(min <= now && now <= max, "Min {min} <= Now {now} <= Max {max}");
+    } else {
+        // No instance list without an adapter to measure: the group keeps the legacy initial figures.
+        assert_eq!([now, max, min], [0.0, 0.0, 100.0]);
+    }
 }
 
 #[cfg(windows)]
 #[test]
 fn a_graphic_sampler_can_be_created_twice_in_one_process() {
+    let measured = measures_an_adapter();
+    let mut opened = Vec::new();
     for _ in 0..2 {
-        let mut sampler =
-            GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x1002).expect("the GPU counters open");
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(keys(&sampler.sample()), GRAPHIC_KEYS);
+        match GraphicSampler::new("0x00000000_0x00000000", "Test GPU", 0x1002) {
+            Ok(mut sampler) => {
+                thread::sleep(Duration::from_millis(300));
+                assert_eq!(keys(&sampler.sample()), GRAPHIC_KEYS);
+                opened.push(true);
+            }
+            Err(error) => {
+                assert!(
+                    !measured,
+                    "the GPU counters open on a machine with an adapter to measure: {error}"
+                );
+                assert!(matches!(error, SysInfoError::Os { .. }), "{error:?}");
+                opened.push(false);
+            }
+        }
+        // The sampler is dropped here, which must release its PDH query.
     }
+    assert_eq!(
+        opened[0], opened[1],
+        "the second sampler opens the counters the first one opened"
+    );
 }
 
 #[cfg(windows)]

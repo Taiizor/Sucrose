@@ -35,5 +35,9 @@ windows = { workspace = true, features = [
 ] }
 wmi = { workspace = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The graphics tests ask the platform for the adapters, as the service does, to know whether the GPU counters must open.
+sucrose-platform = { workspace = true }
+
 [lints]
 workspace = true

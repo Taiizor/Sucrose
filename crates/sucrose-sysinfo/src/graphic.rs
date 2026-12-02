@@ -400,16 +400,52 @@ mod tests {
         assert_eq!(value["Min"].as_f64(), Some(100.0));
     }
 
+    /// Whether this machine has an adapter the product measures: the one `resolve_adapter` picks from the adapters the
+    /// platform lists, as the service does. Only then must the GPU Engine counters open and list instances; the product
+    /// never opens them without one, and a GPU-less machine (a CI runner) may not publish them.
+    #[cfg(windows)]
+    fn measures_an_adapter() -> bool {
+        let adapters: Vec<GraphicTarget> = sucrose_platform::current()
+            .gpu_adapters()
+            .into_iter()
+            .map(|adapter| GraphicTarget {
+                name: adapter.name,
+                luid: adapter.luid,
+                vendor_id: adapter.vendor_id,
+            })
+            .collect();
+        resolve_adapter("", &adapters).is_some()
+    }
+
     #[cfg(windows)]
     #[test]
     fn graphic_a_sampler_reads_a_percentage_for_an_adapter_of_this_machine() {
+        let measured = measures_an_adapter();
         // An adapter that does not exist reads 0 and never fails: the counter only lists real instances.
-        let Ok(mut sampler) = GraphicSampler::new("0x00000000_0x00000000", "Test", 0x10DE) else {
-            return;
+        let mut sampler = match GraphicSampler::new("0x00000000_0x00000000", "Test", 0x10DE) {
+            Ok(sampler) => sampler,
+            Err(error) => {
+                assert!(
+                    !measured,
+                    "the GPU counters open on a machine with an adapter to measure: {error}"
+                );
+                assert!(matches!(error, SysInfoError::Os { .. }), "{error:?}");
+                return;
+            }
         };
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let load = sampler.load().expect("a reading");
-        assert!((0.0..=100.0).contains(&load), "{load}");
-        assert_eq!(sampler.sample()["State"], true);
+        match sampler.load() {
+            Ok(load) => {
+                assert!((0.0..=100.0).contains(&load), "{load}");
+                assert_eq!(sampler.sample()["State"], true);
+            }
+            Err(error) => {
+                assert!(
+                    !measured,
+                    "the GPU counters list instances on a machine with an adapter to measure: {error}"
+                );
+                assert!(matches!(error, SysInfoError::Os { .. }), "{error:?}");
+            }
+        }
     }
 }
