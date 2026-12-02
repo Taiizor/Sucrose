@@ -1903,7 +1903,13 @@ mod tests {
         assert!(host.file_target("calls", "amount").is_none(), "a slider has no files");
         assert!(host.file_target("calls", "nothing").is_none());
         assert!(host.file_target("other", "picture").is_none(), "not open");
-        for (index, folder) in ["../x", "..", "/abs", "C:\\x", ""].into_iter().enumerate() {
+        // A drive prefix only escapes on Windows; "C:\x" is an ordinary file name on Linux and macOS.
+        let folders = ["../x", "..", "/abs", "C:\\x", ""];
+        for (index, folder) in folders
+            .into_iter()
+            .filter(|folder| cfg!(windows) || *folder != "C:\\x")
+            .enumerate()
+        {
             let escaping = FILES_THEME.replace("\"media\"", &format!("{folder:?}").replace('\\', "\\\\"));
             fs::write(theme.join(PROPERTIES_FILE), &escaping).expect("theme file");
             let mut fresh = PropertiesHost::new(Some(scratch.path(&format!("Properties-{index}"))));
