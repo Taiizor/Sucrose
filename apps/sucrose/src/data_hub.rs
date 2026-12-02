@@ -1643,6 +1643,14 @@ mod tests {
             "nothing is held before a page wants the group"
         );
 
+        // The adapter the hub measures on this machine, chosen by the hub's own rule. A machine with only Microsoft's
+        // software renderer (a GPU-less CI runner) has none: the group then reports the legacy default and opens no
+        // counters (D-002), so that is what the test expects there.
+        let measured = sucrose_sysinfo::resolve_adapter(
+            &settings.graphic_adapter(),
+            &graphic_targets(&sucrose_platform::current().gpu_adapters()),
+        );
+
         let first = state.read(DataGroup::Graphic).expect("the group reads");
 
         let keys: Vec<&str> = first
@@ -1652,6 +1660,24 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["Max", "Min", "Now", "Name", "State", "Manufacturer"]);
+        if measured.is_none() {
+            assert!(
+                matches!(state.graphic, Held::Failed(_)),
+                "no adapter to measure: the group failed"
+            );
+            assert_eq!(first, sucrose_sysinfo::graphic_unavailable());
+
+            // A failed source is left alone until RETRY_AFTER, also when the stored name changes.
+            settings.set_graphic_adapter("No Such Adapter");
+            let second = state.read(DataGroup::Graphic).expect("the group reads");
+            assert_eq!(second, sucrose_sysinfo::graphic_unavailable());
+            assert!(matches!(state.graphic, Held::Failed(_)));
+            assert!(state.graphic_for.is_empty(), "no sampler was made");
+
+            state.release(DataGroup::Graphic);
+            assert!(matches!(state.graphic, Held::Empty));
+            return;
+        }
         assert!(matches!(state.graphic, Held::Ready(_)));
         thread::sleep(Duration::from_millis(300));
         let second = state.read(DataGroup::Graphic).expect("the group reads");
