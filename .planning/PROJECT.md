@@ -19,13 +19,13 @@ An existing user upgrades and loses nothing (themes, store, web wallpapers and t
 - ✓ `sucrose-core` (paths) and `sucrose-platform` (trait + stubs for all three OSes) — M0
 - ✓ `apps/sucrose` (service stub) and `apps/sucrose-portal` (empty GPUI window, built from scratch) — M0
 - ✓ `cargo xtask ci` runs the CI checks locally — M0
-- ✓ CI green on Windows x86/x64/ARM64, macOS arm64 (x86_64 checked) and Linux x86_64/aarch64 (runs 44968506512, 44978158638) — Phase 1
+- ✓ CI green on Windows x86/x64/ARM64, macOS arm64 (x86_64 checked) and Linux x86_64/aarch64 (runs 44968506512, 44978158638) — Phase 1 (red again on develop-rust since 2026-11-22; see STATE.md Blockers/Concerns and 04-VERIFICATION.md W-1, W-2)
 - ✓ A video theme plays behind the desktop icons on every monitor on Windows (libmpv), survives explorer restarts and monitor changes, pauses for fullscreen apps; RAM/CPU measured against the C# MpvPlayer + Backgroundog (final M1 build: 299 MB, 0.43 % CPU, 16.4 % GPU on the RTX 3050) — Phase 2 (M1). Accepted limitation G-02-7 (D-031): after a display change, a monitor outside explorer's desktop window shows the static Windows wallpaper until explorer moves that window
 - ✓ Service with one IPC and single instance, optional modules that do not start when disabled, versioned `Setting/Sucrose.json` with atomic writes and automatic migration of legacy `Setting/*.json` (D-032); the Portal shows the library (sort, search, paging, hover previews, corrupt themes to the bin, library move), applies wallpapers through the service and persists settings; start with the OS (D-034); light, dark or OS theme with Mica, Acrylic or Tabbed backdrop; library memory stays bounded (500-theme D-25 rerun on the final build: working set final 163 MB against 168) — Phase 3 (M2)
+- ✓ Every wallpaper type plays on Windows on every engine that supports it: GIF/APNG/WebP on the built-in renderer; Video on libmpv, libVLC (pinned 3.0.24 in a `vlc` folder, D-047) and the built-in Media Foundation player (D-048); Web, URL and YouTube on WebView2 and CEF (pinned dist, delay-loaded, D-036) with the C#-compatible JavaScript API (system data, audio spectrum, media session, input forwarding); Application wallpapers in their renderer's job (D-049). Engine detection with install hints and a reported fallback; display modes (per display, span, duplicate, a different wallpaper per monitor kept by a stable monitor id, D-042) and stretch modes; property editing with all ten control types, and a Use in place that carries the new theme's set (D-050); every performance rule with the legacy timings, a Heavy pause that releases engine resources behind a held picture and never suspends a process (D-044); TLS validated by default (D-037). Verified 7/7 and UAT 6/6 on 2026-12-02; numbers in `docs/MEASUREMENTS.md`. Accepted: libVLC shows 1-2 s of black on a Use in place (F-91-1); the first CEF start after a build or a long pause stays black for 5-12 s while the antivirus scans the CEF files; with the legacy defaults a key typed in another application reaches a Web or URL page (CR-02, AR-04-21) — Phase 4 (M3)
 
 ### Active
 
-- [ ] Every engine and wallpaper type: WebView2 and CEF with the compatible JavaScript API, built-in GIF/APNG/WebP and OS video, libVLC; URL, YouTube, Application; system data, audio spectrum, media session, input forwarding; display modes including a different wallpaper per monitor; stretch modes; property editing; engine arguments editor; all performance rules — M3
 - [ ] Product features: store (Soferity), theme create/edit/import/export/share/report/review, wallpaper cycling, lock screen wallpaper (D-026), display preferences, 25 languages with RTL, Discord Rich Presence, crash reporting and telemetry with the existing opt-outs, own signed installer/updater/uninstaller with migration from the C# install — M4
 - [ ] macOS: every `docs/FEATURES.md` row macOS allows; everything else reported through platform capabilities, never faked — M5
 - [ ] Linux, X11 first, then Wayland compositors, under the same rule — M6
@@ -69,7 +69,7 @@ An existing user upgrades and loses nothing (themes, store, web wallpapers and t
 
 ## Key Decisions
 
-The authoritative, append-only log is `docs/DECISIONS.md` (D-001 … D-035). The ones that shape the roadmap most:
+The authoritative, append-only log is `docs/DECISIONS.md` (D-001 … D-050). The ones that shape the roadmap most:
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
@@ -91,6 +91,13 @@ The authoritative, append-only log is `docs/DECISIONS.md` (D-001 … D-035). The
 | The Portal talks to the service over the one endpoint, routed by its first message (D-033) | One IPC and one single-instance mechanism for service, renderers and Portal | ✓ Phase 3 |
 | Sucrose's own start entry is `Sucrose.Service`, separate from the C# entry (D-034) | The C# install keeps its own entry; Sucrose only detects it | ✓ Phase 3 |
 | Automated checks of window backdrops may copy the screen (D-035) | PrintWindow captures no content under Acrylic, so backdrop checks need a real screen capture | ✓ Phase 3 |
+| CEF is built against the pinned dist and delay-loaded (D-036) | CEF is about 430 MB unpacked; the always-on service never maps `libcef.dll`, only Web renderers and CEF subprocesses do | ✓ Phase 4 |
+| Web engines validate TLS certificates by default; "Allow invalid certificates" restores the legacy behavior (D-037) | The C# engines accepted every certificate ("TLS validation disabled everywhere") | ✓ Phase 4 |
+| One virtual origin and Rust-owned web data; the primary monitor keeps the persistent web profile (D-038, D-040) | Every theme keeps a fixed address without a local port to protect; two browsers on one profile folder corrupt it | ✓ Phase 4 |
+| A Heavy pause releases engine resources and keeps the last picture; no process is ever suspended (D-044) | The C# Heavy pause suspended processes, which PLAY-05 forbids | ✓ Phase 4 |
+| Web wallpapers are muted per page, never by an audio session mute (D-045) | Windows remembers a session mute per executable, and the WebView2 runtime is shared with other applications | ✓ Phase 4 |
+| The built-in video player is Media Foundation's media engine (D-048); libVLC 3.0.24 is pinned and shipped in a `vlc` folder next to the executable (D-047) | Parity with the legacy NebulaLive player and the C# libVLC package, hash-verified like the other engines (D-028) | ✓ Phase 4 |
+| Application wallpapers run in their renderer's job and embed the program's own main window (D-049) | The whole program tree ends with its renderer; no shell, no elevation | ✓ Phase 4 |
 
 ## Evolution
 
@@ -110,4 +117,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-25 after Phase 3*
+*Last updated: 2026-12-02 after Phase 4*
