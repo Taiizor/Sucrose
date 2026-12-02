@@ -4,10 +4,10 @@ current_phase: 5
 current_phase_name: M4 — Product features
 status: planning
 stopped_at: Phase 04 complete, ready to plan Phase 5
-last_updated: "2026-12-02T14:53:34.566Z"
+last_updated: "2026-12-02T15:46:42.868Z"
 last_activity: 2026-12-02
-last_activity_desc: Phase 04 complete, transitioned to Phase 5
-state_head: 5a55c3f6a0eff0b675b9e8b322444bb0db789aea
+last_activity_desc: Completed quick task 261202-p5l: Linux and macOS build fixed (W-1)
+state_head: 0def693e3e2d1c7e34cf3d9aa64972312e0cc96c
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 5 — M4 — Product features
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-02 — Phase 04 complete, transitioned to Phase 5
+Last activity: 2026-12-02 - Completed quick task 261202-p5l: W-1: Linux and macOS build fixed (AppProcess re-export, cfg gates in sysinfo/cef, stub Drops); Linux clippy and tests green in Docker, macOS cross clippy for 14 crates
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is red (see Blockers/Concerns): fix the AppProcess re-export for Linux and macOS with /gsd-quick and the two Windows runner tests with /gsd-debug before /gsd-ship or a push that is expected to be green. Then /gsd-discuss-phase 5 (M4 — Product features).
 
 Progress: [█████░░░░░] 50%
@@ -553,6 +553,7 @@ Recent decisions affecting current work:
 | 261129-6zn | Neutral service log message for a renderer the service closed (no longer names the fullscreen app; 04-56 finding) | 2026-11-29 | fa01f613 | [261129-6zn-make-the-service-log-message-for-an-inte](./quick/261129-6zn-make-the-service-log-message-for-an-inte/) |
 | 9 | Respawn log messages and closed-renderer comments no longer credit the fullscreen rule alone (follow-up of 261129-6zn; df9777bb, 2b1cf0d5) | 2026-11-29 | 2b1cf0d5 | — |
 | 261201-s20 | 04-81 addendum: PERF-02 Complete after the maintainer's offline S7/S8 run | 2026-12-01 | a7c52a47 | [261201-s20-write-the-04-81-summary-addendum-that-ma](./quick/261201-s20-write-the-04-81-summary-addendum-that-ma/) |
+| 261202-p5l | W-1: Linux and macOS build fixed (AppProcess re-export, cfg gates in sysinfo/cef, stub Drops); Linux clippy and tests green in Docker, macOS cross clippy for 14 crates | 2026-12-02 | 0def693e | [261202-p5l-fix-the-linux-and-macos-build-of-sucrose](./quick/261202-p5l-fix-the-linux-and-macos-build-of-sucrose/) |
 
 ## Deferred Items
 
