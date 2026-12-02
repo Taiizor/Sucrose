@@ -13,12 +13,13 @@
 //! mirrored right-to-left corners are unit tests; the window itself is given the origin divided by the monitor's scale,
 //! because GPUI places a window in logical pixels of the display it is opened on.
 //!
-//! Measured by plan 48's spike on Windows 11 (DISPLAY1, bottom taskbar, 100 %): the window opens at the computed corner in x
-//! exactly, and 4 px higher than computed in y. The client origin GPUI reads back lies half of the invisible resize frame
-//! above the requested top, because a window with the title bar drawn by the app has that frame at the bottom only
-//! (`FRAME_SHIFT`); the first window of a run logs the difference as `editor placed ... agree=false` and the next window
-//! of the run asks for the shifted origin. A window is placed in logical pixels of the display named in its options:
-//! without `display_id` GPUI converts with the primary display's scale.
+//! A window is placed in logical pixels of the display named in its options: without `display_id` GPUI converts with the
+//! primary display's scale. GPUI on Windows lands the client area half of the invisible resize frame (4 px at 100 %)
+//! above the requested top: it asks for a window rectangle with half of the frame above the client, but a window whose
+//! title bar the app draws has the whole frame at the bottom (plan 48's spike; debug session
+//! first-editor-window-4px-off). So once the window exists, before its first frame is drawn, the platform layer moves it
+//! until its client area starts at the computed origin (`Platform::place_client`), and a moment later the bounds GPUI
+//! reports are compared with that origin and logged as `editor placed ... agree=`.
 
 use std::time::{Duration, Instant};
 
@@ -34,12 +35,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use raw_window_handle::HasWindowHandle;
 use sucrose_core::properties::{Control, ControlKind, SucroseProperties, localized_text, parse_properties};
 use sucrose_ipc::{
     blob::{Outcome, Reassembler},
     portal::{PortalEvent, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome},
 };
-use sucrose_platform::{MonitorInfo, RectPx};
+use sucrose_platform::{MonitorInfo, PlatformError, RectPx};
 
 use crate::{
     close::close_window,
@@ -163,27 +165,19 @@ pub fn placement(monitor: &MonitorInfo, rtl: bool) -> Placement {
 }
 
 impl Placement {
-    /// The bounds GPUI is given: the origin moved by `shift` (physical pixels) and the size, divided by the monitor's
-    /// scale (logical pixels). The shift is how far GPUI's client origin lay from the requested one on a window of this
-    /// kind before (see [`FRAME_SHIFT`]).
+    /// The bounds GPUI is given: the origin and the size divided by the monitor's scale (logical pixels). GPUI puts the
+    /// window on the right display with its client near the origin; the platform layer then moves it onto the origin.
     #[must_use]
-    pub fn bounds(&self, shift: (i32, i32)) -> Bounds<Pixels> {
+    pub fn bounds(&self) -> Bounds<Pixels> {
         Bounds {
             origin: point(
-                px((self.origin.0 + shift.0) as f32 / self.scale),
-                px((self.origin.1 + shift.1) as f32 / self.scale),
+                px(self.origin.0 as f32 / self.scale),
+                px(self.origin.1 as f32 / self.scale),
             ),
             size: size(px(self.size.0 as f32 / self.scale), px(self.size.1 as f32 / self.scale)),
         }
     }
 }
-
-/// How far, in physical pixels, the client origin GPUI reports for an editor window lay from the origin it was asked for,
-/// learned from the first window of this run. GPUI asks Windows for a window rectangle that is the requested client
-/// rectangle plus half of the invisible frame on every side; a window with the title bar drawn by the app has that frame at
-/// the bottom only, so its client area starts half a frame (4 px at 100 %) above the requested top. The next editor window
-/// of the run asks for the origin plus this shift, so it lands where [`placement`] says. Measured by plan 48's spike.
-static FRAME_SHIFT: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0));
 
 /// Whether the UI language is written right to left (Arabic, Hebrew, Persian, Urdu): the editor then goes to the left corner.
 fn is_rtl() -> bool {
@@ -960,8 +954,7 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
         ..TitleBar::window_options()
     };
     if let Some((_, placed)) = &placed {
-        let shift = *FRAME_SHIFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        options.window_bounds = Some(WindowBounds::Windowed(placed.bounds(shift)));
+        options.window_bounds = Some(WindowBounds::Windowed(placed.bounds()));
     }
     let (folder, title, link) = (folder.to_owned(), title.to_owned(), link.clone());
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -979,8 +972,27 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
         tracing::info!("editor placed by the OS: the monitors are not known");
         return;
     };
-    // The window reports its bounds once the OS has placed it; the placement is checked against them a moment later.
+    // GPUI has shown the window but not drawn it: its first frame comes with a paint message, and Windows delivers a paint
+    // only when no posted message waits, such as the one that runs this task (a click opens the editor from an input
+    // message, outside GPUI's task loop). The move runs from the task because nothing of the app is borrowed there: what
+    // the move sends to the window reaches GPUI's handlers before it returns. The window reports its bounds once the OS
+    // has moved it; the placement is checked against them a moment later.
     cx.spawn(async move |cx| {
+        // Not `window.window_handle()`: that is GPUI's own handle.
+        let native = handle
+            .update(cx, |_, window, _| {
+                HasWindowHandle::window_handle(window)
+                    .ok()
+                    .map(|native| native.as_raw())
+            })
+            .ok()
+            .flatten();
+        if let Some(native) = native {
+            match sucrose_platform::current().place_client(native, placed.origin) {
+                Ok(()) | Err(PlatformError::Unsupported(_)) => {}
+                Err(error) => tracing::warn!(%error, "the editor window cannot be moved onto its corner"),
+            }
+        }
         cx.background_executor().timer(Duration::from_millis(300)).await;
         let read = handle.update(cx, |_, window, _| (window.bounds(), window.scale_factor()));
         if let Ok((bounds, scale)) = read {
@@ -990,13 +1002,6 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
             );
             let off = (placed.origin.0 - read_back.0, placed.origin.1 - read_back.1);
             let agree = off.0.abs() <= 2 && off.1.abs() <= 2;
-            if !agree {
-                // The next window of this run asks for the origin moved by what this one missed.
-                let mut shift = FRAME_SHIFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *shift == (0, 0) {
-                    *shift = off;
-                }
-            }
             tracing::info!(
                 origin = ?placed.origin,
                 size = ?placed.size,
@@ -1142,10 +1147,12 @@ mod tests {
         assert_eq!(placed.edge, TaskbarEdge::Bottom);
         assert_eq!(placed.size, (400, 480));
         assert_eq!(placed.origin, (1920 - 16 - 400, 1032 - 16 - 480));
-        let bounds = placed.bounds((0, 0));
+        let bounds = placed.bounds();
         assert!((bounds.origin.x.as_f32() - 1504.0).abs() < 0.01);
-        let shifted = placed.bounds((0, 4));
-        assert!((shifted.origin.y.as_f32() - (placed.origin.1 + 4) as f32).abs() < 0.01);
+        assert!(
+            (bounds.origin.y.as_f32() - 536.0).abs() < 0.01,
+            "no shift: the platform layer moves the window"
+        );
         assert!((bounds.size.width.as_f32() - 400.0).abs() < 0.01);
 
         // At 150 % the monitor has 3840 x 2160 physical pixels: the window is 600 x 720 physical, 400 x 480 logical.
@@ -1163,7 +1170,7 @@ mod tests {
             (3840 - 24 - 600, 2064 - 24 - 720),
             "the inset scales too"
         );
-        let bounds = placed.bounds((0, 0));
+        let bounds = placed.bounds();
         assert!((bounds.size.width.as_f32() - 400.0).abs() < 0.01);
         assert!((bounds.size.height.as_f32() - 480.0).abs() < 0.01);
         assert!((bounds.origin.x.as_f32() * placed.scale - placed.origin.0 as f32).abs() < 0.01);

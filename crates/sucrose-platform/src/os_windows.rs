@@ -34,11 +34,12 @@ use sucrose_core::settings::Backdrop;
 use windows::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LocalFree},
+        Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LocalFree, POINT, RECT},
         Graphics::Dwm::{
             DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
             DwmSetWindowAttribute,
         },
+        Graphics::Gdi::ClientToScreen,
         Security::{Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
         System::{
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
@@ -46,7 +47,10 @@ use windows::{
             SystemInformation::OSVERSIONINFOW,
             Threading::{CREATE_NO_WINDOW, GetCurrentProcess, GetCurrentThreadId, OpenProcessToken},
         },
-        UI::WindowsAndMessaging::{GetWindowThreadProcessId, SW_HIDE, ShowWindow},
+        UI::WindowsAndMessaging::{
+            GetWindowRect, GetWindowThreadProcessId, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            ShowWindow,
+        },
     },
     core::PWSTR,
 };
@@ -121,6 +125,10 @@ impl Platform for Current {
 
     fn hide_window(&self, window: RawWindowHandle) -> Result<(), PlatformError> {
         hide_window(window)
+    }
+
+    fn place_client(&self, window: RawWindowHandle, origin: (i32, i32)) -> Result<(), PlatformError> {
+        place_client(window, origin)
     }
 
     fn gpu_adapters(&self) -> Vec<GpuAdapter> {
@@ -304,10 +312,16 @@ fn set_window_backdrop(window: &dyn HasWindowHandle, backdrop: Backdrop) -> Resu
     .map_err(|error| os_error("setting the window's system backdrop type", &error))
 }
 
-/// Hides `window` with `ShowWindow`, which on the owning thread delivers its messages before it returns.
-fn hide_window(window: RawWindowHandle) -> Result<(), PlatformError> {
+/// The window `window` names when it is a Win32 window of the calling thread. A window of another kind is
+/// [`PlatformError::Unsupported`] with `unsupported`; a window of another thread, or one that no longer exists, is
+/// [`PlatformError::Failed`] with `context`.
+fn own_window(
+    window: RawWindowHandle,
+    unsupported: &'static str,
+    context: &'static str,
+) -> Result<HWND, PlatformError> {
     let RawWindowHandle::Win32(handle) = window else {
-        return Err(PlatformError::Unsupported("hiding a non-Win32 window"));
+        return Err(PlatformError::Unsupported(unsupported));
     };
     let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
     // SAFETY: the call accepts any value, answering 0 for one that names no window; no pointer is passed.
@@ -315,14 +329,57 @@ fn hide_window(window: RawWindowHandle) -> Result<(), PlatformError> {
     // SAFETY: the call has no preconditions.
     if owner != unsafe { GetCurrentThreadId() } {
         return Err(PlatformError::Failed {
-            context: "hiding a window",
+            context,
             message: "not a window of the calling thread".to_owned(),
         });
     }
+    Ok(hwnd)
+}
+
+/// Hides `window` with `ShowWindow`, which on the owning thread delivers its messages before it returns.
+fn hide_window(window: RawWindowHandle) -> Result<(), PlatformError> {
+    let hwnd = own_window(window, "hiding a non-Win32 window", "hiding a window")?;
     // SAFETY: `hwnd` names a window of the calling thread, so its window procedure runs on this thread inside the call;
     // no pointer is passed. The returned value only says whether the window was visible before.
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     Ok(())
+}
+
+/// Where a window whose top-left corner is at `window` must go so that its client area, whose top-left corner is at
+/// `client` now, starts at `target`: the window moves by what the client misses. All in screen pixels.
+fn moved_window_origin(window: (i32, i32), client: (i32, i32), target: (i32, i32)) -> (i32, i32) {
+    (
+        window.0.saturating_add(target.0.saturating_sub(client.0)),
+        window.1.saturating_add(target.1.saturating_sub(client.1)),
+    )
+}
+
+/// Moves `window` with `SetWindowPos` so that its client area starts at `origin` (screen pixels), keeping its size,
+/// z-order and activation. The frame is measured (`GetWindowRect` against `ClientToScreen`), so a frame that is not the
+/// same on every side, as on a window whose title bar the app draws, still lands the client exactly.
+fn place_client(window: RawWindowHandle, origin: (i32, i32)) -> Result<(), PlatformError> {
+    let hwnd = own_window(window, "placing a non-Win32 window", "placing a window")?;
+    let mut frame = RECT::default();
+    // SAFETY: `hwnd` names a window of the calling thread; the pointer refers to a live, writable local RECT that the call
+    // only fills and does not keep.
+    unsafe { GetWindowRect(hwnd, &raw mut frame) }.map_err(|error| os_error("reading the window rectangle", &error))?;
+    let mut client = POINT::default();
+    // SAFETY: `hwnd` names a window of the calling thread; the pointer refers to a live, writable local POINT, the client
+    // origin (0, 0), that the call converts to screen pixels in place and does not keep.
+    if !unsafe { ClientToScreen(hwnd, &raw mut client) }.as_bool() {
+        return Err(PlatformError::Failed {
+            context: "placing a window",
+            message: "the client area has no screen position".to_owned(),
+        });
+    }
+    let (left, top) = moved_window_origin((frame.left, frame.top), (client.x, client.y), origin);
+    if (left, top) == (frame.left, frame.top) {
+        return Ok(());
+    }
+    // SAFETY: `hwnd` names a window of the calling thread, so its window procedure runs on this thread inside the call;
+    // no pointer is passed, and SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE leave the size, z-order and activation alone.
+    unsafe { SetWindowPos(hwnd, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) }
+        .map_err(|error| os_error("moving a window", &error))
 }
 
 /// The build number of this Windows, or 0 when the OS does not answer. `RtlGetVersion` is the call the window system
@@ -340,10 +397,11 @@ pub(crate) fn windows_build() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
+    use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle, XlibWindowHandle};
     use windows::{
         Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GWL_STYLE, GetWindowLongW, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GWL_STYLE, GetWindowLongW, WINDOW_EX_STYLE, WS_CHILD, WS_OVERLAPPEDWINDOW,
+            WS_POPUP, WS_VISIBLE,
         },
         core::w,
     };
@@ -446,6 +504,122 @@ mod tests {
             matches!(Current.hide_window(window), Err(PlatformError::Failed { .. })),
             "a window that no longer exists"
         );
+    }
+
+    /// A hidden top-level window with a caption and a sizing frame, of the built-in STATIC class: the system puts its
+    /// client area inside the frame, lower than the window's top by the caption. Never shown.
+    fn framed_window() -> HWND {
+        // SAFETY: a system class and literal strings; no parent, menu, instance or creation data.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WS_OVERLAPPEDWINDOW,
+                40,
+                60,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a STATIC window")
+    }
+
+    fn window_rect(hwnd: HWND) -> RECT {
+        let mut rect = RECT::default();
+        // SAFETY: `hwnd` is a live window of this test; the pointer refers to a local RECT the call only fills.
+        unsafe { GetWindowRect(hwnd, &raw mut rect) }.expect("the window rectangle");
+        rect
+    }
+
+    fn client_origin(hwnd: HWND) -> (i32, i32) {
+        let mut origin = POINT::default();
+        // SAFETY: `hwnd` is a live window of this test; the pointer refers to a local POINT the call converts in place.
+        assert!(unsafe { ClientToScreen(hwnd, &raw mut origin) }.as_bool());
+        (origin.x, origin.y)
+    }
+
+    #[test]
+    fn moved_window_origin_moves_the_window_by_what_the_client_misses() {
+        // Debug session first-editor-window-4px-off: GPUI put the window at (1496, 532) and its client at (1504, 532),
+        // 4 px above the requested (1504, 536), because the app-drawn title bar leaves no frame above the client.
+        assert_eq!(moved_window_origin((1496, 532), (1504, 532), (1504, 536)), (1496, 536));
+        assert_eq!(
+            moved_window_origin((1496, 536), (1504, 536), (1504, 536)),
+            (1496, 536),
+            "a client in place"
+        );
+        // A system-drawn frame (8 px sides, 31 px caption) on a monitor left of and above the primary one.
+        assert_eq!(
+            moved_window_origin((-1928, -100), (-1920, -69), (-1900, -60)),
+            (-1908, -91)
+        );
+        assert_eq!(
+            moved_window_origin((i32::MAX, 0), (0, 0), (10, 0)),
+            (i32::MAX, 0),
+            "no overflow"
+        );
+    }
+
+    #[test]
+    fn place_client_puts_the_client_area_on_the_origin_and_keeps_the_size() {
+        let hwnd = framed_window();
+        let window = raw_handle(hwnd);
+        let before = window_rect(hwnd);
+        assert_ne!(
+            client_origin(hwnd),
+            (before.left, before.top),
+            "the frame lies above and left of the client"
+        );
+
+        Current
+            .place_client(window, (500, 300))
+            .expect("a window of this thread");
+        assert_eq!(client_origin(hwnd), (500, 300));
+        let after = window_rect(hwnd);
+        assert_eq!(
+            (after.right - after.left, after.bottom - after.top),
+            (before.right - before.left, before.bottom - before.top),
+            "the size is kept"
+        );
+        Current.place_client(window, (500, 300)).expect("a client in place");
+        assert_eq!(window_rect(hwnd), after);
+        Current.place_client(window, (-1500, 80)).expect("a negative origin");
+        assert_eq!(client_origin(hwnd), (-1500, 80));
+
+        let value = hwnd.0 as isize;
+        let elsewhere = std::thread::spawn(move || {
+            let value = std::num::NonZeroIsize::new(value).expect("a window handle is not null");
+            Current.place_client(RawWindowHandle::Win32(Win32WindowHandle::new(value)), (0, 0))
+        })
+        .join()
+        .expect("the other thread ran");
+        assert!(matches!(elsewhere, Err(PlatformError::Failed { .. })), "{elsewhere:?}");
+        assert_eq!(
+            client_origin(hwnd),
+            (-1500, 80),
+            "another thread's call changes nothing"
+        );
+
+        // SAFETY: `hwnd` was created by this thread and is destroyed once.
+        unsafe { DestroyWindow(hwnd) }.expect("destroy the test window");
+        assert!(
+            matches!(Current.place_client(window, (0, 0)), Err(PlatformError::Failed { .. })),
+            "a window that no longer exists"
+        );
+    }
+
+    #[test]
+    fn place_client_refuses_a_window_that_is_not_win32() {
+        let window = RawWindowHandle::Xlib(XlibWindowHandle::new(1));
+
+        let result = Current.place_client(window, (0, 0));
+
+        assert!(matches!(result, Err(PlatformError::Unsupported(_))), "{result:?}");
     }
 
     #[test]

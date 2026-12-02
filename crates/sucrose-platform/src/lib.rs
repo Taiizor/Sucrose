@@ -529,6 +529,25 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("hiding a window"))
     }
 
+    /// Moves `window`, a top-level window of this process, so that the top-left corner of its client area is at `origin`,
+    /// in physical pixels of the virtual screen (the space of [`MonitorInfo::rect`]); its size, z-order and activation stay
+    /// as they are. Where the client lies inside the window is read from the window, not assumed, so it lands exactly for
+    /// a frame of any shape (GPUI on Windows asks for a window rectangle with half of the frame above the client, but a
+    /// window whose title bar the app draws has none there). A client already at `origin` is not moved. Call it on the
+    /// thread that owns the window, holding nothing its handlers borrow: the move reaches its window procedure before the
+    /// call returns. A move onto a monitor of another DPI lets the OS rescale the window, so keep `origin` on the monitor
+    /// the window is on. Fails with [`PlatformError::Failed`] for a window of another thread or one that no longer exists,
+    /// with [`PlatformError::Os`] when the OS refuses the move, and with [`PlatformError::Unsupported`] where the OS offers
+    /// no such call here.
+    fn place_client(
+        &self,
+        window: raw_window_handle::RawWindowHandle,
+        origin: (i32, i32),
+    ) -> Result<(), PlatformError> {
+        let _ = (window, origin);
+        Err(PlatformError::Unsupported("placing a window's client area"))
+    }
+
     /// Every GPU adapter, to name a LUID. The order is the OS's enumeration order and is not evidence of which
     /// adapter a device of this process uses (see [`Platform::default_gpu_adapter`]). Empty where the OS has none to
     /// report.
