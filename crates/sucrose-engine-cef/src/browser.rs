@@ -7,10 +7,12 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
+#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+use std::sync::{Mutex, PoisonError};
 pub use sucrose_engine_web::keys::{KeyAction, key_action};
 use sucrose_engine_web::{
     args::{SucroseInputs, Switch},
@@ -58,6 +60,7 @@ pub type PageCallsCallback = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Syn
 #[derive(Debug)]
 pub struct Repainted {
     /// The DevTools message id of the evaluation that waits for the frames, 0 while none is pending.
+    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     pending: std::sync::atomic::AtomicI32,
     shown: std::sync::atomic::AtomicBool,
 }
@@ -66,6 +69,7 @@ impl Default for Repainted {
     /// A page that was never hidden shows its picture.
     fn default() -> Self {
         Self {
+            #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
             pending: std::sync::atomic::AtomicI32::new(0),
             shown: std::sync::atomic::AtomicBool::new(true),
         }
@@ -80,6 +84,7 @@ impl Repainted {
     }
 
     /// The page was hidden: it shows nothing of its own until it is shown and has painted again.
+    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     fn clear(&self) {
         self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
         self.shown.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -87,6 +92,7 @@ impl Repainted {
 
     /// The page was shown again and its frames were asked for under the DevTools message `id`; an id of 0 means CEF
     /// refused the call, and without an answer to wait for the page counts as shown.
+    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     fn wait_for(&self, id: i32) {
         if id == 0 {
             self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -98,6 +104,7 @@ impl Repainted {
 
     /// DevTools answered the message `id`, a success or not: when it is the pending evaluation, the page has had its
     /// frames (or cannot have them, which waits no longer either). `true` when it was.
+    #[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     fn answered(&self, id: i32) -> bool {
         let ordering = std::sync::atomic::Ordering::SeqCst;
         let pending = id != 0 && self.pending.compare_exchange(id, 0, ordering, ordering).is_ok();
@@ -339,11 +346,13 @@ pub fn set_focus_answer(popup: bool, request: FocusRequest) -> i32 {
 pub const INSPECT_COMMAND_ID: i32 = 26500;
 
 /// The pump requests CEF made, kept until the surface thread serves them.
+#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 struct Pump {
     requested: Mutex<Option<i64>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+#[cfg(any(test, all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 impl Pump {
     /// CEF wants a pump call in `delay_ms` (any thread): remember the soonest and wake the surface thread.
     fn schedule(&self, delay_ms: i64) {
