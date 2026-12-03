@@ -7,13 +7,12 @@
 use gpui_kit::component::{
     WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::DialogFooter,
 };
 use gpui_kit::*;
 use sucrose_core::settings::EngineType;
 use sucrose_ipc::portal::PortalRequest;
 
-use super::{DIALOG_WIDTH, body};
+use super::{DIALOG_WIDTH, body, footer};
 use crate::{
     i18n::{tr, tr_with},
     ipc::ServiceLink,
@@ -140,7 +139,7 @@ pub fn open_restart_prompt(
             .w(px(DIALOG_WIDTH))
             .child(body(window, [div().text_sm().child(text.clone()).into_any_element()]))
             .footer(
-                DialogFooter::new()
+                footer()
                     .child(
                         Button::new("restart-later")
                             .outline()

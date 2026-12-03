@@ -897,6 +897,7 @@ impl LibraryView {
             let on_arrow: card::ArrowHandler = {
                 let handles = Rc::clone(&handles);
                 Rc::new(move |arrow, window, cx| {
+                    let arrow = arrow.along_row(crate::theme::direction().is_rtl());
                     if let Some(next) = layout::neighbor(position, count, columns, arrow) {
                         window.focus(&handles[next], cx);
                     }

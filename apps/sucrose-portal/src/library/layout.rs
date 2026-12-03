@@ -67,6 +67,16 @@ impl Arrow {
             _ => None,
         }
     }
+
+    /// The step an arrow takes through the cards: in a right-to-left layout the first card of a row is at the right, so the
+    /// Left arrow goes to the next card and the Right arrow to the previous one (D-23).
+    pub fn along_row(self, rtl: bool) -> Self {
+        match (self, rtl) {
+            (Self::Left, true) => Self::Right,
+            (Self::Right, true) => Self::Left,
+            (arrow, _) => arrow,
+        }
+    }
 }
 
 /// The card that arrow key `arrow` moves focus to from card `position` of `count` cards laid out row by row in `columns`
@@ -419,6 +429,19 @@ mod tests {
         assert_eq!(neighbor(6, 7, 3, Arrow::Right), None, "the last card has no next one");
         assert_eq!(neighbor(3, 7, 3, Arrow::Left), Some(2));
         assert_eq!(neighbor(0, 7, 3, Arrow::Left), None);
+    }
+
+    #[test]
+    fn arrows_follow_the_row_in_a_right_to_left_layout() {
+        for arrow in [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Down] {
+            assert_eq!(arrow.along_row(false), arrow, "{arrow:?} in a left-to-right layout");
+        }
+        assert_eq!(Arrow::Left.along_row(true), Arrow::Right);
+        assert_eq!(Arrow::Right.along_row(true), Arrow::Left);
+        assert_eq!(Arrow::Up.along_row(true), Arrow::Up);
+        assert_eq!(Arrow::Down.along_row(true), Arrow::Down);
+        // The Left key in the right-to-left layout moves to the next card of the row.
+        assert_eq!(neighbor(1, 7, 3, Arrow::Left.along_row(true)), Some(2));
     }
 
     #[test]

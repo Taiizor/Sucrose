@@ -5,14 +5,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::Button,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
-    h_flex,
     scroll::{Scrollbar, ScrollbarAxis},
     v_flex,
 };
 use gpui_kit::*;
 use std::ops::Range;
 
-use crate::i18n::tr;
+use crate::{i18n::tr, theme};
 
 use super::{
     card::{self, CardData},
@@ -114,7 +113,7 @@ pub fn load_error(
         tr("Portal.LibraryPage.LoadError.Title"),
         tr("Portal.LibraryPage.LoadError.Body"),
         Some(
-            h_flex()
+            theme::row()
                 .gap_2()
                 .child(
                     Button::new("library-retry")
@@ -249,7 +248,7 @@ pub fn page(
             break;
         }
         block = block.child(
-            h_flex().gap(px(gap)).children(
+            theme::row().gap(px(gap)).children(
                 row.into_iter()
                     .map(|data| card::render_card(data, px(plan.card_width), cx)),
             ),
@@ -264,7 +263,7 @@ pub fn skeleton(content_width: f32, gap: f32, max_per_row: usize, scroll: &Scrol
     let mut block = v_flex().gap(px(gap)).w(px(plan.block_width));
     for _ in 0..3 {
         block = block.child(
-            h_flex()
+            theme::row()
                 .gap(px(gap))
                 .children((0..plan.columns).map(|_| card::render_skeleton_card(px(plan.card_width)))),
         );

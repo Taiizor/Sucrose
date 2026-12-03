@@ -1811,6 +1811,125 @@ mod tests {
         });
     }
 
+    /// The language switch reaches the library page, its pagination bar, the connection banner, the status bar, the toasts
+    /// and the dialogs (UI-06, D-23): the first frame after it asks for every label in the new language, with no rebuild
+    /// call, a toast already on screen is left alone, and a dialog opened afterwards is built in the new language.
+    #[gpui_kit::test]
+    fn live_switch_relabels_library_and_chrome(cx: &mut TestAppContext) {
+        use crate::{
+            dialogs::help,
+            i18n::test_log,
+            ipc::{ConnectionState, LinkEvent},
+            toast,
+        };
+        use sucrose_ipc::portal::{PortalSettings, SettingChange};
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+        // The library of the core fixtures, one theme to a page, so the pagination bar shows. The folder is only read.
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sucrose-core/tests/fixtures/library");
+        let settings = PortalSettings {
+            culture: Some("EN".to_owned()),
+            library_location: fixtures.to_string_lossy().into_owned(),
+            library_pagination: 1,
+            ..PortalSettings::default()
+        };
+        let (app, window, _events) = portal_window(cx, link, settings);
+        window.simulate_resize(gpui_kit::size(px(1100.), px(700.)));
+        app.update_in(window, |app, _, cx| {
+            app.state = ConnectionState::Lost { attempt: 1 };
+            cx.notify();
+        });
+        window.update(|window, cx| toast::show_info(crate::i18n::tr("Portal.Setting.SaveFailed"), window, cx));
+        draw(window);
+        let notifications = |window: &mut VisualTestContext| window.update(|window, cx| window.notifications(cx).len());
+        assert_eq!(notifications(window), 1);
+
+        let de = |key: &str| rust_i18n::t!(key, locale = "de").to_string();
+        let en = |key: &str| rust_i18n::t!(key, locale = "en").to_string();
+        let jump = "Portal.Pagination.PageJump";
+        assert_ne!(de(jump), en(jump), "the jump label is translated in German");
+
+        // Before the switch the frame is in English.
+        test_log::start();
+        draw(window);
+        let before = test_log::take();
+        assert!(
+            before.iter().any(|(key, text)| key == jump && *text == en(jump)),
+            "the pagination bar is on screen in English: {before:?}"
+        );
+
+        test_log::start();
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("DE".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        draw(window);
+        let after = test_log::take();
+        let drawn = |key: &str| {
+            after
+                .iter()
+                .filter(|(drawn_key, _)| drawn_key == key)
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        // The pagination bar of the library page is built again in German.
+        assert!(
+            drawn(jump).contains(&de(jump).as_str()),
+            "the pagination bar: {after:?}"
+        );
+        assert!(
+            !drawn(jump).contains(&en(jump).as_str()),
+            "the pagination bar still says {:?}",
+            en(jump)
+        );
+        // The banner, the status bar and the quote ask again at the draw: the texts of the Rust-only keys are the English
+        // fallback in German, so what proves the switch is that the key is asked for in the new locale at all.
+        for key in ["Portal.Connection.Lost", "Portal.Copyright", "Portal.Release"] {
+            assert!(
+                drawn(key).contains(&de(key).as_str()),
+                "{key} was not drawn after the switch: {after:?}"
+            );
+        }
+        assert!(
+            after
+                .iter()
+                .any(|(key, text)| key.starts_with("Portal.Quoting") && *text == de(key)),
+            "the quote of the status bar was not asked for again: {after:?}"
+        );
+        // A toast that is on screen keeps its text; one raised now asks for its text in German.
+        assert_eq!(notifications(window), 1);
+        app.update_in(window, |app, window, cx| {
+            let refusal = PortalEvent::Rejected {
+                change: SettingChange::Culture(Some("DE".to_owned())),
+                reason: String::new(),
+            };
+            app.on_link_event(LinkEvent::Event(refusal), window, cx);
+        });
+        assert_eq!(notifications(window), 2);
+        assert!(
+            test_log::take()
+                .iter()
+                .any(|(key, text)| key == "Portal.Setting.SaveFailed" && *text == de(key)),
+            "the new toast did not ask for its text in German"
+        );
+
+        // A dialog is built when it opens: the one opened now has its title in German.
+        let title = "Portal.OtherHelp.Title";
+        assert_ne!(de(title), en(title));
+        test_log::start();
+        window.update(help::open);
+        draw(window);
+        let help = test_log::take();
+        assert!(
+            help.iter().any(|(key, text)| key == title && *text == de(title)),
+            "the Help dialog was not built in German: {help:?}"
+        );
+    }
+
     /// The language row is on the General page, so that page is on screen when the language changes: it is drawn again
     /// in the new language and stays where it was scrolled to.
     #[gpui_kit::test]

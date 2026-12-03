@@ -9,20 +9,21 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::DialogFooter,
-    h_flex, v_flex,
+    v_flex,
 };
 use gpui_kit::*;
 
-use super::{DIALOG_WIDTH, body};
+use super::{DIALOG_WIDTH, body, footer};
 use sucrose_ipc::portal::{PortalRequest, SettingChange};
 
 use crate::{
     i18n::{tr, tr_with},
     ipc::ServiceLink,
+    theme,
 };
 
 /// What runs when Close is pressed.
@@ -103,7 +104,7 @@ impl TrayHint {
 impl Render for TrayHint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = close_enabled(self.remaining) && !self.closed;
-        DialogFooter::new().child(
+        footer().child(
             Button::new("tray-hint-close")
                 .primary()
                 .label(countdown_label(self.remaining))
@@ -129,13 +130,13 @@ impl Render for TrayHint {
 fn illustration(cx: &App) -> AnyElement {
     let theme = cx.theme();
     let dot = |alpha: f32| div().size_3().rounded_full().bg(theme.muted_foreground.opacity(alpha));
-    h_flex()
+    theme::row()
         .w_full()
         .h_12()
         .px_3()
         .gap_3()
         .items_center()
-        .justify_end()
+        .justify_flex_end()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)

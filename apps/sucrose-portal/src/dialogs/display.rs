@@ -43,6 +43,7 @@ use crate::{
         EngineChoices, LibraryView, ThemeBrief, customizable,
         thumbs::{Bucket, decode_thumbnail},
     },
+    theme::{self, Mirror as _},
 };
 
 /// Width of the dialog: a 680 px canvas plus 24 px padding on each side (UI-SPEC).
@@ -885,7 +886,7 @@ impl DisplayPreferences {
                 frame.child(
                     div()
                         .absolute()
-                        .left(px(rect.left - 2.))
+                        .left(px(rect.left - 2.)) // rtl: physical
                         .top(px(rect.top - 2.))
                         .w(px(rect.width + 4.))
                         .h(px(rect.height + 4.))
@@ -942,10 +943,10 @@ impl DisplayPreferences {
                 })
                 .into_any_element(),
         };
-        let number = h_flex()
+        let number = h_flex() // rtl: physical
             .absolute()
             .top_1()
-            .left_1()
+            .left_1() // rtl: physical
             .h(px(20.))
             .px_2()
             .gap_1()
@@ -960,8 +961,8 @@ impl DisplayPreferences {
             .child(tile.number.to_string());
         let resolution = div()
             .absolute()
-            .left_0()
-            .right_0()
+            .left_0() // rtl: physical
+            .right_0() // rtl: physical
             .bottom_0()
             .h(px(24.))
             .flex()
@@ -980,7 +981,7 @@ impl DisplayPreferences {
             div()
                 .absolute()
                 .top_1()
-                .right_1()
+                .right_1() // rtl: physical
                 .size(px(20.))
                 .flex()
                 .items_center()
@@ -1000,7 +1001,7 @@ impl DisplayPreferences {
             .id(("display-tile", index))
             .debug_selector(move || format!("display-tile-{index}"))
             .absolute()
-            .left(px(tile.rect.left))
+            .left(px(tile.rect.left)) // rtl: physical
             .top(px(tile.rect.top))
             .w(px(tile.rect.width))
             .h(px(tile.rect.height))
@@ -1088,7 +1089,7 @@ impl DisplayPreferences {
                 )
         });
         let applying = model.applying.then(|| {
-            h_flex()
+            theme::row()
                 .flex_none()
                 .gap_2()
                 .items_center()
@@ -1100,12 +1101,13 @@ impl DisplayPreferences {
         v_flex()
             .gap_3()
             .p_4()
+            .text_start()
             .rounded(px(TILE_RADIUS))
             .border_1()
             .border_color(border)
             .bg(surface)
             .child(
-                h_flex()
+                theme::row()
                     .gap_3()
                     .items_center()
                     .child(
@@ -1220,7 +1222,7 @@ impl DisplayPreferences {
         let can_remove = row.can_remove;
         let customize_link = link.clone();
         let customize_enabled = customize.is_some();
-        h_flex()
+        theme::row()
             .id(("display-row", index))
             .debug_selector(move || format!("display-row-{index}"))
             .w_full()
@@ -1268,9 +1270,9 @@ impl DisplayPreferences {
             .child(text)
             .child(
                 // Each button is its own click: it must not also select the row.
-                h_flex()
+                theme::row()
                     .flex_none()
-                    .pr_2()
+                    .pad_end(px(8.))
                     .gap_2()
                     .child(
                         div()
@@ -1320,7 +1322,7 @@ impl DisplayPreferences {
                     .unwrap_or_default();
                 let link = self.link.clone();
                 let remove = missing.remove_request();
-                h_flex()
+                theme::row()
                     .id(("display-missing", index))
                     .w_full()
                     .h(px(ROW_HEIGHT))
@@ -1340,7 +1342,7 @@ impl DisplayPreferences {
                             .child(div().text_xs().text_color(muted).truncate().child(wallpaper)),
                     )
                     .child(
-                        div().flex_none().pr_2().child(
+                        div().flex_none().pad_end(px(8.)).child(
                             Button::new(("display-missing-remove", index))
                                 .debug_selector(move || format!("display-missing-remove-{index}"))
                                 .outline()

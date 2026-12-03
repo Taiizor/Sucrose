@@ -2,8 +2,9 @@
 //! 12 px radius, with a title and actions that stay fixed while the body scrolls. Links open in the OS browser; every
 //! target is an https address that is part of the build, never read from settings or themes (T-03-42).
 //!
-//! Rows put their parts in flex order (icon, text, trailing mark), never by left and right geometry, so a dialog mirrors
-//! for Arabic and Hebrew (UI-SPEC E4 RTL row; the mirrored screenshot is due with UI-06).
+//! Rows put their parts in a `theme::row` (icon, text, trailing mark), never by left and right geometry, so a dialog
+//! mirrors for Arabic and Hebrew (D-23, UI-SPEC E4 RTL row). The action footer keeps the primary action at the right
+//! edge in both directions, which is the start edge of a right-to-left layout (UI-SPEC Dialogs), see [`footer`].
 
 pub mod about;
 pub mod display;
@@ -18,12 +19,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
-    h_flex,
     scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::theme::{self, Mirror as _};
 
 /// Width of Help and the tray hint (UI-SPEC).
 pub const DIALOG_WIDTH: f32 = 480.0;
@@ -73,9 +75,17 @@ pub fn open_link(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
+/// The footer of a dialog: its actions in the order they are given, flush with the right edge, so the last (primary) action
+/// is the rightmost. UI-SPEC Dialogs: the primary sits at the start edge of a right-to-left layout and at the end edge of a
+/// left-to-right one, which is the right edge in both. gpui-component's footer would move the group to the left in a
+/// right-to-left language, so a plain row is set over it. Every dialog footer of the Portal is built from this.
+pub fn footer() -> DialogFooter {
+    DialogFooter::new().flex_row().justify_end()
+}
+
 /// The footer with the one primary Close action.
 pub fn close_footer(label: SharedString) -> DialogFooter {
-    DialogFooter::new().child(
+    footer().child(
         Button::new("dialog-close")
             .primary()
             .label(label)
@@ -86,7 +96,12 @@ pub fn close_footer(label: SharedString) -> DialogFooter {
 /// The scrolling body of a dialog: its height is capped by [`body_max_height`], the title and the footer stay put.
 pub fn body(window: &Window, rows: impl IntoIterator<Item = AnyElement>) -> impl IntoElement {
     let cap = body_max_height(f32::from(window.viewport_size().height));
-    v_flex().gap_2().max_h(px(cap)).children(rows).overflow_y_scrollbar()
+    v_flex()
+        .gap_2()
+        .max_h(px(cap))
+        .text_start()
+        .children(rows)
+        .overflow_y_scrollbar()
 }
 
 /// One link row: icon, title, optional description and the open-in-browser mark. It is a button, so the keyboard reaches
@@ -108,7 +123,7 @@ pub fn link_row(
         .py_2()
         .on_click(move |_, _, cx| open_link(&url, cx))
         .child(
-            h_flex()
+            theme::row()
                 .w_full()
                 .gap_3()
                 .items_center()
@@ -179,5 +194,68 @@ mod tests {
     fn a_tiny_window_still_leaves_a_scrollable_body() {
         assert_eq!(body_max_height(100.0), MIN_BODY_HEIGHT);
         assert_eq!(body_max_height(0.0), MIN_BODY_HEIGHT);
+    }
+
+    #[gpui_kit::test]
+    fn rtl_dialog_footer_puts_primary_at_start(cx: &mut gpui_kit::TestAppContext) {
+        use super::footer;
+        use crate::i18n;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, base::Root, div, px, size};
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+        use sucrose_core::language::{Language, Source};
+
+        /// A window root that shows a two button footer: Cancel, then the primary action.
+        struct Footed;
+
+        impl Render for Footed {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(480.)).child(
+                    footer()
+                        .child(
+                            div()
+                                .debug_selector(|| "footer-cancel".to_string())
+                                .child(Button::new("cancel").label("Cancel")),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "footer-primary".to_string())
+                                .child(Button::new("ok").primary().label("OK")),
+                        ),
+                )
+            }
+        }
+
+        let parts = |code: &str, cx: &mut gpui_kit::TestAppContext| {
+            cx.update(gpui_kit::init);
+            cx.update(|cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            let (_, window) = cx.add_window_view(|window, cx| {
+                let footed = cx.new(|_| Footed);
+                Root::new(footed, window, cx)
+            });
+            window.simulate_resize(size(px(600.), px(200.)));
+            window.run_until_parked();
+            ["footer-cancel", "footer-primary"].map(|name| {
+                window
+                    .debug_bounds(name)
+                    .unwrap_or_else(|| panic!("the footer has {name}"))
+            })
+        };
+        // UI-SPEC Dialogs: the primary action is at the start edge in a right-to-left layout, which is the right edge, where
+        // it is in a left-to-right one: the footer stays flush right with the primary last.
+        for code in ["EN", "AR", "HE"] {
+            let [cancel, primary] = parts(code, cx);
+            assert!(
+                cancel.right() <= primary.left(),
+                "{code}: Cancel, then the primary {cancel:?} {primary:?}"
+            );
+            assert!(
+                (f32::from(primary.right()) - 480.).abs() < 0.5,
+                "{code}: the primary is flush with the right edge {primary:?}"
+            );
+        }
     }
 }

@@ -9,14 +9,13 @@ use std::{cell::RefCell, rc::Rc};
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::DialogFooter,
     progress::Progress,
     v_flex,
 };
 use gpui_kit::*;
 use sucrose_ipc::portal::{InstallFailureView, InstallStageView, PortalRequest, PrerequisiteView};
 
-use super::{DIALOG_WIDTH, body};
+use super::{DIALOG_WIDTH, body, footer};
 use crate::{
     i18n::{tr, tr_with},
     ipc::ServiceLink,
@@ -224,9 +223,9 @@ pub fn open_install_dialog(prerequisite: PrerequisiteView, link: ServiceLink, wi
             Status::Line(line) => rows.push(div().text_xs().text_color(muted).child(tr(line)).into_any_element()),
             Status::Error(key) => rows.push(div().text_sm().child(tr(key)).into_any_element()),
         }
-        let mut footer = DialogFooter::new();
+        let mut actions = footer();
         for action in state.actions {
-            footer = footer.child(action_button(*action, &shared, &link));
+            actions = actions.child(action_button(*action, &shared, &link));
         }
         let mut dialog = dialog
             .title(tr_with("Portal.EngineInstall.Title", &[("prerequisite", &name)]))
@@ -236,7 +235,7 @@ pub fn open_install_dialog(prerequisite: PrerequisiteView, link: ServiceLink, wi
             .close_button(state.escape_closes)
             .child(body(window, [v_flex().gap_3().children(rows).into_any_element()]));
         if !state.actions.is_empty() {
-            dialog = dialog.footer(footer);
+            dialog = dialog.footer(actions);
         }
         dialog
     });

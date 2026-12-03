@@ -21,6 +21,7 @@ use crate::{
     i18n::{tr, tr_count_with, tr_with},
     ipc::ServiceLink,
     settings::performance::rule_keys,
+    theme::Mirror as _,
 };
 
 /// Height of the strip with the title and the description.
@@ -421,12 +422,14 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
             )
             .into_any_element(),
     };
-    // The strip sits on the image: its colors are the overlay exceptions of the UI-SPEC.
+    // The strip sits on the image: its colors are the overlay exceptions of the UI-SPEC. It spans the whole width, so it
+    // has no start or end edge to mirror.
     let strip = div()
         .absolute()
-        .left_0()
-        .right_0()
+        .left_0() // rtl: physical
+        .right_0() // rtl: physical
         .bottom_0()
+        .text_start()
         .h(px(STRIP_HEIGHT))
         .flex()
         .flex_col()
@@ -514,17 +517,21 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
             card.child(
                 div()
                     .id(("library-card-pills", index))
+                    .debug_selector(|| "card-pills".to_string())
                     .absolute()
                     .top_2()
-                    .left_2()
+                    .inset_start(px(8.))
                     .flex()
+                    .row_dir()
                     .items_center()
                     .gap_2()
                     .when(selected, |row| {
                         row.child(
                             div()
                                 .id(("library-card-selected", index))
+                                .debug_selector(|| "card-selected".to_string())
                                 .flex()
+                                .row_dir()
                                 .items_center()
                                 .gap_1()
                                 .h(px(24.))
@@ -556,9 +563,10 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
             card.child(
                 div()
                     .id(("library-card-newer", index))
+                    .debug_selector(|| "card-newer".to_string())
                     .absolute()
                     .top_2()
-                    .right_2()
+                    .inset_end(px(8.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -583,9 +591,10 @@ fn render_customize(index: usize, right: Pixels, group: SharedString, on_customi
     let tip = label.clone();
     div()
         .id(("library-card-customize", index))
+        .debug_selector(|| "card-customize".to_string())
         .absolute()
         .top(px(8.))
-        .right(right)
+        .inset_end(right)
         .size(px(32.))
         .flex()
         .items_center()
@@ -628,7 +637,9 @@ fn render_badge(card: usize, position: usize, badge: Badge) -> Stateful<Div> {
     div()
         // Up to MAX_MONITOR_BADGES + 1 badges per card, so card * 4 + position never repeats on a page.
         .id(("library-card-badge", card * 4 + position))
+        .debug_selector(|| "card-badge".to_string())
         .flex()
+        .row_dir()
         .items_center()
         .gap_1()
         .h(px(20.))
@@ -661,8 +672,8 @@ mod tests {
         strip_visible, use_state,
     };
     use gpui_kit::{
-        Context, FocusHandle, ImageSource, IntoElement, Modifiers, Render, RenderImage, Styled as _, TestAppContext,
-        VisualTestContext, Window, img, point, px,
+        Bounds, Context, FocusHandle, ImageSource, IntoElement, Modifiers, Pixels, Render, RenderImage, Styled as _,
+        TestAppContext, VisualTestContext, Window, img, point, px,
     };
     use image::{Delay, Frame, Rgba, RgbaImage};
     use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
@@ -1362,6 +1373,112 @@ mod tests {
                 customize: Some(Rc::new(move |_, _| customized.set(customized.get() + 1))),
             };
             render_card(data, px(240.), cx)
+        }
+    }
+
+    /// A window root that shows one card with every overlay: the Selected pill, a monitor badge, the incompatible pill and
+    /// the Customize icon.
+    struct OverlayHost {
+        focus: FocusHandle,
+    }
+
+    impl Render for OverlayHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let data = CardData {
+                index: 0,
+                title: "Rain".into(),
+                description: None,
+                thumb: Thumb::Failed,
+                needs_newer_app: true,
+                selected: true,
+                badges: vec![Badge::Monitor(1)],
+                pending: false,
+                state: CardUse::Enabled,
+                focus: self.focus.clone(),
+                on_use: Rc::new(|_, _| {}),
+                on_arrow: Rc::new(|_, _, _| {}),
+                preview: None,
+                preview_hide: false,
+                on_hover: Rc::new(|_, _, _| {}),
+                customize: Some(Rc::new(|_, _| {})),
+            };
+            render_card(data, px(240.), cx)
+        }
+    }
+
+    /// The bounds of the overlays of a 240 px card drawn in the language of `code`: the pills row, the Selected pill, the
+    /// badge, the incompatible pill and the Customize icon.
+    fn overlays(code: &str, cx: &mut TestAppContext) -> [Bounds<Pixels>; 5] {
+        use crate::i18n;
+        use sucrose_core::language::{Language, Source};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, cx| OverlayHost {
+            focus: cx.focus_handle(),
+        });
+        window.run_until_parked();
+        let mut bounds = |name: &'static str| {
+            window
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("the card has {name}"))
+        };
+        [
+            bounds("card-pills"),
+            bounds("card-selected"),
+            bounds("card-badge"),
+            bounds("card-newer"),
+            bounds("card-customize"),
+        ]
+    }
+
+    fn near(value: Pixels, expected: f32) -> bool {
+        (f32::from(value) - expected).abs() < 0.5
+    }
+
+    #[gpui_kit::test]
+    fn rtl_card_overlays_swap_corners(cx: &mut TestAppContext) {
+        // UI-SPEC Library card: the Selected pill and the badges at the start corner, the incompatible pill and Customize
+        // at the end corner, 8 px inside the 1 px border; Customize sits 38 px inside the incompatible pill's corner.
+        let [pills, selected, badge, newer, customize] = overlays("EN", cx);
+        assert!(
+            near(pills.left(), 9.),
+            "English: the pills start at the left: {pills:?}"
+        );
+        assert!(
+            near(newer.right(), 231.),
+            "English: the incompatible pill is at the right: {newer:?}"
+        );
+        assert!(
+            near(customize.right(), 193.),
+            "English: Customize is left of that pill: {customize:?}"
+        );
+        assert!(
+            selected.right() <= badge.left(),
+            "English: Selected, then the badge: {selected:?} {badge:?}"
+        );
+
+        for code in ["AR", "HE"] {
+            let [pills, selected, badge, newer, customize] = overlays(code, cx);
+            assert!(
+                near(pills.right(), 231.),
+                "{code}: the pills start at the right: {pills:?}"
+            );
+            assert!(
+                near(newer.left(), 9.),
+                "{code}: the incompatible pill is at the left: {newer:?}"
+            );
+            assert!(
+                near(customize.left(), 47.),
+                "{code}: Customize is right of that pill: {customize:?}"
+            );
+            assert!(
+                badge.right() <= selected.left(),
+                "{code}: Selected on the right, the badge next to it: {selected:?} {badge:?}"
+            );
         }
     }
 

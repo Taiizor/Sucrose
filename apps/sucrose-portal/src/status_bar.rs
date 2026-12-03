@@ -1,18 +1,21 @@
 //! The status bar (UI-SPEC E10, D-19): the build, the memory of all Sucrose processes as the service reports it, a quote
 //! that copies on click and the copyright. Below 1000 px the copyright hides first, then the quote.
 //!
-//! Groups follow each other in flex order, never by left and right geometry, so the bar can mirror for Arabic and Hebrew
-//! (UI-SPEC E4 RTL row; the mirrored screenshot is due with UI-06).
+//! Groups follow each other in a `theme::row`, never by left and right geometry, so the bar mirrors for Arabic and Hebrew
+//! (D-23, UI-SPEC E4 RTL row). Every text is asked for at draw time, so a language switch shows in the next frame.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_ipc::portal::MemoryReport;
 
-use crate::i18n::tr;
+use crate::{
+    i18n::{tr, tr_plain},
+    theme::{self, Mirror as _},
+};
 
 /// Height of the bar (UI-SPEC spacing).
 const STATUS_BAR_HEIGHT: f32 = 32.0;
@@ -130,10 +133,16 @@ pub fn copy_outcome(expected: &str, read_back: Option<&str>) -> CopyState {
     }
 }
 
+/// The key of quote `index`.
+fn quote_key(index: usize) -> String {
+    format!("Portal.Quoting{index}")
+}
+
 /// The status bar entity: the memory report, the quote picked at start and the copy feedback.
 pub struct StatusBar {
     memory: Option<MemoryReport>,
-    quote: SharedString,
+    /// The number of the quote picked at start; its text is asked for at every draw, so it follows the language.
+    quote: usize,
     copy: CopyState,
     /// The pending return from the copy feedback to the quote; replacing it restarts the 2 seconds.
     reset: Option<Task<()>>,
@@ -147,7 +156,7 @@ impl StatusBar {
             .map_or(0, |elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(0));
         Self {
             memory: None,
-            quote: tr(&format!("Portal.Quoting{}", quote_index(seed))),
+            quote: quote_index(seed),
             copy: CopyState::Idle,
             reset: None,
         }
@@ -163,7 +172,8 @@ impl StatusBar {
 
     /// Puts the quote on the clipboard and shows the result for two seconds.
     fn copy_quote(&mut self, cx: &mut Context<Self>) {
-        let text = self.quote.to_string();
+        // The text without the isolates a right-to-left language draws it with.
+        let text = tr_plain(&quote_key(self.quote));
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let read_back = cx.read_from_clipboard().and_then(|item| item.text());
         self.copy = copy_outcome(&text, read_back.as_deref());
@@ -188,15 +198,17 @@ impl Render for StatusBar {
         let muted = cx.theme().muted_foreground;
         let groups = visible_groups(f32::from(window.viewport_size().width));
         let memory_tip = memory_tooltip(self.memory.as_ref());
-        let quote_tip = self.quote.clone();
+        let quote = tr(&quote_key(self.quote));
+        let quote_tip = quote.clone();
         let quote_shown = match self.copy {
-            CopyState::Idle => self.quote.clone(),
+            CopyState::Idle => quote,
             CopyState::Copied => tr("Portal.StatusBar.Copied"),
             CopyState::Failed => tr("Portal.StatusBar.CopyFailed"),
         };
-        h_flex()
+        theme::row()
             .w_full()
             .h(px(STATUS_BAR_HEIGHT))
+            .text_start()
             .flex_shrink_0()
             .px_4()
             .gap_4()

@@ -8,13 +8,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::i18n::tr;
+use crate::{
+    i18n::tr,
+    theme::{self, Mirror as _},
+};
 
 /// Height of the bar (UI-SPEC spacing: 2xl).
 pub const BAR_HEIGHT: f32 = 48.0;
@@ -133,7 +135,7 @@ pub fn bar(
         let on_page = Rc::clone(&on_page);
         Button::new("page-previous")
             .ghost()
-            .icon(IconName::ChevronLeft)
+            .icon(theme::flip_icon(IconName::ChevronLeft))
             .accessibility_label(tr("Portal.Pagination.Previous"))
             .disabled(current <= 1)
             .on_click(move |_, window, cx| on_page(current.saturating_sub(1).max(1), window, cx))
@@ -142,7 +144,7 @@ pub fn bar(
         let on_page = Rc::clone(&on_page);
         Button::new("page-next")
             .ghost()
-            .icon(IconName::ChevronRight)
+            .icon(theme::flip_icon(IconName::ChevronRight))
             .accessibility_label(tr("Portal.Pagination.Next"))
             .disabled(current >= total)
             .on_click(move |_, window, cx| on_page((current + 1).min(total), window, cx))
@@ -168,20 +170,26 @@ pub fn bar(
                 .disabled(true)
                 .into_any_element(),
         });
-    h_flex()
+    theme::row()
         .w_full()
         .h(px(BAR_HEIGHT))
         .flex_shrink_0()
         .justify_center()
         .items_center()
         .gap_1()
-        .child(previous)
-        .children(row)
-        .child(next)
         .child(
             div()
+                .flex_none()
+                .debug_selector(|| "page-previous".to_string())
+                .child(previous),
+        )
+        .children(row)
+        .child(div().flex_none().debug_selector(|| "page-next".to_string()).child(next))
+        .child(
+            div()
+                .debug_selector(|| "page-jump-field".to_string())
                 .w(px(72.))
-                .ml_2()
+                .margin_start(px(8.))
                 .child(Input::new(jump).aria_label(tr("Portal.Pagination.PageJump"))),
         )
         .child(
@@ -348,5 +356,71 @@ mod tests {
         assert!(!jump_text_allowed("-1", 25));
         assert!(jump_text_allowed("9", 9));
         assert!(!jump_text_allowed("10", 9));
+    }
+
+    /// The bounds of Previous, Next and the jump field of the bar of page 2 of 5 drawn in the language of `code`.
+    fn bar_parts(code: &str, cx: &mut gpui_kit::TestAppContext) -> [gpui_kit::Bounds<gpui_kit::Pixels>; 3] {
+        use super::{bar, jump_state};
+        use crate::i18n;
+        use crate::library::LibraryView;
+        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, base::Root, px, size};
+        use std::{cell::Cell, rc::Rc};
+        use sucrose_core::language::{Language, Source};
+
+        /// A window root that shows the bar.
+        struct Pager {
+            jump: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        }
+
+        impl Render for Pager {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                bar(2, 5, &self.jump, Rc::new(|_, _, _| {}), Rc::new(|_, _| {}))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (link, _requests) = crate::ipc::ServiceLink::recording();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            // The jump state is made in the context of a library view, so one is made to own it.
+            let library = cx.new(|cx| LibraryView::new(link, window, cx));
+            let jump = library.update(cx, |_, cx| jump_state(&Rc::new(Cell::new(5)), window, cx));
+            let pager = cx.new(|_| Pager { jump });
+            Root::new(pager, window, cx)
+        });
+        window.simulate_resize(size(px(800.), px(200.)));
+        window.run_until_parked();
+        ["page-previous", "page-next", "page-jump-field"].map(|name| {
+            window
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("the bar has {name}"))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn rtl_pagination_swaps(cx: &mut gpui_kit::TestAppContext) {
+        let [previous, next, field] = bar_parts("EN", cx);
+        assert!(
+            previous.right() <= next.left(),
+            "English: Previous at the left {previous:?} {next:?}"
+        );
+        assert!(
+            next.right() <= field.left(),
+            "English: the jump field after Next {next:?} {field:?}"
+        );
+        for code in ["AR", "HE"] {
+            let [previous, next, field] = bar_parts(code, cx);
+            assert!(
+                next.right() <= previous.left(),
+                "{code}: Previous at the right {previous:?} {next:?}"
+            );
+            assert!(
+                field.right() <= next.left(),
+                "{code}: the jump field after Next {next:?} {field:?}"
+            );
+        }
     }
 }

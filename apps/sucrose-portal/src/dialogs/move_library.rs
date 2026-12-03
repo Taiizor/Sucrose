@@ -8,13 +8,12 @@ use std::rc::Rc;
 use gpui_kit::component::{
     WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::DialogFooter,
     v_flex,
 };
 use gpui_kit::*;
 use sucrose_core::paths::legacy_setting_dir;
 
-use super::{DIALOG_WIDTH, body};
+use super::{DIALOG_WIDTH, body, footer};
 use crate::i18n::{tr, tr_with};
 
 /// What runs when Move Library is pressed.
@@ -60,7 +59,7 @@ pub fn open(
             .w(px(DIALOG_WIDTH))
             .child(body(window, [v_flex().gap_3().children(rows).into_any_element()]))
             .footer(
-                DialogFooter::new()
+                footer()
                     .child(
                         Button::new("move-library-keep")
                             .label(tr("Portal.GeneralSettingPage.PrivateLibrary.KeepLocation"))

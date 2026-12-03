@@ -216,6 +216,144 @@ pub fn row() -> Div {
     }
 }
 
+/// Styling helpers by logical edge: `start` is the left edge in LTR and the right edge in RTL, `end` the opposite. They read
+/// [`direction`], so a call site needs no `cx` and no language check. Physical edge calls are kept out of the Portal's own
+/// views by the test `no_physical_edges_outside_the_allow_list`.
+// The helpers the settings pages need (plan 05-04) have no caller outside the tests yet; the expectation goes unfulfilled, and
+// so fails the build, once they all have one, which is the signal to remove this line.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "05-04 converts the settings pages with these helpers")
+)]
+pub trait Mirror: Styled + Sized {
+    /// Padding on the start edge.
+    fn pad_start(self, length: impl Into<DefiniteLength> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.pr(length)
+        } else {
+            self.pl(length)
+        }
+    }
+
+    /// Padding on the end edge.
+    fn pad_end(self, length: impl Into<DefiniteLength> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.pl(length)
+        } else {
+            self.pr(length)
+        }
+    }
+
+    /// Margin on the start edge.
+    fn margin_start(self, length: impl Into<Length> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.mr(length)
+        } else {
+            self.ml(length)
+        }
+    }
+
+    /// Margin on the end edge.
+    fn margin_end(self, length: impl Into<Length> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.ml(length)
+        } else {
+            self.mr(length)
+        }
+    }
+
+    /// The distance from the start edge of the positioned ancestor.
+    fn inset_start(self, length: impl Into<Length> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.right(length)
+        } else {
+            self.left(length)
+        }
+    }
+
+    /// The distance from the end edge of the positioned ancestor.
+    fn inset_end(self, length: impl Into<Length> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.left(length)
+        } else {
+            self.right(length)
+        }
+    }
+
+    /// Border width on the start edge.
+    fn border_start(mut self, width: impl Into<AbsoluteLength>) -> Self {
+        let width = Some(width.into());
+        let widths = &mut self.style().border_widths;
+        if direction().is_rtl() {
+            widths.right = width;
+        } else {
+            widths.left = width;
+        }
+        self
+    }
+
+    /// Border width on the end edge.
+    fn border_end(mut self, width: impl Into<AbsoluteLength>) -> Self {
+        let width = Some(width.into());
+        let widths = &mut self.style().border_widths;
+        if direction().is_rtl() {
+            widths.left = width;
+        } else {
+            widths.right = width;
+        }
+        self
+    }
+
+    /// Corner radius of both start corners.
+    fn round_start(self, radius: impl Into<AbsoluteLength> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.rounded_r(radius)
+        } else {
+            self.rounded_l(radius)
+        }
+    }
+
+    /// Corner radius of both end corners.
+    fn round_end(self, radius: impl Into<AbsoluteLength> + Clone) -> Self {
+        if direction().is_rtl() {
+            self.rounded_l(radius)
+        } else {
+            self.rounded_r(radius)
+        }
+    }
+
+    /// The children follow each other from the start edge: a flex row, reversed in RTL. For an element that is already
+    /// `flex()` and so cannot be built with [`row`].
+    fn row_dir(self) -> Self {
+        if direction().is_rtl() {
+            self.flex_row_reverse()
+        } else {
+            self.flex_row()
+        }
+    }
+
+    /// Aligns the text to the start edge: left in LTR, right in RTL. A text container uses this, so an English fallback
+    /// run inside a mirrored layout sits at the start edge too. The alignment is inherited by the children.
+    fn text_start(self) -> Self {
+        if direction().is_rtl() {
+            self.text_right()
+        } else {
+            self.text_left()
+        }
+    }
+
+    /// Aligns the text to the end edge: right in LTR, left in RTL.
+    fn text_end(self) -> Self {
+        if direction().is_rtl() {
+            self.text_left()
+        } else {
+            self.text_right()
+        }
+    }
+}
+
+impl<T: Styled> Mirror for T {}
+
 /// Whether the icon `name` points sideways, so it flips in `direction` (UI-SPEC Mirroring): the arrows and chevrons, the
 /// magnifier (its handle) and the counter-clockwise arrow.
 pub fn icon_flips(name: &IconName, direction: Direction) -> bool {
@@ -301,13 +439,13 @@ mod tests {
     };
 
     use super::{
-        DARK_NAME, LIGHT_NAME, Run, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance,
+        DARK_NAME, LIGHT_NAME, Mirror as _, Run, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance,
         appearance_steps, apply_root_fill, backdrop_active, bidi_wrap, direction, effective_dark_for, icon_flips,
         page_alpha, root_fill, row, strip_bidi_controls,
     };
     use crate::i18n::test_log;
-    use gpui_kit::FlexDirection;
     use gpui_kit::assets::IconName;
+    use gpui_kit::{FlexDirection, TextAlign, px};
     use sucrose_core::language::Direction;
 
     /// A view with nothing in it: the tests look at the Root around it.
@@ -562,6 +700,93 @@ mod tests {
     }
 
     #[test]
+    fn theme_start_and_end_edges_swap_in_rtl() {
+        speak("en");
+        let mut ltr = div()
+            .pad_start(px(1.))
+            .pad_end(px(2.))
+            .margin_start(px(3.))
+            .margin_end(px(4.))
+            .inset_start(px(5.))
+            .inset_end(px(6.))
+            .border_start(px(7.))
+            .border_end(px(8.))
+            .text_start();
+        let style = ltr.style();
+        assert_eq!(style.padding.left, Some(px(1.).into()));
+        assert_eq!(style.padding.right, Some(px(2.).into()));
+        assert_eq!(style.margin.left, Some(px(3.).into()));
+        assert_eq!(style.margin.right, Some(px(4.).into()));
+        assert_eq!(style.inset.left, Some(px(5.).into()));
+        assert_eq!(style.inset.right, Some(px(6.).into()));
+        assert_eq!(style.border_widths.left, Some(px(7.).into()));
+        assert_eq!(style.border_widths.right, Some(px(8.).into()));
+        assert_eq!(style.text.text_align, Some(TextAlign::Left));
+
+        speak("ar");
+        let mut rtl = div()
+            .pad_start(px(1.))
+            .pad_end(px(2.))
+            .margin_start(px(3.))
+            .margin_end(px(4.))
+            .inset_start(px(5.))
+            .inset_end(px(6.))
+            .border_start(px(7.))
+            .border_end(px(8.))
+            .text_start();
+        let style = rtl.style();
+        assert_eq!(style.padding.right, Some(px(1.).into()));
+        assert_eq!(style.padding.left, Some(px(2.).into()));
+        assert_eq!(style.margin.right, Some(px(3.).into()));
+        assert_eq!(style.margin.left, Some(px(4.).into()));
+        assert_eq!(style.inset.right, Some(px(5.).into()));
+        assert_eq!(style.inset.left, Some(px(6.).into()));
+        assert_eq!(style.border_widths.right, Some(px(7.).into()));
+        assert_eq!(style.border_widths.left, Some(px(8.).into()));
+        assert_eq!(style.text.text_align, Some(TextAlign::Right));
+        assert_eq!(div().text_end().style().text.text_align, Some(TextAlign::Left));
+    }
+
+    #[test]
+    fn theme_start_corners_round_on_the_start_side() {
+        speak("en");
+        let mut ltr = div().round_start(px(4.));
+        let corners = &ltr.style().corner_radii;
+        assert!(corners.top_left.is_some() && corners.bottom_left.is_some());
+        assert!(corners.top_right.is_none() && corners.bottom_right.is_none());
+        speak("he");
+        let mut rtl = div().round_start(px(4.));
+        let corners = &rtl.style().corner_radii;
+        assert!(corners.top_right.is_some() && corners.bottom_right.is_some());
+        assert!(corners.top_left.is_none() && corners.bottom_left.is_none());
+        let mut end = div().round_end(px(4.));
+        let corners = &end.style().corner_radii;
+        assert!(corners.top_left.is_some() && corners.top_right.is_none());
+    }
+
+    #[test]
+    fn rtl_text_aligns_to_the_start_edge() {
+        use gpui_kit::Styled as _;
+        let align = |code: &str| {
+            speak(code);
+            let mut container = gpui_kit::div().text_start();
+            container.style().text.text_align
+        };
+        assert_eq!(align("en"), Some(TextAlign::Left));
+        assert_eq!(align("ar"), Some(TextAlign::Right));
+        assert_eq!(align("he"), Some(TextAlign::Right));
+        // An English fallback text is one left-to-right run inside the container that aligns right: the run is isolated,
+        // the container decides the edge.
+        speak("ar");
+        let fallback = crate::i18n::tr("Portal.Pagination.Previous").to_string();
+        assert!(
+            fallback.starts_with(super::LRI) && fallback.ends_with(super::PDI),
+            "{fallback:?}"
+        );
+        speak("en");
+    }
+
+    #[test]
     fn theme_only_the_six_directional_icons_flip_and_only_in_rtl() {
         for name in [
             IconName::ArrowLeft,
@@ -602,6 +827,187 @@ mod tests {
         let hostile = "a\u{2069}b\u{202E}c\u{2066}d\u{200F}e\u{061C}f";
         assert_eq!(strip_bidi_controls(hostile), "abcdef");
         assert_eq!(strip_bidi_controls("C:\\Users\\x"), "C:\\Users\\x");
+    }
+
+    /// The files of the Portal whose physical edges plan 05-04 still converts: the settings pages, the properties editor
+    /// and the background image. 05-04 empties this list.
+    const PENDING_05_04: &[&str] = &["settings/", "app/editor.rs", "app/editor/controls.rs", "background.rs"];
+
+    /// The mark of a line that is physical on purpose: the monitor canvas of Display Preferences and image gradients show
+    /// physical facts and never mirror (UI-SPEC Mirroring).
+    const PHYSICAL_MARKER: &str = "// rtl: physical";
+
+    /// Whether `rest` is a call of the form `(...` or `_suffix(...`: what follows the name of a style call.
+    fn call_with_suffix(rest: &str) -> bool {
+        if rest.starts_with('(') {
+            return true;
+        }
+        let Some(tail) = rest.strip_prefix('_') else {
+            return false;
+        };
+        let length: usize = tail
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .map(char::len_utf8)
+            .sum();
+        length > 0 && tail[length..].starts_with('(')
+    }
+
+    /// Whether `rest`, the text right after a dot, starts a call that names a physical edge: padding or margin of the
+    /// left or right, a position from the left or right (a suffix, or an argument: a rectangle's `left()` and `right()`
+    /// getters have none), a left or right border, or a rounded left or right side.
+    fn physical_edge_call(rest: &str) -> bool {
+        let mut chars = rest.chars();
+        let (first, second) = (chars.next(), chars.next());
+        if matches!(first, Some('p' | 'm')) && matches!(second, Some('l' | 'r')) && call_with_suffix(&rest[2..]) {
+            return true;
+        }
+        if let Some(tail) = rest.strip_prefix("left").or_else(|| rest.strip_prefix("right")) {
+            if tail.starts_with('_') && call_with_suffix(tail) {
+                return true;
+            }
+            if tail.starts_with('(') && !tail.starts_with("()") {
+                return true;
+            }
+        }
+        if let Some(tail) = rest.strip_prefix("border_l").or_else(|| rest.strip_prefix("border_r"))
+            && call_with_suffix(tail)
+        {
+            return true;
+        }
+        if let Some(tail) = rest.strip_prefix("rounded_") {
+            let mut chars = tail.chars();
+            let side = match chars.next() {
+                Some('t' | 'b') => chars.next(),
+                other => other,
+            };
+            let consumed = tail.len() - chars.as_str().len();
+            return matches!(side, Some('l' | 'r')) && call_with_suffix(&tail[consumed..]);
+        }
+        false
+    }
+
+    /// The lines of `source` that call a physical edge or a bare `h_flex()`, with their numbers. A line that ends in
+    /// [`PHYSICAL_MARKER`] and a comment line are not looked at.
+    fn physical_lines(source: &str) -> Vec<(usize, &str)> {
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") || trimmed.ends_with(PHYSICAL_MARKER) {
+                    return false;
+                }
+                let bare_row = line.match_indices("h_flex()").any(|(at, _)| {
+                    !line[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
+                });
+                bare_row
+                    || line
+                        .match_indices('.')
+                        .any(|(at, _)| physical_edge_call(&line[at + 1..]))
+            })
+            .map(|(number, line)| (number + 1, line))
+            .collect()
+    }
+
+    #[test]
+    fn theme_guard_sees_the_physical_calls_it_names_and_only_those() {
+        for hit in [
+            ".pl(px(1.))",
+            ".pr_2()",
+            ".ml_auto()",
+            ".mr(px(3.))",
+            ".pl_4()",
+            ".left_0()",
+            ".right_1()",
+            ".left(px(2.))",
+            ".right(right)",
+            ".border_l_1()",
+            ".border_r(px(1.))",
+            ".rounded_tl_md()",
+            ".rounded_r()",
+            ".rounded_bl(px(1.))",
+            ".rounded_l_lg()",
+            "h_flex()",
+            "let row = gpui_kit::h_flex().w_full();",
+        ] {
+            assert_eq!(physical_lines(hit).len(), 1, "{hit} is physical");
+        }
+        for pass in [
+            "bounds.right()",
+            "rect.left() + px(1.)",
+            ".px_4()",
+            ".pb_1()",
+            ".mt_2()",
+            ".max_w(px(1.))",
+            ".min_w_0()",
+            ".rounded_lg()",
+            ".rounded_full()",
+            ".rounded(px(8.))",
+            ".rounded_t(px(8.))",
+            ".border_1()",
+            ".border_color(x)",
+            ".border_t_1()",
+            ".prefix(x)",
+            ".plain(x)",
+            "v_flex()",
+            "theme::row()",
+            "my_h_flex()",
+            ".pad_start(px(1.))",
+            ".inset_end(px(1.))",
+            ".justify_flex_end()",
+            "// .pl(px(1.)) in a comment",
+            ".pr_2() // rtl: physical",
+            ".left(px(2.)) // rtl: physical",
+        ] {
+            assert!(physical_lines(pass).is_empty(), "{pass} is not a physical edge");
+        }
+    }
+
+    /// The Rust files under `dir`, depth first.
+    fn rust_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("the source folder reads").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_physical_edges_outside_the_allow_list() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        assert!(files.len() > 20, "the scan found the Portal sources");
+        let mut hits = Vec::new();
+        for file in files {
+            let relative = file
+                .strip_prefix(&source)
+                .expect("under the source folder")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let pending = PENDING_05_04
+                .iter()
+                .any(|entry| relative == *entry || (entry.ends_with('/') && relative.starts_with(entry)));
+            if relative == "theme.rs" || pending {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("a source file reads");
+            for (number, line) in physical_lines(&text) {
+                hits.push(format!("{relative}:{number}: {}", line.trim()));
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "physical edges or bare h_flex() outside the allow list (use theme::row and the logical helpers, or mark the line `{PHYSICAL_MARKER}`):\n{}",
+            hits.join("\n")
+        );
     }
 
     #[test]

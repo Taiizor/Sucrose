@@ -1,7 +1,7 @@
 //! The connection banner (UI-SPEC E6): between the header row and the content, full width, 8 x 16 padding. Its text wraps
 //! onto more lines instead of being cut.
 
-use gpui_kit::component::{alert::Alert, button::Button, h_flex};
+use gpui_kit::component::{alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -12,6 +12,7 @@ use crate::{
     i18n::{tr, tr_with},
     ipc::ConnectionState,
     settings::performance::rule_keys,
+    theme::{self, Mirror as _},
 };
 
 /// The banner for `state`, or nothing while the Portal is connected. `on_retry` runs when the user presses Try Again,
@@ -31,8 +32,9 @@ pub fn connection_banner(
         ConnectionState::Failed => (Alert::error("connection-banner", tr("Portal.Connection.Failed")), true),
     };
     Some(
-        h_flex()
+        theme::row()
             .w_full()
+            .text_start()
             .px_4()
             .py_2()
             .gap_3()
@@ -71,8 +73,9 @@ pub fn rule_banner(runtime: Option<&RuntimeState>) -> Option<AnyElement> {
     let runtime = runtime?;
     let text = rule_banner_text(runtime.rule, runtime.rule_condition)?;
     Some(
-        h_flex()
+        theme::row()
             .w_full()
+            .text_start()
             .px_4()
             .py_2()
             .child(Alert::info("rule-banner", text).flex_1())

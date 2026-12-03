@@ -1,4 +1,5 @@
-//! Toasts (UI-SPEC E12) over gpui-component's notifications: bottom right above the status bar, at most 3 stacked (a 4th
+//! Toasts (UI-SPEC E12) over gpui-component's notifications: bottom right above the status bar (the bottom left in a
+//! right-to-left language: the placement is written for LTR and the notification stack mirrors it, D-23), at most 3 stacked (a 4th
 //! closes the oldest at once), 5 s, errors 8 s with a close button, warnings (a fallback engine, UI-SPEC E3) 12 s with a
 //! close button and a snooze action; the text wraps.
 
@@ -7,12 +8,13 @@ use std::{collections::VecDeque, time::Duration};
 use gpui_kit::component::{
     Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     notification::Notification,
 };
 use gpui_kit::*;
 use sucrose_core::settings::EngineType;
 use sucrose_ipc::portal::FallbackView;
+
+use crate::theme;
 
 /// The most toasts on screen.
 pub const MAX_TOASTS: usize = 3;
@@ -135,7 +137,7 @@ pub fn show_warning(
                         this.dismiss(window, cx);
                     }))
             });
-            h_flex().mt_2().gap_2().children(buttons).into_any_element()
+            theme::row().mt_2().gap_2().children(buttons).into_any_element()
         });
     show(Kind::Warning, note, window, cx);
 }

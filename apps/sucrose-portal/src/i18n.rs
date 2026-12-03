@@ -104,6 +104,12 @@ pub fn tr(key: &str) -> SharedString {
     SharedString::from(text)
 }
 
+/// The text of a key in the current locale as it is, without the isolates [`tr`] adds in a right-to-left language: for what
+/// leaves the window as plain text, such as the clipboard.
+pub fn tr_plain(key: &str) -> String {
+    lookup(key)
+}
+
 /// The text of a key with its `%{name}` placeholders filled from `args` (name, value). In a right-to-left language each value
 /// is cleaned of bidirectional controls and isolated by its first strong character, so a number, a version, a path or a
 /// theme title never reorders the sentence around it (T-05-04), and the sentence is an isolated run like [`tr`]'s.
