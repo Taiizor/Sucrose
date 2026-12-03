@@ -14,7 +14,7 @@ use std::{
 const UREQ_PATH: &str = concat!("ureq", "::");
 const UREQ_USE: &str = concat!("use ", "ureq");
 /// The call that switches certificate validation off; nothing may use it.
-const DISABLE: &str = concat!("disable_", "verification");
+const DISABLE: &str = "disable_verification";
 
 /// What a source file does wrong, one line per finding.
 fn source_findings(text: &str, in_sucrose_http_src: bool) -> Vec<String> {
