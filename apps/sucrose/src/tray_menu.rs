@@ -27,7 +27,8 @@ pub struct TrayState {
     pub rule: RuleState,
     /// Whether a Portal is running (it is registered with the service).
     pub portal_running: bool,
-    /// Whether the library holds a selected theme the app can start (it exists and its version is one the app can use).
+    /// Whether the library holds a theme Open Wallpaper can start (it exists and its version is one the app can use): one
+    /// the stored placement names after a tray Close, otherwise the selected theme.
     pub startable_selected: bool,
     /// General.AppExit: the exit item closes every Sucrose application instead of only the tray.
     pub app_exit: bool,
@@ -51,11 +52,11 @@ pub enum TrayCommand {
     Open,
     /// Open the Portal on `page`.
     OpenPortal(PortalPage),
-    /// Close the wallpaper of every one of these monitors.
+    /// Close the wallpaper of every one of these monitors: a stop for this run, no setting changes.
     Close(Vec<String>),
     /// Reload the wallpaper of every one of these monitors.
     Reload(Vec<String>),
-    /// Start the selected theme.
+    /// Open the wallpaper again: the stored placement after a tray Close, otherwise the selected theme.
     OpenWallpaper,
     /// Open this address in the default browser (always an https address built into the binary).
     OpenUrl(&'static str),

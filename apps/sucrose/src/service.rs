@@ -1554,18 +1554,15 @@ fn open_failed_tooltip() -> String {
 struct TrayMemo {
     /// The entries the tray shows now.
     shown: Vec<TrayEntry>,
-    /// The theme a tray Close closed, while nothing is selected any more (Span and Duplicate clear `Library.Selected` when a
-    /// wallpaper is removed): Open Wallpaper starts it again, as the legacy tray starts the selected theme after Close.
-    closed_theme: Option<String>,
-    /// The last look at whether the theme Open Wallpaper would start can start.
+    /// The last look at whether a theme Open Wallpaper would start can start.
     startable: Option<StartableCheck>,
 }
 
-/// One answer of the gate for the theme Open Wallpaper would start, kept for a few seconds: the menu is rebuilt after
-/// every event and must not read the theme's files each time.
+/// One answer of the gate for the themes Open Wallpaper would start, kept for a few seconds: the menu is rebuilt after
+/// every event and must not read the themes' files each time.
 struct StartableCheck {
     location: PathBuf,
-    folder: String,
+    folders: Vec<String>,
     startable: bool,
     at: Instant,
 }
@@ -1573,35 +1570,48 @@ struct StartableCheck {
 /// How long [`StartableCheck`] holds.
 const STARTABLE_TTL: Duration = Duration::from_secs(5);
 
-impl TrayMemo {
-    /// The theme Open Wallpaper starts: the selected one, else the one a tray Close closed.
-    fn candidate(&self, host: &SettingsHost) -> Option<String> {
-        let selected = &host.settings().library.selected;
-        if selected.is_empty() {
-            self.closed_theme.clone()
-        } else {
-            Some(selected.clone())
-        }
+/// The themes Open Wallpaper would start. After a tray Close: the ones the stored placement puts on the connected
+/// monitors, because every closed monitor gets its own theme back. Otherwise the selected one (`Library.Selected`),
+/// which Open Wallpaper starts through the Use path, as the legacy tray starts the selected theme.
+fn open_candidates(host: &SettingsHost, fleet: &Fleet) -> Vec<String> {
+    if fleet.closed_by_user {
+        let themes: BTreeSet<String> = fleet
+            .placement
+            .targets(&fleet.connected)
+            .into_iter()
+            .map(|target| target.theme)
+            .collect();
+        themes.into_iter().collect()
+    } else {
+        Some(host.settings().library.selected.clone())
+            .filter(|selected| !selected.is_empty())
+            .into_iter()
+            .collect()
     }
+}
 
+impl TrayMemo {
     /// Whether the library holds a theme Open Wallpaper can start: it exists and its version is one the app can use
     /// (the legacy rule of the item).
-    fn startable(&mut self, host: &SettingsHost, legacy_root: Option<&Path>) -> bool {
-        let (Some(root), Some(folder)) = (legacy_root, self.candidate(host)) else {
+    fn startable(&mut self, host: &SettingsHost, fleet: &Fleet, legacy_root: Option<&Path>) -> bool {
+        let folders = open_candidates(host, fleet);
+        let Some(root) = legacy_root.filter(|_| !folders.is_empty()) else {
             return false;
         };
         let location = host.settings().library_location(root);
         if let Some(check) = &self.startable
             && check.location == location
-            && check.folder == folder
+            && check.folders == folders
             && check.at.elapsed() < STARTABLE_TTL
         {
             return check.startable;
         }
-        let startable = check_selected(&location, &folder, &app_version(), PLAYABLE).is_ok();
+        let startable = folders
+            .iter()
+            .any(|folder| check_selected(&location, folder, &app_version(), PLAYABLE).is_ok());
         self.startable = Some(StartableCheck {
             location,
-            folder,
+            folders,
             startable,
             at: Instant::now(),
         });
@@ -1637,11 +1647,7 @@ fn tray_state(
     legacy_root: Option<&Path>,
 ) -> TrayState {
     let running = running_wallpapers(fleet, supervisor);
-    if !running.is_empty() {
-        // A wallpaper plays again: what a Close remembered is no longer wanted.
-        memo.closed_theme = None;
-    }
-    let startable_selected = running.is_empty() && memo.startable(host, legacy_root);
+    let startable_selected = running.is_empty() && memo.startable(host, fleet, legacy_root);
     TrayState {
         running,
         rule: fleet.rule_state(),
@@ -2899,19 +2905,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 },
                                 TrayCommand::Close(monitors) => {
                                     tracing::info!(monitors = monitors.len(), "Close Wallpaper chosen from the tray");
+                                    // A stop for this run: no setting is written (legacy: the engine stops).
                                     let closed = close_wallpapers(
                                         &monitors,
-                                        &mut host,
                                         &mut fleet,
                                         &Ctx {
                                             supervisor: &supervisor,
                                             renderers: &renderers,
                                         },
                                     );
-                                    if closed.theme.is_some() {
-                                        tray_memo.closed_theme = closed.theme;
-                                    }
-                                    if let Some(next) = closed.status {
+                                    if let Some(next) = closed {
                                         status = next;
                                         tracing::info!(status = %status.text(), "wallpaper status");
                                         if let Some(tray) = &tray {
@@ -2930,25 +2933,46 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     }
                                 }
                                 TrayCommand::OpenWallpaper => {
-                                    if let Some(folder) = tray_memo.candidate(&host) {
+                                    let ctx = Ctx {
+                                        supervisor: &supervisor,
+                                        renderers: &renderers,
+                                    };
+                                    let selected = host.settings().library.selected.clone();
+                                    let next = if fleet.closed_by_user {
+                                        // After a tray Close: the stored placement comes back, every monitor with its
+                                        // own theme.
+                                        open_wallpapers(
+                                            &host,
+                                            &mut fleet,
+                                            legacy_root.as_deref(),
+                                            platform.as_ref(),
+                                            &ctx,
+                                        )
+                                    } else if selected.is_empty() {
+                                        None
+                                    } else {
+                                        // Nothing runs and nothing was closed from the tray: the selected theme starts
+                                        // through the Use path, as the legacy tray starts it.
                                         let done = handle_use(
-                                            &folder,
+                                            &selected,
                                             &mut host,
                                             &mut fleet,
                                             legacy_root.as_deref(),
                                             platform.as_ref(),
-                                            &Ctx {
-                                                supervisor: &supervisor,
-                                                renderers: &renderers,
-                                            },
+                                            &ctx,
                                         );
                                         tracing::info!(outcome = ?done.outcome, "Open Wallpaper chosen from the tray");
-                                        if let Some(next) = done.status {
-                                            status = next;
+                                        done.status
+                                    };
+                                    if let Some(next) = next {
+                                        status = next;
+                                        if status.is_failure() {
+                                            tracing::warn!(status = %status.text(), "no wallpaper, the service waits in the tray");
+                                        } else {
                                             tracing::info!(status = %status.text(), "wallpaper status");
-                                            if let Some(tray) = &tray {
-                                                show_tray(tray, &status, fleet.rule());
-                                            }
+                                        }
+                                        if let Some(tray) = &tray {
+                                            show_tray(tray, &status, fleet.rule());
                                         }
                                     }
                                 }
@@ -4721,6 +4745,10 @@ struct Fleet {
     /// What the sound rules silence the wallpapers for now, if anything (PLAY-03, PLAY-04): every volume that reaches a
     /// renderer is 0 while this is set.
     silence: Option<Silence>,
+    /// The user closed the wallpaper from the tray (TRAY-02; the legacy Launcher stops the engine): no renderer is placed
+    /// until Open Wallpaper or a Use brings the wallpaper back. Never stored: `Library.Selected` and
+    /// `Engine.DisplayAssignments` stay as they are, so the next start of Sucrose plays them again.
+    closed_by_user: bool,
 }
 
 /// The renderers the service closed on purpose: by the fullscreen rule (FullScreenPerformance = Close, D-06), a restart
@@ -4839,6 +4867,7 @@ impl Fleet {
             replan_pending: false,
             volume,
             silence: None,
+            closed_by_user: false,
         }
     }
 
@@ -5532,7 +5561,8 @@ impl Fleet {
 
     /// Applies the monitors of a snapshot that two looks agreed on and re-places every renderer's surface, changed or
     /// not (legacy parity); the master is elected again only when monitors changed. An empty snapshot is the OS in the
-    /// middle of a hot-plug and changes nothing: the renderers stay until a snapshot with monitors arrives.
+    /// middle of a hot-plug and changes nothing: the renderers stay until a snapshot with monitors arrives. While the
+    /// user has the wallpaper closed from the tray the monitors are only taken note of: nothing is placed on them.
     fn apply_snapshot(&mut self, monitors: Vec<MonitorInfo>, ctx: &Ctx<'_>) -> Applied {
         if monitors.is_empty() {
             tracing::info!("the OS reports no monitor, the renderers stay as they are");
@@ -5540,6 +5570,10 @@ impl Fleet {
         }
         log_monitors_identified(&monitors);
         self.connected.clone_from(&monitors);
+        if self.closed_by_user {
+            tracing::info!("the wallpaper is closed from the tray, no renderer is placed");
+            return Applied::default();
+        }
         // Which of the connected monitors play, and what: the renderers follow the targets, not every monitor (D-01).
         let targets = self.placed(&monitors);
         let target_monitors: Vec<MonitorInfo> = targets.iter().map(|target| target.monitor.clone()).collect();
@@ -5946,6 +5980,9 @@ impl UseDone {
 /// In Per display the Use acts on the target monitor only (`Engine.ScreenDevice`, the first monitor when it names none):
 /// its entry of `Engine.DisplayAssignments` is replaced and only its renderer loads, restarts or starts (D-02); Span and
 /// Duplicate put the theme on every monitor.
+///
+/// A Use while the user has the wallpaper closed from the tray opens the wallpaper again as a whole, as the legacy Use
+/// starts the engine: the stored placement is applied, the Use in it, so every other monitor gets its own theme back.
 fn handle_use(
     folder: &str,
     host: &mut SettingsHost,
@@ -6002,7 +6039,8 @@ fn handle_use(
             }
             None => (
                 settings.library.selected.as_str(),
-                fleet.has_jobs() && !ctx.supervisor.pids().is_empty(),
+                // After a tray Close nothing of the fleet runs: a renderer that is still ending does not count.
+                fleet.has_jobs() && !fleet.closed_by_user && !ctx.supervisor.pids().is_empty(),
                 fleet.job().map(|job| job.engine),
             ),
         };
@@ -6094,11 +6132,18 @@ fn handle_use(
         return UseDone::applied(Some(Status::Starting { title, fallback }));
     }
     apply_gpu_preference(platform, host.settings().engine.gpu_preference);
-    let applied = match &target {
-        Some(monitor) => fleet.start_target(monitor, job, ctx),
-        None => {
-            fleet.adopt_job(job);
-            fleet.apply_snapshot(covered, ctx)
+    let applied = if fleet.closed_by_user {
+        // The wallpaper was closed from the tray: the Use opens all of it again, like a start of Sucrose.
+        rebuild_jobs(host.settings(), fleet, root);
+        fleet.adopt_job(job);
+        fleet.open_by_user(covered, ctx)
+    } else {
+        match &target {
+            Some(monitor) => fleet.start_target(monitor, job, ctx),
+            None => {
+                fleet.adopt_job(job);
+                fleet.apply_snapshot(covered, ctx)
+            }
         }
     };
     // Its timer and notifications follow after the event (see `GovernorInputs`).
@@ -6187,10 +6232,33 @@ impl Fleet {
         self.monitors.retain(|monitor| monitor.id != id);
         self.elect(ctx);
     }
+
+    /// Close Wallpaper from the tray (TRAY-02, D-33; the legacy Launcher stops the engine): the renderer of every
+    /// monitor closes, also one a rule holds closed or that waits for a restart, and nothing is placed again until
+    /// [`Fleet::open_by_user`] or a Use. No setting is touched: the placement stays what the settings say, so Open
+    /// Wallpaper and the next start of Sucrose play it again. Returns how many monitors lost their renderer.
+    fn close_by_user(&mut self, ctx: &Ctx<'_>) -> usize {
+        let ids = self.monitor_ids();
+        for id in &ids {
+            self.drop_monitor(id, ctx);
+        }
+        self.closed_by_user = true;
+        ids.len()
+    }
+
+    /// Open Wallpaper after a tray Close: the placement is applied to `monitors` as a start of Sucrose applies it, so
+    /// every monitor that has a wallpaper assigned gets its own theme back.
+    fn open_by_user(&mut self, monitors: Vec<MonitorInfo>, ctx: &Ctx<'_>) -> Applied {
+        self.closed_by_user = false;
+        self.apply_snapshot(monitors, ctx)
+    }
 }
 
 /// What the tray says when the last wallpaper was removed.
 const WALLPAPER_REMOVED: &str = "the wallpaper was removed";
+
+/// What the tray says while the user has the wallpaper closed from the tray.
+const WALLPAPER_CLOSED: &str = "the wallpaper was closed";
 
 /// Handles the Portal's Remove Wallpaper (D-07). Never deletes a theme or a file: it only changes what the settings
 /// assign.
@@ -6389,9 +6457,10 @@ impl Fleet {
     }
 
     /// Whether a wallpaper is still wanted: a theme is selected and at least one monitor's renderer runs, is about to
-    /// start, or waits for the fullscreen rule to bring it back. A renderer that ended for good does not count.
+    /// start, or waits for the fullscreen rule to bring it back. A renderer that ended for good does not count, and
+    /// nothing is wanted while the user has the wallpaper closed from the tray.
     fn wallpaper_wanted(&self) -> bool {
-        if !self.has_jobs() {
+        if !self.has_jobs() || self.closed_by_user {
             return false;
         }
         let slots = self.slots.active_slots();
@@ -6814,40 +6883,100 @@ fn plan_for(
     job_for(&theme, engine, pause, theme_mode, user_agent, engines)
 }
 
-/// What a tray Close did.
-struct ClosedByTray {
-    /// The new tray status, when no renderer is left.
-    status: Option<Status>,
-    /// The theme that was closed, for Open Wallpaper to start again.
-    theme: Option<String>,
+/// Close Wallpaper from the tray (D-33; legacy: "stop the engine"): a stop for this run. `monitors` are the monitors
+/// that run a wallpaper; when there is one, the renderer of every monitor closes through the close path of a monitor
+/// that lost its wallpaper (T-05-13) and the fleet places nothing until Open Wallpaper or a Use. Nothing is written:
+/// `Library.Selected` and `Engine.DisplayAssignments` stay, so Open Wallpaper brings every monitor back with its own
+/// theme and the next start of Sucrose plays the wallpaper again. No theme or file is deleted and no C# process is
+/// touched. Returns the new tray status, `None` when nothing ran.
+fn close_wallpapers(monitors: &[String], fleet: &mut Fleet, ctx: &Ctx<'_>) -> Option<Status> {
+    if monitors.is_empty() {
+        tracing::debug!("Close Wallpaper ignored: no wallpaper runs");
+        return None;
+    }
+    let closed = fleet.close_by_user(ctx);
+    tracing::info!(
+        monitors = closed,
+        "the wallpaper was closed from the tray, the settings stay as they are"
+    );
+    Some(Status::NoWallpaper {
+        reason: WALLPAPER_CLOSED.to_owned(),
+    })
 }
 
-/// Close Wallpaper from the tray (D-33): every monitor in `monitors` loses its wallpaper through the path of the Portal's
-/// Remove Wallpaper (T-05-13): in Per display the entry of each monitor leaves the assignments and its renderer closes;
-/// in Span and Duplicate the single wallpaper stops. No theme or file is deleted and no C# process is touched.
-fn close_wallpapers(monitors: &[String], host: &mut SettingsHost, fleet: &mut Fleet, ctx: &Ctx<'_>) -> ClosedByTray {
-    let selected = host.settings().library.selected.clone();
-    let theme = Some(selected)
-        .filter(|selected| !selected.is_empty())
-        .or_else(|| monitors.first().map(|id| fleet.theme_of_monitor(id)))
-        .filter(|theme| !theme.is_empty());
-    let mut status = None;
-    if fleet.placement.mode == DisplayScreenType::PerDisplay {
-        for id in monitors {
-            let Some(stable) = fleet
-                .monitors
-                .iter()
-                .find(|monitor| monitor.id == *id)
-                .map(|monitor| monitor.stable_id().to_owned())
-            else {
-                continue;
-            };
-            status = handle_remove(Some(&stable), host, fleet, ctx).or(status);
-        }
-    } else if !monitors.is_empty() {
-        status = handle_remove(None, host, fleet, ctx);
+/// Builds the fleet's jobs again from the settings as saved now, through the gate, as a start of Sucrose builds them:
+/// the job of the selected theme and those of the other themes the placement names. Only for a fleet without a
+/// renderer. Returns the status a start shows.
+fn rebuild_jobs(settings: &Settings, fleet: &mut Fleet, legacy_root: &Path) -> Status {
+    let plan = plan_from(settings, legacy_root, &fleet.engines);
+    fleet.jobs.clear();
+    fleet.fallbacks.clear();
+    for job in plan.job.into_iter().chain(plan.others.into_values()) {
+        fleet.adopt_job(job);
     }
-    ClosedByTray { status, theme }
+    plan.status
+}
+
+/// Open Wallpaper from the tray after a tray Close (legacy: the Launcher starts the engine for the stored selection): the
+/// wallpaper comes back the way a start of Sucrose brings it. The jobs are built again from the settings as saved now
+/// and the stored placement is applied to the monitors the OS reports, so every monitor gets its own theme back.
+/// Ignored while the library moves or a rule holds the wallpaper, as a Use is refused then. Returns the new tray status,
+/// `None` when nothing was done.
+fn open_wallpapers(
+    host: &SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&Path>,
+    platform: &dyn sucrose_platform::Platform,
+    ctx: &Ctx<'_>,
+) -> Option<Status> {
+    let root = legacy_root?;
+    if fleet.library_move.is_some() {
+        tracing::info!("Open Wallpaper ignored: the library is being moved");
+        return None;
+    }
+    if fleet.rule_state() != RuleState::None {
+        tracing::info!("Open Wallpaper ignored: a rule holds the wallpaper");
+        return None;
+    }
+    let mut status = rebuild_jobs(host.settings(), fleet, root);
+    let Some(screen) = fleet.screen() else {
+        // No theme passed the gate: nothing can be placed, and the status says why.
+        return Some(status);
+    };
+    apply_gpu_preference(platform, host.settings().engine.gpu_preference);
+    let monitors = with_area(platform.monitors(), screen);
+    let connected = monitors.len();
+    let applied = fleet.open_by_user(monitors, ctx);
+    // Its timer and notifications follow after the event (see `GovernorInputs`).
+    if fleet.governor.is_none() {
+        let settings = host.settings();
+        start_governor(
+            fleet,
+            &RuleSet::from_settings(&settings.backgroundog),
+            settings.backgroundog.pause,
+        );
+    }
+    tracing::info!(
+        started = applied.started,
+        failed = applied.failed,
+        connected,
+        "Open Wallpaper chosen from the tray, the stored placement was applied"
+    );
+    if connected == 0 {
+        status = Status::NoWallpaper {
+            reason: NO_MONITOR.to_owned(),
+        };
+    } else if applied.started == 0 && applied.failed > 0 {
+        status = Status::Failed {
+            reason: "no renderer could be started for the theme".to_owned(),
+            hint: CHECK_THE_LOG.to_owned(),
+        };
+    } else if applied.started == 0 {
+        status = Status::NoWallpaper {
+            reason: NOTHING_PLACED.to_owned(),
+        };
+    }
+    Some(status)
 }
 
 /// Reload Wallpaper from the tray (D-33): the wallpapers of every theme that has a job restart, built again from the
@@ -9344,6 +9473,333 @@ mod tests {
         );
         assert_eq!(fleet.shown_theme(""), None);
         assert!(fleet.displays(&[]).iter().all(|view| view.theme.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Platform that reports the given monitors and nothing else.
+    struct MonitorsFake(Vec<MonitorInfo>);
+
+    impl sucrose_platform::Platform for MonitorsFake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities::default()
+        }
+
+        fn monitors(&self) -> Vec<MonitorInfo> {
+            self.0.clone()
+        }
+    }
+
+    /// Writes a Video theme the gate accepts into the library below `root` (`<root>/Library/<folder>`).
+    fn write_video_theme(root: &Path, folder: &str) {
+        let dir = root.join("Library").join(folder);
+        std::fs::create_dir_all(&dir).expect("the theme folder is made");
+        let info = format!(
+            r#"{{"AppVersion":"1.0.0.0","Title":"Title of {folder}","Type":3,"Source":"video.mp4","License":null}}"#
+        );
+        std::fs::write(dir.join("SucroseInfo.json"), info).expect("the info file is written");
+        std::fs::write(dir.join("video.mp4"), b"no real video").expect("the source file is written");
+    }
+
+    /// A supervisor whose spawn fails instead of starting a process: what counts is that a start is tried.
+    fn no_spawn_supervisor() -> Arc<Supervisor> {
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        supervisor.begin_shutdown();
+        supervisor
+    }
+
+    /// The monitor and theme of each target, in order.
+    fn target_pairs(targets: &[Target]) -> Vec<(&str, &str)> {
+        targets
+            .iter()
+            .map(|target| (target.monitor.id.as_str(), target.theme.as_str()))
+            .collect()
+    }
+
+    /// The theme each monitor of the fleet is placed with, by device name.
+    fn placed_themes(fleet: &Fleet) -> Vec<(&str, &str)> {
+        fleet
+            .targets
+            .iter()
+            .map(|(id, theme)| (id.as_str(), theme.as_str()))
+            .collect()
+    }
+
+    /// The theme folder the renderer on `monitor` reads from its assignment when it starts.
+    fn assigned_dir(fleet: &Fleet, monitor: &str) -> String {
+        let slot = fleet.slots.slot_of(monitor).expect("a slot");
+        lock_assignments(&fleet.assignments)[&slot].theme_dir.clone()
+    }
+
+    #[test]
+    fn a_tray_close_in_per_display_writes_no_setting_and_open_wallpaper_gives_each_monitor_its_own_theme_back() {
+        let (mut fleet, renderers, logs, host, dir) = per_display_fleet(
+            &[(D1, "main"), (D9, "other")],
+            &both_monitors(),
+            "tray-close-per-display",
+        );
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+        let stored = (
+            host.settings().engine.display_assignments.clone(),
+            host.settings().library.selected.clone(),
+        );
+        assert_eq!(
+            open_candidates(&host, &fleet),
+            ["main"],
+            "before a Close it is the selected theme"
+        );
+        assert_eq!(
+            close_wallpapers(&[], &mut fleet, &ctx),
+            None,
+            "with nothing running there is nothing to close"
+        );
+        assert!(!fleet.closed_by_user);
+
+        let status = close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx);
+
+        assert_eq!(
+            status,
+            Some(Status::NoWallpaper {
+                reason: WALLPAPER_CLOSED.to_owned()
+            })
+        );
+        for slot in slots {
+            assert!(was_told_to_close(&logs, slot), "slot {slot}");
+        }
+        assert!(fleet.monitors.is_empty() && fleet.closed_by_user);
+        assert!(
+            !fleet.wallpaper_wanted(),
+            "nothing is wanted while the user has it closed"
+        );
+        // No setting changed: not in memory, not in the fleet and not in the file a restart reads.
+        assert_eq!(
+            (
+                host.settings().engine.display_assignments.clone(),
+                host.settings().library.selected.clone()
+            ),
+            stored
+        );
+        assert_eq!(fleet.placement.assignments, stored.0);
+        drop(host);
+        let (host, _) = SettingsHost::open(&dir, None);
+        assert_eq!(
+            target_pairs(&Placement::from_settings(host.settings()).targets(&both_monitors())),
+            [(D1, "main"), (D9, "other")],
+            "a restart plays both monitors again"
+        );
+
+        // A monitor change while the wallpaper is closed is taken note of and places nothing.
+        assert_eq!(
+            fleet.apply_snapshot(both_monitors()[..1].to_vec(), &ctx),
+            Applied::default()
+        );
+        assert_eq!(open_candidates(&host, &fleet), ["main"], "only DISPLAY1 is connected");
+        assert_eq!(fleet.apply_snapshot(both_monitors(), &ctx), Applied::default());
+        assert!(fleet.monitors.is_empty() && fleet.targets.is_empty());
+        assert!(
+            lock_assignments(&fleet.assignments).is_empty(),
+            "no renderer has an assignment to start with"
+        );
+        assert_eq!(
+            open_candidates(&host, &fleet),
+            ["main", "other"],
+            "Open Wallpaper starts both themes"
+        );
+
+        let applied = fleet.open_by_user(both_monitors(), &ctx);
+
+        assert_eq!(
+            applied,
+            Applied { started: 0, failed: 2 },
+            "a start was tried for both monitors (this supervisor starts no process)"
+        );
+        assert!(!fleet.closed_by_user);
+        assert_eq!(placed_themes(&fleet), [(D1, "main"), (D9, "other")]);
+        assert_eq!(assigned_dir(&fleet, D1), "C:/themes/main");
+        assert_eq!(assigned_dir(&fleet, D9), "C:/themes/other");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tray_close_in_duplicate_keeps_the_selection_so_open_wallpaper_and_a_restart_play_it_again() {
+        let (mut fleet, renderers, logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "main")], &both_monitors(), "tray-close-duplicate");
+        duplicate_of_main(&mut fleet);
+        host.update(|settings| settings.engine.display_screen_type = DisplayScreenType::SameDuplicate)
+            .expect("the settings are saved");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+
+        let status = close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx);
+
+        assert!(matches!(status, Some(Status::NoWallpaper { .. })), "{status:?}");
+        for slot in slots {
+            assert!(was_told_to_close(&logs, slot), "slot {slot}");
+        }
+        assert_eq!(
+            host.settings().library.selected,
+            "main",
+            "the selection survives the Close"
+        );
+        assert_eq!(fleet.placement.selected, "main");
+        assert_eq!(open_candidates(&host, &fleet), ["main"]);
+        drop(host);
+        let (restarted, _) = SettingsHost::open(&dir, None);
+        assert_eq!(
+            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors())),
+            [(D1, "main"), (D9, "main")],
+            "a restart plays it on both monitors again"
+        );
+
+        let applied = fleet.open_by_user(both_monitors(), &ctx);
+
+        assert_eq!(applied, Applied { started: 0, failed: 2 });
+        assert_eq!(placed_themes(&fleet), [(D1, "main"), (D9, "main")]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tray_close_in_span_closes_the_one_renderer_and_open_wallpaper_starts_one_over_every_monitor_again() {
+        let (mut fleet, renderers, logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-close-span");
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        host.update(|settings| settings.engine.display_screen_type = DisplayScreenType::SpanAcross)
+            .expect("the settings are saved");
+        // The renderer connection of the fixture stands in for the one renderer of the span.
+        let span = placement::span_target(&fleet.connected, ScreenArea::DisplayBound, "main").expect("a target");
+        let slot = fleet.slots.slot_of(D1).expect("a slot");
+        fleet.monitors = vec![span.monitor.clone()];
+        fleet.targets = BTreeMap::from([(SPAN_TARGET.to_owned(), "main".to_owned())]);
+        fleet.slots = SlotMap::default();
+        assert_eq!(fleet.slots.assign(SPAN_TARGET), Some(slot));
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        let status = close_wallpapers(&[SPAN_TARGET.to_owned()], &mut fleet, &ctx);
+
+        assert!(matches!(status, Some(Status::NoWallpaper { .. })), "{status:?}");
+        assert!(was_told_to_close(&logs, slot));
+        assert!(fleet.monitors.is_empty() && fleet.closed_by_user);
+        assert_eq!(
+            host.settings().library.selected,
+            "main",
+            "the selection survives the Close"
+        );
+        assert_eq!(open_candidates(&host, &fleet), ["main"]);
+        drop(host);
+        let (restarted, _) = SettingsHost::open(&dir, None);
+        assert_eq!(
+            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors())),
+            [(SPAN_TARGET, "main")],
+            "a restart plays the span again"
+        );
+
+        let applied = fleet.open_by_user(both_monitors(), &ctx);
+
+        assert_eq!(
+            applied,
+            Applied { started: 0, failed: 1 },
+            "one renderer over both monitors"
+        );
+        assert_eq!(placed_themes(&fleet), [(SPAN_TARGET, "main")]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_wallpaper_after_a_tray_close_builds_the_jobs_again_and_waits_while_a_rule_holds_the_wallpaper() {
+        let (mut fleet, renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "tray-open");
+        write_video_theme(&dir, "main");
+        write_video_theme(&dir, "other");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let platform = MonitorsFake(both_monitors());
+        close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx).expect("the wallpaper was closed");
+
+        // A click that was on its way while a rule holds the wallpaper does nothing, as a Use is refused then.
+        fleet.governor = Some(triggered(PerformanceType::Close, &[D1]));
+        assert_eq!(open_wallpapers(&host, &mut fleet, Some(&dir), &platform, &ctx), None);
+        assert!(fleet.closed_by_user && fleet.monitors.is_empty());
+        fleet.governor = None;
+
+        let status = open_wallpapers(&host, &mut fleet, Some(&dir), &platform, &ctx);
+
+        // This supervisor starts no process, so the start that was tried for both monitors reads as a failure.
+        assert!(matches!(status, Some(Status::Failed { .. })), "{status:?}");
+        assert!(!fleet.closed_by_user);
+        assert_eq!(placed_themes(&fleet), [(D1, "main"), (D9, "other")]);
+        assert_eq!(
+            fleet.jobs["main"].title, "Title of main",
+            "the job was built again from the library"
+        );
+        assert_eq!(fleet.jobs["other"].title, "Title of other");
+        assert!(assigned_dir(&fleet, D9).replace('\\', "/").ends_with("Library/other"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_use_after_a_tray_close_opens_the_whole_wallpaper_again() {
+        let (mut fleet, renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "tray-close-use");
+        for theme in ["main", "other", "third"] {
+            write_video_theme(&dir, theme);
+        }
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let platform = MonitorsFake(both_monitors());
+        close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx).expect("the wallpaper was closed");
+
+        let done = handle_use("third", &mut host, &mut fleet, Some(&dir), &platform, &ctx);
+
+        // This supervisor starts no process, so the start that was tried for both monitors reads as a failure.
+        assert!(matches!(done.outcome, UseOutcome::Failed { .. }), "{:?}", done.outcome);
+        assert!(!fleet.closed_by_user, "the Use opened the wallpaper again");
+        assert_eq!(
+            placed_themes(&fleet),
+            [(D1, "third"), (D9, "other")],
+            "the target monitor plays the used theme and the other monitor its own"
+        );
+        assert_eq!(host.settings().library.selected, "third");
+        let stored: Vec<(String, String)> = host
+            .settings()
+            .engine
+            .display_assignments
+            .iter()
+            .flatten()
+            .map(|entry| (entry.monitor_id.clone(), entry.theme.clone()))
+            .collect();
+        assert_eq!(
+            stored,
+            [(D1.to_owned(), "third".to_owned()), (D9.to_owned(), "other".to_owned())],
+            "only the entry of the target monitor changed"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
