@@ -208,6 +208,13 @@ Scratch data folder `target/rtl-a` (a library of two synthetic themes, settings 
 **5. Debug selectors in production code**
 - The tests read bounds through `debug_selector` on the header tab and gear, the card overlays and the pagination parts. The call costs nothing at run time in a release build (the closure is only evaluated for tests and the inspector).
 
+### Recorded after the review
+
+**6. The A2 capture of the plan's Flagged assumptions was not made (finding MH-2)**
+- **Plan:** "Task 2 captures one Arabic and one Hebrew sentence that end in a period and a number; if the isolates are ignored, `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C and the capture is repeated" (05-RESEARCH step A-03 names the same capture as the proof of assumption A2).
+- **What happened:** neither capture was made. The two captures of this plan show the library page in Arabic, which has no sentence that ends in a period or a number, and Hebrew was never drawn on screen. The tests of the isolates compare code points in the string, so they cannot show what DirectWrite does with U+2066 ... U+2069. The first version of this SUMMARY listed the step only under "Not run, only read or reasoned".
+- **Why it is still open:** it was not caught up after the review. While the glyphs of a right-to-left run are placed from left to right (finding MH-1, `docs/GPUI.md` "Right-to-left (D-23)" limit 1) a capture cannot show whether the isolates are honoured, so no run was made for it. The capture, in Arabic and in Hebrew, waits for the maintainer's decision on the glyph order; until then A2 stays an assumption, the whole isolate design of `tr`, `tr_with` and `bidi_wrap` rests on it, and eye check R1 of 05-18 (the General page in Arabic only) does not settle it for Hebrew.
+
 ### Interpretation notes
 
 - The plan expected the library view, banner, status bar and cards to move "labels kept from construction" into `render`. Only the status bar quote was built at construction; the library page, the banner, the pagination bar and the cards already asked for every text at draw time, so no change was needed there and `PortalApp::on_language_changed` did not have to be extended (05-02's note that 05-03 would extend it is not needed: `live_switch_relabels_library_and_chrome` shows the first frame after the switch is in the new language without it).
@@ -227,7 +234,7 @@ Not run, only read or reasoned:
 - No Linux or macOS build; the new code has no `cfg(target_os)` arm (only `cfg(test)` and `cfg_attr(not(test))`).
 - Toasts mirror through gpui-component's `logical_anchor` (read in its source and its tests), no GPUI test of the toast position was written and none was captured.
 - Hebrew was only run in the unit tests (bounds), not captured; the dialogs, the pagination bar and the card overlays in Arabic were measured by bounds, not captured (the capture shows the library, the hover ring and one Customize icon).
-- Open assumption A2: that DirectWrite honours the Unicode isolates for a sentence that ends in a period or a number. No such sentence was on screen, and the capture shows the Arabic text drawn backwards (finding MH-1), so it says nothing about the isolates; eye check R1 of step 05-18 decides, and `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C if it does not.
+- Open assumption A2: that DirectWrite honours the Unicode isolates for a sentence that ends in a period or a number. No such sentence was on screen, and the capture shows the Arabic text drawn backwards (finding MH-1), so it says nothing about the isolates; eye check R1 of step 05-18 decides, and `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C if it does not. The capture the plan named for this in Task 2 was not made: Deviations, item 6.
 - Caret and selection across direction boundaries (R2), the native tray menu (05-07) and font fallback on the other pages (05-18) are not measured.
 - The fill direction of the install dialog's `Progress` bar in RTL was not looked at (UI-SPEC lists progress bars; the settings sliders are 05-04).
 - Windows RTL taskbar: the tray hint illustration puts the icon at the end of a mirrored row; whether a real RTL Windows taskbar has the tray at the left was not checked.
