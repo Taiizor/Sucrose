@@ -267,6 +267,10 @@ impl RenderOnce for FooterLine {
 /// The least width at which `text` takes no more than two lines in `style`: the wider part of its best split at a
 /// space, and half of its one-line width when it has no space (such a text breaks anywhere). It is never less than half
 /// of the one-line width and never more than all of it, whatever the text system reports.
+///
+/// Only the widths of lines shaped on their own are read, never the place of a character inside a line
+/// (`x_for_index`): a text system may store the glyphs of a right-to-left run from the left of the line, last character
+/// first, and the place of a character is then not the width of the text before it.
 fn two_line_width(text: &SharedString, style: &TextStyle, window: &Window) -> Pixels {
     // One line is shaped, so a line break in the text counts as a space.
     let text = if text.contains('\n') {
@@ -275,17 +279,21 @@ fn two_line_width(text: &SharedString, style: &TextStyle, window: &Window) -> Pi
         text.clone()
     };
     let font_size = style.font_size.to_pixels(window.rem_size());
-    let line = window
-        .text_system()
-        .shape_line(text.clone(), font_size, &[style.to_run(text.len())], None);
+    let width_of = |part: &str| {
+        window
+            .text_system()
+            .layout_line(part, font_size, &[style.to_run(part.len())], None)
+            .width
+    };
+    let whole = width_of(&text);
     text.match_indices(' ')
         .map(|(at, _)| {
-            // The first line keeps the space it ends in.
-            let first = line.x_for_index(at + 1).clamp(px(0.), line.width);
-            first.max(line.width - first)
+            // The first line keeps the space it ends in: it is what the second line leaves of the whole line.
+            let second = width_of(&text[at + 1..]).clamp(px(0.), whole);
+            second.max(whole - second)
         })
         .min()
-        .unwrap_or(line.width / 2.)
+        .unwrap_or(whole / 2.)
         .ceil()
 }
 
@@ -576,8 +584,10 @@ mod tests {
 
     // Not `use gpui_kit::*`: its `test` macro would shadow the built-in attribute.
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels, Point, Render,
-        SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+        Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, InteractiveElement as _,
+        IntoElement, LineLayout, Modifiers, NoopTextSystem, ParentElement as _, Pixels, PlatformTextSystem, Point,
+        Render, RenderGlyphParams, SharedString, Size, Styled as _, TestAppContext, TextRenderingMode,
+        VisualTestContext, Window, div, point, px,
     };
 
     use sucrose_core::language::{Language, Source};
@@ -782,6 +792,99 @@ mod tests {
                 assert!(same(control.right(), label.right()), "{code}: {control:?} {label:?}");
             }
         }
+    }
+
+    /// The text system of the test platform, except that a line with Hebrew or Arabic letters keeps its glyphs the way
+    /// the pinned macOS text system is read to keep a right-to-left run: at the same places from the left of the line,
+    /// last character first. The test platform's own keeps every line first character first.
+    struct StoredFromTheLeft(NoopTextSystem);
+
+    impl PlatformTextSystem for StoredFromTheLeft {
+        fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+            self.0.add_fonts(fonts)
+        }
+
+        fn all_font_names(&self) -> Vec<String> {
+            self.0.all_font_names()
+        }
+
+        fn font_id(&self, descriptor: &Font) -> gpui_kit::Result<FontId> {
+            self.0.font_id(descriptor)
+        }
+
+        fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+            self.0.font_metrics(font_id)
+        }
+
+        fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> gpui_kit::Result<Bounds<f32>> {
+            self.0.typographic_bounds(font_id, glyph_id)
+        }
+
+        fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> gpui_kit::Result<Size<f32>> {
+            self.0.advance(font_id, glyph_id)
+        }
+
+        fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+            self.0.glyph_for_char(font_id, ch)
+        }
+
+        fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> gpui_kit::Result<Bounds<DevicePixels>> {
+            self.0.glyph_raster_bounds(params)
+        }
+
+        fn rasterize_glyph(
+            &self,
+            params: &RenderGlyphParams,
+            raster_bounds: Bounds<DevicePixels>,
+        ) -> gpui_kit::Result<(Size<DevicePixels>, Vec<u8>)> {
+            self.0.rasterize_glyph(params, raster_bounds)
+        }
+
+        fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+            let mut layout = self.0.layout_line(text, font_size, runs);
+            if text.chars().any(|letter| ('\u{0590}'..='\u{06FF}').contains(&letter)) {
+                for run in &mut layout.runs {
+                    // Every letter of these texts is as wide as the next, so the places stay and the glyphs turn round.
+                    let places: Vec<_> = run.glyphs.iter().map(|glyph| glyph.position).collect();
+                    run.glyphs.reverse();
+                    for (glyph, place) in run.glyphs.iter_mut().zip(places) {
+                        glyph.position = place;
+                    }
+                }
+            }
+            layout
+        }
+
+        fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+            self.0.recommended_rendering_mode(font_id, font_size)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn settings_footer_label_of_two_lines_keeps_its_control_when_right_to_left_glyphs_are_stored_from_the_left(
+        cx: &mut TestAppContext,
+    ) {
+        // The words of "A footer label of two lines" in Hebrew letters, isolated as `tr_label` isolates a Hebrew label:
+        // 29 characters where 18 fit beside the control, and its better half is 16. In this text system the first
+        // stored glyph of the line is its last character, at the left edge.
+        const LABEL: &str = "\u{2067}א בגדהוז חטיכל מנ סעפ צקרשת\u{2069}";
+        let mut cx = TestAppContext::build_with_text_system(
+            cx.dispatcher.clone(),
+            None,
+            std::sync::Arc::new(StoredFromTheLeft(NoopTextSystem)),
+        );
+        let [_, _, one_line, _] = narrow_parts("Title", "Label", "HE", &mut cx);
+        let [_, _, label, control] = narrow_parts("Title", LABEL, "HE", &mut cx);
+        assert!(
+            same(label.size.height, one_line.size.height * 2.),
+            "the footer label takes two lines: {label:?} against the one line of {one_line:?}"
+        );
+        // Hebrew: the control is at the left of its label.
+        assert!(
+            control.right() <= label.left() && same(control.center().y, label.center().y),
+            "a label of two lines keeps its control {control:?} beside it: {label:?}"
+        );
+        cx.update(|cx| cx.quit());
     }
 
     /// Rests the pointer on `at` for longer than a tooltip waits; returns the texts of the select tooltips that came up.
