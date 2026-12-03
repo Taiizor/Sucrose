@@ -161,7 +161,7 @@ Debug and release runs on a scratch data folder (`SUCROSE_DATA_DIR`, service `--
 | `Portal.OtherAbout.Update` | `{0}` | `apps/sucrose-portal/src/dialogs/about.rs:63` (`replace("{0}", version)`) |
 | `Portal.OtherAbout.Update.Description` | `{0}` | none found by grep (the text is not used by a Rust call yet) |
 | `Portal.OtherSettingPage.Developer.DeveloperHint` | `{0}` | `apps/sucrose-portal/src/settings/other.rs:102` (`replace("{0}", ...)`) |
-| `Portal.PersonalSettingPage.Server.ServerHint` | `{0}`, `{2}` | none found by grep (store server hint, not used in Round A) |
+| `Portal.PersonalSettingPage.Server.ServerHint` | `{0}`, `{1}`, `{2}` | none found by grep (store server hint, not used in Round A); the legacy call fills `{0}` with the GitHub server name, `{1}` with the Soferity server name and `{2}` with the Key label (`PersonalSettingViewModel.cs`) |
 
 ## Task Commits
 
