@@ -1,0 +1,260 @@
+---
+phase: 05-m4-product-features
+plan: 03
+subsystem: ui
+tags: [rtl, gpui-kit, i18n, unicode-isolates, mirroring, library, dialogs]
+
+requires:
+  - phase: 05-m4-product-features
+    provides: "i18n::apply_language, applied_locale, test_log, PortalApp::on_language_changed and the live switch (05-02)"
+provides:
+  - "theme::direction() as the one source of the layout direction; theme::row() (a flex row reversed in RTL); theme::Mirror (pad, margin, inset, border, round, text and row_dir by logical edge); theme::flip_icon for the six directional icons"
+  - "In RTL, tr isolates a translated text as one RTL run and an English fallback as one LTR run; tr_with cleans and isolates every value (T-05-04); tr_plain gives the text without isolates for the clipboard"
+  - "Mirrored header, banner, status bar, toast stack, library grid, card overlays, pagination and dialogs; dialogs::footer() with the primary action at the right edge in both directions"
+  - "The scan test no_physical_edges_outside_the_allow_list and the PENDING_05_04 list that plan 05-04 empties"
+  - "docs/GPUI.md section Right-to-left (D-23) with the GPUI limits and who checks each"
+affects: [05-04, 05-07, 05-14, 05-15, 05-16, 05-17, 05-18]
+
+actuals:
+  tokens: 25000
+  tasks: 2
+  commits: 2
+
+commits: 2
+plan_head_before: 95e4a85ec3b3ed9ff1d9b33c015a0f32a9d62559
+plan_head_after: 3e0e7339e9841fb708a5ad5ded38008f0777b573
+
+tech-stack:
+  added: []
+  patterns:
+    - "A row is built with theme::row(), never h_flex(); an absolute or padded edge goes through Mirror (pad_start, inset_end, ...); a line that is physical on purpose ends in `// rtl: physical`"
+    - "A test reads the bounds of marked elements (debug_selector plus window.debug_bounds) in English, Arabic and Hebrew and compares them"
+
+key-files:
+  created: []
+  modified:
+    - apps/sucrose-portal/src/theme.rs
+    - apps/sucrose-portal/src/i18n.rs
+    - apps/sucrose-portal/src/header.rs
+    - apps/sucrose-portal/src/banner.rs
+    - apps/sucrose-portal/src/status_bar.rs
+    - apps/sucrose-portal/src/toast.rs
+    - apps/sucrose-portal/src/library/card.rs
+    - apps/sucrose-portal/src/library/grid.rs
+    - apps/sucrose-portal/src/library/layout.rs
+    - apps/sucrose-portal/src/library/mod.rs
+    - apps/sucrose-portal/src/library/pagination.rs
+    - apps/sucrose-portal/src/dialogs/mod.rs
+    - apps/sucrose-portal/src/dialogs/tray_hint.rs
+    - apps/sucrose-portal/src/dialogs/display.rs
+    - apps/sucrose-portal/src/dialogs/restart.rs
+    - apps/sucrose-portal/src/dialogs/move_library.rs
+    - apps/sucrose-portal/src/dialogs/install.rs
+    - apps/sucrose-portal/src/app/editor.rs
+    - docs/GPUI.md
+    - docs/FEATURES.md
+
+key-decisions:
+  - "The dialog footer follows UI-SPEC over gpui-component: the primary action is at the start edge in RTL, which is the right edge, the same place as in LTR, so dialogs::footer() is a plain row flush right"
+  - "The direction is read from the applied locale at call time (theme::direction), not passed around as a parameter, so a helper needs no cx and a live switch changes it with the next frame"
+  - "No new dependency: the scan test is hand-written instead of using a regex crate (T-05-SC)"
+  - "Arrow keys on the library grid follow the row in RTL (Arrow::along_row), because the first card of a row is at the right"
+
+requirements-completed: []
+
+coverage:
+  - id: A1
+    description: "Arabic opens mirrored from one direction source: the log says direction=Rtl, the header rows and the Back and Search icons follow it"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "apps/sucrose-portal/src/header.rs#rtl_header_mirrors; apps/sucrose-portal/src/theme.rs#theme_direction_follows_the_applied_locale, theme_row_is_reversed_in_rtl_and_only_there, theme_only_the_six_directional_icons_flip_and_only_in_rtl"
+        status: pass
+      - kind: other
+        ref: "scratch run with General.Culture AR (release build, PrintWindow of the Portal window only): log line language applied code=\"ar\" direction=Rtl source=settings and a capture of the mirrored header, library, status bar"
+        status: pass
+    human_judgment: true
+  - id: A2
+    description: "In RTL a translated text is one RTL run, an English fallback one LTR run, values in a sentence are cleaned of bidi controls and isolated by their first strong character; LTR languages are untouched"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "apps/sucrose-portal/src/i18n.rs#rtl_a_translated_text_is_one_rtl_run_and_an_english_fallback_one_left_to_right_run, rtl_a_value_in_a_sentence_is_isolated_by_its_first_strong_character, a_left_to_right_language_is_not_touched; theme.rs#theme_bidi_wrap_isolates_a_run_of_each_kind, theme_bidi_controls_in_a_value_are_dropped_before_it_is_isolated"
+        status: pass
+    human_judgment: true
+  - id: B1
+    description: "Card overlays swap corners (Selected pill and badges at the start corner; incompatible pill and Customize at the end corner), pagination swaps with flipped chevrons and the jump field after Next, the dialog footer keeps the primary at the right edge"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "library/card.rs#rtl_card_overlays_swap_corners; library/pagination.rs#rtl_pagination_swaps; dialogs/mod.rs#rtl_dialog_footer_puts_primary_at_start (each in EN, AR and HE, from window.debug_bounds)"
+        status: pass
+    human_judgment: false
+  - id: B2
+    description: "A text container built with text_start aligns right in RTL and left in LTR, and an English fallback sits inside it as its own LTR run"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "theme.rs#rtl_text_aligns_to_the_start_edge"
+        status: pass
+    human_judgment: false
+  - id: C1
+    description: "No physical edge call and no bare h_flex() outside the allow list; the scan fails on a .pl( or a bare h_flex() (shown over strings) and does not match a rectangle getter"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "theme.rs#no_physical_edges_outside_the_allow_list, theme_guard_sees_the_physical_calls_it_names_and_only_those"
+        status: pass
+    human_judgment: false
+  - id: D1
+    description: "After a switch from English to German the next draw of the library page with its pagination bar, the banner, the status bar and its quote, a new toast and a dialog opened afterwards ask for their texts in German; a toast already on screen stays"
+    requirement: UI-06
+    verification:
+      - kind: unit
+        ref: "app/editor.rs#live_switch_relabels_library_and_chrome (GPUI test; the quote assertion was seen failing with the status bar's lookup taken out for one run)"
+        status: pass
+    human_judgment: false
+  - id: D2
+    description: "GPUI's RTL limits are written down with who checks each: paragraph base direction (SetReadingDirection), caret across directions, the native tray menu, caption buttons, font fallback"
+    requirement: UI-06
+    verification:
+      - kind: other
+        ref: "docs/GPUI.md section Right-to-left (D-23); grep -c SetReadingDirection docs/GPUI.md = 1"
+        status: pass
+    human_judgment: true
+---
+
+# Phase 5 Plan 03: RTL foundation: the direction helpers, the window chrome, the library and the dialogs Summary
+
+**Arabic and Hebrew open the Portal mirrored from one direction source (`theme::direction`): the header, library grid, card overlays, pagination, banner, status bar, toast stack and dialogs use `theme::row` and the logical-edge helpers, mixed-direction text is isolated with Unicode isolates, and a hand-written scan test keeps physical edges out of the converted files.**
+
+## Performance
+
+- **Duration:** about 30 min (the prompt file was written at 19:45 and the last code commit is at 20:07, both +03:00; the session was cut once by a context reset)
+- **Completed:** 2026-12-03T17:16:00Z
+- **Tasks:** 2
+- **Files modified:** 18 source files, docs/GPUI.md, docs/FEATURES.md (no new files)
+
+## Accomplishments
+
+- Task 1 (tracer): with `General.Culture` "AR" the Portal starts mirrored. `theme::direction()` reads the applied locale; `theme::row()` reverses a row in RTL; the six directional icons flip through `theme::flip_icon`; `tr` and `tr_with` isolate texts and values in RTL. The header uses all of it. The tracer was verified end to end (unit tests, a scratch run and a capture) before the expansion.
+- Task 2: the banner, status bar, toast action row, library grid and skeleton, card overlays, pagination, the shared dialog footer, the tray hint illustration and the chrome of Display Preferences use `theme::row()` and `Mirror`. The monitor canvas, the card's full-width strip and the tile overlays stay physical and are marked `// rtl: physical`.
+- The status bar kept its quote as a text built when the bar was created; it now keeps the quote number and asks for the text at every draw, so it follows a live switch. The copy to the clipboard uses `tr_plain`, so what is copied has no isolates.
+- Arrow keys on the library grid follow the row in RTL (`Arrow::along_row`).
+- The scan `no_physical_edges_outside_the_allow_list` (hand-written, no regex crate) found 30 hits in the first run and none after the conversion; `PENDING_05_04` lists the files plan 05-04 converts.
+- `docs/GPUI.md` has the section "Right-to-left (D-23)"; the `docs/FEATURES.md` row for languages now says what is done and what the next plans do (status 🟨).
+
+## The `language applied` line and the capture
+
+Scratch data folder `target/rtl-a` (a library of two synthetic themes, settings with `General.Culture` "AR"), release build, Portal started with `--no-focus`, captured with `.claude/skills/port-feature/capture.ps1 -Process sucrose-portal` (PrintWindow of the Portal's own window; no input was sent and the desktop was not captured). The Portal log of the second run of the day:
+
+```
+2026-12-03T17:14:37.213585Z  INFO sucrose_portal::i18n: language applied code="tr" direction=Ltr source=os
+2026-12-03T17:14:37.257411Z  INFO sucrose_portal::i18n: language applied code="ar" direction=Rtl source=settings
+```
+
+(The first line is the OS language applied before the Welcome arrives, the second the stored language: the 05-02 behavior.) The capture shows: the caption buttons and the title at the top left, the header mirrored (Library tab at the right, the search box next to it, the gear at the left), the first card of the library at the right with the next one to its left, the card titles right aligned, the Customize icon of the focused card at its top left corner, the status bar mirrored (copyright at the left, the release at the right) and the Arabic words shaped and in order. Both processes were stopped with `taskkill.exe` and `tasklist.exe` showed no Rust Sucrose process afterwards. The capture of the first task (before the library was converted) is `target/rtl-a/portal-ar.png`, the second `target/rtl-a/portal-ar2.png` (both in the ignored `target/` folder).
+
+## Task Commits
+
+1. **Task 1 (tracer): an Arabic Portal opens with a mirrored header from one direction source** - `cc0339a2` (feat)
+2. **Task 2: the library, chrome and dialogs mirror and follow a live language switch** - `3e0e7339` (feat)
+
+**Plan metadata:** the docs commit that carries this SUMMARY, STATE.md and ROADMAP.md.
+
+## Names later plans rely on
+
+- `theme::direction() -> Direction`, `theme::row() -> Div`, `theme::Mirror` (trait, implemented for every `Styled`): `pad_start`, `pad_end`, `margin_start`, `margin_end`, `inset_start`, `inset_end`, `border_start`, `border_end`, `round_start`, `round_end`, `row_dir`, `text_start`, `text_end`. The plan names `theme::text_start()`; it is the `Mirror` method `.text_start()`, which is the same call for the user of it. `Mirror` carries `#[cfg_attr(not(test), expect(dead_code))]`: five of its methods have no caller outside the tests until 05-04, and when all have one the unfulfilled expectation fails the build, which is the signal to delete that line.
+- `theme::icon_flips(&IconName, Direction) -> bool`, `theme::flip_icon(IconName) -> Icon`, `theme::{Run, bidi_wrap, strip_bidi_controls}` (`Run::{Rtl, Ltr, FirstStrong}`).
+- `i18n::tr_plain(key) -> String` (no isolates; for the clipboard and any text that leaves the window).
+- `dialogs::footer()` (`DialogFooter::new().flex_row().justify_end()`): every dialog footer is built from it. Not yet converted: the two footers in `app/editor.rs` (the editor's modal questions) and `app/editor/controls.rs`, which are on `PENDING_05_04`.
+- `library::layout::Arrow::along_row(rtl)`.
+- The marker `// rtl: physical` (at the end of a line) and the list `PENDING_05_04` in `theme.rs` (tests module): 05-04 empties it. The scan skips `theme.rs`, comment lines and marked lines.
+- Debug selectors that tests read with `window.debug_bounds`: `header-library-tab`, `header-settings-gear`, `card-pills`, `card-selected`, `card-badge`, `card-newer`, `card-customize`, `page-previous`, `page-next`, `page-jump-field`.
+- Tests: `rtl_header_mirrors`, `rtl_card_overlays_swap_corners`, `rtl_dialog_footer_puts_primary_at_start`, `rtl_pagination_swaps`, `rtl_text_aligns_to_the_start_edge`, `live_switch_relabels_library_and_chrome`, `no_physical_edges_outside_the_allow_list`, `theme_guard_sees_the_physical_calls_it_names_and_only_those`, `arrows_follow_the_row_in_a_right_to_left_layout` and the `rtl_`/`theme_` tests of `i18n.rs` and `theme.rs`.
+- `PORTAL_PROTOCOL_VERSION` is still 14; nothing here touches the wire.
+
+## Deviations from Plan
+
+### Auto-fixed Issues
+
+**1. [Rule 2 - Missing critical functionality] Arrow keys on the library grid in RTL**
+- **Found during:** Task 2, converting `library/grid.rs`
+- **Issue:** with the row reversed, the Left key would have moved focus to the card at its right, against what is on screen.
+- **Fix:** `Arrow::along_row(rtl)` swaps Left and Right in RTL, used by the card's arrow handler; a unit test `arrows_follow_the_row_in_a_right_to_left_layout`.
+- **Files modified:** `library/layout.rs`, `library/mod.rs`
+- **Commit:** `3e0e7339`
+
+**2. [Rule 2 - Missing critical functionality] `i18n::tr_plain` for the copied quote**
+- **Found during:** Task 2, making the status bar quote render-time
+- **Issue:** the text copied to the clipboard would have carried the U+2067/U+2069 isolates that `tr` adds in RTL.
+- **Fix:** `tr_plain` returns the lookup unchanged; `copy_quote` uses it.
+- **Files modified:** `i18n.rs`, `status_bar.rs`
+- **Commit:** `3e0e7339`
+
+**3. [Rule 3 - Blocking] dead-code error for the Mirror helpers**
+- **Found during:** Task 2, clippy `-D warnings`
+- **Issue:** `pad_start`, `margin_end`, `border_start`, `border_end`, `round_start`, `round_end` and `text_end` have no caller outside tests until 05-04.
+- **Fix:** `#[cfg_attr(not(test), expect(dead_code, reason = ...))]` on the trait (see "Names later plans rely on").
+- **Files modified:** `theme.rs`
+- **Commit:** `3e0e7339`
+
+**4. [Rule 3 - Scope] the other dialog footers use the shared footer**
+- **Found during:** Task 2
+- **Issue:** the plan lists `dialogs/mod.rs` and `tray_hint.rs`; Restart, Move Library and Install build the same footer and would have kept gpui-component's RTL order, so the dialogs would have disagreed.
+- **Fix:** `dialogs/restart.rs`, `move_library.rs` and `install.rs` call `dialogs::footer()` too. The editor's own footers stay for 05-04.
+- **Commit:** `3e0e7339`
+
+**5. Debug selectors in production code**
+- The tests read bounds through `debug_selector` on the header tab and gear, the card overlays and the pagination parts. The call costs nothing at run time in a release build (the closure is only evaluated for tests and the inspector).
+
+### Interpretation notes
+
+- The plan expected the library view, banner, status bar and cards to move "labels kept from construction" into `render`. Only the status bar quote was built at construction; the library page, the banner, the pagination bar and the cards already asked for every text at draw time, so no change was needed there and `PortalApp::on_language_changed` did not have to be extended (05-02's note that 05-03 would extend it is not needed: `live_switch_relabels_library_and_chrome` shows the first frame after the switch is in the new language without it).
+- For that reason the live-switch test was green on its first run. The one assertion that would catch a regression (the quote of the status bar is asked for again) was seen failing once with the status bar's lookup replaced; the other assertions fail when their key is missing from the draw log, but they were not each taken out.
+- The plan says the toast stack goes to "the bottom start corner". UI-SPEC says bottom left in RTL; the stack's anchor is written for LTR (`Anchor::BottomRight`) and gpui-component's notification layer mirrors it with `gpui_base::logical_anchor`. That is a read, not a run (see below).
+- Card overlay positions in the tests are 1 px larger than the 8 px of the code: the card has a 1 px border, and an absolute child is placed inside it.
+
+## What was run and what was only read
+
+Run on this machine (Windows toolchain through WSL):
+- `cargo test -p sucrose-portal` (482 passed, 0 failed; log `target/vlog/03-4.log`), `cargo test -p sucrose-portal rtl_` (8 passed), `... no_physical_edges_outside_the_allow_list` (1 passed), `... live_switch_relabels_library_and_chrome` (1 passed).
+- RED steps seen: the three layout tests (`rtl_card_overlays_swap_corners`, `rtl_dialog_footer_puts_primary_at_start`, `rtl_pagination_swaps`) failed on their assertions before the conversion (the footer in AR had its primary at the left, Previous in AR was at the left); the scan failed with 30 hits before the conversion; the quote assertion failed with the lookup taken out.
+- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` (exit 0) and `cargo xtask ci` (fmt, clippy, tests; exit 0, 2704 passed, 0 failed, log `target/vlog/03-ci.log`). The first `cargo xtask ci` of the session stopped on `a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once` in `apps/sucrose/tests/portal.rs` (a service test, no file of this plan is involved); it passed when run alone (1 passed) and the next full `cargo xtask ci` passed. The same test is in the 05-02 reruns, so it is timing sensitive under load, not caused by this plan.
+- The scratch run in Arabic with a capture (above), then the process check.
+
+Not run, only read or reasoned:
+- No Linux or macOS build; the new code has no `cfg(target_os)` arm (only `cfg(test)` and `cfg_attr(not(test))`).
+- Toasts mirror through gpui-component's `logical_anchor` (read in its source and its tests), no GPUI test of the toast position was written and none was captured.
+- Hebrew was only run in the unit tests (bounds), not captured; the dialogs, the pagination bar and the card overlays in Arabic were measured by bounds, not captured (the capture shows the library, the hover ring and one Customize icon).
+- Open assumption A2: that DirectWrite honours the Unicode isolates for a sentence that ends in a period or a number. The capture shows Arabic words ordered correctly, but no such sentence was on screen; eye check R1 of step 05-18 decides, and `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C if it does not.
+- Caret and selection across direction boundaries (R2), the native tray menu (05-07) and font fallback on the other pages (05-18) are not measured.
+- The fill direction of the install dialog's `Progress` bar in RTL was not looked at (UI-SPEC lists progress bars; the settings sliders are 05-04).
+- Windows RTL taskbar: the tray hint illustration puts the icon at the end of a mirrored row; whether a real RTL Windows taskbar has the tray at the left was not checked.
+
+## Issues Encountered
+
+None open. The pre-existing flaky service test above is recorded, not fixed (out of scope).
+
+## Known Stubs
+
+None. The Rust-only keys still have English texts in the 24 other languages until 05-14..05-17; that is the plan order, not a stub of this plan.
+
+## Threat Flags
+
+None beyond the plan's register. T-05-04 (theme texts and paths inside translated sentences) is mitigated in `tr_with` (bidi controls dropped, each value isolated) and covered by the tests named in coverage A2.
+
+## User Setup Required
+
+None - no external service configuration required.
+
+## Next Phase Readiness
+
+- 05-04 converts `settings/`, `app/editor.rs`, `app/editor/controls.rs` and `background.rs`, empties `PENDING_05_04` and removes the `expect(dead_code)` line of `Mirror` once every helper is used; the editor's two dialog footers become `dialogs::footer()`.
+- 05-07 checks the native tray menu; 05-18 has the eye checks R1 (a sentence ending in a period or a number, the isolates) and R2 (caret and selection across directions) and the font fallback captures.
+- UI-06 is partial: this SUMMARY marks nothing complete.
+
+## Self-Check: PASSED
+
+- FOUND: apps/sucrose-portal/src/theme.rs, banner.rs, library/card.rs, library/pagination.rs, dialogs/mod.rs, app/editor.rs, docs/GPUI.md
+- FOUND commits: cc0339a2, 3e0e7339
