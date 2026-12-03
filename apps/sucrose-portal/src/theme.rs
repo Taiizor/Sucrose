@@ -798,9 +798,13 @@ mod tests {
         assert_eq!(align("ar"), Some(TextAlign::Right));
         assert_eq!(align("he"), Some(TextAlign::Right));
         // An English fallback text is one left-to-right run inside the container that aligns right: the run is isolated,
-        // the container decides the edge.
+        // the container decides the edge. The sentence rule is asked with the English text of a key as what the lookup
+        // returned, so this needs no key that Arabic has no text for. Nothing is drawn here: the test reads the style of
+        // the container and the code points of the text, and the alignment on screen rests on a capture.
         speak("ar");
-        let fallback = crate::i18n::tr("Portal.Pagination.Previous").to_string();
+        let key = "Portal.MainWindow.MenuLibrary";
+        let english = rust_i18n::t!(key, locale = "en").into_owned();
+        let fallback = crate::i18n::isolate_sentence(key, english.clone(), &english);
         assert!(
             fallback.starts_with(super::LRI) && fallback.ends_with(super::PDI),
             "{fallback:?}"

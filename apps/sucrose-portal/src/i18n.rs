@@ -88,7 +88,7 @@ fn english(key: &str) -> String {
 /// run, so a period or a number at its end stays on the side it belongs to. A template without a letter of its own is no
 /// English sentence, whatever language it was found in: it follows the layout, so the parts filled into it stand in
 /// reading order. A left-to-right language is not touched.
-fn isolate_sentence(key: &str, text: String, template: &str) -> String {
+pub(crate) fn isolate_sentence(key: &str, text: String, template: &str) -> String {
     if !theme::direction().is_rtl() {
         return text;
     }
@@ -711,10 +711,14 @@ mod tests {
                 "{locale}: {translated:?}"
             );
             assert_ne!(translated.trim_matches(['\u{2067}', '\u{2069}']), "Library", "{locale}");
-            // The key only English has: the language falls back to it.
+            // A language without a text for a key shows the English one (the fallback of the locale files), and that
+            // text is one left-to-right run. The rule is asked directly, with the English text as what the lookup
+            // returned, so the test needs no key that only English has (05-14 gives every key a text in each language).
+            let key = "Portal.MainWindow.MenuLibrary";
+            let fallback = english(key);
             assert_eq!(
-                tr("Portal.Pagination.Previous").as_ref(),
-                "\u{2066}Previous page\u{2069}",
+                isolate_sentence(key, fallback.clone(), &fallback),
+                "\u{2066}Library\u{2069}",
                 "{locale}"
             );
         }
@@ -723,16 +727,24 @@ mod tests {
     #[test]
     fn rtl_a_value_in_a_sentence_is_isolated_by_its_first_strong_character() {
         test_log::set_locale("ar");
-        assert_eq!(
-            tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "2")]).as_ref(),
-            "\u{2066}Playing on monitor \u{2068}2\u{2069}\u{2069}"
+        let key = "Portal.LibraryCard.MonitorBadge";
+        // The sentence as Arabic has it (the English fallback until 05-14 gives it a text) with the value in an isolate
+        // of its own; the run around the sentence is the one the sentence rule gives that text, whichever it is.
+        let template = rust_i18n::t!(key, locale = "ar").into_owned();
+        assert!(template.contains("%{number}"), "{template}");
+        let sentence = |value: &str| {
+            let filled = template.replace("%{number}", &format!("\u{2068}{value}\u{2069}"));
+            isolate_sentence(key, filled, &template)
+        };
+        let filled = tr_with(key, &[("number", "2")]);
+        assert_eq!(filled.as_ref(), sentence("2"));
+        assert!(
+            filled.contains("\u{2068}2\u{2069}") && filled.ends_with('\u{2069}'),
+            "{filled:?}"
         );
         // A path or a version stays one piece, and a title that carries bidi controls cannot close the isolate early.
-        let hostile = tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "\u{2069}x\u{202E}y")]);
-        assert_eq!(
-            hostile.as_ref(),
-            "\u{2066}Playing on monitor \u{2068}xy\u{2069}\u{2069}"
-        );
+        let hostile = tr_with(key, &[("number", "\u{2069}x\u{202E}y")]);
+        assert_eq!(hostile.as_ref(), sentence("xy"));
     }
 
     #[test]

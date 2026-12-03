@@ -1899,7 +1899,13 @@ mod tests {
                 .any(|(key, text)| key.starts_with("Portal.Quoting") && *text == de(key)),
             "the quote of the status bar was not asked for again: {after:?}"
         );
-        // A toast that is on screen keeps its text; one raised now asks for its text in German.
+        // A toast that is on screen keeps its text: the frame after the switch did not ask for its key again (the message
+        // of a notification cannot be read from outside its crate), and it is still the one toast. One raised now asks
+        // for its text in German.
+        assert!(
+            drawn("Portal.Setting.SaveFailed").is_empty(),
+            "the toast on screen was asked for again: {after:?}"
+        );
         assert_eq!(notifications(window), 1);
         app.update_in(window, |app, window, cx| {
             let refusal = PortalEvent::Rejected {

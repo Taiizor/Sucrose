@@ -87,7 +87,7 @@ coverage:
     requirement: UI-06
     verification:
       - kind: unit
-        ref: "library/card.rs#rtl_card_overlays_swap_corners; library/pagination.rs#rtl_pagination_swaps; dialogs/mod.rs#rtl_dialog_footer_puts_primary_at_start (each in EN, AR and HE, from window.debug_bounds)"
+        ref: "library/card.rs#rtl_card_overlays_swap_corners; library/pagination.rs#rtl_pagination_swaps; dialogs/mod.rs#rtl_dialog_footer_puts_primary_at_start (each in EN, AR and HE, from window.debug_bounds). No test reads the flip of the chevrons (the transformation of a gpui-component Icon is private): it rests on theme.rs#theme_only_the_six_directional_icons_flip_and_only_in_rtl and on the two theme::flip_icon call sites of library/pagination.rs (finding MH-6)"
         status: pass
     human_judgment: false
   - id: B2
@@ -95,9 +95,12 @@ coverage:
     requirement: UI-06
     verification:
       - kind: unit
-        ref: "theme.rs#rtl_text_aligns_to_the_start_edge"
+        ref: "theme.rs#rtl_text_aligns_to_the_start_edge (a plain unit test, not a GPUI test: it reads the text_align of a container and the code points of a fallback text and draws nothing; finding MH-6)"
         status: pass
-    human_judgment: false
+      - kind: other
+        ref: "the alignment on screen rests on the capture target/rtl-a/portal-ar2.png (the card titles are right aligned in the Arabic Portal); no test draws a text container"
+        status: pass
+    human_judgment: true
   - id: C1
     description: "No physical edge call and no bare h_flex() outside the allow list; the scan fails on a .pl( or a bare h_flex() (shown over strings) and does not match a rectangle getter"
     requirement: UI-06
@@ -111,7 +114,7 @@ coverage:
     requirement: UI-06
     verification:
       - kind: unit
-        ref: "app/editor.rs#live_switch_relabels_library_and_chrome (GPUI test; the quote assertion was seen failing with the status bar's lookup taken out for one run)"
+        ref: "app/editor.rs#live_switch_relabels_library_and_chrome (GPUI test; the quote assertion was seen failing with the status bar's lookup taken out for one run). That the toast on screen stays is asserted as: the frame after the switch does not ask for the toast's key again and the count is still one; the message of a notification cannot be read from outside gpui-component (finding MH-6)"
         status: pass
     human_judgment: false
   - id: D2
