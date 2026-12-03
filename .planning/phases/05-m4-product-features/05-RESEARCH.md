@@ -1012,20 +1012,30 @@ pub fn is_valid_user_agent(ua: &str) -> bool {
 | A23 | GPL-3.0 reading of §4 and §5 obligations (not legal advice) | D-19 | Attribution text must change |
 | A24 | Legacy ZH locale files are Simplified Chinese | T1 | Traditional users see Simplified (UI-SPEC states this) |
 
-## Open Questions for the Maintainer
+## Open Questions for the Maintainer (RESOLVED)
 
-Each has a recommended answer; the orchestrator asks and records.
+Each has a recommended answer; the orchestrator asked them on 2026-12-03 and the maintainer took every recommendation. The answers are recorded in 05-CONTEXT.md (D-06, D-14, D-16, D-18, D-19, D-32, D-40, D-41).
 
 1. **D-32 versus the live server (contradicts a locked decision).** The v8 Analytic and Exception endpoints refuse an empty `UserName` (both), `UserIdentifier`, `UserIdentifying` and `LibraryLocation` (Analytic) with HTTP 422, so sending them empty means no analytic or exception report is ever accepted. *Recommended:* send a fixed non-empty placeholder for those four (for example `-`), keep the MD5-GUID identity, record it in the D-018 narrowing entry; fix the server validation (you own it) when the API is rewritten (D-022). Alternative: change the server now.
+   **Answer (maintainer, 2026-12-03):** recommended option: a fixed non-empty placeholder (`-`) for the four fields, the MD5-GUID identity stays; recorded in 05-CONTEXT D-32.
 2. **D-14 certificate.** *Recommended:* apply to SignPath Foundation (free, no geographic limit, fits a GPL-3.0 project signed from GitHub Actions), keep an OV certificate as the fallback, and keep a new self-signed certificate for dev builds. Confirm: (a) release signing runs in GitHub Actions instead of local `signtool`; (b) the application needs a first signable release, at least a second person for the reviewer/approver roles (or their answer for a sole maintainer), a code-signing policy in the README, and an honest description of the lock-screen provider and the Userinit entry because "circumventing security measures" is excluded; (c) the publisher name becomes "SignPath Foundation".
+   **Answer (maintainer, 2026-12-03):** SignPath Foundation, with (a), (b) and (c) accepted; recorded in 05-CONTEXT D-14.
 3. **D-18 behavior change.** "Sync with Desktop" for the lock screen runs only when the user presses Apply to Lock Screen (one UAC prompt each), not on every desktop theme change. *Recommended:* accept (the UI-SPEC's second variant); record in `docs/FEATURES.md`.
+   **Answer (maintainer, 2026-12-03):** accepted; recorded in 05-CONTEXT D-18.
 4. **D-06 asset naming (contradicts the literal text).** D-06 says publish `Sucrose_Bundle_.NET_11.0_<arch>_<version>.exe`; the live feed carries only `.NET_Framework_4.8` names and every C# updater build falls back to that token. *Recommended:* publish the Rust packages under `Sucrose_Bundle_.NET_Framework_4.8_<arch>_<version>.<exe|7z>` (reaches every C# install with auto-update; no duplicate 300 MB assets); the tag is `v<YY.M.D.R>` with four parts, signature assets are named `Sucrose_Bundle_<arch>_<version>.sig`.
+   **Answer (maintainer, 2026-12-03):** recommended naming accepted; recorded in 05-CONTEXT D-06.
 5. **Search telemetry privacy.** The legacy Search post sends the raw text typed in the store search box (the server requires it non-empty); D-32 keeps Search "as legacy". *Recommended:* keep, because `TelemetryData` is the user's opt-out; say so in the privacy text. Alternative: send only the word count or a hash (the server only needs a non-empty string).
+   **Answer (maintainer, 2026-12-03):** keep the raw search text; recorded in 05-CONTEXT D-32.
 6. **Lock-screen spike environment.** The maintainer's Windows is build 10.0.26300.9974, newer than the mod's tested 25H2, and the legacy provider CLSID is still registered here pointing to a missing DLL. *Recommended:* run the spike first in a Hyper-V VM (or Sandbox if it shows a lock screen) on a 25H2 image; on the real PC run S0 (still-image API) and, only after a clean VM run and with your consent, S1; let the spike installer remove the stale legacy registration (one elevated step).
+   **Answer (maintainer, 2026-12-03):** S0 on the real PC, S1 first in a Hyper-V VM (or Sandbox), on the real PC only after a clean VM run and with consent; the spike installer removes the stale legacy registration; recorded in 05-CONTEXT D-16.
 7. **SEC-01 scope.** "TLS certificate validation stays on for every connection" is read as every connection Sucrose's own code makes (store, telemetry, upload, update, downloads). The Phase 4 certificate switch for **web wallpaper pages** (`AllowInvalidCertificates`, engine-level, D-021) is a different thing and stays. *Recommended:* confirm and record both statements in `docs/FEATURES.md`.
+   **Answer (maintainer, 2026-12-03):** confirmed; recorded as 05-CONTEXT D-40.
 8. **D-19 courtesy.** The port is license-compatible with attribution. *Optional:* tell the mod author (GitHub `grn15RenS`) that Sucrose ports the hook; not required by the license.
+   **Answer (maintainer, 2026-12-03):** optional, not part of any plan; recorded in 05-CONTEXT D-19.
 9. **Traditional Chinese.** The legacy ZH is Simplified; `zh-TW`/`zh-HK` users get Simplified. *Recommended:* accept and record.
+   **Answer (maintainer, 2026-12-03):** accepted; recorded as 05-CONTEXT D-41.
 10. **ROADMAP wording (D-34, and the SEC-01 scope above).** Success criterion 4 must read "Discord Rich Presence shows Sucrose" and criterion 5's TLS clause should say "every connection Sucrose makes". The orchestrator edits `.planning/ROADMAP.md`.
+   **Answer (maintainer, 2026-12-03):** accepted; the orchestrator edited ROADMAP criteria 4 and 5 on 2026-12-03.
 
 ## Open Questions (technical)
 

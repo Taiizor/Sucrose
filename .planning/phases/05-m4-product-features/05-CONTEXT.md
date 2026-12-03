@@ -51,6 +51,7 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - The installer accepts the legacy silent flags `-s`, `/s`, `-silent`, `/silent`.
   - Research confirms the C# matching rules: `ExtensionType`, the `.NET_Framework_4.8` fallback, `Versionly.Compare` against the D-029 version, the 7z magic check.
   - It is proven in Windows Sandbox in this phase. When to publish is the maintainer's release decision, not part of this phase.
+  - **Asset names (research answer, confirmed by the maintainer on 2026-12-03; supersedes the `.NET_11.0` name above):** the Rust packages are published as `Sucrose_Bundle_.NET_Framework_4.8_<x64|x86|ARM64>_<version>.<exe|7z>`, the token every C# updater build falls back to (`.NET_11.0` is matched only by net11 updater builds). The release tag has four numeric parts, `v<YY.M.D.R>`, with no digits in any suffix (`Versionly.Clear` keeps every digit and dot). The detached signature asset is named `Sucrose_Bundle_<arch>_<version>.sig`, so the C# `string.Contains` match can never pick it as the installer. The first hop from C# to Rust is verified only by the legacy 7z magic check (05-RESEARCH).
   - — **Reversibility:** one-way — once published, every C# install with auto-update pulls the Rust app. **Confirmed by the maintainer on 2026-12-03.**
 - **D-07:** **The installer UI is a small GPUI window** (`apps/sucrose-setup`, planned in `docs/ARCHITECTURE.md`).
   - It uses the system language with the Portal's 25 languages and RTL, and shows a progress bar, an error page and Start at the end.
@@ -93,6 +94,7 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - Until then, development builds are signed with a new self-signed certificate made with a new key and a new password.
   - All signatures are RFC 3161 timestamped (`/tr`), so signed files stay valid after a certificate expires.
   - signtool keeps reading the certificate location and password from environment variables (D-025).
+  - **Chosen: SignPath Foundation (maintainer, 2026-12-03, after the research comparison).** Azure Artifact Signing is not available in Turkey for individuals or organizations, and Certum's open-source certificate lives on a card that does not fit CI. Release signing runs in GitHub Actions instead of local signtool; the publisher name becomes "SignPath Foundation", which the D-11 Authenticode check must expect. The application needs a first signable release, a code-signing policy in the README, the reviewer and approver roles, and an honest description of the lock-screen provider and the `Userinit` entry. A paid OV certificate is the fallback. Development builds keep the new self-signed certificate. The `docs/DECISIONS.md` entry that supersedes D-025's "existing certificate" is written in Round E.
 
 ### Lock screen (DESK-10, D-026)
 - **D-15:** **Mechanism: the hardened legacy approach.**
@@ -104,6 +106,7 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - If it works, Round F builds the feature.
   - If not, the feature falls back to the official still-image lock-screen API (a frame or the thumbnail of the theme, live playback reported as unsupported), and the outcome goes into `docs/DECISIONS.md`.
   - The spike's maintainer step is a lock and an unlock.
+  - **Spike environment (maintainer, 2026-12-03):** the maintainer's PC runs Windows build 10.0.26300, newer than the 23H2/25H2 builds the Windhawk mod documents. Stage S0 (the official still-image API, no admin, no DLL) runs on the maintainer's PC. Stage S1 (the DLL loaded by LogonUI with synthetic frames) runs first in a Hyper-V VM, or in Windows Sandbox if it shows a lock screen; on the maintainer's PC only after a clean VM run and with the maintainer's explicit consent at that time. The spike installer removes the stale legacy credential provider registration that still points to a missing DLL (one elevated step). A written recovery path (restore point, offline registry hive from the Windows Recovery Environment) exists before the first lock.
 - **D-17:** **Hardening against the legacy problems** (`lock-screen.md` §7–8).
   - The DLL is installed into an admin-only folder (for example under Program Files) and its signature is verified before registration. The legacy DLL was registered from `%LocalAppData%`.
   - Registration and unregistration go through an explicit UAC step. Turning the feature off unregisters the provider (D-008); the legacy version left it registered and inert.
@@ -112,11 +115,13 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
 - **D-18:** **SYSTEM-side code reads only a protected copy of the medium.**
   - The medium is copied through UAC into an admin-only folder; the SYSTEM code never opens a path from the user's library. Sync with Desktop updates the same copy.
   - Research finds the route with the fewest UAC prompts. If every change needs one, Sync with Desktop runs only on an explicit user action; record that in `docs/FEATURES.md`.
+  - **Research answer (confirmed by the maintainer on 2026-12-03):** every change needs one UAC prompt, so Sync with Desktop updates the protected copy only when the user presses Apply to Lock Screen, not on every desktop theme change (the UI-SPEC's second variant). Record it in `docs/FEATURES.md`.
 - **D-19:** **The Windhawk mod `lock-screen-live-wallpaper` (v1.1.0, GPL-3.0) is the reference and a code source for the spike.**
   - Use it for the XAML hook, the LogonUI/LockApp split, the fail-safe, the crash guard, hardware decoding with software fallback and the first-frame cache.
   - Code may be ported with attribution once research confirms license compatibility with Sucrose's `GPL-3.0-only`.
   - Sucrose loads its own DLL through its credential provider; there is no dependency on Windhawk.
   - Keep the legacy user-visible parts: the "Lock Screen" card action for Video/GIF with "(Selected)", Enable, Fit (Cover/Fill/Fit/Center), Mute, Sync with Desktop.
+  - **License (research answer, confirmed by the maintainer on 2026-12-03):** the mod's GPL-3.0 code is compatible with Sucrose's `GPL-3.0-only`; ported code carries attribution and a modification notice. Telling the mod author is optional and not part of any plan.
 
 ### Wallpaper cycling (SVC-01)
 - **D-20:** **A new setting decides how cycling treats several monitors.** It lives in the Wallpaper Cycling dialog, with three choices:
@@ -183,6 +188,8 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - The raw user name, Windows SID (`UserIdentifier`), device serial (`UserIdentifying`) and `LibraryLocation` path are sent empty.
   - A new `docs/DECISIONS.md` entry narrows D-018, and `docs/FEATURES.md` records it.
   - Online, Update, Download and Search posts keep their legacy payloads and cadence; the opt-outs stay (D-024).
+  - **Server constraint (research answer, confirmed by the maintainer on 2026-12-03; amends "sent empty" above):** the live v8 Analytic and Exception endpoints answer HTTP 422 to an empty `UserName`, `UserIdentifier`, `UserIdentifying` or `LibraryLocation`. These four are sent as a fixed non-empty placeholder (`-`), never the raw value; the MD5-GUID identity stays. The D-018 narrowing entry records it, and the server validation is fixed when the API is rewritten (D-022). Every write also carries the legacy User-Agent format the server checks (`Sucrose/<version> (Windows NT <version>; Wallpaper Engine) SucroseWebKit`).
+  - **Search post (maintainer, 2026-12-03):** it keeps the raw search text, as legacy (the server needs it non-empty); `TelemetryData` off means nothing is sent, and the privacy text says so.
 
 ### Tray and Discord with several monitors (TRAY-02, SVC-02)
 - **D-33:** **Tray Close and Reload Wallpaper apply to every monitor.**
@@ -190,7 +197,7 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - Change Wallpaper follows D-20.
 - **D-34:** **Discord Rich Presence stays as in the legacy app** ("Wallpaper Engine", random statements and images, Browse/Download buttons) and adds Discord Canary detection.
   - It never shows the theme name, which would be public. Phase 4 already scrubbed theme titles from the docs.
-  - Correct the wording of ROADMAP success criterion 4 ("Discord Rich Presence shows the wallpaper") to match.
+  - Correct the wording of ROADMAP success criterion 4 ("Discord Rich Presence shows the wallpaper") to match. Done on 2026-12-03: it now reads "Discord Rich Presence shows Sucrose".
 
 ### Startup modes (TRAY-04)
 - **D-35:** **The Scheduler task is `\Sucrose\Sucrose.Service`**: the D-034 name, in the `\Sucrose\` folder, separate from the C# `\Sucrose\Autorun for Sucrose`. While C# is still installed, turning Scheduler on in the Rust Portal never overwrites the C# task. — **Reversibility:** one-way — the uninstaller and updater of every later version must find this name. **Confirmed by the maintainer on 2026-12-03.**
@@ -214,6 +221,10 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - Reading an empty legacy marker stays valid.
   - The store-theme update feature that uses this data is deferred (see Deferred Ideas).
   - — **Reversibility:** costly — a later version's update feature reads this format.
+
+### Research answers (confirmed by the maintainer on 2026-12-03)
+- **D-40:** **TLS validation scope (SEC-01).** "Every connection" means every connection Sucrose's own code makes: store, telemetry, report and upload, update, installs and downloads, all through the one shared HTTP client. The Phase 4 `AllowInvalidCertificates` switch for web wallpaper pages (engine level, D-021, D-037) is a different thing and stays. Both statements go into `docs/FEATURES.md`; ROADMAP success criterion 5 now reads "every connection Sucrose makes validates TLS".
+- **D-41:** **Chinese (UI-06).** The legacy `ZH` locale is Simplified Chinese; `zh-TW` and `zh-HK` users get Simplified Chinese. Record it in `docs/FEATURES.md`.
 
 ### Claude's Discretion
 - HTTP: one shared client for store, telemetry, report/upload, update and installs: the workspace `ureq` 3.5, already used by `apps/sucrose/src/install.rs` and xtask. It has TLS validation, SSL2/SSL3 off (SEC-01), timeouts and size caps. Crate layout per `docs/ARCHITECTURE.md` (`sucrose-store`, `sucrose-update`, `apps/sucrose-setup`).
