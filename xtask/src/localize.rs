@@ -38,7 +38,46 @@ struct Target {
     review: &'static str,
 }
 
-/// The Portal: its pages and the properties editor (Property.*).
+/// Key prefixes of the Portal's UI-SPEC String Inventory; every other legacy key (store, wallpaper cycling, ...) stays out.
+const PREFIXES: &[&str] = &[
+    "Portal.MainWindow.",
+    "Portal.EmptyLibraryPage.",
+    "Portal.SearchLibraryPage.",
+    "Portal.LibraryCard.",
+    "Portal.Pagination.",
+    "Portal.TrayIcon.",
+    "Portal.OtherHelp.",
+    "Portal.OtherAbout.",
+    "Portal.GeneralSettingPage.",
+    "Portal.PersonalSettingPage.",
+    "Portal.PerformanceSettingPage.",
+    "Portal.WallpaperSettingPage.",
+    "Portal.DisplayPreferences.",
+    "Portal.OtherSettingPage.Developer",
+    "Portal.Area.",
+    "Portal.Enum.",
+    "Portal.Quoting",
+    "Property.",
+];
+/// Single keys of the Portal's String Inventory that have no common prefix.
+const EXACT_KEYS: &[&str] = &["Portal.Release", "Portal.Copyright"];
+/// Legacy keys whose English text the Portal words differently (Phase 3: the corrupt themes go to the system bin, not
+/// away for good). They are left out of the generated files and defined in the Portal's hand-written `sucrose.en.yml`
+/// instead, so no key is defined in two files.
+const REPLACED_KEYS: &[&str] = &[
+    "Portal.PersonalSettingPage.Delete.Description",
+    "Portal.PersonalSettingPage.Delete.DeleteHint",
+    // The Performance page's counter hint says that none of the rules work without the counters; the legacy text is
+    // about Web themes and the pipe-based wallpaper messages, which the rewrite does not have (D-26).
+    "Portal.PerformanceSettingPage.Counter.CounterHint",
+    // The editor's color picker buttons read Discard Color and Apply Color (UI-SPEC), and the unsupported-control line
+    // takes its type as the named placeholder %{type}, not {0}.
+    "Property.ColorPicker.Cancel",
+    "Property.ColorPicker.Confirm",
+    "Property.Type.NotSupport",
+];
+
+/// The Portal: its pages and the properties editor (Property.*), with the key lists above.
 const PORTAL: Target = Target {
     name: "portal",
     roots: &[
@@ -46,41 +85,9 @@ const PORTAL: Target = Target {
         "src/Library/Sucrose.Resources/Locales/Property",
     ],
     out_dir: "apps/sucrose-portal/locales",
-    // Key prefixes of the UI-SPEC String Inventory; every other legacy key (store, wallpaper cycling, ...) stays out.
-    prefixes: &[
-        "Portal.MainWindow.",
-        "Portal.EmptyLibraryPage.",
-        "Portal.SearchLibraryPage.",
-        "Portal.LibraryCard.",
-        "Portal.Pagination.",
-        "Portal.TrayIcon.",
-        "Portal.OtherHelp.",
-        "Portal.OtherAbout.",
-        "Portal.GeneralSettingPage.",
-        "Portal.PersonalSettingPage.",
-        "Portal.PerformanceSettingPage.",
-        "Portal.WallpaperSettingPage.",
-        "Portal.DisplayPreferences.",
-        "Portal.OtherSettingPage.Developer",
-        "Portal.Area.",
-        "Portal.Enum.",
-        "Portal.Quoting",
-        "Property.",
-    ],
-    exact: &["Portal.Release", "Portal.Copyright"],
-    // Legacy keys whose English text Phase 3 words differently (the corrupt themes go to the system bin, not away for good).
-    replaced: &[
-        "Portal.PersonalSettingPage.Delete.Description",
-        "Portal.PersonalSettingPage.Delete.DeleteHint",
-        // The Performance page's counter hint says that none of the rules work without the counters; the legacy text is
-        // about Web themes and the pipe-based wallpaper messages, which the rewrite does not have (D-26).
-        "Portal.PerformanceSettingPage.Counter.CounterHint",
-        // The editor's color picker buttons read Discard Color and Apply Color (UI-SPEC), and the unsupported-control line
-        // takes its type as the named placeholder %{type}, not {0}.
-        "Property.ColorPicker.Cancel",
-        "Property.ColorPicker.Confirm",
-        "Property.Type.NotSupport",
-    ],
+    prefixes: PREFIXES,
+    exact: EXACT_KEYS,
+    replaced: REPLACED_KEYS,
     rust_only: "sucrose",
     review: "apps/sucrose-portal/translation-review.yml",
 };
