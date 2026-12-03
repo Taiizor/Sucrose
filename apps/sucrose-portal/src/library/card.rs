@@ -18,7 +18,7 @@ use sucrose_ipc::portal::{
 
 use super::layout::{Arrow, CARD_HEIGHT};
 use crate::{
-    i18n::{tr, tr_count_with, tr_with},
+    i18n::{composed_line, tr, tr_count_with, tr_with},
     ipc::ServiceLink,
     settings::performance::rule_keys,
     theme::Mirror as _,
@@ -201,7 +201,8 @@ impl DisabledReason {
 }
 
 /// "Use (<state>): <condition>" for a card a rule disables; "Use (<state>)" while the service names no condition. The
-/// condition is the localized title of its Performance row, the same words the tray and the banner use.
+/// condition is the localized title of its Performance row, the same words the tray and the banner use. The sentence of
+/// the key has no word of its own, so in a right-to-left language it is one right-to-left run (`i18n::tr_with`).
 fn by_rule(by_key: &str, state_key: &str, condition: Option<RuleCondition>) -> SharedString {
     match condition {
         Some(condition) => tr_with(
@@ -216,9 +217,14 @@ fn by_rule(by_key: &str, state_key: &str, condition: Option<RuleCondition>) -> S
     }
 }
 
-/// "Use (<reason>)" from the text of `reason_key`.
+/// "Use (<reason>)" from the text of `reason_key`. The two texts are one line: in a right-to-left language it is one run,
+/// or "Use" would stand at the left of its reason.
 fn use_with(reason_key: &str) -> SharedString {
-    SharedString::from(format!("{} ({})", tr("Portal.LibraryCard.MenuUse"), tr(reason_key)))
+    SharedString::from(composed_line(&format!(
+        "{} ({})",
+        tr("Portal.LibraryCard.MenuUse"),
+        tr(reason_key)
+    )))
 }
 
 /// Whether a click on a card applies its theme.
@@ -684,6 +690,8 @@ mod tests {
         version::LegacyVersion,
     };
     use sucrose_ipc::portal::{DisplayView, EngineReportView, FallbackView, RuleState, RuntimeState, SettingChange};
+
+    use crate::{i18n::test_log, settings::performance::rule_keys};
 
     fn theme(kind: WallpaperType, compatibility: Compatibility) -> LibraryTheme {
         LibraryTheme {
@@ -1156,6 +1164,46 @@ mod tests {
             &*DisabledReason::Moving.tooltip(),
             "Please wait while the location is being changed"
         );
+    }
+
+    #[test]
+    fn rtl_the_tooltip_of_a_disabled_card_is_one_right_to_left_sentence() {
+        const RLI: char = '\u{2067}';
+        const FSI: char = '\u{2068}';
+        const PDI: char = '\u{2069}';
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let plain = |key: &str| rust_i18n::t!(key, locale = locale).into_owned();
+            let use_text = plain("Portal.LibraryCard.MenuUse");
+            assert_ne!(use_text, "Use", "{locale} has its own text for Use");
+            // "Use (<state>)" is put together from two texts: each is a run of its own, and the line around them is one
+            // right-to-left run, so "Use" stands at the right and the state in its parentheses left of it.
+            for (reason, state_key) in [
+                (DisabledReason::Selected, "Portal.LibraryCard.Selected"),
+                (DisabledReason::Paused(None), "Portal.LibraryCard.Paused"),
+                (DisabledReason::Closed(None), "Portal.LibraryCard.Closed"),
+            ] {
+                let state = plain(state_key);
+                assert_eq!(
+                    reason.tooltip().as_ref(),
+                    format!("{RLI}{RLI}{use_text}{PDI} ({RLI}{state}{PDI}){PDI}"),
+                    "{locale}: {reason:?}"
+                );
+            }
+            // With the condition a rule names, the sentence comes from a key that has no word of its own: it is one
+            // right-to-left run as well, with each part isolated in it.
+            let condition = RuleCondition::Memory;
+            let filled = plain("Portal.LibraryCard.PausedBy")
+                .replace("%{use}", &format!("{FSI}{use_text}{PDI}"))
+                .replace("%{state}", &format!("{FSI}{}{PDI}", plain("Portal.LibraryCard.Paused")))
+                .replace("%{condition}", &format!("{FSI}{}{PDI}", plain(rule_keys(condition).0)));
+            assert_eq!(
+                DisabledReason::Paused(Some(condition)).tooltip().as_ref(),
+                format!("{RLI}{filled}{PDI}"),
+                "{locale}"
+            );
+        }
+        test_log::set_locale("en");
     }
 
     #[test]

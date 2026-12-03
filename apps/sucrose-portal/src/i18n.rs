@@ -85,13 +85,45 @@ fn english(key: &str) -> String {
 
 /// `text` of `key` as the right-to-left layout draws it (UI-SPEC Mixed-direction text): a sentence that is the English
 /// text of the key (the fallback of a language without it) is one left-to-right run, every other text one right-to-left
-/// run, so a period or a number at its end stays on the side it belongs to. A left-to-right language is not touched.
+/// run, so a period or a number at its end stays on the side it belongs to. A template without a letter of its own is no
+/// English sentence, whatever language it was found in: it follows the layout, so the parts filled into it stand in
+/// reading order. A left-to-right language is not touched.
 fn isolate_sentence(key: &str, text: String, template: &str) -> String {
     if !theme::direction().is_rtl() {
         return text;
     }
-    let run = if template == english(key) { Run::Ltr } else { Run::Rtl };
+    let run = if template == english(key) && has_own_letters(template) {
+        Run::Ltr
+    } else {
+        Run::Rtl
+    };
     bidi_wrap(&text, run)
+}
+
+/// Whether `template` has a letter of its own outside its `%{name}` placeholders. One that has none (placeholders and
+/// punctuation only, such as "%{use} (%{state}): %{condition}") reads the same in every language.
+fn has_own_letters(template: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("%{") {
+        if rest[..start].chars().any(char::is_alphabetic) {
+            return true;
+        }
+        rest = rest[start..].split_once('}').map_or("", |(_, after)| after);
+    }
+    rest.chars().any(char::is_alphabetic)
+}
+
+/// A line put together outside one translated sentence (the texts of several keys with punctuation between them, a label
+/// and its value) as a right-to-left layout draws it: one right-to-left run, so its parts follow each other from the
+/// right, the way they are read. Without it each part is an isolate of its own in GPUI's left-to-right paragraph and the
+/// parts stand in the reverse order. A left-to-right language is not touched. A line break ends a run, so a text of several
+/// lines is wrapped line by line.
+pub fn composed_line(line: &str) -> String {
+    if theme::direction().is_rtl() {
+        bidi_wrap(line, Run::Rtl)
+    } else {
+        line.to_owned()
+    }
 }
 
 /// The text of a key in the current locale. In a right-to-left language the text is an isolated run (see
@@ -695,6 +727,47 @@ mod tests {
             hostile.as_ref(),
             "\u{2066}Playing on monitor \u{2068}xy\u{2069}\u{2069}"
         );
+    }
+
+    #[test]
+    fn rtl_a_sentence_without_a_word_of_its_own_follows_the_layout() {
+        assert!(!has_own_letters("%{use} (%{state}): %{condition}"));
+        assert!(!has_own_letters(""));
+        assert!(!has_own_letters("%{count} / %{total}"));
+        assert!(!has_own_letters("%{unclosed"));
+        assert!(has_own_letters("Playing on monitor %{number}"));
+        assert!(has_own_letters("%{use} x %{state}"));
+        assert!(has_own_letters("%{count} MB"));
+        // The placeholders of this key are all it has besides punctuation, in English too: equal to the English text or
+        // not, it is no English sentence and takes the direction of the layout.
+        let key = "Portal.LibraryCard.PausedBy";
+        assert!(!has_own_letters(&english(key)), "{key} got words: use another key here");
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let filled = tr_with(key, &[("use", "a"), ("state", "b"), ("condition", "c")]);
+            assert!(
+                filled.starts_with('\u{2067}') && filled.ends_with('\u{2069}'),
+                "{locale}: {filled:?}"
+            );
+        }
+        test_log::set_locale("en");
+        assert_eq!(
+            tr_with(key, &[("use", "a"), ("state", "b"), ("condition", "c")]).as_ref(),
+            "a (b): c"
+        );
+    }
+
+    #[test]
+    fn rtl_a_composed_line_is_one_right_to_left_run() {
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            assert_eq!(composed_line("a (b)"), "\u{2067}a (b)\u{2069}", "{locale}");
+        }
+        for locale in ["en", "de", "tr", "ja"] {
+            test_log::set_locale(locale);
+            assert_eq!(composed_line("a (b)"), "a (b)", "{locale}");
+        }
+        test_log::set_locale("en");
     }
 
     #[test]
