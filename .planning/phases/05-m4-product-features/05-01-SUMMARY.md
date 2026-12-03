@@ -251,6 +251,16 @@ None - no external service configuration required.
 - 05-06 adds the service target as one more `Target` entry; 05-14..05-17 create and fill `apps/sucrose-portal/translation-review.yml` with `--review-mark`.
 - UI-06 is partial: this SUMMARY marks nothing complete (the plan says 05-18 completes it).
 
+## Post-execution review
+
+Independent reviewers read the plan's commits (`e4da7c18..8388e5aa`) and five confirmed findings were fixed, one commit each. The test counts under "What was run and what was only read" are those of the execution; after the fixes `cargo test -p xtask` reports 179 passed, 0 failed (1 ignored), `cargo xtask localize --check` still reports 25 current files, and `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+
+- **CO-4** (also reported as RP-2): `REPLACED_KEYS` no longer exists in localize.rs, but docs/GPUI.md, the sucrose.en.yml header and every later Round A plan still point to it. Commit `bb6a8811`. The Portal's key lists in `xtask/src/localize.rs` are the named constants `PREFIXES`, `EXACT_KEYS` and `REPLACED_KEYS` again and the `PORTAL` target table refers to them, so those pointers are true and the generated files are unchanged.
+- **CO-1** (also reported as MH-2): synth-library `--set`: a value the settings model drops is refused only after the scratch folder was rewritten, not "before anything is written". Commit `4afb610d`. The settings bytes are built with every `--set` value applied before the first write, so a refused value leaves a prepared folder byte-identical and creates no new folder (test `synth_a_set_value_the_model_drops_is_refused_before_anything_is_written`).
+- **CO-2**: The new xtask localize tests use fixed scratch folder names under target/ and never remove them. Commit `9459d9fd`. The tests take a `Scratch` folder under the OS temp folder that carries the process id in its name and is removed on drop (test `a_scratch_folder_belongs_to_this_process_and_is_removed_on_drop`).
+- **RP-3**: docs/FEATURES.md row "Per-language texts" still says the editor's own strings stay English; they now follow the applied language and no later plan corrects that row. Commit `026653b0`. The row says that the editor's own strings follow the Portal's language since 05-01 and that the editor keys defined in `sucrose.en.yml` stay English until 05-14..05-17 translate them.
+- **MH-3**: SUMMARY placeholder table lists `{0}`, `{2}` for ServerHint; the text also carries `{1}`. Commit `6d13aa44`. The table above lists `{0}`, `{1}`, `{2}` for `Portal.PersonalSettingPage.Server.ServerHint` and names what the legacy call fills each with.
+
 ## Self-Check: PASSED
 
 Created files exist on disk and both task commits (`92b06b23`, `74681f18`) are ancestors of HEAD.
