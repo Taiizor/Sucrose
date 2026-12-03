@@ -1,6 +1,6 @@
 //! The header row of the library mode (UI-SPEC E3, E4): the Library tab, the search box, the light/dark toggle, Premium,
-//! Display Preferences and the more menu with Help and About (D-15). Items follow each other in flex order, so the row
-//! mirrors for Arabic and Hebrew (UI-SPEC E4 RTL row). Later plans add the settings gear.
+//! Display Preferences, the more menu with Help and About (D-15) and the settings gear. The rows are built with
+//! `theme::row`, so they mirror for Arabic and Hebrew (D-23, UI-SPEC E4 RTL row).
 
 use std::time::Duration;
 
@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
@@ -27,6 +26,7 @@ use crate::{
     ipc::ServiceLink,
     library::LibraryView,
     settings::{Mode, SettingsTab},
+    theme,
 };
 
 /// The premium theme store, opened in the OS browser (legacy value of `Url.PremiumStore`; fixed at build time, T-03-42).
@@ -179,7 +179,7 @@ impl Header {
         let back_tip = tr("Portal.MainWindow.MenuBackTip");
         let header = cx.entity();
         let selected = tab.index();
-        h_flex()
+        theme::row()
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
@@ -189,7 +189,7 @@ impl Header {
             .child(
                 Button::new("settings-back")
                     .ghost()
-                    .icon(IconName::ArrowLeft)
+                    .icon(theme::flip_icon(IconName::ArrowLeft))
                     .tooltip(back_tip.clone())
                     .accessibility_label(back_tip)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(HeaderEvent(Mode::Library)))),
@@ -226,7 +226,7 @@ impl Header {
         let premium_tip = tr("Portal.MainWindow.MenuPremiumStoreTip");
         let display_tip = tr("Portal.MainWindow.MenuDisplayPreferencesTip");
         let more_tip = tr("Portal.MainWindow.MenuOtherOptionsTip");
-        h_flex()
+        theme::row()
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
@@ -234,13 +234,16 @@ impl Header {
             .gap_3()
             .items_center()
             .child(
-                div().flex_none().child(
-                    TabBar::new("header-tabs").underline().selected_index(0).child(
-                        Tab::new()
-                            .prefix(Icon::new(IconName::Library).small())
-                            .label(tr("Portal.MainWindow.MenuLibrary")),
+                div()
+                    .flex_none()
+                    .debug_selector(|| "header-library-tab".to_string())
+                    .child(
+                        TabBar::new("header-tabs").underline().selected_index(0).child(
+                            Tab::new()
+                                .prefix(Icon::new(IconName::Library).small())
+                                .label(tr("Portal.MainWindow.MenuLibrary")),
+                        ),
                     ),
-                ),
             )
             .child(div().flex_1())
             .child(
@@ -252,13 +255,13 @@ impl Header {
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(
                         Input::new(&self.search)
-                            .prefix(Icon::new(IconName::Search).small())
+                            .prefix(theme::flip_icon(IconName::Search).small())
                             .cleanable(true)
                             .aria_label(tr("Portal.MainWindow.SearchBoxHint")),
                     ),
             )
             .child(
-                h_flex()
+                theme::row()
                     .flex_none()
                     .gap_2()
                     .items_center()
@@ -318,14 +321,20 @@ impl Header {
                     )
                     .child(divider)
                     .child(
-                        Button::new("settings-gear")
-                            .ghost()
-                            .icon(IconName::Settings)
-                            .tooltip(settings_tip.clone())
-                            .accessibility_label(settings_tip)
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(HeaderEvent(Mode::Library.enter_settings()));
-                            })),
+                        // The wrapper gives the view tests the gear's bounds.
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "header-settings-gear".to_string())
+                            .child(
+                                Button::new("settings-gear")
+                                    .ghost()
+                                    .icon(IconName::Settings)
+                                    .tooltip(settings_tip.clone())
+                                    .accessibility_label(settings_tip)
+                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(HeaderEvent(Mode::Library.enter_settings()));
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()
@@ -336,8 +345,59 @@ impl Header {
 mod tests {
     use sucrose_core::settings::ThemeMode;
 
-    use super::{PREMIUM_URL, SEARCH_MAX_CHARS, normalize_query, toggle_target};
-    use crate::dialogs::urls;
+    use gpui_kit::base::Root;
+    use gpui_kit::{AppContext as _, Bounds, Pixels, TestAppContext, px, size};
+    use sucrose_core::language::{Language, Source};
+
+    use super::{Header, PREMIUM_URL, SEARCH_MAX_CHARS, normalize_query, toggle_target};
+    use crate::{
+        dialogs::{display::DisplayPreferences, urls},
+        i18n,
+        ipc::ServiceLink,
+        library::LibraryView,
+        settings::Mode,
+    };
+
+    /// The bounds of the Library tab and of the settings gear in a library header drawn in the language of `code`.
+    fn library_tab_and_gear(code: &str, cx: &mut TestAppContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (link, _requests) = ServiceLink::recording();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let library = cx.new(|cx| LibraryView::new(link.clone(), window, cx));
+            let display = cx.new(|cx| DisplayPreferences::new(link.clone(), library.clone(), cx));
+            let header = cx.new(|cx| Header::new(library, display, link, Mode::Library, window, cx));
+            Root::new(header, window, cx)
+        });
+        window.simulate_resize(size(px(1000.), px(600.)));
+        window.run_until_parked();
+        let tab = window
+            .debug_bounds("header-library-tab")
+            .expect("the header has the Library tab");
+        let gear = window
+            .debug_bounds("header-settings-gear")
+            .expect("the header has the settings gear");
+        (tab, gear)
+    }
+
+    #[gpui_kit::test]
+    fn rtl_header_mirrors(cx: &mut TestAppContext) {
+        let (tab, gear) = library_tab_and_gear("EN", cx);
+        assert!(
+            tab.right() <= gear.left(),
+            "English: the Library tab {tab:?} is left of the gear {gear:?}"
+        );
+        for code in ["AR", "HE"] {
+            let (tab, gear) = library_tab_and_gear(code, cx);
+            assert!(
+                gear.right() <= tab.left(),
+                "{code}: the Library tab {tab:?} is right of the gear {gear:?}"
+            );
+        }
+    }
 
     #[test]
     fn premium_is_a_page_of_the_official_site_over_https() {

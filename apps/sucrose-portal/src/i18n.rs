@@ -8,6 +8,8 @@ use gpui_kit::base::LayoutDirection;
 use gpui_kit::{App, SharedString};
 use sucrose_core::language::{Direction, Language, Source};
 
+use crate::theme::{self, Run, bidi_wrap, strip_bidi_controls};
+
 /// The language to start in and where it came from: the stored code when it is one of the 25 languages, else the OS UI
 /// language when it is one of them, else English. A stored code outside the 25 counts as unset.
 pub fn start_language(stored: Option<&str>, os: Option<String>) -> (Language, Source) {
@@ -76,20 +78,51 @@ fn lookup(key: &str) -> String {
     rust_i18n::t!(key).into_owned()
 }
 
-/// The text of a key in the current locale.
+/// The English text of `key`: what a language that has no text for the key shows instead (the fallback of the locale files).
+fn english(key: &str) -> String {
+    rust_i18n::t!(key, locale = "en").into_owned()
+}
+
+/// `text` of `key` as the right-to-left layout draws it (UI-SPEC Mixed-direction text): a sentence that is the English
+/// text of the key (the fallback of a language without it) is one left-to-right run, every other text one right-to-left
+/// run, so a period or a number at its end stays on the side it belongs to. A left-to-right language is not touched.
+fn isolate_sentence(key: &str, text: String, template: &str) -> String {
+    if !theme::direction().is_rtl() {
+        return text;
+    }
+    let run = if template == english(key) { Run::Ltr } else { Run::Rtl };
+    bidi_wrap(&text, run)
+}
+
+/// The text of a key in the current locale. In a right-to-left language the text is an isolated run (see
+/// [`isolate_sentence`]).
 pub fn tr(key: &str) -> SharedString {
     let text = lookup(key);
+    let text = isolate_sentence(key, text.clone(), &text);
     #[cfg(test)]
     test_log::note(key, &text);
     SharedString::from(text)
 }
 
-/// The text of a key with its `%{name}` placeholders filled from `args` (name, value).
+/// The text of a key with its `%{name}` placeholders filled from `args` (name, value). In a right-to-left language each value
+/// is cleaned of bidirectional controls and isolated by its first strong character, so a number, a version, a path or a
+/// theme title never reorders the sentence around it (T-05-04), and the sentence is an isolated run like [`tr`]'s.
 pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
     let text = lookup(key);
     let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
-    let values: Vec<String> = args.iter().map(|(_, value)| (*value).to_owned()).collect();
+    let rtl = theme::direction().is_rtl();
+    let values: Vec<String> = args
+        .iter()
+        .map(|(_, value)| {
+            if rtl {
+                bidi_wrap(&strip_bidi_controls(value), Run::FirstStrong)
+            } else {
+                (*value).to_owned()
+            }
+        })
+        .collect();
     let filled = rust_i18n::replace_patterns(&text, &names, &values);
+    let filled = isolate_sentence(key, filled, &text);
     #[cfg(test)]
     test_log::note(key, &filled);
     SharedString::from(filled)
@@ -622,6 +655,61 @@ mod tests {
 
     fn english(key: &str) -> String {
         rust_i18n::t!(key, locale = "en").into_owned()
+    }
+
+    #[test]
+    fn rtl_a_translated_text_is_one_rtl_run_and_an_english_fallback_one_left_to_right_run() {
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let translated = tr("Portal.MainWindow.MenuLibrary");
+            assert!(
+                translated.starts_with('\u{2067}') && translated.ends_with('\u{2069}'),
+                "{locale}: {translated:?}"
+            );
+            assert_ne!(translated.trim_matches(['\u{2067}', '\u{2069}']), "Library", "{locale}");
+            // The key only English has: the language falls back to it.
+            assert_eq!(
+                tr("Portal.Pagination.Previous").as_ref(),
+                "\u{2066}Previous page\u{2069}",
+                "{locale}"
+            );
+        }
+    }
+
+    #[test]
+    fn rtl_a_value_in_a_sentence_is_isolated_by_its_first_strong_character() {
+        test_log::set_locale("ar");
+        assert_eq!(
+            tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "2")]).as_ref(),
+            "\u{2066}Playing on monitor \u{2068}2\u{2069}\u{2069}"
+        );
+        // A path or a version stays one piece, and a title that carries bidi controls cannot close the isolate early.
+        let hostile = tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "\u{2069}x\u{202E}y")]);
+        assert_eq!(
+            hostile.as_ref(),
+            "\u{2066}Playing on monitor \u{2068}xy\u{2069}\u{2069}"
+        );
+    }
+
+    #[test]
+    fn a_left_to_right_language_is_not_touched() {
+        for locale in ["en", "de", "tr", "ja"] {
+            test_log::set_locale(locale);
+            assert!(
+                !tr("Portal.Pagination.Previous").contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
+                "{locale}"
+            );
+            let filled = tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "2")]);
+            assert!(
+                !filled.contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
+                "{locale}"
+            );
+        }
+        test_log::set_locale("en");
+        assert_eq!(
+            tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "2")]).as_ref(),
+            "Playing on monitor 2"
+        );
     }
 
     #[test]

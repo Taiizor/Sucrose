@@ -5,9 +5,13 @@
 //! direct edit does not reach the components that read semantic tokens (docs/GPUI.md). There is no theme folder and
 //! no watcher (D-008): the file is parsed once at start.
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode as ThemeShade, ThemeRegistry};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, h_flex};
 use gpui_kit::*;
-use sucrose_core::settings::{Backdrop, ThemeMode};
+use sucrose_core::{
+    language::{Direction, Language},
+    settings::{Backdrop, ThemeMode},
+};
 
 /// The Sucrose light and dark themes, embedded in the executable.
 const SUCROSE_THEMES: &str = include_str!("../themes/sucrose.json");
@@ -194,6 +198,94 @@ pub fn follow_os<T: 'static>(
     })
 }
 
+/// The layout direction of the language the Portal shows: the one source every mirrored layout reads. It follows the locale
+/// that [`crate::i18n::apply_language`] set, so a live switch changes it with the texts; no screen compares language codes.
+pub fn direction() -> Direction {
+    Language::from_code(&crate::i18n::applied_locale()).map_or(Direction::Ltr, |language| language.direction())
+}
+
+/// A horizontal row whose first child sits on the start edge: left to right in LTR, reversed in RTL (D-23). It is the
+/// only place a row is reversed. `justify_start` and `justify_end` stay physical edges in a reversed row, so a row that packs its
+/// children uses `justify_flex_start` and `justify_flex_end` (gpui-base), which follow the row.
+pub fn row() -> Div {
+    let row = h_flex();
+    if direction().is_rtl() {
+        row.flex_row_reverse()
+    } else {
+        row
+    }
+}
+
+/// Whether the icon `name` points sideways, so it flips in `direction` (UI-SPEC Mirroring): the arrows and chevrons, the
+/// magnifier (its handle) and the counter-clockwise arrow.
+pub fn icon_flips(name: &IconName, direction: Direction) -> bool {
+    direction.is_rtl()
+        && matches!(
+            name,
+            IconName::ArrowLeft
+                | IconName::ArrowRight
+                | IconName::ChevronLeft
+                | IconName::ChevronRight
+                | IconName::Search
+                | IconName::RotateCcw
+        )
+}
+
+/// The icon `name`, mirrored horizontally in RTL when it has a direction. Every call site that shows one of the six
+/// directional icons builds it through this, so no screen decides on its own.
+pub fn flip_icon(name: IconName) -> Icon {
+    let flip = icon_flips(&name, direction());
+    let icon = Icon::new(name);
+    if flip {
+        icon.transform(Transformation::scale(size(-1., 1.)))
+    } else {
+        icon
+    }
+}
+
+/// What a text run is isolated as inside a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// A right-to-left run (a sentence of an RTL language).
+    Rtl,
+    /// A left-to-right run (an English fallback, a number, a path).
+    Ltr,
+    /// The direction of the first strong character (a value of unknown direction, such as a theme title).
+    FirstStrong,
+}
+
+/// The Unicode isolates: right-to-left, left-to-right and first-strong isolate, and the pop that closes any of them.
+const RLI: char = '\u{2067}';
+const LRI: char = '\u{2066}';
+const FSI: char = '\u{2068}';
+const PDI: char = '\u{2069}';
+
+/// Whether `character` is a bidirectional control: a mark, an embedding, an override or an isolate.
+fn is_bidi_control(character: char) -> bool {
+    matches!(character, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `text` without the bidirectional controls it carries. A value that comes from a theme file or the file system is
+/// cleaned with this before it is isolated, so it cannot close the isolate early or reorder the sentence around it (T-05-04).
+pub fn strip_bidi_controls(text: &str) -> String {
+    text.chars().filter(|character| !is_bidi_control(*character)).collect()
+}
+
+/// `text` as one isolated run of the given kind (Unicode isolates, U+2066 .. U+2069): the surrounding sentence does not
+/// reorder it and it does not reorder the sentence.
+pub fn bidi_wrap(text: &str, run: Run) -> String {
+    let open = match run {
+        Run::Rtl => RLI,
+        Run::Ltr => LRI,
+        Run::FirstStrong => FSI,
+    };
+    let mut wrapped = String::with_capacity(text.len() + 6);
+    wrapped.push(open);
+    wrapped.push_str(text);
+    wrapped.push(PDI);
+    wrapped
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::WindowAppearance;
@@ -209,9 +301,14 @@ mod tests {
     };
 
     use super::{
-        DARK_NAME, LIGHT_NAME, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance, appearance_steps,
-        apply_root_fill, backdrop_active, effective_dark_for, page_alpha, root_fill,
+        DARK_NAME, LIGHT_NAME, Run, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance,
+        appearance_steps, apply_root_fill, backdrop_active, bidi_wrap, direction, effective_dark_for, icon_flips,
+        page_alpha, root_fill, row, strip_bidi_controls,
     };
+    use crate::i18n::test_log;
+    use gpui_kit::FlexDirection;
+    use gpui_kit::assets::IconName;
+    use sucrose_core::language::Direction;
 
     /// A view with nothing in it: the tests look at the Root around it.
     struct Blank;
@@ -433,6 +530,78 @@ mod tests {
         assert_eq!(warning_hexes(DARK_NAME).1, "#3A310E");
         assert_eq!(warning_hexes(DARK_NAME).2, "#7B6508");
         assert_eq!((WARNING_ICON_DARK, WARNING_ICON_LIGHT), (0x00FA_CC15, 0x008A_6500));
+    }
+
+    /// Makes the locale of this test's thread `locale`, as `apply_language` does in a test build.
+    fn speak(locale: &str) {
+        test_log::set_locale(locale);
+    }
+
+    #[test]
+    fn theme_direction_follows_the_applied_locale() {
+        for rtl in ["ar", "he"] {
+            speak(rtl);
+            assert_eq!(direction(), Direction::Rtl, "{rtl}");
+        }
+        for ltr in ["en", "tr", "de", "zh", "ja", "hi", "ru"] {
+            speak(ltr);
+            assert_eq!(direction(), Direction::Ltr, "{ltr}");
+        }
+        speak("xx");
+        assert_eq!(direction(), Direction::Ltr, "a locale outside the 25 is left to right");
+    }
+
+    #[test]
+    fn theme_row_is_reversed_in_rtl_and_only_there() {
+        speak("en");
+        assert_eq!(row().style().flex_direction, Some(FlexDirection::Row));
+        speak("ar");
+        assert_eq!(row().style().flex_direction, Some(FlexDirection::RowReverse));
+        speak("he");
+        assert_eq!(row().style().flex_direction, Some(FlexDirection::RowReverse));
+    }
+
+    #[test]
+    fn theme_only_the_six_directional_icons_flip_and_only_in_rtl() {
+        for name in [
+            IconName::ArrowLeft,
+            IconName::ArrowRight,
+            IconName::ChevronLeft,
+            IconName::ChevronRight,
+            IconName::Search,
+            IconName::RotateCcw,
+        ] {
+            assert!(icon_flips(&name, Direction::Rtl));
+            assert!(!icon_flips(&name, Direction::Ltr));
+        }
+        for name in [
+            IconName::Monitor,
+            IconName::Lock,
+            IconName::Trash,
+            IconName::Plus,
+            IconName::Check,
+            IconName::X,
+            IconName::Play,
+            IconName::Pause,
+        ] {
+            assert!(!icon_flips(&name, Direction::Rtl));
+        }
+    }
+
+    #[test]
+    fn theme_bidi_wrap_isolates_a_run_of_each_kind() {
+        assert_eq!(bidi_wrap("v26.12", Run::Ltr), "\u{2066}v26.12\u{2069}");
+        assert_eq!(bidi_wrap("نص", Run::Rtl), "\u{2067}نص\u{2069}");
+        assert_eq!(bidi_wrap("x", Run::FirstStrong), "\u{2068}x\u{2069}");
+        assert_eq!(bidi_wrap("", Run::Ltr), "\u{2066}\u{2069}");
+    }
+
+    #[test]
+    fn theme_bidi_controls_in_a_value_are_dropped_before_it_is_isolated() {
+        // An isolate closer inside a value would end the isolate early; an override would reverse what follows.
+        let hostile = "a\u{2069}b\u{202E}c\u{2066}d\u{200F}e\u{061C}f";
+        assert_eq!(strip_bidi_controls(hostile), "abcdef");
+        assert_eq!(strip_bidi_controls("C:\\Users\\x"), "C:\\Users\\x");
     }
 
     #[test]
