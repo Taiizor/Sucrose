@@ -11,6 +11,9 @@
 //! - rustls speaks TLS 1.2 and 1.3 only: SSL 2, SSL 3, TLS 1.0 and TLS 1.1 do not exist in this stack;
 //! - every call has a byte cap that is counted on the bytes read (never trusted from `Content-Length`), and timeouts on
 //!   the name lookup, on connecting and on every read;
+//! - a whole request, body included, may take [`TOTAL_TIMEOUT`]; a download may take as long as its cap needs at
+//!   [`MIN_BYTES_PER_SECOND`] (64 KiB/s, the slowest average rate a download is given time for) when that is longer, so a
+//!   large file on a slow line still arrives and no call runs without an end;
 //! - the `User-Agent` is `General.UserAgent` only when it matches the pattern the Soferity server checks
 //!   (digits, dots and fixed words, so no user name or path can be in it), else [`DEFAULT_USER_AGENT`].
 //!
@@ -48,8 +51,14 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long one read of the response may wait for the next bytes.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long one whole request, body included, may take.
+/// How long one whole request, body included, may take; a download gets more when its cap needs more at
+/// [`MIN_BYTES_PER_SECOND`].
 pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// The slowest average rate a download is given time for: 64 KiB/s (about 0.5 Mbit/s). A download may take the time its cap
+/// needs at this rate, and at least [`TOTAL_TIMEOUT`]: about 34 minutes for the 128 MiB cap of an installer and about 4.5
+/// hours for a 1 GiB cap.
+pub const MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
 
 /// The most redirects a request follows; the next one is an error.
 pub const MAX_REDIRECTS: u32 = 3;
@@ -222,7 +231,6 @@ impl Client {
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(READ_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
             // Redirects are followed by this crate so every hop meets the address policy (and a test can prove it).
             .max_redirects(0)
             .http_status_as_error(false)
@@ -259,7 +267,7 @@ impl Client {
     }
 
     fn get_bytes_once(&self, url: &str, cap: u64) -> Result<Vec<u8>, HttpError> {
-        let response = self.open(url)?;
+        let response = self.open(url, TOTAL_TIMEOUT)?;
         let total = response.body().content_length();
         if total.is_some_and(|total| total > cap) {
             return Err(HttpError::TooLarge { cap });
@@ -282,7 +290,8 @@ impl Client {
 
     /// GETs `url` into `dest` through `<dest>.part`, which is renamed on success and removed on any failure. `cancel` is looked at
     /// before the request and before every read; `progress` is called on the first bytes, at most every 250 ms after, and once at the
-    /// end. A body of more than `cap` bytes, or shorter than a given `Content-Length`, fails.
+    /// end. A body of more than `cap` bytes, or shorter than a given `Content-Length`, fails. The whole download may take the time
+    /// `cap` bytes need at [`MIN_BYTES_PER_SECOND`], and at least [`TOTAL_TIMEOUT`].
     ///
     /// # Errors
     ///
@@ -298,7 +307,7 @@ impl Client {
         if cancel.load(Ordering::SeqCst) {
             return Err(HttpError::Cancelled);
         }
-        let response = self.open(url)?;
+        let response = self.open(url, download_total(cap))?;
         let total = response.body().content_length();
         if total.is_some_and(|total| total > cap) {
             return Err(HttpError::TooLarge { cap });
@@ -326,14 +335,18 @@ impl Client {
         }
     }
 
-    /// Sends the GET and follows redirects, each hop checked against the address policy; returns the 2xx response.
-    fn open(&self, url: &str) -> Result<Response<Body>, HttpError> {
+    /// Sends the GET and follows redirects, each hop checked against the address policy; returns the 2xx response. `total` is
+    /// how long a request of the chain may take, its body included (the budget runs on while the caller reads the body).
+    fn open(&self, url: &str, total: Duration) -> Result<Response<Body>, HttpError> {
         let mut current = url.to_owned();
         for followed in 0..=MAX_REDIRECTS {
             let uri = self.check(&current)?;
             let response = self
                 .agent
                 .get(&current)
+                .config()
+                .timeout_global(Some(total))
+                .build()
                 .call()
                 .map_err(|error| classify(error, || lookup_fails(&uri)))?;
             let status = response.status().as_u16();
@@ -379,6 +392,11 @@ impl Client {
             )))
         }
     }
+}
+
+/// The total time a download with this cap may take: the cap at [`MIN_BYTES_PER_SECOND`], and at least [`TOTAL_TIMEOUT`].
+fn download_total(cap: u64) -> Duration {
+    TOTAL_TIMEOUT.max(Duration::from_secs(cap / MIN_BYTES_PER_SECOND))
 }
 
 /// `<dest>.part`, appended to the whole file name.
@@ -659,6 +677,35 @@ mod tests {
         let timeouts = Client::new(None).agent.config().timeouts();
         assert_eq!(timeouts.resolve, Some(CONNECT_TIMEOUT));
         assert_eq!(timeouts.connect, Some(CONNECT_TIMEOUT));
+    }
+
+    #[test]
+    fn a_download_gets_the_time_its_cap_needs_at_the_floor_rate_and_never_less_than_the_total() {
+        assert_eq!(download_total(0), TOTAL_TIMEOUT);
+        assert_eq!(download_total(1 << 20), TOTAL_TIMEOUT);
+        // The installer cap of the service (128 MiB) stays near 30 minutes.
+        let installer = download_total(128 << 20);
+        assert!(installer >= TOTAL_TIMEOUT);
+        assert!(
+            installer <= TOTAL_TIMEOUT + Duration::from_secs(5 * 60),
+            "{installer:?}"
+        );
+        // The largest pinned engine archive and a 1 GiB cap get more, exactly what the floor rate gives.
+        for cap in [175_156_160_u64, 1 << 30] {
+            let total = download_total(cap);
+            assert!(total > TOTAL_TIMEOUT, "{cap}");
+            assert_eq!(total, Duration::from_secs(cap / MIN_BYTES_PER_SECOND), "{cap}");
+        }
+        assert_eq!(download_total(1 << 30), Duration::from_secs(16_384));
+        // ureq adds the budget to the current instant, so the largest cap must still give an instant.
+        assert!(Instant::now().checked_add(download_total(u64::MAX)).is_some());
+    }
+
+    #[test]
+    fn the_total_time_is_set_for_each_request_and_not_once_on_the_agent() {
+        let timeouts = Client::new(None).agent.config().timeouts();
+        assert_eq!(timeouts.global, None);
+        assert_eq!(timeouts.per_call, None);
     }
 
     #[test]
