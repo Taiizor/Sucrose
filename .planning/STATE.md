@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-04-PLAN.md
-last_updated: "2026-12-03T19:35:58.966Z"
+stopped_at: Completed 05-05-PLAN.md
+last_updated: "2026-12-03T21:35:24.157Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 711b3f7185d11b4d733fee195a175128814adbd5
+state_head: 833e239aba7707e5fd1610f9b46248d2c1ba0979
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 174
+  completed_plans: 175
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 5 of 20
+Plan: 6 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -230,6 +230,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P02 | 26min | 2 tasks | 20 files |
 | Phase 05 P03 | 30min | 2 tasks | 20 files |
 | Phase 05 P04 | 27 min | 2 tasks | 14 files |
+| Phase 05 P05 | 14 min | 2 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -512,6 +513,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-03: the dialog footer keeps the primary action at the right edge in both directions (UI-SPEC: the start edge in RTL); the direction is read from the applied locale at call time, and the scan test is hand-written, no regex crate
 - [Phase 05]: 05-04: the background picture's own placement is the only physical line left in the converted Portal files (a photo never mirrors, marked // rtl: physical)
 - [Phase 05]: 05-04: the pseudo-locale cargo feature pads English texts by 40% for clipping captures only; off by default, never in CI or a release
+- [Phase 05]: 05-05: redirects are followed by sucrose-http itself so every hop meets the https policy; rustls handshake errors (wrapped in io errors) are mapped to ErrorKind::Tls by message to avoid a direct rustls dependency
 
 ### Pending Todos
 
@@ -588,6 +590,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T19:35:37.617Z
-Stopped at: Completed 05-04-PLAN.md
+Last session: 2026-12-03T21:35:02.696Z
+Stopped at: Completed 05-05-PLAN.md
 Resume file: None
