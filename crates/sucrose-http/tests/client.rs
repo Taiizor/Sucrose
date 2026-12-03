@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     thread,
+    time::{Duration, Instant},
 };
 
 use fake_server::{FakeServer, Route};
@@ -414,4 +415,33 @@ fn live_self_signed_certificate_is_refused() {
 #[ignore = "needs the network"]
 fn live_wrong_host_is_refused() {
     live_refused("https://wrong.host.badssl.com/");
+}
+
+/// A name under the reserved `.invalid` top-level domain never resolves (RFC 2606), with or without a network: the usual
+/// offline case (D-37). It must be `Unreachable`, not the catch-all, and `get_bytes` must have tried three times.
+#[test]
+#[ignore = "asks the resolver of this machine and waits for the two retries"]
+#[allow(clippy::print_stdout, reason = "the error kind is quoted in the plan summary")]
+fn live_unresolved_host_is_unreachable() {
+    let url = "https://name-that-does-not-resolve.invalid/";
+    let started = Instant::now();
+    let result = Client::new(None).get_bytes(url, 1 << 20);
+    match &result {
+        Ok(bytes) => println!(
+            "{url}: ANSWERED with {} bytes (a failed lookup was expected)",
+            bytes.len()
+        ),
+        Err(error) => println!("{url}: kind {:?}: {error}", error.kind()),
+    }
+    assert_eq!(
+        result
+            .map(|_| ())
+            .expect_err("a name that does not resolve gives no body")
+            .kind(),
+        ErrorKind::Unreachable
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "a failed lookup is tried again after 1 s and after 3 s"
+    );
 }

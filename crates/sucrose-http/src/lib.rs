@@ -10,7 +10,7 @@
 //!   redirects are followed by this crate, in order, up to [`MAX_REDIRECTS`];
 //! - rustls speaks TLS 1.2 and 1.3 only: SSL 2, SSL 3, TLS 1.0 and TLS 1.1 do not exist in this stack;
 //! - every call has a byte cap that is counted on the bytes read (never trusted from `Content-Length`), and timeouts on
-//!   connecting and on every read;
+//!   the name lookup, on connecting and on every read;
 //! - the `User-Agent` is `General.UserAgent` only when it matches the pattern the Soferity server checks
 //!   (digits, dots and fixed words, so no user name or path can be in it), else [`DEFAULT_USER_AGENT`].
 //!
@@ -23,8 +23,12 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
+    net::ToSocketAddrs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -38,7 +42,7 @@ use ureq::{
 /// The `General.UserAgent` default of the C# app (equal to `sucrose_config::model::DEFAULT_USER_AGENT`, tested).
 pub const DEFAULT_USER_AGENT: &str = "Sucrose/2.4 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
 
-/// How long connecting (name lookup, TCP and the TLS handshake) may take.
+/// How long the name lookup may take, and how long connecting after it (TCP and the TLS handshake): each has this budget.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long one read of the response may wait for the next bytes.
@@ -214,6 +218,8 @@ impl Client {
             .tls_config(tls)
             .https_only(matches!(policy, Policy::Https))
             .user_agent(user_agent)
+            // ureq's connect budget starts after the name lookup, so the lookup gets its own.
+            .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(READ_TIMEOUT))
             .timeout_global(Some(TOTAL_TIMEOUT))
@@ -325,7 +331,11 @@ impl Client {
         let mut current = url.to_owned();
         for followed in 0..=MAX_REDIRECTS {
             let uri = self.check(&current)?;
-            let response = self.agent.get(&current).call().map_err(classify)?;
+            let response = self
+                .agent
+                .get(&current)
+                .call()
+                .map_err(|error| classify(error, || lookup_fails(&uri)))?;
             let status = response.status().as_u16();
             match status {
                 200..=299 => return Ok(response),
@@ -451,8 +461,9 @@ fn read_error(error: io::Error) -> HttpError {
     HttpError::Io(format!("the download broke off: {error}"))
 }
 
-/// Maps a ureq error of the request (connect, handshake, headers) onto the classes the callers know.
-fn classify(error: ureq::Error) -> HttpError {
+/// Maps a ureq error of the request (connect, handshake, headers) onto the classes the callers know. `lookup_fails` says
+/// whether the host name does not resolve; it is asked only for an io error that has no class of its own.
+fn classify(error: ureq::Error, lookup_fails: impl FnOnce() -> bool) -> HttpError {
     let text = error.to_string();
     match error {
         ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => {
@@ -463,8 +474,46 @@ fn classify(error: ureq::Error) -> HttpError {
         }
         ureq::Error::RequireHttpsOnly(_) => HttpError::Insecure(text),
         ureq::Error::StatusCode(code) => HttpError::Status(code),
-        ureq::Error::Io(ref io_error) => classify_io(io_error, text),
+        ureq::Error::Io(ref io_error) => classify_request_io(io_error, text, lookup_fails),
         _ => HttpError::Io(text),
+    }
+}
+
+/// An io error of the request phase. ureq 3.5 passes a failed name lookup on as the operating system's own io error (it
+/// returns `HostNotFound` only for a lookup that succeeds with no address), and std has no kind for that error on Windows,
+/// Linux or macOS. So an error that is neither TLS nor one of the connection kinds is `Unreachable` when the name does not
+/// resolve (D-37: the usual offline case), and stays `Io` when it does.
+fn classify_request_io(error: &io::Error, text: String, lookup_fails: impl FnOnce() -> bool) -> HttpError {
+    match classify_io(error, text) {
+        HttpError::Io(text) if lookup_fails() => HttpError::Unreachable(text),
+        other => other,
+    }
+}
+
+/// Whether the host of `uri` does not resolve right now: one lookup through the operating system, which an address literal
+/// passes without a query. std's lookup has no timeout, so it runs on a thread of its own (as ureq's does) and is given up
+/// after [`CONNECT_TIMEOUT`]; a lookup that takes longer counts as failed.
+fn lookup_fails(uri: &Uri) -> bool {
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let default_port = if uri.scheme_str() == Some("http") { 80 } else { 443 };
+    let address = format!("{host}:{}", uri.port_u16().unwrap_or(default_port));
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let lookup = move || {
+        let resolved = address
+            .to_socket_addrs()
+            .is_ok_and(|mut addresses| addresses.next().is_some());
+        let _ = sender.send(resolved);
+    };
+    if thread::Builder::new().spawn(lookup).is_err() {
+        // Nothing is known without the lookup, so the error keeps its class.
+        return false;
+    }
+    match receiver.recv_timeout(CONNECT_TIMEOUT) {
+        Ok(resolved) => !resolved,
+        Err(mpsc::RecvTimeoutError::Timeout) => true,
+        Err(mpsc::RecvTimeoutError::Disconnected) => false,
     }
 }
 
@@ -542,6 +591,74 @@ mod tests {
         );
         let broken = io::Error::other("the pipe broke");
         assert_eq!(classify_io(&broken, "broken".to_owned()).kind(), ErrorKind::Io);
+    }
+
+    /// What a failed name lookup looks like: Windows gives the raw `WSAHOST_NOT_FOUND`, Unix an error with this message;
+    /// std has no kind for either.
+    fn lookup_errors() -> [io::Error; 2] {
+        [
+            io::Error::from_raw_os_error(11001),
+            io::Error::other("failed to lookup address information: Name or service not known"),
+        ]
+    }
+
+    #[test]
+    fn an_io_error_without_a_class_is_unreachable_when_the_name_does_not_resolve() {
+        for error in lookup_errors() {
+            assert_eq!(
+                classify_request_io(&error, "lookup".to_owned(), || true).kind(),
+                ErrorKind::Unreachable,
+                "{error}"
+            );
+            assert_eq!(
+                classify_request_io(&error, "lookup".to_owned(), || false).kind(),
+                ErrorKind::Io,
+                "the name resolves, so it is not the lookup: {error}"
+            );
+        }
+        let [windows, _] = lookup_errors();
+        assert_eq!(
+            classify(ureq::Error::Io(windows), || true).kind(),
+            ErrorKind::Unreachable,
+            "the request path asks the lookup for ureq's io error"
+        );
+    }
+
+    #[test]
+    fn a_tls_or_connection_error_keeps_its_class_whatever_the_lookup_says() {
+        for lookup_failed in [true, false] {
+            let asked = std::cell::Cell::new(false);
+            let lookup = || {
+                asked.set(true);
+                lookup_failed
+            };
+            let tls = io::Error::other("invalid peer certificate: Expired");
+            assert_eq!(
+                classify_request_io(&tls, "tls".to_owned(), lookup).kind(),
+                ErrorKind::Tls
+            );
+            let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+            assert_eq!(
+                classify_request_io(&refused, "refused".to_owned(), lookup).kind(),
+                ErrorKind::Unreachable
+            );
+            assert!(!asked.get(), "an error with a class of its own costs no lookup");
+        }
+    }
+
+    #[test]
+    fn an_address_literal_resolves_without_a_query() {
+        for address in ["http://127.0.0.1:9/x", "https://127.0.0.1/", "https://[::1]:8443/x"] {
+            let uri: Uri = address.parse().expect("uri");
+            assert!(!lookup_fails(&uri), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_name_lookup_has_a_timeout_of_its_own() {
+        let timeouts = Client::new(None).agent.config().timeouts();
+        assert_eq!(timeouts.resolve, Some(CONNECT_TIMEOUT));
+        assert_eq!(timeouts.connect, Some(CONNECT_TIMEOUT));
     }
 
     #[test]
