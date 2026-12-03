@@ -176,6 +176,31 @@ pub fn tr(key: &str) -> SharedString {
     SharedString::from(text)
 }
 
+/// The text of a key as the label of a control: without the trailing colon the legacy labels carry, otherwise what [`tr`]
+/// returns.
+pub fn tr_label(key: &str) -> SharedString {
+    #[cfg(not(feature = "pseudo-locale"))]
+    let template = lookup(key);
+    #[cfg(feature = "pseudo-locale")]
+    let template = english(key);
+    let label = label_of(key, &template);
+    #[cfg(test)]
+    test_log::note(key, &label);
+    SharedString::from(label)
+}
+
+/// `template`, the text of `key`, as a label. The colon goes before the text is isolated: in a right-to-left language
+/// the last character of an isolated text is the mark that closes the isolate, so a colon could not be found at its end
+/// afterwards. The run is still chosen by the whole text of the key, so an English fallback stays a left-to-right run.
+fn label_of(key: &str, template: &str) -> String {
+    let label = template.trim_end().trim_end_matches(':').trim_end();
+    #[cfg(not(feature = "pseudo-locale"))]
+    let label = label.to_owned();
+    #[cfg(feature = "pseudo-locale")]
+    let label = pad_pseudo(label);
+    isolate_sentence(key, label, template)
+}
+
 /// The text of a key in the current locale as it is, without the isolates [`tr`] adds in a right-to-left language: for what
 /// leaves the window as plain text, such as the clipboard.
 pub fn tr_plain(key: &str) -> String {
@@ -788,6 +813,26 @@ mod tests {
                 "{locale}"
             );
         }
+    }
+
+    #[test]
+    fn rtl_a_label_loses_its_trailing_colon_before_it_is_isolated() {
+        let key = "Portal.PersonalSettingPage.Preview.LibraryPreviewHide";
+        assert_eq!(english(key), "Hide Details:");
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let legacy = rust_i18n::t!(key, locale = locale).into_owned();
+            let plain = legacy
+                .strip_suffix(':')
+                .unwrap_or_else(|| panic!("{locale}: the legacy text {legacy:?} ends in a colon"));
+            assert_ne!(plain, "Hide Details", "{locale} has its own text for the label");
+            assert_eq!(tr_label(key).as_ref(), format!("\u{2067}{plain}\u{2069}"), "{locale}");
+            // A language without a text for the key shows the English one. The rule is asked directly, as in the test
+            // above: without its colon the text is still known as the English one and stays a left-to-right run.
+            assert_eq!(label_of(key, &english(key)), "\u{2066}Hide Details\u{2069}", "{locale}");
+        }
+        test_log::set_locale("en");
+        assert_eq!(tr_label(key).as_ref(), "Hide Details");
     }
 
     #[test]

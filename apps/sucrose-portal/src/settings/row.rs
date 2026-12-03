@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::{i18n::tr, theme::Mirror as _};
+use crate::{i18n::tr_label, theme::Mirror as _};
 
 /// Width of a select (UI-SPEC: settings row controls).
 pub const SELECT_WIDTH: f32 = 200.0;
@@ -61,10 +61,10 @@ pub fn slider_percent(value: f32) -> u8 {
     percent
 }
 
-/// The label of a legacy key without the trailing colon the XAML labels carry.
+/// The label of a legacy key without the trailing colon the XAML labels carry, in every language: the colon is taken off
+/// before a right-to-left text is isolated (`i18n::tr_label`).
 pub fn label_text(key: &str) -> SharedString {
-    let text = tr(key);
-    SharedString::from(text.trim_end().trim_end_matches(':').trim_end().to_owned())
+    tr_label(key)
 }
 
 /// What a row's controls can do now.
@@ -917,9 +917,23 @@ mod tests {
 
     #[test]
     fn settings_label_loses_the_trailing_colon_of_the_legacy_text() {
-        assert_eq!(
-            &*label_text("Portal.PersonalSettingPage.Preview.LibraryPreviewHide"),
-            "Hide Details"
-        );
+        let key = "Portal.PersonalSettingPage.Preview.LibraryPreviewHide";
+        test_log::set_locale("en");
+        assert_eq!(&*label_text(key), "Hide Details");
+        // Arabic and Hebrew: the label is one right-to-left run, and the colon of the legacy text is not inside it.
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let legacy = rust_i18n::t!(key, locale = locale).into_owned();
+            assert!(
+                legacy.ends_with(':'),
+                "{locale}: the legacy text {legacy:?} ends in a colon"
+            );
+            assert_eq!(
+                &*label_text(key),
+                format!("\u{2067}{}\u{2069}", legacy.trim_end_matches(':')),
+                "{locale}"
+            );
+        }
+        test_log::set_locale("en");
     }
 }
