@@ -22,6 +22,12 @@ sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
 tracing = { workspace = true }
 
+# Verification only (UI-SPEC "Text expansion and clipping"): every English text is padded by 40% between a marker pair, to
+# see which container clips. Off by default; no CI job and no release build turns it on, the clipping captures of
+# plan 05-04 build it into their own target folder.
+[features]
+pseudo-locale = []
+
 [dev-dependencies]
 gpui = { workspace = true }
 serde_json = { workspace = true }

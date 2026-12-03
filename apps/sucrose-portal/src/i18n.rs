@@ -142,10 +142,34 @@ pub fn isolated_value(value: &str) -> String {
     }
 }
 
+/// The opening and closing mark of a pseudo-locale text: a clipped end shows which side was cut.
+#[cfg(any(test, feature = "pseudo-locale"))]
+const PSEUDO_OPEN: char = '\u{27E6}';
+#[cfg(any(test, feature = "pseudo-locale"))]
+const PSEUDO_CLOSE: char = '\u{27E7}';
+
+/// `text` for the pseudo-locale build: padded with `~` to 140% of its character count (rounded up), between `⟦` and `⟧`.
+/// The padding counts as part of the text, so a container that is too narrow for German shows its end mark cut off.
+#[cfg(any(test, feature = "pseudo-locale"))]
+fn pad_pseudo(text: &str) -> String {
+    let length = text.chars().count();
+    // Whole numbers only: 140% is 7 fifths, rounded up.
+    let padded = (length * 7).div_ceil(5);
+    let mut out = String::with_capacity(padded + 8);
+    out.push(PSEUDO_OPEN);
+    out.push_str(text);
+    out.extend(std::iter::repeat_n('~', padded - length));
+    out.push(PSEUDO_CLOSE);
+    out
+}
+
 /// The text of a key in the current locale. In a right-to-left language the text is an isolated run (see
-/// [`isolate_sentence`]).
+/// [`isolate_sentence`]). The pseudo-locale build (cargo feature `pseudo-locale`) shows the padded English text instead.
 pub fn tr(key: &str) -> SharedString {
+    #[cfg(not(feature = "pseudo-locale"))]
     let text = lookup(key);
+    #[cfg(feature = "pseudo-locale")]
+    let text = pad_pseudo(&english(key));
     let text = isolate_sentence(key, text.clone(), &text);
     #[cfg(test)]
     test_log::note(key, &text);
@@ -162,10 +186,16 @@ pub fn tr_plain(key: &str) -> String {
 /// is cleaned of bidirectional controls and isolated by its first strong character, so a number, a version, a path or a
 /// theme title never reorders the sentence around it (T-05-04), and the sentence is an isolated run like [`tr`]'s.
 pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
+    #[cfg(not(feature = "pseudo-locale"))]
     let text = lookup(key);
+    #[cfg(feature = "pseudo-locale")]
+    let text = english(key);
     let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
     let values: Vec<String> = args.iter().map(|(_, value)| isolated_value(value)).collect();
     let filled = rust_i18n::replace_patterns(&text, &names, &values);
+    // The padding comes after the placeholders are filled, so it is 140% of the text that is drawn.
+    #[cfg(feature = "pseudo-locale")]
+    let filled = pad_pseudo(&filled);
     let filled = isolate_sentence(key, filled, &text);
     #[cfg(test)]
     test_log::note(key, &filled);
@@ -699,6 +729,42 @@ mod tests {
 
     fn english(key: &str) -> String {
         rust_i18n::t!(key, locale = "en").into_owned()
+    }
+
+    #[test]
+    fn pseudo_locale_pads_a_text_to_140_percent_between_its_marks() {
+        let padded = pad_pseudo("Hello world");
+        assert_eq!(
+            padded.chars().count(),
+            2 + 16,
+            "11 characters grow to 16 (140% rounded up), plus the two marks"
+        );
+        assert!(
+            padded.starts_with("\u{27E6}Hello world~") && padded.ends_with("~\u{27E7}"),
+            "{padded}"
+        );
+        assert_eq!(pad_pseudo(""), "\u{27E6}\u{27E7}");
+        assert_eq!(pad_pseudo("ab").chars().count(), 2 + 3);
+    }
+
+    /// T-05-05: a normal build never pads: the pseudo-locale is a cargo feature that is off unless asked for.
+    #[cfg(not(feature = "pseudo-locale"))]
+    #[test]
+    fn pseudo_locale_is_off_in_a_normal_build_and_tr_is_unpadded() {
+        test_log::set_locale("en");
+        let text = tr("Portal.MainWindow.MenuLibrary");
+        assert_eq!(text.as_ref(), english("Portal.MainWindow.MenuLibrary"));
+        assert!(!text.contains('\u{27E6}') && !text.contains('~'), "{text:?}");
+        let filled = tr_with("Portal.LibraryPage.CorruptMovedOne", &[("bin", "Trash")]);
+        assert_eq!(filled.as_ref(), "1 corrupt theme was moved to the Trash.");
+    }
+
+    #[cfg(feature = "pseudo-locale")]
+    #[test]
+    fn pseudo_locale_build_shows_the_padded_english_text() {
+        test_log::set_locale("de");
+        let text = tr("Portal.MainWindow.MenuLibrary");
+        assert_eq!(text.as_ref(), pad_pseudo(&english("Portal.MainWindow.MenuLibrary")));
     }
 
     #[test]
