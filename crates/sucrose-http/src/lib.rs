@@ -719,6 +719,31 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_gets_no_answer_ends_when_its_total_time_is_over() {
+        // The listener never accepts: the operating system completes the connection in its queue and takes the request, and
+        // no answer comes. Nothing serves the port, so no thread can outlive the test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port is free");
+        let origin = format!("http://{}", listener.local_addr().expect("the listener has an address"));
+        let client = Client::for_test(&origin);
+        let total = Duration::from_millis(200);
+        let started = Instant::now();
+        let result = client.open(&format!("{origin}/stalled"), total);
+        let waited = started.elapsed();
+        drop(listener);
+        let error = result.expect_err("no answer arrives");
+        assert_eq!(error.kind(), ErrorKind::Unreachable, "{error}");
+        assert!(
+            waited >= total / 2,
+            "the request waited for the answer ({waited:?}): {error}"
+        );
+        // Without a total of its own the request ends only with the read timeout, after READ_TIMEOUT.
+        assert!(
+            waited < READ_TIMEOUT / 2,
+            "the total of {total:?} ended the request, not the read timeout ({waited:?}): {error}"
+        );
+    }
+
+    #[test]
     fn a_test_client_uses_no_proxy() {
         // Only a machine with ALL_PROXY, HTTPS_PROXY or HTTP_PROXY set can fail this; the fixture tests then fail with it.
         let client = Client::for_test("http://127.0.0.1:1");
