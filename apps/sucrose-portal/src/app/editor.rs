@@ -1482,6 +1482,45 @@ mod tests {
         (editor, window, queue)
     }
 
+    /// The Portal window over `link` once the service has reported `settings` (the Welcome that was ready before the
+    /// window opened). The sender keeps the channel of the link's events open, as a connected Portal has it.
+    fn portal_window(
+        cx: &mut TestAppContext,
+        link: ServiceLink,
+        settings: sucrose_ipc::portal::PortalSettings,
+    ) -> (
+        Entity<crate::app::PortalApp>,
+        &mut VisualTestContext,
+        async_channel::Sender<crate::ipc::LinkEvent>,
+    ) {
+        use crate::{app::PortalApp, ipc::LinkEvent};
+        use std::{cell::RefCell, rc::Rc};
+        use sucrose_ipc::portal::{PortalPage, RuleState, RuntimeState};
+
+        let runtime = RuntimeState {
+            selected: None,
+            running: false,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: false,
+            running_engines: Vec::new(),
+            displays: Vec::new(),
+        };
+        let early = vec![LinkEvent::Event(PortalEvent::Welcome { settings, runtime })];
+        let (sender, events) = async_channel::bounded(1);
+        let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
+            *handed.borrow_mut() = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = slot.borrow().clone().expect("the app was built with the window");
+        window.run_until_parked();
+        (app, window, sender)
+    }
+
     /// The language switch of the whole Portal (UI-06): after it nothing is left in the old language, and the selected
     /// page, the scroll position, the focus and the typed text are what they were.
     #[gpui_kit::test]
@@ -1492,9 +1531,8 @@ mod tests {
             settings::{Mode, SettingsTab, general, performance, personal, row::Choice, wallpaper},
         };
         use gpui_kit::Focusable as _;
-        use std::{cell::RefCell, rc::Rc};
         use sucrose_core::language::{ENGLISH, Language};
-        use sucrose_ipc::portal::{PortalPage, PortalSettings, RuleState, RuntimeState, SettingChange};
+        use sucrose_ipc::portal::{PortalSettings, SettingChange};
 
         cx.update(gpui_kit::init);
         cx.update(crate::theme::install);
@@ -1517,28 +1555,7 @@ mod tests {
         // The default view has no unit, and a select with no value could not show that the switch keeps it.
         settings.performance.upload_type = "Megabyte".to_owned();
         settings.performance.download_type = "Kilobyte".to_owned();
-        let runtime = RuntimeState {
-            selected: None,
-            running: false,
-            rule: RuleState::None,
-            rule_condition: None,
-            library_moving: false,
-            tray_visible: false,
-            running_engines: Vec::new(),
-            displays: Vec::new(),
-        };
-        let early = vec![LinkEvent::Event(PortalEvent::Welcome { settings, runtime })];
-        let (_sender, events) = async_channel::bounded(1);
-        let slot: Rc<RefCell<Option<Entity<crate::app::PortalApp>>>> = Rc::default();
-        let handed = slot.clone();
-        let (_, window) = cx.add_window_view(move |window, cx| {
-            let app =
-                cx.new(|cx| crate::app::PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
-            *handed.borrow_mut() = Some(app.clone());
-            gpui_kit::base::Root::new(app, window, cx)
-        });
-        let app = slot.borrow().clone().expect("the app was built with the window");
-        window.run_until_parked();
+        let (app, window, _events) = portal_window(cx, link, settings);
         assert_eq!(
             app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
             Some(ENGLISH),
@@ -1785,6 +1802,72 @@ mod tests {
                 .1;
             assert_eq!(editor.label_of("go", control), "Başlat");
         });
+    }
+
+    /// A stored language that names the language already shown (none was stored, so the OS language was followed)
+    /// changes no text of the Portal. The open editor looks the texts of the theme file up by the stored code, so it
+    /// gets the code on that path too.
+    #[gpui_kit::test]
+    fn live_switch_to_the_code_of_the_shown_language_reaches_the_open_editor(cx: &mut TestAppContext) {
+        use crate::{
+            i18n::{self, test_log},
+            ipc::LinkEvent,
+        };
+        use sucrose_core::language::{Language, Source};
+        use sucrose_ipc::portal::{PortalSettings, SettingChange};
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+        // The editor window, opened while no language is stored: the service sent no culture with the document.
+        let (editor, editor_window) = rooted_editor(cx, link.clone());
+        answer(&editor, "typed", 1, ALL_CONTROLS, editor_window);
+        editor_window.run_until_parked();
+        let editor_handle = editor_window.windows()[0];
+        cx.update(|cx| super::track(editor_handle, editor.downgrade(), cx));
+        let (app, window, _events) = portal_window(cx, link, PortalSettings::default());
+        // The Portal follows the OS language: Turkish here, whatever the machine of the run speaks.
+        let turkish = Language::from_code("tr").expect("Turkish is one of the 25");
+        window.update(|_, cx| i18n::apply_language(turkish, Source::Os, cx));
+        let culture =
+            |window: &mut VisualTestContext| editor.read_with(window, |editor, _| editor.culture().map(str::to_owned));
+        let go = |window: &mut VisualTestContext| {
+            editor.read_with(window, |editor, _| {
+                let properties = editor.properties.as_ref().expect("document");
+                let control = &properties
+                    .list
+                    .iter()
+                    .find(|(name, _)| name == "go")
+                    .expect("control")
+                    .1;
+                editor.label_of("go", control)
+            })
+        };
+        assert_eq!(culture(window), None);
+        assert_eq!(go(window), "Go", "no stored language: the first table of the file");
+
+        // The user confirms Turkish in the language select: the service stores TR and broadcasts it.
+        test_log::start();
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("TR".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        let during = test_log::take();
+
+        assert_eq!(
+            window.update(|_, cx| i18n::applied_language(cx)),
+            turkish,
+            "the language of the Portal is the one it was"
+        );
+        assert_eq!(culture(window), Some("TR".to_owned()));
+        assert_eq!(go(window), "Başlat", "the Turkish table of the file");
+        // The editor's dropdown holds its options again; no select of a page was built again for a language that stayed.
+        let built: Vec<&str> = during
+            .iter()
+            .filter(|(key, _)| key == "select-items")
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(built, ["Düz|Dikey|Yatay"]);
     }
 
     #[gpui_kit::test]

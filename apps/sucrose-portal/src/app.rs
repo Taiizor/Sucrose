@@ -370,7 +370,7 @@ impl PortalApp {
             true
         } else if i18n::language_available(language) {
             i18n::apply_language(language, source, cx);
-            self.rebuild_labels(stored, window, cx);
+            self.rebuild_labels(window, cx);
             true
         } else {
             tracing::warn!(
@@ -379,22 +379,25 @@ impl PortalApp {
             );
             false
         };
+        // The editor looks the texts of a theme file up by the stored code, and that code can change while the language
+        // of the Portal stays (none stored, then the code of the OS language): the editor gets it on every path.
+        editor::on_language_changed(stored, cx);
         let shown = i18n::applied_language(cx);
         self.general
             .update(cx, |page, cx| page.show_language(shown, window, cx));
         applicable
     }
 
-    /// Builds again every text that a page, the header or the editor window keeps from its construction: select options,
-    /// hints of text boxes, the editor's labels. The texts drawn at each frame follow the language by themselves.
-    fn rebuild_labels(&mut self, stored: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Builds again every text that a page or the header keeps from its construction: select options and hints of text
+    /// boxes. The texts drawn at each frame follow the language by themselves, and the editor window is told by
+    /// [`Self::on_language_changed`].
+    fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.header.update(cx, |header, cx| header.rebuild_labels(window, cx));
         self.general.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.personal.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.performance.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.wallpaper.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.other.update(cx, |page, cx| page.rebuild_labels(cx));
-        editor::on_language_changed(stored, cx);
     }
 
     /// The stored backdrop; None until the service has reported the settings.
