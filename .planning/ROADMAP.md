@@ -565,7 +565,72 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: TBD
+**Plans**: 0/20 plans complete (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Rounds B..F are planned after Round A executes, 05-CONTEXT D-01)
+Plans:
+**Wave 1**
+- [ ] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 05-02-PLAN.md — The stored language at start (PortalSettings.culture, the one Round A protocol bump) and the live switch: the Application Language row, SettingChange::Culture, no stale labels (UI-06, UI-04)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 05-03-PLAN.md — RTL foundation: one direction source, mirrored chrome, library and dialogs, GPUI limits (UI-06, D-23)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 05-04-PLAN.md — RTL for the settings pages and the properties editor; pseudo-locale and clipping captures (UI-06)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 05-05-PLAN.md — sucrose-http: one shared HTTP client with TLS validation, install.rs and xtask on it (SEC-01, D-40)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 05-06-PLAN.md — The service locale set and the tray menu items whose features exist, rebuilt from state (TRAY-02 partial, UI-06)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 05-07-PLAN.md — Tray Customize for one or several monitors, the RTL tray menu, the FEATURES row (TRAY-02 partial, D-33)
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 05-08-PLAN.md — Scheduler startup through the task \Sucrose\Sucrose.Service (TRAY-04, D-35)
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 05-09-PLAN.md — Priority startup: typed elevated verbs and the hardened Userinit write (TRAY-04, D-36)
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 05-10-PLAN.md — Priority startup in the Portal: confirmation, note and failure copy (TRAY-04, UI-04)
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 05-11-PLAN.md — Stay Awake as an optional module and the live Hide desktop icons toggle (DESK-11, DESK-08)
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [ ] 05-12-PLAN.md — The Windows picture from the theme thumbnail per monitor and the slideshow rows (DESK-09)
+
+**Wave 13** *(blocked on Wave 12 completion)*
+- [ ] 05-13-PLAN.md — SETTING_ROWS completeness table and the Internet Agent row (UI-04 partial)
+
+**Wave 14** *(blocked on Wave 13 completion)*
+- [ ] 05-14-PLAN.md — Machine translations of the Rust-only strings: AR, HE, CS, DA, DE, EL (UI-06, D-22)
+
+**Wave 15** *(blocked on Wave 14 completion)*
+- [ ] 05-15-PLAN.md — Machine translations: ES, FR, HI, ID, IT, JA (UI-06, D-22)
+
+**Wave 16** *(blocked on Wave 15 completion)*
+- [ ] 05-16-PLAN.md — Machine translations: KO, MS, NB, NL, PL, PT (UI-06, D-22)
+
+**Wave 17** *(blocked on Wave 16 completion)*
+- [ ] 05-17-PLAN.md — Machine translations: RO, RU, SV, TR, UK, ZH (UI-06, D-22)
+
+**Wave 18** *(blocked on Wave 17 completion)*
+- [ ] 05-18-PLAN.md — Round A maintainer checkpoint: unattended proofs, the short run, measurements, requirement marks (D-02)
+
+**Wave 19** *(blocked on Wave 18 completion)*
+- [ ] 05-19-PLAN.md — Lock-screen spike build: S0 and S1 in exp/LockScreen, the recovery runbook (DESK-10 spike, D-16)
+
+**Wave 20** *(blocked on Wave 19 completion)*
+- [ ] 05-20-PLAN.md — Lock-screen spike checkpoint: S0 on the PC, S1 in a VM, the outcome in DECISIONS (DESK-10 spike)
+
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- Every key written here is marked "machine translation, needs review" in the review list of its crate (translation-review.yml next to the locales folder, outside it) with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
+- Product and technical names stay untranslated (Sucrose, Windows, macOS, Linux, Discord, CEF, WebView2, mpv, libVLC, Media Foundation), the legacy translations of the same language are the glossary for shared terms (wallpaper, theme, library, settings), and no plural rule is needed (label plus number keys, UI-SPEC)
+
 **UI hint**: yes
 **Notes**: DESK-10 (lock screen) needs a `docs/DECISIONS.md` entry on the mechanism before it is built (D-026; reference: `docs/legacy/lock-screen.md`, branch `lock-screen-native` 112de37f). STOR-01 and FMT-05 use the existing v8 endpoints until the API rewrite (D-022, deferred). The update signing key scheme (Ed25519 proposed, D-019) is settled before the updater ships. signtool reads the certificate location from environment variables (D-025). Legacy defaults stay (`StoreAdult`, `TelemetryData`, `ExceptionData` = true, D-024).
 
