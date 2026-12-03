@@ -18,8 +18,8 @@
 //!   (digits, dots and fixed words, so no user name or path can be in it), else [`DEFAULT_USER_AGENT`].
 //!
 //! Test seam (D-03): with the cargo feature `test-support` (dev-dependencies only, enforced by `tests/policy.rs`),
-//! `Client::for_test` builds a client that fetches plain `http` from one `127.0.0.1` origin and nothing else. No app flag,
-//! setting or environment variable reaches it.
+//! `Client::for_test` builds a client that fetches plain `http` from one `127.0.0.1` origin and nothing else, and directly:
+//! it uses no proxy, whatever the proxy variables of the machine say. No app flag, setting or environment variable reaches it.
 //!
 //! The system proxy of Windows is not read by ureq; users behind a proxy set `HTTPS_PROXY`.
 
@@ -223,7 +223,7 @@ impl Client {
             .filter(|value| is_valid_user_agent(value))
             .unwrap_or(DEFAULT_USER_AGENT);
         let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
-        let agent: Agent = Agent::config_builder()
+        let config = Agent::config_builder()
             .tls_config(tls)
             .https_only(matches!(policy, Policy::Https))
             .user_agent(user_agent)
@@ -233,9 +233,16 @@ impl Client {
             .timeout_per_read(Some(READ_TIMEOUT))
             // Redirects are followed by this crate so every hop meets the address policy (and a test can prove it).
             .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .into();
+            .http_status_as_error(false);
+        // ureq takes a proxy from ALL_PROXY, HTTPS_PROXY or HTTP_PROXY, also for 127.0.0.1. The product client keeps that; a
+        // test client talks to its fixture server directly, so its tests do not depend on the machine they run on.
+        #[cfg(any(test, feature = "test-support"))]
+        let config = if matches!(policy, Policy::Origin(_)) {
+            config.proxy(None)
+        } else {
+            config
+        };
+        let agent: Agent = config.build().into();
         Self {
             agent,
             policy,
@@ -706,6 +713,13 @@ mod tests {
         let timeouts = Client::new(None).agent.config().timeouts();
         assert_eq!(timeouts.global, None);
         assert_eq!(timeouts.per_call, None);
+    }
+
+    #[test]
+    fn a_test_client_uses_no_proxy() {
+        // Only a machine with ALL_PROXY, HTTPS_PROXY or HTTP_PROXY set can fail this; the fixture tests then fail with it.
+        let client = Client::for_test("http://127.0.0.1:1");
+        assert!(client.agent.config().proxy().is_none());
     }
 
     #[test]
