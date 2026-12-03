@@ -2,10 +2,10 @@
 //! open the developer tools of a running web wallpaper; nothing else ever opens them (D-13). The page shows only what
 //! the service reported: the monitors that play a wallpaper on a web engine come from the runtime state.
 
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::Button,
-    h_flex,
     input::{Input, InputEvent},
     switch::Switch,
     tooltip::Tooltip,
@@ -276,7 +276,13 @@ impl OtherPage {
         } else {
             div().child(button).into_any_element()
         };
-        lines.push(h_flex().w_full().justify_end().child(boxed).into_any_element());
+        lines.push(
+            crate::theme::row()
+                .w_full()
+                .justify_flex_end()
+                .child(boxed)
+                .into_any_element(),
+        );
         lines
     }
 

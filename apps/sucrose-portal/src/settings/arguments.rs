@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
@@ -482,7 +481,7 @@ impl ArgumentsEditor {
     fn read_only_row(&self, index: usize, fields: &Fields, cx: &App) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let tip = tr("Portal.WallpaperSettingPage.Arguments.ReadOnly");
-        h_flex()
+        crate::theme::row()
             .id(format!("argument-sucrose-{index}"))
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -526,7 +525,7 @@ impl ArgumentsEditor {
             .map(|row| row.value.clone())
             .filter(|text| text.chars().count() > TOOLTIP_FROM_CHARS);
         let remove_tip = tr("Portal.WallpaperSettingPage.Arguments.Remove");
-        let row = h_flex()
+        let row = crate::theme::row()
             .w_full()
             .h(px(ROW_HEIGHT))
             .gap_2()
@@ -634,7 +633,7 @@ impl Render for ArgumentsEditor {
                     .into_any_element()
             }
         };
-        let buttons = h_flex()
+        let buttons = crate::theme::row()
             .w_full()
             .gap_2()
             .items_center()

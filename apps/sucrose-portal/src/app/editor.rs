@@ -27,13 +27,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     skeleton::Skeleton,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::theme::Mirror as _;
 use raw_window_handle::HasWindowHandle;
 use sucrose_core::properties::{Control, ControlKind, SucroseProperties, localized_text, parse_properties};
 use sucrose_ipc::{
@@ -176,12 +177,6 @@ impl Placement {
             size: size(px(self.size.0 as f32 / self.scale), px(self.size.1 as f32 / self.scale)),
         }
     }
-}
-
-/// Whether the UI language is written right to left (Arabic, Hebrew, Persian, Urdu): the editor then goes to the left corner.
-fn is_rtl() -> bool {
-    let locale = rust_i18n::locale().to_ascii_lowercase();
-    ["ar", "he", "fa", "ur"].iter().any(|prefix| locale.starts_with(prefix))
 }
 
 /// What a value that changes fast is told: send it now, or wait for the interval to pass.
@@ -665,15 +660,20 @@ impl PropertiesEditor {
                     .gap_1()
                     .child(self.label_row(key, control, position, cx))
                     .child(
-                        h_flex()
+                        crate::theme::row()
                             .gap_2()
                             .items_center()
-                            .child(Slider::new(&row.state).w(px(312.)))
                             .child(
                                 div()
+                                    .debug_selector(|| "property-slider-bar".to_owned())
+                                    .child(Slider::new(&row.state).w(px(312.))),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "property-slider-value".to_owned())
                                     .w(px(48.))
                                     .flex_none()
-                                    .text_right()
+                                    .text_end()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(format!("{:.*}", decimals(row.step), row.value)),
@@ -772,7 +772,7 @@ impl Render for PropertiesEditor {
             }))
             .child(crate::theme::title_bar().child(crate::theme::title_text(tr("Property.WindowTitle"))))
             .child(
-                h_flex()
+                crate::theme::row()
                     .h(px(56.))
                     .flex_none()
                     .px_4()
@@ -803,7 +803,7 @@ impl Render for PropertiesEditor {
                             ),
                     )
                     .child(
-                        h_flex()
+                        crate::theme::row()
                             .flex_none()
                             .gap_2()
                             .child(
@@ -863,7 +863,7 @@ impl Render for PropertiesEditor {
                     ),
             )
             .child(
-                h_flex()
+                crate::theme::row()
                     .h(px(32.))
                     .flex_none()
                     .px_4()
@@ -964,7 +964,7 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
         (center.x.as_f32() * scale) as i32,
         (center.y.as_f32() * scale) as i32,
     );
-    let placed = held.map(|monitor| (monitor, placement(monitor, is_rtl())));
+    let placed = held.map(|monitor| (monitor, placement(monitor, crate::theme::direction().is_rtl())));
     let display_id = placed.as_ref().and_then(|(monitor, placed)| {
         cx.displays().into_iter().find_map(|display| {
             let origin = display.bounds().origin;
@@ -1060,8 +1060,9 @@ mod tests {
         placement, snapped, taskbar_edge,
     };
     use gpui_kit::component::{WindowExt as _, input::InputState};
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px, size};
     use std::time::{Duration, Instant};
+    use sucrose_core::language::{Language, Source};
 
     const RECT: RectPx = RectPx {
         left: 0,
@@ -1341,6 +1342,52 @@ mod tests {
 
     fn requests(queue: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<PortalRequest> {
         queue.try_iter().collect()
+    }
+
+    /// The bounds of the label of the slider control, its bar and its value in the editor drawn in the language of `code`,
+    /// and the middle of the window.
+    fn editor_parts(code: &str, cx: &mut TestAppContext) -> ([Bounds<Pixels>; 3], Pixels) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            crate::i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (link, _queue) = ServiceLink::recording();
+        let (editor, window) =
+            cx.add_window_view(move |window, cx| PropertiesEditor::new("calls", "Calls", link, window, cx));
+        window.simulate_resize(size(px(400.), px(600.)));
+        answer(&editor, "calls", 1, DOCUMENT, window);
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let parts = ["property-label-text", "property-slider-bar", "property-slider-value"].map(|selector| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{code}: the editor has {selector}"))
+        });
+        (parts, px(200.))
+    }
+
+    #[gpui_kit::test]
+    fn rtl_editor_controls_mirror(cx: &mut TestAppContext) {
+        let ([label, bar, value], middle) = editor_parts("EN", cx);
+        assert!(label.left() < middle, "English: the label {label:?} starts at the left");
+        assert!(
+            bar.right() <= value.left(),
+            "English: the slider bar {bar:?} is left of its value {value:?}"
+        );
+        for code in ["AR", "HE"] {
+            let ([label, bar, value], middle) = editor_parts(code, cx);
+            assert!(
+                label.right() > middle,
+                "{code}: the label {label:?} starts at the right"
+            );
+            assert!(
+                value.right() <= bar.left(),
+                "{code}: the slider value {value:?} is left of its bar {bar:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

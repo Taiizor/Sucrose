@@ -6,8 +6,8 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button, checkbox::Checkbox, h_flex,
-    spinner::Spinner, switch::Switch,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button, checkbox::Checkbox, spinner::Spinner,
+    switch::Switch,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1050,7 +1050,7 @@ fn warning_alert(
         EngineRow::YouTube => "engine-alert-youtube",
         EngineRow::Application => "engine-alert-application",
     };
-    h_flex()
+    crate::theme::row()
         .id(id)
         .w_full()
         .gap_2()
@@ -1102,7 +1102,7 @@ fn warning_alert(
 /// An info alert: the info icon and the text on a quiet fill (UI-SPEC "alert style, info").
 pub(super) fn info_alert(text: SharedString, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
+    crate::theme::row()
         .id("info-alert")
         .w_full()
         .gap_2()
@@ -1132,7 +1132,7 @@ pub(super) fn info_alert(text: SharedString, cx: &App) -> AnyElement {
 /// The status line under a web-engine row title: icon and text, with the version muted (UI-SPEC E2).
 fn status_view(line: &StatusLine, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let row = h_flex()
+    let row = crate::theme::row()
         .gap_2()
         .items_center()
         .text_xs()

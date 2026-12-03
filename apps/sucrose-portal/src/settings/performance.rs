@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     input::{Input, InputEvent},
     select::Select,
     switch::Switch,
@@ -668,7 +668,7 @@ impl PerformancePage {
     fn sized_line(&self, label_key: &str, field: Field, select: &ChoiceSelect<String>) -> AnyElement {
         footer_line(
             label_text(label_key),
-            h_flex()
+            crate::theme::row()
                 .gap_2()
                 .child(self.number_input(field))
                 .child(select_box(select, self.state().disabled())),
@@ -734,7 +734,7 @@ impl PerformancePage {
                 });
                 vec![footer_line(
                     label_text("Portal.PerformanceSettingPage.Battery.BatteryUsage"),
-                    h_flex()
+                    crate::theme::row()
                         .gap_2()
                         .items_center()
                         .child(

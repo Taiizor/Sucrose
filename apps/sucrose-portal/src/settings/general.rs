@@ -8,7 +8,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex,
     input::{Input, InputEvent},
     slider::{Slider, SliderEvent, SliderState},
     tooltip::Tooltip,
@@ -1011,7 +1010,7 @@ impl Render for GeneralPage {
             .map(|s| s.background_image.clone())
             .unwrap_or_default();
         let image_error = self.image_error.or_else(|| self.background.read(cx).error());
-        let image_line = h_flex()
+        let image_line = crate::theme::row()
             .w_full()
             .gap_2()
             .items_center()
@@ -1062,7 +1061,7 @@ impl Render for GeneralPage {
             ))
             .footer(footer_line(
                 label_text("Portal.GeneralSettingPage.WindowBackdrop.BackdropOpacity"),
-                h_flex()
+                crate::theme::row()
                     .gap_3()
                     .items_center()
                     .child(Slider::new(&self.opacity).w(px(SLIDER_WIDTH)).disabled(disabled))
@@ -1090,7 +1089,7 @@ impl Render for GeneralPage {
             Some(tr("Portal.GeneralSettingPage.PrivateLibrary.Description")),
         )
         .control(
-            h_flex()
+            crate::theme::row()
                 .gap_2()
                 .items_center()
                 .child(path_text("library-path", &location, Some(LOCATION_WIDTH), cx))
@@ -1106,7 +1105,7 @@ impl Render for GeneralPage {
             LOCATION_WIDTH,
         )
         .footer(
-            h_flex().w_full().gap_3().items_center().child(
+            crate::theme::row().w_full().gap_3().items_center().child(
                 Button::new("library-change")
                     .primary()
                     .label(tr("Portal.LibraryPage.ChangeLocation"))
@@ -1153,7 +1152,7 @@ impl Render for GeneralPage {
             Some(tr("Portal.GeneralSettingPage.EngineVolume.Description")),
         )
         .control(
-            h_flex()
+            crate::theme::row()
                 .gap_3()
                 .items_center()
                 .child(Icon::new(volume_icon(level)).small().text_color(muted))

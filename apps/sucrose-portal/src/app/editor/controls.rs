@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex,
     input::{Input, InputEvent, InputState, NumberInput},
     popover::Popover,
     select::Select,
@@ -786,11 +786,12 @@ impl PropertiesEditor {
     pub(super) fn label_row(&self, key: &str, control: &Control, position: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let help = self.help_of(control);
-        h_flex()
+        crate::theme::row()
             .gap_1()
             .items_center()
             .child(
                 div()
+                    .debug_selector(|| "property-label-text".to_owned())
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.label_of(key, control)),
@@ -892,7 +893,7 @@ impl PropertiesEditor {
                         column.child(div().text_xs().text_color(theme.muted_foreground).child(desc))
                     })
                     .child(
-                        h_flex()
+                        crate::theme::row()
                             .gap_1()
                             .items_center()
                             .child(
@@ -927,7 +928,7 @@ impl PropertiesEditor {
             (ControlKind::Colorpicker { value }, Some(FieldState::Color(color))) => {
                 column(self.label_row(key, control, position, cx))
                     .child(
-                        h_flex()
+                        crate::theme::row()
                             .gap_2()
                             .items_center()
                             .child(self.color_popover(key, value, color, position, cx))
@@ -1010,7 +1011,7 @@ impl PropertiesEditor {
                                     .ok();
                             })
                     });
-                    grid = grid.child(h_flex().gap_1().children(cells));
+                    grid = grid.child(crate::theme::row().gap_1().children(cells));
                 }
                 let apply_editor = editor.clone();
                 let apply_name = name.clone();
@@ -1021,9 +1022,9 @@ impl PropertiesEditor {
                     .child(grid)
                     .child(div().text_xs().text_color(muted).child(shown.clone()))
                     .child(
-                        h_flex()
+                        crate::theme::row()
                             .gap_2()
-                            .justify_end()
+                            .justify_flex_end()
                             .child(
                                 Button::new("property-color-discard")
                                     .label(tr("Property.ColorPicker.Cancel"))

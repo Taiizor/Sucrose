@@ -252,11 +252,12 @@ pub fn title_text(title: impl IntoElement) -> Div {
 /// Styling helpers by logical edge: `start` is the left edge in LTR and the right edge in RTL, `end` the opposite. They read
 /// [`direction`], so a call site needs no `cx` and no language check. Physical edge calls are kept out of the Portal's own
 /// views by the test `no_physical_edges_outside_the_allow_list`.
-// The helpers the settings pages need (plan 05-04) have no caller outside the tests yet; the expectation goes unfulfilled, and
-// so fails the build, once they all have one, which is the signal to remove this line.
+// Some helpers (padding, margins, borders and rounded corners by logical edge) have no caller outside the tests yet, as the
+// Portal's own views needed none after the conversion of plan 05-04; the expectation goes unfulfilled, and so fails the
+// build, once they all have one, which is the signal to remove this line.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "05-04 converts the settings pages with these helpers")
+    expect(dead_code, reason = "kept for the surfaces of later plans; each has a test")
 )]
 pub trait Mirror: Styled + Sized {
     /// Padding on the start edge.
@@ -922,10 +923,6 @@ mod tests {
         speak("en");
     }
 
-    /// The files of the Portal whose physical edges plan 05-04 still converts: the settings pages, the properties editor
-    /// and the background image. 05-04 empties this list.
-    const PENDING_05_04: &[&str] = &["settings/", "app/editor.rs", "app/editor/controls.rs", "background.rs"];
-
     /// The mark of a line that is physical on purpose: the monitor canvas of Display Preferences and image gradients show
     /// physical facts and never mirror (UI-SPEC Mirroring).
     const PHYSICAL_MARKER: &str = "// rtl: physical";
@@ -1114,9 +1111,6 @@ mod tests {
                 .expect("under the source folder")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let pending = PENDING_05_04
-                .iter()
-                .any(|entry| relative == *entry || (entry.ends_with('/') && relative.starts_with(entry)));
             if relative == "theme.rs" {
                 continue;
             }
@@ -1127,9 +1121,6 @@ mod tests {
                 for (number, line) in own_footer_lines(&text) {
                     footers.push(format!("{relative}:{number}: {}", line.trim()));
                 }
-            }
-            if pending {
-                continue;
             }
             for (number, line) in physical_lines(&text) {
                 hits.push(format!("{relative}:{number}: {}", line.trim()));

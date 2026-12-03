@@ -388,9 +388,10 @@ impl Render for BackgroundImage {
         let area = window.viewport_size();
         let placement = fit(self.stretch, image, (f32::from(area.width), f32::from(area.height)));
         layer.opacity(alpha).child(
+            // The picture is placed from its own left edge (`fit` computes a physical rectangle): it never mirrors.
             img(source)
                 .absolute()
-                .left(px(placement.x))
+                .left(px(placement.x)) // rtl: physical
                 .top(px(placement.y))
                 .w(px(placement.width))
                 .h(px(placement.height))

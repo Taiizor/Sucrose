@@ -3,7 +3,7 @@
 //! rejected change puts the broadcast value back.
 
 use gpui_kit::component::{
-    ActiveTheme, IndexPath, StyledExt as _, h_flex,
+    ActiveTheme, IndexPath, StyledExt as _,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::i18n::tr;
+use crate::{i18n::tr, theme::Mirror as _};
 
 /// Width of a select (UI-SPEC: settings row controls).
 pub const SELECT_WIDTH: f32 = 200.0;
@@ -150,10 +150,16 @@ impl SettingRow {
     pub fn build(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let loading = self.state == ControlState::Loading;
-        let mut texts = v_flex().flex_1().min_w_0().gap_1().child(
-            // A title is one line with an ellipsis.
-            div().text_sm().font_semibold().truncate().child(self.title),
-        );
+        let mut texts = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .text_start()
+            .debug_selector(|| "setting-texts".to_owned())
+            .child(
+                // A title is one line with an ellipsis.
+                div().text_sm().font_semibold().truncate().child(self.title),
+            );
         if let Some(description) = self.description {
             // A description wraps.
             texts = texts.child(div().text_xs().text_color(theme.muted_foreground).child(description));
@@ -161,7 +167,7 @@ impl SettingRow {
         if let Some(status) = self.status {
             texts = texts.child(status);
         }
-        let mut top = h_flex().w_full().gap_4().items_center().child(texts);
+        let mut top = crate::theme::row().w_full().gap_4().items_center().child(texts);
         if loading {
             if self.control.is_some() {
                 top = top.child(
@@ -173,7 +179,12 @@ impl SettingRow {
                 );
             }
         } else if let Some(control) = self.control {
-            top = top.child(div().flex_none().child(control));
+            top = top.child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "setting-control".to_owned())
+                    .child(control),
+            );
         }
         let mut row = v_flex()
             .w_full()
@@ -201,12 +212,12 @@ impl SettingRow {
 
 /// One line of a footer: `label` at the start, `control` at the end.
 pub fn footer_line(label: SharedString, control: impl IntoElement) -> AnyElement {
-    h_flex()
+    crate::theme::row()
         .w_full()
         .gap_4()
         .items_center()
         .justify_between()
-        .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
+        .child(div().flex_1().min_w_0().text_start().text_sm().truncate().child(label))
         .child(div().flex_none().child(control))
         .into_any_element()
 }
@@ -253,7 +264,7 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
     fn titled(&self) -> AnyElement {
         match &self.suffix {
             None => div().child(self.title.clone()).into_any_element(),
-            Some(suffix) => h_flex()
+            Some(suffix) => crate::theme::row()
                 .gap_1()
                 .child(self.title.clone())
                 .child(div().opacity(SUFFIX_OPACITY).child(suffix.clone()))
@@ -496,15 +507,17 @@ mod tests {
 
     // Not `use gpui_kit::*`: its `test` macro would shadow the built-in attribute.
     use gpui_kit::{
-        Context, IntoElement, Modifiers, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, point, px,
+        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels, Point, Render,
+        SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
+    use sucrose_core::language::{Language, Source};
+
     use super::{
-        Choice, ChoiceSelect, ControlState, SELECT_WIDTH, choice_select, commit_number, commit_port, control_state,
-        label_text, select_box, slider_percent,
+        Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, commit_number, commit_port,
+        control_state, footer_line, label_text, select_box, slider_percent,
     };
-    use crate::i18n::test_log;
+    use crate::i18n::{self, test_log};
 
     /// One select in its box, as a settings row holds it.
     struct Boxed {
@@ -514,6 +527,71 @@ mod tests {
     impl Render for Boxed {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().p_4().child(select_box(&self.select, false))
+        }
+    }
+
+    /// A row with a title, a description, a fixed-size control and one footer line, as a settings page builds one.
+    struct Sample;
+
+    impl Render for Sample {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(900.)).p_4().child(
+                SettingRow::new(
+                    SharedString::from("Title"),
+                    Some(SharedString::from(
+                        "A description that is long enough to be a line of its own",
+                    )),
+                )
+                .control(div().w(px(120.)).h(px(32.)), 120.0)
+                .footer(footer_line(
+                    SharedString::from("Footer label"),
+                    div()
+                        .w(px(80.))
+                        .h(px(24.))
+                        .debug_selector(|| "footer-control".to_owned()),
+                ))
+                .build(cx),
+            )
+        }
+    }
+
+    /// The bounds of the texts, the control and the footer control of a row drawn in the language of `code`.
+    fn row_parts(code: &str, cx: &mut TestAppContext) -> [gpui_kit::Bounds<Pixels>; 3] {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| Sample);
+        draw(window);
+        ["setting-texts", "setting-control", "footer-control"].map(|selector| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{code}: the row has {selector}"))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn rtl_setting_row_puts_control_at_end(cx: &mut TestAppContext) {
+        let [texts, control, footer] = row_parts("EN", cx);
+        assert!(
+            texts.right() <= control.left(),
+            "English: the texts {texts:?} are left of the control {control:?}"
+        );
+        assert!(
+            footer.left() > texts.center().x,
+            "English: the footer control {footer:?} is at the right end"
+        );
+        for code in ["AR", "HE"] {
+            let [texts, control, footer] = row_parts(code, cx);
+            assert!(
+                control.right() <= texts.left(),
+                "{code}: the control {control:?} is left of the texts {texts:?}"
+            );
+            assert!(
+                footer.right() < texts.center().x,
+                "{code}: the footer control {footer:?} is at the left end"
+            );
         }
     }
 
