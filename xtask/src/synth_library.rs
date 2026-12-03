@@ -940,8 +940,8 @@ fn generate_full_with(
             ));
         }
     }
-    // Everything that can be refused is refused before the first write: the video file is read, the fixtures are listed and
-    // --select is checked against the themes this run will write.
+    // Everything that can be refused is refused before the first write: the video file is read, the fixtures are listed,
+    // --select is checked against the themes this run will write and the settings are built with every --set value applied.
     let video = match &plan.video_file {
         Some(path) => {
             let name = path
@@ -1013,6 +1013,30 @@ fn generate_full_with(
     let library_dir = out.join("Library");
     let setting_dir = out.join("Setting");
     let pool_dir = out.join(POOL);
+    // The settings are built here, not where they are written: a --set value the settings model does not keep is refused
+    // against the very settings of this run while the folder is still untouched.
+    let mut settings = Settings::default();
+    settings.library.location = library_dir.to_string_lossy().into_owned();
+    settings.library.selected = plan.select.clone().unwrap_or_default();
+    for (kind, engine) in &plan.engines {
+        set_engine(&mut settings, *kind, *engine);
+    }
+    if let Some(mode) = plan.display_mode {
+        settings.engine.display_screen_type = mode;
+    }
+    if let Some(device) = &plan.screen_device {
+        settings.engine.screen_device.clone_from(device);
+    }
+    if !stored.is_empty() {
+        settings.engine.display_assignments = Some(stored);
+    }
+    settings.library.delete_corrupt = false;
+    settings.general.app_visible = false;
+    settings.warehouse.hint_tray_icon = false;
+    let settings_bytes = settings
+        .to_bytes()
+        .map_err(|error| format!("cannot write the settings: {error}"))?;
+    let settings_bytes = apply_sets(&settings_bytes, &plan.sets)?;
     if is_up_to_date(&out, plan) {
         println!(
             "synth library: up to date ({} themes, seed {}) at {}",
@@ -1198,29 +1222,7 @@ fn generate_full_with(
     )?;
 
     create_dir(&setting_dir)?;
-    let mut settings = Settings::default();
-    settings.library.location = library_dir.to_string_lossy().into_owned();
-    settings.library.selected = plan.select.clone().unwrap_or_default();
-    for (kind, engine) in &plan.engines {
-        set_engine(&mut settings, *kind, *engine);
-    }
-    if let Some(mode) = plan.display_mode {
-        settings.engine.display_screen_type = mode;
-    }
-    if let Some(device) = &plan.screen_device {
-        settings.engine.screen_device.clone_from(device);
-    }
-    if !stored.is_empty() {
-        settings.engine.display_assignments = Some(stored);
-    }
-    settings.library.delete_corrupt = false;
-    settings.general.app_visible = false;
-    settings.warehouse.hint_tray_icon = false;
-    let bytes = settings
-        .to_bytes()
-        .map_err(|error| format!("cannot write the settings: {error}"))?;
-    let bytes = apply_sets(&bytes, &plan.sets)?;
-    write_atomic(&setting_dir.join(SETTINGS_FILE), &bytes).map_err(io_error("write", &setting_dir))?;
+    write_atomic(&setting_dir.join(SETTINGS_FILE), &settings_bytes).map_err(io_error("write", &setting_dir))?;
 
     let scan = library::scan(&library_dir, &app_version()).map_err(io_error("scan", &library_dir))?;
     let expected = plan.count
@@ -1796,6 +1798,71 @@ mod tests {
         assert!(error.contains("--set Portal.LibraryPreview"), "{error}");
         let not_a_section = vec![("Version".to_owned(), "X".to_owned(), serde_json::json!(1))];
         assert!(apply_sets(&base, &not_a_section).is_err());
+    }
+
+    #[test]
+    fn synth_a_set_value_the_model_drops_is_refused_before_anything_is_written() {
+        let out = temp_folder("set-refused");
+        let plan = Plan {
+            out: out.clone(),
+            count: 3,
+            seed: 7,
+            force: false,
+            web_fixtures: false,
+            media_fixtures: false,
+            app_fixtures: false,
+            select: None,
+            engines: Vec::new(),
+            display_mode: None,
+            screen_device: None,
+            assigns: Vec::new(),
+            video_file: None,
+            sets: Vec::new(),
+        };
+        assert_eq!(generate_with(&plan, &tiny_pool()).unwrap(), Generated::Written);
+        let themes = |dir: &Path| {
+            library::scan(&dir.join("Library"), &app_version())
+                .unwrap()
+                .themes
+                .len()
+        };
+        let marker = fs::read(out.join(MARKER)).unwrap();
+        let settings = fs::read(out.join("Setting").join(SETTINGS_FILE)).unwrap();
+        let probe = out.join("Library").join(theme_name(7, 0)).join("SucroseInfo.json");
+        let written = fs::metadata(&probe).unwrap().modified().unwrap();
+        assert_eq!(themes(&out), 3);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let refused = Plan {
+            sets: vec![(
+                "Portal".to_owned(),
+                "LibraryPreview".to_owned(),
+                serde_json::json!("yes"),
+            )],
+            ..plan.clone()
+        };
+        let error = generate_with(&refused, &tiny_pool()).unwrap_err();
+        assert!(error.contains("--set Portal.LibraryPreview"), "{error}");
+        // The prepared folder is as the first run left it: a finished marker, the old settings, the library untouched.
+        assert_eq!(fs::read(out.join(MARKER)).unwrap(), marker);
+        assert_eq!(fs::read(out.join("Setting").join(SETTINGS_FILE)).unwrap(), settings);
+        assert_eq!(fs::metadata(&probe).unwrap().modified().unwrap(), written);
+        assert_eq!(themes(&out), 3);
+
+        // A folder that does not exist yet is not created for a refused value.
+        let fresh = out.with_extension("fresh");
+        let _ = fs::remove_dir_all(&fresh);
+        let error = generate_with(
+            &Plan {
+                out: fresh.clone(),
+                ..refused
+            },
+            &tiny_pool(),
+        )
+        .unwrap_err();
+        assert!(error.contains("--set Portal.LibraryPreview"), "{error}");
+        assert!(!fresh.exists(), "nothing is written for a refused --set value");
+        fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]
