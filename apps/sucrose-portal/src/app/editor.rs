@@ -1404,8 +1404,8 @@ mod tests {
         }
     }
 
-    /// The value the slider of [`DOCUMENT`] (-5 to 5) takes when the mouse is pressed a quarter of the bar in from its
-    /// left edge, in the editor drawn in the language of `code`.
+    /// The value the slider of [`DOCUMENT`] (-5 to 5 in steps of 0.5, 1 before the press) takes when the mouse is pressed
+    /// a quarter of the bar in from its left edge, in the editor drawn in the language of `code`.
     fn pressed_a_quarter_in(code: &str, cx: &mut TestAppContext) -> f64 {
         use gpui_kit::{Modifiers, MouseButton};
 
@@ -1432,9 +1432,11 @@ mod tests {
         );
         for code in ["AR", "HE"] {
             let value = pressed_a_quarter_in(code, cx);
+            // Not only above the middle: the slider shows 1 before the press, so a press that changed nothing would be
+            // above the middle too. A quarter in from the left is three quarters of the range from the right edge.
             assert!(
-                value > 0.0,
-                "{code}: a quarter in from the left is above the middle, the slider grows from the right; got {value}"
+                (value - 2.5).abs() < 1e-9,
+                "{code}: a quarter in from the left is 2.5, the slider grows from the right; got {value}"
             );
         }
     }
