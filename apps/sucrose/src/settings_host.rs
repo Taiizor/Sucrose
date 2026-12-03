@@ -549,7 +549,13 @@ fn view_of(settings: &Settings) -> PortalSettings {
             silent: settings.engine.volume_silent,
             sensitivity: settings.engine.volume_silent_sensitivity,
         },
-        culture: settings.general.culture.clone(),
+        // One of the 25 codes or nothing: the file can hold any text, and any other text means "not set" to the Portal.
+        culture: settings
+            .general
+            .culture
+            .as_deref()
+            .and_then(Language::from_code)
+            .map(|language| language.code().to_owned()),
     }
 }
 
@@ -1183,6 +1189,21 @@ mod tests {
 
         assert!(view.background_image.len() <= MAX_PATH_TEXT);
         assert!(view.background_image.chars().all(|c| c == '\u{20ac}'));
+    }
+
+    #[test]
+    fn the_view_carries_the_language_as_one_of_the_25_codes_or_not_at_all() {
+        // The file can hold any text (edited by hand, damaged); the Welcome must stay far below the frame limit.
+        let shown = |stored: &str| {
+            let mut settings = Settings::default();
+            settings.general.culture = Some(stored.to_owned());
+            SettingsHost::unsaved(settings).view().culture
+        };
+
+        assert_eq!(shown("DE"), Some("DE".to_owned()));
+        assert_eq!(shown(" tr "), Some("TR".to_owned()), "the code in capitals");
+        assert_eq!(shown("FA"), None, "not one of the 25: unset for the Portal");
+        assert_eq!(shown(&"x".repeat(100_000)), None, "no text of any length");
     }
 
     fn switch(name: &str, value: Option<&str>) -> SwitchView {
