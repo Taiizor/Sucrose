@@ -913,6 +913,18 @@ mod tests {
             .collect()
     }
 
+    /// The lines of `source` that build a dialog footer in place with `DialogFooter::new()`, with their numbers. Every
+    /// footer comes from `dialogs::footer()`: gpui-component's own footer moves the primary action to the left end in a
+    /// right-to-left language (UI-SPEC Mirroring wants it at the start edge, the right). A comment line is not looked at.
+    fn own_footer_lines(source: &str) -> Vec<(usize, &str)> {
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().starts_with("//") && line.contains("DialogFooter::new()"))
+            .map(|(number, line)| (number + 1, line))
+            .collect()
+    }
+
     #[test]
     fn theme_guard_sees_the_physical_calls_it_names_and_only_those() {
         for hit in [
@@ -965,6 +977,22 @@ mod tests {
         ] {
             assert!(physical_lines(pass).is_empty(), "{pass} is not a physical edge");
         }
+        // A footer built in place is seen; the shared footer, an import and a comment are not.
+        for hit in [
+            "DialogFooter::new()",
+            ".footer(DialogFooter::new().child(keep).child(confirm))",
+            "let actions = dialog::DialogFooter::new();",
+        ] {
+            assert_eq!(own_footer_lines(hit).len(), 1, "{hit} builds a footer in place");
+        }
+        for pass in [
+            ".footer(footer().child(keep).child(confirm))",
+            ".footer(close_footer(label))",
+            "dialog::DialogFooter,",
+            "// DialogFooter::new() in a comment",
+        ] {
+            assert!(own_footer_lines(pass).is_empty(), "{pass} builds no footer in place");
+        }
     }
 
     /// The Rust files under `dir`, depth first.
@@ -986,6 +1014,7 @@ mod tests {
         rust_files(&source, &mut files);
         assert!(files.len() > 20, "the scan found the Portal sources");
         let mut hits = Vec::new();
+        let mut footers = Vec::new();
         for file in files {
             let relative = file
                 .strip_prefix(&source)
@@ -995,10 +1024,20 @@ mod tests {
             let pending = PENDING_05_04
                 .iter()
                 .any(|entry| relative == *entry || (entry.ends_with('/') && relative.starts_with(entry)));
-            if relative == "theme.rs" || pending {
+            if relative == "theme.rs" {
                 continue;
             }
             let text = std::fs::read_to_string(&file).expect("a source file reads");
+            // A footer built in place is looked for in every file, also in the ones 05-04 still converts: only
+            // `dialogs::footer()` itself calls the component's footer.
+            if relative != "dialogs/mod.rs" {
+                for (number, line) in own_footer_lines(&text) {
+                    footers.push(format!("{relative}:{number}: {}", line.trim()));
+                }
+            }
+            if pending {
+                continue;
+            }
             for (number, line) in physical_lines(&text) {
                 hits.push(format!("{relative}:{number}: {}", line.trim()));
             }
@@ -1007,6 +1046,11 @@ mod tests {
             hits.is_empty(),
             "physical edges or bare h_flex() outside the allow list (use theme::row and the logical helpers, or mark the line `{PHYSICAL_MARKER}`):\n{}",
             hits.join("\n")
+        );
+        assert!(
+            footers.is_empty(),
+            "dialog footers built without dialogs::footer() (the primary action would move to the left end in a right-to-left language):\n{}",
+            footers.join("\n")
         );
     }
 

@@ -167,7 +167,7 @@ Scratch data folder `target/rtl-a` (a library of two synthetic themes, settings 
 - `theme::direction() -> Direction`, `theme::row() -> Div`, `theme::Mirror` (trait, implemented for every `Styled`): `pad_start`, `pad_end`, `margin_start`, `margin_end`, `inset_start`, `inset_end`, `border_start`, `border_end`, `round_start`, `round_end`, `row_dir`, `text_start`, `text_end`. The plan names `theme::text_start()`; it is the `Mirror` method `.text_start()`, which is the same call for the user of it. `Mirror` carries `#[cfg_attr(not(test), expect(dead_code))]`: five of its methods have no caller outside the tests until 05-04, and when all have one the unfulfilled expectation fails the build, which is the signal to delete that line.
 - `theme::icon_flips(&IconName, Direction) -> bool`, `theme::flip_icon(IconName) -> Icon`, `theme::{Run, bidi_wrap, strip_bidi_controls}` (`Run::{Rtl, Ltr, FirstStrong}`).
 - `i18n::tr_plain(key) -> String` (no isolates; for the clipboard and any text that leaves the window).
-- `dialogs::footer()` (`DialogFooter::new().flex_row().justify_end()`): every dialog footer is built from it. Not yet converted: the two footers in `app/editor.rs` (the editor's modal questions) and `app/editor/controls.rs`, which are on `PENDING_05_04`.
+- `dialogs::footer()` (`DialogFooter::new().flex_row().justify_end()`): every dialog footer is built from it. The two footers of the properties editor (Delete Copy in `app/editor.rs`, Delete File in `app/editor/controls.rs`) were left for 05-04 at first, which no plan and no test would have made happen; they were converted after the review (finding MH-3), and the scan test now fails on a `DialogFooter::new()` outside `dialogs/mod.rs`, in the `PENDING_05_04` files too.
 - `library::layout::Arrow::along_row(rtl)`.
 - The marker `// rtl: physical` (at the end of a line) and the list `PENDING_05_04` in `theme.rs` (tests module): 05-04 empties it. The scan skips `theme.rs`, comment lines and marked lines.
 - Debug selectors that tests read with `window.debug_bounds`: `header-library-tab`, `header-settings-gear`, `card-pills`, `card-selected`, `card-badge`, `card-newer`, `card-customize`, `page-previous`, `page-next`, `page-jump-field`.
@@ -202,7 +202,7 @@ Scratch data folder `target/rtl-a` (a library of two synthetic themes, settings 
 **4. [Rule 3 - Scope] the other dialog footers use the shared footer**
 - **Found during:** Task 2
 - **Issue:** the plan lists `dialogs/mod.rs` and `tray_hint.rs`; Restart, Move Library and Install build the same footer and would have kept gpui-component's RTL order, so the dialogs would have disagreed.
-- **Fix:** `dialogs/restart.rs`, `move_library.rs` and `install.rs` call `dialogs::footer()` too. The editor's own footers stay for 05-04.
+- **Fix:** `dialogs/restart.rs`, `move_library.rs` and `install.rs` call `dialogs::footer()` too. The editor's own footers were left for 05-04 in this commit and converted after the review (finding MH-3).
 - **Commit:** `3e0e7339`
 
 **5. Debug selectors in production code**
@@ -257,7 +257,7 @@ None - no external service configuration required.
 
 ## Next Phase Readiness
 
-- 05-04 converts `settings/`, `app/editor.rs`, `app/editor/controls.rs` and `background.rs`, empties `PENDING_05_04` and removes the `expect(dead_code)` line of `Mirror` once every helper is used; the editor's two dialog footers become `dialogs::footer()`.
+- 05-04 converts `settings/`, `app/editor.rs`, `app/editor/controls.rs` and `background.rs`, empties `PENDING_05_04` and removes the `expect(dead_code)` line of `Mirror` once every helper is used. The editor's two dialog footers already use `dialogs::footer()` (finding MH-3).
 - 05-07 checks the native tray menu; 05-18 has the eye checks R1 (a sentence ending in a period or a number, the isolates) and R2 (caret and selection across directions) and the font fallback captures.
 - Before 05-04 builds on this plan the maintainer decides how the glyph order of right-to-left runs is fixed (`docs/GPUI.md` "Right-to-left (D-23)" limit 1, finding MH-1); the 05-18 eye checks of Arabic and Hebrew text cannot pass before that.
 - UI-06 is partial: this SUMMARY marks nothing complete.

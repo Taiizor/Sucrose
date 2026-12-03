@@ -27,7 +27,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::DialogFooter,
     h_flex,
     skeleton::Skeleton,
     slider::{Slider, SliderEvent, SliderState},
@@ -45,7 +44,7 @@ use sucrose_platform::{MonitorInfo, PlatformError, RectPx};
 
 use crate::{
     close::close_window,
-    dialogs::{DIALOG_WIDTH, body, close_footer},
+    dialogs::{DIALOG_WIDTH, body, close_footer, footer},
     i18n::{tr, tr_with},
     ipc::ServiceLink,
 };
@@ -423,7 +422,7 @@ impl PropertiesEditor {
                         .into_any_element()],
                 ))
                 .footer(
-                    DialogFooter::new()
+                    footer()
                         .child(
                             Button::new("delete-copy-keep")
                                 .outline()

@@ -78,7 +78,8 @@ pub fn open_link(url: &str, cx: &mut App) {
 /// The footer of a dialog: its actions in the order they are given, flush with the right edge, so the last (primary) action
 /// is the rightmost. UI-SPEC Dialogs: the primary sits at the start edge of a right-to-left layout and at the end edge of a
 /// left-to-right one, which is the right edge in both. gpui-component's footer would move the group to the left in a
-/// right-to-left language, so a plain row is set over it. Every dialog footer of the Portal is built from this.
+/// right-to-left language, so a plain row is set over it. Every dialog footer of the Portal is built from this; the scan
+/// test of `theme.rs` fails on a `DialogFooter::new()` in any other file.
 pub fn footer() -> DialogFooter {
     DialogFooter::new().flex_row().justify_end()
 }

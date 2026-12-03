@@ -10,7 +10,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, NumberInput},
     popover::Popover,
@@ -26,7 +25,7 @@ use sucrose_ipc::portal::{PortalRequest, PropertyFileOutcome};
 use super::{PropertiesEditor, localized};
 use crate::{
     close::close_window,
-    dialogs::{DIALOG_WIDTH, body},
+    dialogs::{DIALOG_WIDTH, body, footer},
     i18n::{tr, tr_with},
     settings::row::{Choice, ChoiceSelect, choice_select, on_choice, set_choices},
 };
@@ -586,7 +585,7 @@ impl PropertiesEditor {
                         .into_any_element()],
                 ))
                 .footer(
-                    DialogFooter::new()
+                    footer()
                         .child(
                             Button::new("delete-file-keep")
                                 .outline()
