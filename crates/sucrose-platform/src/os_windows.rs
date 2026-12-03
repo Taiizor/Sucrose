@@ -9,6 +9,7 @@ mod foreground;
 mod gpu;
 mod installer;
 mod job;
+mod language;
 mod memory;
 mod prereq;
 mod press;
@@ -115,6 +116,10 @@ impl Platform for Current {
 
     fn screen_saver_running(&self) -> Option<bool> {
         session::screen_saver_running()
+    }
+
+    fn os_ui_language(&self) -> Option<String> {
+        language::os_ui_language()
     }
 
     fn set_gpu_preference(&self, exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {

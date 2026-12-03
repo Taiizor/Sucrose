@@ -4,6 +4,8 @@
 
 /// Live-data templates of themes (`SucroseCompatible.json`).
 pub mod compatible;
+/// The 25 UI languages, their names and directions, and the choice between a stored code and the OS language.
+pub mod language;
 pub mod library;
 pub mod paths;
 pub mod process_lists;

@@ -18,7 +18,10 @@
 //! <Type>=<EngineType>` (repeatable, legacy names) sets the engine of a wallpaper type in those settings; an engine the
 //! type does not allow, or an unknown type, is refused before anything is written. `--app-fixtures` writes the Application
 //! themes `app-plain`, `app-engine`, `app-launcher`, `app-nowindow`, `app-sound`, `app-mover` and `app-recreate`, each a copy of the
-//! built test app (`cargo build -p sucrose-platform --example app_wallpaper`) with its own `Arguments`.
+//! built test app (`cargo build -p sucrose-platform --example app_wallpaper`) with its own `Arguments`. `--set
+//! <Section>.<Key>=<JSON value>` (repeatable) writes any key into the prepared settings after every other option, for
+//! example `--set 'General.Culture="TR"'`; a path that is not a section and a key, a value that is not JSON or a value the
+//! settings model does not keep is refused before anything is written.
 
 use std::{
     collections::BTreeSet,
@@ -97,6 +100,63 @@ pub struct Plan {
     pub assigns: Vec<(String, String)>,
     /// `--video-file <path>`: a real video copied into the Video theme `video-file` (its Source is the file's name).
     pub video_file: Option<PathBuf>,
+    /// `--set <Section>.<Key>=<JSON value>`: a key written into the prepared settings after every other option, in the
+    /// order given (the section and the key, then the parsed value).
+    pub sets: Vec<(String, String, serde_json::Value)>,
+}
+
+/// Reads one `--set` value, `<Section>.<Key>=<JSON value>`: an object path of exactly two plain names and a JSON value.
+fn parse_set(text: &str) -> Outcome<(String, String, serde_json::Value)> {
+    let (path, json) = text
+        .split_once('=')
+        .ok_or_else(|| format!("--set must look like <Section>.<Key>=<JSON value>, not '{text}'"))?;
+    let mut names = path.split('.');
+    let (Some(section), Some(key), None) = (names.next(), names.next(), names.next()) else {
+        return Err(format!("--set {text}: the path '{path}' must be <Section>.<Key>"));
+    };
+    let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain(section) || !plain(key) {
+        return Err(format!(
+            "--set {text}: '{path}' holds a name that is not letters, digits or '_'"
+        ));
+    }
+    let value = serde_json::from_str(json).map_err(|error| format!("--set {text}: the value is not JSON ({error})"))?;
+    Ok((section.to_owned(), key.to_owned(), value))
+}
+
+/// Writes the `--set` values into the settings text: each one must leave a file the settings model still reads, or the
+/// error names the argument.
+fn apply_sets(bytes: &[u8], sets: &[(String, String, serde_json::Value)]) -> Outcome<Vec<u8>> {
+    if sets.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    let mut root: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("cannot read the prepared settings: {error}"))?;
+    for (section, key, value) in sets {
+        let object = root
+            .as_object_mut()
+            .ok_or("the prepared settings are not a JSON object")?
+            .entry(section.clone())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| format!("--set {section}.{key}: {section} is not a section (an object)"))?;
+        object.insert(key.clone(), value.clone());
+        // The settings model must keep the value as written: it reads invalid values as the default, which a prepared
+        // run would otherwise hide.
+        let kept = serde_json::to_vec(&root)
+            .ok()
+            .and_then(|text| Settings::from_slice(&text).ok())
+            .and_then(|settings| settings.to_bytes().ok())
+            .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok());
+        if kept.as_ref().and_then(|kept| kept.get(section)?.get(key)) != Some(value) {
+            return Err(format!(
+                "--set {section}.{key}: the settings model does not keep the value {value}"
+            ));
+        }
+    }
+    let mut out = serde_json::to_vec_pretty(&root).map_err(|error| format!("cannot write the settings: {error}"))?;
+    out.push(b'\n');
+    Ok(out)
 }
 
 /// Reads one `--assign` value, `<device name>=<folder>`: the device name is a Windows display device (it starts with
@@ -174,7 +234,7 @@ fn set_engine(settings: &mut Settings, kind: WallpaperType, engine: EngineType) 
 impl Plan {
     /// Reads `--out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--app-fixtures] [--video-file <path>]
     /// [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
-    /// [--assign <device name>=<folder>]...`.
+    /// [--assign <device name>=<folder>]... [--set <Section>.<Key>=<JSON value>]...`.
     fn parse(args: &[String]) -> Outcome<Self> {
         let mut out = None;
         let mut count = None;
@@ -189,6 +249,7 @@ impl Plan {
         let mut screen_device = None;
         let mut assigns: Vec<(String, String)> = Vec::new();
         let mut video_file = None;
+        let mut sets = Vec::new();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -218,6 +279,7 @@ impl Plan {
                 "--engine" => engines.push(parse_engine(value("--engine")?)?),
                 "--display-mode" => display_mode = Some(parse_display_mode(value("--display-mode")?)?),
                 "--screen-device" => screen_device = Some(value("--screen-device")?.clone()),
+                "--set" => sets.push(parse_set(value("--set")?)?),
                 "--assign" => {
                     let assign = parse_assign(value("--assign")?)?;
                     if assigns.iter().any(|(device, _)| *device == assign.0) {
@@ -242,13 +304,14 @@ impl Plan {
             screen_device,
             assigns,
             video_file,
+            sets,
         })
     }
 }
 
 /// `cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] [--media-fixtures] [--app-fixtures]
 /// [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] [--screen-device <device name>]
-/// [--assign <device name>=<folder>]...`
+/// [--assign <device name>=<folder>]... [--set <Section>.<Key>=<JSON value>]...`
 pub fn run(args: &[String]) -> ExitCode {
     let result = Plan::parse(args).and_then(|plan| generate(&plan));
     match result {
@@ -258,7 +321,7 @@ pub fn run(args: &[String]) -> ExitCode {
             eprintln!(
                 "usage: cargo xtask synth-library --out <dir> --count <n> [--seed <u64>] [--force] [--web-fixtures] \
                  [--media-fixtures] [--app-fixtures] [--video-file <path>] [--select <folder>] [--engine <Type>=<EngineType>]... [--display-mode <mode>] \
-                 [--screen-device <device name>] [--assign <device name>=<folder>]..."
+                 [--screen-device <device name>] [--assign <device name>=<folder>]... [--set <Section>.<Key>=<JSON value>]..."
             );
             ExitCode::FAILURE
         }
@@ -599,6 +662,9 @@ fn marker_for(plan: &Plan) -> String {
     }
     for (device, folder) in &plan.assigns {
         text.push_str(&format!("assign={device}={folder}\n"));
+    }
+    for (section, key, value) in &plan.sets {
+        text.push_str(&format!("set={section}.{key}={value}\n"));
     }
     text
 }
@@ -1153,6 +1219,7 @@ fn generate_full_with(
     let bytes = settings
         .to_bytes()
         .map_err(|error| format!("cannot write the settings: {error}"))?;
+    let bytes = apply_sets(&bytes, &plan.sets)?;
     write_atomic(&setting_dir.join(SETTINGS_FILE), &bytes).map_err(io_error("write", &setting_dir))?;
 
     let scan = library::scan(&library_dir, &app_version()).map_err(io_error("scan", &library_dir))?;
@@ -1316,6 +1383,7 @@ mod tests {
             screen_device: None,
             assigns: Vec::new(),
             video_file: None,
+            sets: Vec::new(),
         };
         let text = marker_text(40, 7);
         assert!(marker_matches(&text, &plan(40, 7, None)));
@@ -1378,6 +1446,7 @@ mod tests {
             screen_device: None,
             assigns: Vec::new(),
             video_file: None,
+            sets: Vec::new(),
         };
         assert_eq!(generate_with(&plan, &pool).unwrap(), Generated::Written);
         let probe = out.join("Library").join(theme_name(7, 0)).join("SucroseInfo.json");
@@ -1528,6 +1597,7 @@ mod tests {
             screen_device: None,
             assigns: Vec::new(),
             video_file: None,
+            sets: Vec::new(),
         };
         // The real data folder of this machine is guarded by name, so a plan inside it is refused whatever else is true.
         if let Some(real) = paths::legacy_data_dir() {
@@ -1602,6 +1672,7 @@ mod tests {
             screen_device: None,
             assigns: Vec::new(),
             video_file: None,
+            sets: Vec::new(),
         }
     }
 
@@ -1657,6 +1728,74 @@ mod tests {
         );
         fs::remove_dir_all(&fixtures).unwrap();
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn synth_parse_reads_set_and_refuses_a_bad_path_or_value() {
+        let plan = Plan::parse(&strings(&[
+            "--out",
+            "x",
+            "--count",
+            "2",
+            "--set",
+            "General.Culture=\"TR\"",
+            "--set",
+            "Portal.LibraryPreview=true",
+        ]))
+        .unwrap();
+        assert_eq!(
+            plan.sets,
+            vec![
+                ("General".to_owned(), "Culture".to_owned(), serde_json::json!("TR")),
+                (
+                    "Portal".to_owned(),
+                    "LibraryPreview".to_owned(),
+                    serde_json::json!(true)
+                ),
+            ]
+        );
+        for bad in [
+            "General.Culture",
+            "Culture=1",
+            "A.B.C=1",
+            ".B=1",
+            "A.=1",
+            "A.B=tr",
+            "A. B=1",
+            "A.B=",
+            "A/B.C=1",
+        ] {
+            let error = parse_set(bad).unwrap_err();
+            assert!(error.contains(bad), "{bad}: {error}");
+        }
+        assert!(Plan::parse(&strings(&["--out", "x", "--count", "2", "--set"])).is_err());
+    }
+
+    #[test]
+    fn synth_set_changes_the_written_settings_and_a_value_the_model_drops_is_refused() {
+        let base = Settings::default().to_bytes().unwrap();
+        let sets = vec![
+            ("General".to_owned(), "Culture".to_owned(), serde_json::json!("TR")),
+            (
+                "Portal".to_owned(),
+                "LibraryPreview".to_owned(),
+                serde_json::json!(true),
+            ),
+        ];
+        let text = String::from_utf8(apply_sets(&base, &sets).unwrap()).unwrap();
+        assert!(text.contains("\"Culture\": \"TR\""), "{text}");
+        assert!(text.contains("\"LibraryPreview\": true"), "{text}");
+        assert!(text.ends_with('\n'));
+        assert_eq!(apply_sets(&base, &[]).unwrap(), base);
+        let wrong = vec![(
+            "Portal".to_owned(),
+            "LibraryPreview".to_owned(),
+            serde_json::json!("yes"),
+        )];
+        let error = apply_sets(&base, &wrong).unwrap_err();
+        assert!(error.contains("--set Portal.LibraryPreview"), "{error}");
+        let not_a_section = vec![("Version".to_owned(), "X".to_owned(), serde_json::json!(1))];
+        assert!(apply_sets(&base, &not_a_section).is_err());
     }
 
     #[test]

@@ -4,7 +4,29 @@
 //! `locales/sucrose.en.yml` (keys new in Phase 3). Pages call these helpers; a key added later goes into
 //! `sucrose.en.yml` and into [`REQUIRED_KEYS`].
 
-use gpui_kit::SharedString;
+use gpui_kit::base::LayoutDirection;
+use gpui_kit::{App, SharedString};
+use sucrose_core::language::{Direction, Language, Source};
+
+/// The language to start in and where it came from: the stored code when it is one of the 25 languages, else the OS UI
+/// language when it is one of them, else English. A stored code outside the 25 counts as unset.
+pub fn start_language(stored: Option<&str>, os: Option<String>) -> (Language, Source) {
+    Language::effective(stored, os.as_deref())
+}
+
+/// Makes `language` the language of every text and the layout direction of every window (Arabic and Hebrew mirror),
+/// and logs it. `source` says where the choice came from.
+pub fn apply_language(language: Language, source: Source, cx: &mut App) {
+    rust_i18n::set_locale(language.locale());
+    let direction = language.direction();
+    match direction {
+        Direction::Ltr => LayoutDirection::Ltr,
+        Direction::Rtl => LayoutDirection::Rtl,
+    }
+    .set_global(cx);
+    cx.refresh_windows();
+    tracing::info!(code = language.locale(), direction = ?direction, source = %source, "language applied");
+}
 
 /// The text of a key in the current locale.
 pub fn tr(key: &str) -> SharedString {
@@ -515,6 +537,37 @@ mod tests {
         let legacy = keys(LEGACY);
         let shared: Vec<&str> = keys(NEW).into_iter().filter(|key| legacy.contains(key)).collect();
         assert!(shared.is_empty(), "keys in both locale files: {shared:?}");
+    }
+
+    #[test]
+    fn start_language_takes_the_stored_code_then_the_os_then_english() {
+        let code = |stored: Option<&str>, os: Option<&str>| {
+            let (language, source) = start_language(stored, os.map(str::to_owned));
+            (language.code(), source)
+        };
+        assert_eq!(code(Some("TR"), Some("de-DE")), ("TR", Source::Settings));
+        assert_eq!(code(None, Some("de-DE")), ("DE", Source::Os));
+        assert_eq!(code(None, Some("zh-TW")), ("ZH", Source::Os));
+        assert_eq!(code(Some("FA"), Some("fa-IR")), ("EN", Source::Default));
+        assert_eq!(code(None, None), ("EN", Source::Default));
+    }
+
+    #[test]
+    fn a_legacy_key_resolves_in_every_language() {
+        // An untranslated key falls back to English, so each of the 25 locales resolves to text, never to the key.
+        for language in sucrose_core::language::ALL {
+            let text = rust_i18n::t!("Portal.MainWindow.MenuLibrary", locale = language.locale()).into_owned();
+            assert_ne!(text, "Portal.MainWindow.MenuLibrary", "{}", language.code());
+            assert!(!text.is_empty(), "{}", language.code());
+        }
+        assert_eq!(
+            rust_i18n::t!("Portal.MainWindow.MenuLibrary", locale = "tr").into_owned(),
+            "Kütüphane"
+        );
+        assert_eq!(
+            rust_i18n::t!("Portal.MainWindow.MenuLibrary", locale = "ar").into_owned(),
+            "المكتبة"
+        );
     }
 
     #[test]

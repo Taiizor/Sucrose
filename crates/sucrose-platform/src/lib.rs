@@ -514,6 +514,12 @@ pub trait Platform: Send + Sync {
         None
     }
 
+    /// The UI language of the OS as a BCP 47 name (for example `tr-TR`), or `None` where the OS cannot tell. The
+    /// caller maps it to one of the app's languages; macOS and Linux report none until their phases.
+    fn os_ui_language(&self) -> Option<String> {
+        None
+    }
+
     /// Asks the OS to give the Direct3D devices of the executable `exe` the GPU `preference` names (the per-app
     /// graphics setting on Windows). Other settings the OS keeps for that executable are preserved.
     fn set_gpu_preference(&self, exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {
