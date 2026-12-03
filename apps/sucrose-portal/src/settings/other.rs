@@ -310,11 +310,11 @@ impl OtherPage {
             Some(tr("Portal.OtherSettingPage.Developer.Description")),
         )
         .footer(footer_line(
-            tr("Portal.OtherSettingPage.Developer.DeveloperMode"),
+            label_text("Portal.OtherSettingPage.Developer.DeveloperMode"),
             self.developer_mode_switch(cx),
         ))
         .footer(footer_line(
-            tr("Portal.OtherSettingPage.Developer.DeveloperPort"),
+            label_text("Portal.OtherSettingPage.Developer.DeveloperPort"),
             div()
                 .w(px(NUMBER_WIDTH))
                 .child(Input::new(&self.port.state).disabled(self.state().disabled())),
@@ -344,10 +344,15 @@ impl Render for OtherPage {
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, WebViewLive};
 
+    use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{PortalSettings, SettingChange};
 
-    use super::{DevToolsState, hint_text, open_devtools_state, restart_trigger, screen_label};
-    use crate::dialogs::restart::RestartSetting;
+    use super::{DevToolsState, OtherPage, hint_text, label_text, open_devtools_state, restart_trigger, screen_label};
+    use crate::{
+        dialogs::restart::RestartSetting,
+        i18n::{self, test_log},
+        ipc::ServiceLink,
+    };
 
     fn running(
         list: &[(&str, sucrose_core::settings::EngineType)],
@@ -439,5 +444,53 @@ mod tests {
 
         assert!(hint.contains("http://localhost:9222"), "{hint}");
         assert!(!hint.contains("{0}"), "{hint}");
+    }
+
+    #[gpui_kit::test]
+    fn other_developer_footer_labels_lose_the_trailing_colon_of_the_legacy_text(cx: &mut gpui_kit::TestAppContext) {
+        const LABELS: [(&str, &str); 2] = [
+            (
+                "Portal.OtherSettingPage.Developer.DeveloperMode",
+                "Default Developer Tools",
+            ),
+            ("Portal.OtherSettingPage.Developer.DeveloperPort", "Debugging Port"),
+        ];
+        cx.update(gpui_kit::init);
+        let (link, _queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+        page.update_in(window, |page, window, cx| {
+            page.set_connected(true, cx);
+            page.load(&settings(), window, cx);
+        });
+        for code in ["EN", "AR", "HE"] {
+            window.update(|_, cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            page.update(window, |page, cx| page.rebuild_labels(cx));
+            test_log::start();
+            window.run_until_parked();
+            window.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            let drawn = test_log::take();
+            for (key, english) in LABELS {
+                // What `label_text` gives: in Arabic and Hebrew one right-to-left run that ends before the colon.
+                let label = label_text(key);
+                assert!(!label.contains(':'), "{code}: {label:?}");
+                if code == "EN" {
+                    assert_eq!(label.as_ref(), english);
+                }
+                let texts: Vec<&str> = drawn
+                    .iter()
+                    .filter(|(drawn_key, _)| drawn_key == key)
+                    .map(|(_, text)| text.as_str())
+                    .collect();
+                assert!(
+                    !texts.is_empty() && texts.iter().all(|text| *text == label.as_ref()),
+                    "{code}: every text the page builds from {key} is its label without the colon: {texts:?}"
+                );
+            }
+        }
     }
 }
