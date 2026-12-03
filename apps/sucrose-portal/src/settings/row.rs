@@ -157,8 +157,12 @@ impl SettingRow {
             .text_start()
             .debug_selector(|| "setting-texts".to_owned())
             .child(
-                // A title is one line with an ellipsis.
-                div().text_sm().font_semibold().truncate().child(self.title),
+                // A title wraps and the row grows; nothing of it is cut (UI-SPEC: text expansion and clipping).
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .debug_selector(|| "setting-title".to_owned())
+                    .child(self.title),
             );
         if let Some(description) = self.description {
             // A description wraps.
@@ -190,6 +194,7 @@ impl SettingRow {
             .w_full()
             .gap_3()
             .p_4()
+            .debug_selector(|| "setting-row".to_owned())
             .rounded(px(ROW_RADIUS))
             .border_1()
             .border_color(theme.border)
@@ -210,16 +215,78 @@ impl SettingRow {
     }
 }
 
-/// One line of a footer: `label` at the start, `control` at the end.
+/// One line of a footer: `label` at the start, `control` at the end. A label that is too long for the room beside its
+/// control wraps there, and the row grows; a label that would need more than two lines there has its control on a line of
+/// its own below it (UI-SPEC: text expansion and clipping). Nothing of the label is cut.
 pub fn footer_line(label: SharedString, control: impl IntoElement) -> AnyElement {
-    crate::theme::row()
-        .w_full()
-        .gap_4()
-        .items_center()
-        .justify_between()
-        .child(div().flex_1().min_w_0().text_start().text_sm().truncate().child(label))
-        .child(div().flex_none().child(control))
-        .into_any_element()
+    FooterLine {
+        label,
+        control: control.into_any_element(),
+    }
+    .into_any_element()
+}
+
+/// A footer line as a component: it measures its label in the place it is built, which takes the window.
+#[derive(IntoElement)]
+struct FooterLine {
+    label: SharedString,
+    control: AnyElement,
+}
+
+impl RenderOnce for FooterLine {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut label = div()
+            .min_w_0()
+            .text_start()
+            .text_sm()
+            .debug_selector(|| "footer-label".to_owned());
+        let mut style = window.text_style();
+        style.refine(label.text_style());
+        // The line wraps and the label asks for the width it has on two lines. With that much room beside the control
+        // the label takes all of it; with less, the control is what moves to the next line, where it stands at the
+        // start edge, and the label wraps in the whole line.
+        let two_lines = two_line_width(&self.label, &style, window);
+        crate::theme::row()
+            .w_full()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_2()
+            .items_center()
+            .justify_between()
+            .child(
+                label
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(two_lines)
+                    .child(self.label),
+            )
+            .child(div().flex_none().child(self.control))
+    }
+}
+
+/// The least width at which `text` takes no more than two lines in `style`: the wider part of its best split at a
+/// space, and half of its one-line width when it has no space (such a text breaks anywhere). It is never less than half
+/// of the one-line width and never more than all of it, whatever the text system reports.
+fn two_line_width(text: &SharedString, style: &TextStyle, window: &Window) -> Pixels {
+    // One line is shaped, so a line break in the text counts as a space.
+    let text = if text.contains('\n') {
+        SharedString::from(text.replace('\n', " "))
+    } else {
+        text.clone()
+    };
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), font_size, &[style.to_run(text.len())], None);
+    text.match_indices(' ')
+        .map(|(at, _)| {
+            // The first line keeps the space it ends in.
+            let first = line.x_for_index(at + 1).clamp(px(0.), line.width);
+            first.max(line.width - first)
+        })
+        .min()
+        .unwrap_or(line.width / 2.)
+        .ceil()
 }
 
 /// One option of a select. An option with a `reason` stays visible but cannot be chosen, and the reason is its tooltip.
@@ -600,6 +667,119 @@ mod tests {
         window.update(|window, cx| {
             _ = window.draw(cx);
         });
+    }
+
+    /// A row in a box of 320 px: a title beside a control of 120 px, and one footer line whose control is 80 px wide.
+    /// The footer line is 254 px wide, so its label has 158 px beside the control; the test text system draws every
+    /// character of a 14 px text 8.4 px wide.
+    struct Narrow {
+        title: &'static str,
+        label: &'static str,
+    }
+
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(320.)).p_4().child(
+                SettingRow::new(SharedString::from(self.title), None)
+                    .control(div().w(px(120.)).h(px(32.)), 120.0)
+                    .footer(footer_line(
+                        SharedString::from(self.label),
+                        div()
+                            .w(px(80.))
+                            .h(px(24.))
+                            .debug_selector(|| "footer-control".to_owned()),
+                    ))
+                    .build(cx),
+            )
+        }
+    }
+
+    /// The bounds of the row, its title, the label of its footer line and the control of that line, for a [`Narrow`] row
+    /// with these texts drawn in the language of `code`.
+    fn narrow_parts(
+        title: &'static str,
+        label: &'static str,
+        code: &str,
+        cx: &mut TestAppContext,
+    ) -> [gpui_kit::Bounds<Pixels>; 4] {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| Narrow { title, label });
+        draw(window);
+        ["setting-row", "setting-title", "footer-label", "footer-control"].map(|selector| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{code}: the row has {selector}"))
+        })
+    }
+
+    /// Whether `one` and `other` are the same length, to the pixel.
+    fn same(one: Pixels, other: Pixels) -> bool {
+        (one - other).abs() < px(1.)
+    }
+
+    #[gpui_kit::test]
+    fn settings_row_title_and_footer_label_wrap_and_the_row_grows(cx: &mut TestAppContext) {
+        let [short_row, short_title, short_label, short_control] = narrow_parts("Title", "Label", "EN", cx);
+        assert!(
+            short_control.left() >= short_label.right() && same(short_control.center().y, short_label.center().y),
+            "a short label {short_label:?} has its control {short_control:?} beside it"
+        );
+
+        // 37 characters where 14 fit beside the control, and a label of 27 where 18 fit: its better half is 15.
+        let [row, title, label, control] = narrow_parts(
+            "A title that takes more than one line",
+            "A footer label of two lines",
+            "EN",
+            cx,
+        );
+        assert!(
+            title.size.height >= short_title.size.height * 2.,
+            "the title wraps: {title:?} against the one line of {short_title:?}"
+        );
+        assert!(
+            same(label.size.height, short_label.size.height * 2.),
+            "the footer label takes two lines: {label:?} against the one line of {short_label:?}"
+        );
+        assert!(
+            control.left() >= label.right() && same(control.center().y, label.center().y),
+            "a label of two lines keeps its control {control:?} beside it: {label:?}"
+        );
+        assert!(
+            row.size.height > short_row.size.height,
+            "the row grows with its texts: {row:?} against {short_row:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn settings_footer_control_moves_below_a_label_that_needs_more_than_two_lines(cx: &mut TestAppContext) {
+        // 64 characters where 18 fit beside the control: no split at a space leaves both halves that short.
+        const LONG: &str = "A footer label that is too long for two lines beside its control";
+        let [_, _, one_line, _] = narrow_parts("Title", "Label", "EN", cx);
+        for code in ["EN", "AR", "HE"] {
+            let [row, _, label, control] = narrow_parts("Title", LONG, code, cx);
+            assert!(
+                control.top() >= label.bottom(),
+                "{code}: the control {control:?} is below the label {label:?}"
+            );
+            assert!(
+                label.size.width > row.size.width - px(80.),
+                "{code}: the label {label:?} has the whole line of the row {row:?}"
+            );
+            assert!(
+                label.size.height > one_line.size.height * 2.,
+                "{code}: the label wraps in that line and nothing of it is cut: {label:?}"
+            );
+            // The control stands at the start edge of its own line: the left in English, the right in Arabic and Hebrew.
+            if code == "EN" {
+                assert!(same(control.left(), label.left()), "{code}: {control:?} {label:?}");
+            } else {
+                assert!(same(control.right(), label.right()), "{code}: {control:?} {label:?}");
+            }
+        }
     }
 
     /// Rests the pointer on `at` for longer than a tooltip waits; returns the texts of the select tooltips that came up.
