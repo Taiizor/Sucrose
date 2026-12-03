@@ -1178,19 +1178,8 @@ impl DisplayPreferences {
             None => tr("Portal.DisplayPreferences.AllScreens"),
         };
         // The tooltip says the plain title; the row draws it in the title's own direction.
-        let (wallpaper, wallpaper_shown) = match row.theme.as_deref() {
-            Some(folder) => {
-                let title = self.theme_title(folder, cx);
-                let shown = theme::own_direction(&title);
-                (title, shown)
-            }
-            None => {
-                let none = tr("Portal.DisplayPreferences.NoWallpaper");
-                (none.to_string(), none)
-            }
-        };
-        let detail = row_detail(row.size, &wallpaper);
-        let detail_shown = row_detail(row.size, &wallpaper_shown);
+        let title = row.theme.as_deref().map(|folder| self.theme_title(folder, cx));
+        let detail = row_detail(row.size, title.as_deref());
         let link = self.link.clone();
         let remove = row.remove_request();
         let customize = row
@@ -1203,14 +1192,14 @@ impl DisplayPreferences {
             });
         let select = row.select_request();
         let handle = self.row_focus.get(index).cloned();
-        let tip = SharedString::from(format!("{name}: {detail}"));
+        let tip = SharedString::from(format!("{name}: {}", detail.tooltip));
         let text = v_flex()
             .id(("display-row-text", index))
             .flex_1()
             .min_w_0()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(div().text_sm().font_semibold().truncate().child(name.clone()))
-            .child(div().text_xs().text_color(muted).truncate().child(detail_shown));
+            .child(div().text_xs().text_color(muted).truncate().child(detail.drawn));
         let badge = row.number.map(|number| {
             div()
                 .flex_none()
@@ -1321,10 +1310,11 @@ impl DisplayPreferences {
             .iter()
             .enumerate()
             .map(|(index, missing)| {
+                // The drawn line of a row without a size; without a theme the line stays empty.
                 let wallpaper = missing
                     .theme
                     .as_deref()
-                    .map(|folder| theme::own_direction(&self.theme_title(folder, cx)))
+                    .map(|folder| row_detail(None, Some(&self.theme_title(folder, cx))).drawn)
                     .unwrap_or_default();
                 let link = self.link.clone();
                 let remove = missing.remove_request();
@@ -1372,11 +1362,35 @@ impl DisplayPreferences {
     }
 }
 
-/// The second line of a monitor's row: "<width> x <height>, <wallpaper>", or the wallpaper alone for the row of all screens.
-fn row_detail(size: Option<(i32, i32)>, wallpaper: &str) -> String {
-    match size {
-        Some(size) => format!("{}, {wallpaper}", resolution_text(size)),
+/// The second line of a row in its two forms. The title of a theme comes from a theme file: the tooltip says it as it is,
+/// the row draws it in its own direction (UI-SPEC Mixed-direction text).
+struct RowDetail {
+    /// For the tooltip of the row: the title is plain.
+    tooltip: String,
+    /// For the line the row draws: the title is what [`theme::own_direction`] makes of it.
+    drawn: SharedString,
+}
+
+/// The second line of a row: "<width> x <height>, <wallpaper>" for a monitor, the wallpaper alone for a row without a
+/// size (all screens, a monitor that is not connected). The wallpaper is `title`, the title of the row's theme, or the
+/// text for no wallpaper when the row has no theme. Both forms of the line are made here, so one test covers which of
+/// them has the plain title.
+fn row_detail(size: Option<(i32, i32)>, title: Option<&str>) -> RowDetail {
+    let (plain, shown) = match title {
+        Some(title) => (title.to_owned(), theme::own_direction(title)),
+        None => {
+            let none = tr("Portal.DisplayPreferences.NoWallpaper");
+            (none.to_string(), none)
+        }
+    };
+    let resolution = size.map(resolution_text);
+    let line = |wallpaper: &str| match &resolution {
+        Some(resolution) => format!("{resolution}, {wallpaper}"),
         None => wallpaper.to_owned(),
+    };
+    RowDetail {
+        tooltip: line(&plain),
+        drawn: line(&shown).into(),
     }
 }
 
@@ -1465,16 +1479,24 @@ mod tests {
         ])
     }
 
+    /// `row_detail` makes both forms of a row's second line: the one for the tooltip keeps the title of the theme plain,
+    /// the one for the drawn line has it in its own direction. Only the function is tested. That the row hands `tooltip`
+    /// to its tooltip and `drawn` to its line, and that the row of a monitor that is not connected draws `drawn`, rests
+    /// on the code: no test reads a tooltip or a drawn line.
     #[test]
-    fn the_row_draws_the_theme_title_in_its_own_direction_and_the_tooltip_keeps_it_plain() {
-        // The tooltip is built from the plain title, the drawn line from the title in its own direction.
-        assert_eq!(super::row_detail(Some((1920, 1080)), "Rain"), "1920 x 1080, Rain");
-        assert_eq!(super::row_detail(None, "Rain"), "Rain");
-        let shown = crate::theme::own_direction("שלום 2");
-        assert_eq!(
-            super::row_detail(Some((1920, 1080)), &shown),
-            "1920 x 1080, \u{2068}שלום 2\u{2069}"
-        );
+    fn display_row_detail_keeps_the_theme_title_plain_for_the_tooltip_and_in_its_own_direction_for_the_drawn_line() {
+        let monitor = super::row_detail(Some((1920, 1080)), Some("שלום 2"));
+        assert_eq!(monitor.tooltip, "1920 x 1080, שלום 2");
+        assert_eq!(monitor.drawn.as_ref(), "1920 x 1080, \u{2068}שלום 2\u{2069}");
+        // A row without a size: all screens, or a monitor that is not connected.
+        let all_screens = super::row_detail(None, Some("Rain"));
+        assert_eq!(all_screens.tooltip, "Rain");
+        assert_eq!(all_screens.drawn.as_ref(), "\u{2068}Rain\u{2069}");
+        // Without a theme both forms say the same text, which is no title and gets no isolate of its own.
+        let empty = super::row_detail(Some((1920, 1080)), None);
+        let none = crate::i18n::tr("Portal.DisplayPreferences.NoWallpaper");
+        assert_eq!(empty.tooltip, format!("1920 x 1080, {none}"));
+        assert_eq!(empty.drawn.as_ref(), empty.tooltip);
     }
 
     #[test]
