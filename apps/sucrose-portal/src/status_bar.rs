@@ -13,7 +13,7 @@ use gpui_kit::*;
 use sucrose_ipc::portal::MemoryReport;
 
 use crate::{
-    i18n::{tr, tr_plain},
+    i18n::{composed_line, isolated_value, tr, tr_plain},
     theme::{self, Mirror as _},
 };
 
@@ -77,27 +77,20 @@ pub fn memory_text(report: Option<&MemoryReport>) -> String {
 }
 
 /// The tooltip lines of the memory text: the service, each renderer, the Portal and the total. None without a report.
+///
+/// A label and its size are two texts on one line. In a right-to-left language each line is one run with the size
+/// isolated in it, so the label stands at the start edge and "100 MB" keeps its order; a line break ends a run, so the
+/// lines are wrapped one by one.
 pub fn memory_tooltip(report: Option<&MemoryReport>) -> Option<String> {
     let report = report?;
-    let mut lines = vec![format!(
-        "{}: {}",
-        tr("Portal.StatusBar.MemoryService"),
-        mb_text(report.service)
-    )];
+    let line = |label: &str, bytes: u64| composed_line(&format!("{label}: {}", isolated_value(&mb_text(bytes))));
+    let mut lines = vec![line(&tr("Portal.StatusBar.MemoryService"), report.service)];
     let renderer = tr("Portal.StatusBar.MemoryRenderer");
     for (index, bytes) in report.renderers.iter().enumerate() {
-        lines.push(format!("{renderer} {}: {}", index + 1, mb_text(*bytes)));
+        lines.push(line(&format!("{renderer} {}", index + 1), *bytes));
     }
-    lines.push(format!(
-        "{}: {}",
-        tr("Portal.StatusBar.MemoryPortal"),
-        mb_text(report.portal)
-    ));
-    lines.push(format!(
-        "{}: {}",
-        tr("Portal.StatusBar.MemoryTotal"),
-        mb_text(memory_total(report))
-    ));
+    lines.push(line(&tr("Portal.StatusBar.MemoryPortal"), report.portal));
+    lines.push(line(&tr("Portal.StatusBar.MemoryTotal"), memory_total(report)));
     Some(lines.join("\n"))
 }
 
@@ -270,6 +263,7 @@ mod tests {
         CopyState, QUOTE_COUNT, arch_text, copy_outcome, memory_text, memory_tooltip, memory_total, quote_index,
         visible_groups,
     };
+    use crate::i18n::{test_log, tr};
 
     const MIB: u64 = 1024 * 1024;
 
@@ -342,6 +336,27 @@ mod tests {
         };
         let tip = memory_tooltip(Some(&alone)).expect("a report has a tooltip");
         assert_eq!(tip.lines().count(), 3, "no renderer, no renderer line");
+    }
+
+    #[test]
+    fn rtl_every_line_of_the_tooltip_is_one_run_with_its_size_isolated() {
+        // A label and its size are two texts: without the run around the line the label of a right-to-left language
+        // would stand at the left of its size, and without the isolate "100 MB" would be drawn as "MB 100".
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let tip = memory_tooltip(Some(&report())).expect("a report has a tooltip");
+            let line = |label: String, size: &str| format!("\u{2067}{label}: \u{2068}{size}\u{2069}\u{2069}");
+            let renderer = tr("Portal.StatusBar.MemoryRenderer");
+            let expected = [
+                line(tr("Portal.StatusBar.MemoryService").to_string(), "100 MB"),
+                line(format!("{renderer} 1"), "30 MB"),
+                line(format!("{renderer} 2"), "10 MB"),
+                line(tr("Portal.StatusBar.MemoryPortal").to_string(), "10 MB"),
+                line(tr("Portal.StatusBar.MemoryTotal").to_string(), "150 MB"),
+            ];
+            assert_eq!(tip.lines().collect::<Vec<_>>(), expected, "{locale}");
+        }
+        test_log::set_locale("en");
     }
 
     #[test]

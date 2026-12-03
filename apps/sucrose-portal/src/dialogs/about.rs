@@ -59,6 +59,10 @@ pub fn release_notes_url(version: &str) -> String {
 }
 
 /// "Version: v{version}" in the current language; the legacy text carries a "{0}" placeholder.
+///
+/// The version is not isolated on its own in a right-to-left language (`i18n::isolated_value` says why): in every one of
+/// the 25 languages it follows a "v", and as digits and dots after that letter it stays one left-to-right token with it,
+/// which is how the legacy dialog drew it.
 pub fn version_line(version: &str) -> String {
     tr("Portal.OtherAbout.Update").replace("{0}", version)
 }
@@ -103,6 +107,26 @@ mod tests {
     #[test]
     fn the_version_line_names_the_version_once() {
         assert_eq!(version_line("26.11.22.1"), "Version: v26.11.22.1");
+    }
+
+    #[test]
+    fn rtl_the_version_stays_one_token_with_its_v() {
+        // The sentence is one right-to-left run and the version continues the "v" inside it, with no isolate between
+        // the two: an isolate there would be drawn on the far side of the "v".
+        for (locale, text) in [("ar", "الإصدار: v26.11.22.1"), ("he", "גרסה: v26.11.22.1")] {
+            crate::i18n::test_log::set_locale(locale);
+            assert_eq!(
+                version_line("26.11.22.1"),
+                format!("\u{2067}{text}\u{2069}"),
+                "{locale}"
+            );
+        }
+        crate::i18n::test_log::set_locale("en");
+        // Every language has the "v" right before the placeholder, which is what keeps the version in place.
+        for language in sucrose_core::language::ALL {
+            let template = rust_i18n::t!("Portal.OtherAbout.Update", locale = language.locale());
+            assert!(template.contains("v{0}"), "{}: {template}", language.code());
+        }
     }
 
     #[test]

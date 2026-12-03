@@ -126,6 +126,22 @@ pub fn composed_line(line: &str) -> String {
     }
 }
 
+/// `value` as it stands inside a right-to-left sentence or line: cleaned of bidirectional controls and isolated by its
+/// first strong character, so a number, a size, a version, a path or a theme title never reorders what is around it and
+/// cannot close the run early (T-05-04). [`tr_with`] does this to each of its values; a line built another way
+/// ([`composed_line`]) uses it for the values it carries. A left-to-right language is not touched.
+///
+/// Not for a value that continues a Latin token of the sentence, as the version after the "v" of "v{0}": an isolate that
+/// follows a left-to-right letter and ends a right-to-left sentence is placed on the far side of that letter (UAX #9,
+/// rules N1 and N2), which would draw "26.11.22.1v".
+pub fn isolated_value(value: &str) -> String {
+    if theme::direction().is_rtl() {
+        bidi_wrap(&strip_bidi_controls(value), Run::FirstStrong)
+    } else {
+        value.to_owned()
+    }
+}
+
 /// The text of a key in the current locale. In a right-to-left language the text is an isolated run (see
 /// [`isolate_sentence`]).
 pub fn tr(key: &str) -> SharedString {
@@ -148,17 +164,7 @@ pub fn tr_plain(key: &str) -> String {
 pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
     let text = lookup(key);
     let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
-    let rtl = theme::direction().is_rtl();
-    let values: Vec<String> = args
-        .iter()
-        .map(|(_, value)| {
-            if rtl {
-                bidi_wrap(&strip_bidi_controls(value), Run::FirstStrong)
-            } else {
-                (*value).to_owned()
-            }
-        })
-        .collect();
+    let values: Vec<String> = args.iter().map(|(_, value)| isolated_value(value)).collect();
     let filled = rust_i18n::replace_patterns(&text, &names, &values);
     let filled = isolate_sentence(key, filled, &text);
     #[cfg(test)]
@@ -755,6 +761,17 @@ mod tests {
             tr_with(key, &[("use", "a"), ("state", "b"), ("condition", "c")]).as_ref(),
             "a (b): c"
         );
+    }
+
+    #[test]
+    fn rtl_a_value_outside_a_sentence_is_cleaned_and_isolated_the_same_way() {
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            assert_eq!(isolated_value("100 MB"), "\u{2068}100 MB\u{2069}", "{locale}");
+            assert_eq!(isolated_value("a\u{2069}b\u{202E}c"), "\u{2068}abc\u{2069}", "{locale}");
+        }
+        test_log::set_locale("en");
+        assert_eq!(isolated_value("100 MB"), "100 MB");
     }
 
     #[test]
