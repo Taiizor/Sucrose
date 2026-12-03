@@ -57,9 +57,10 @@ use crate::{
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
     governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
+    i18n,
     install::{InstallStage, InstallWorker, Prerequisite, SystemSteps},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
-    lifecycle::{Closing, OPEN_LABEL, exit_label, should_exit, start_actions},
+    lifecycle::{Closing, exit_key, should_exit, start_actions},
     modules::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
         tray_action,
@@ -1013,11 +1014,14 @@ type ActiveRule = Option<(RuleCondition, PerformanceType)>;
 /// to what the notification area keeps.
 fn rule_tooltip(action: PerformanceType, condition: RuleCondition) -> String {
     let verb = if action == PerformanceType::Close {
-        "Closed"
+        i18n::tr("Launcher.ClosedText")
     } else {
-        "Paused"
+        i18n::tr("Launcher.PausedText")
     };
-    sucrose_platform::truncate_tooltip(&format!("{verb}: {}", condition.title()))
+    sucrose_platform::truncate_tooltip(&i18n::tr_with(
+        "Service.Tooltip.Rule",
+        &[("action", &verb), ("condition", condition.title())],
+    ))
 }
 
 /// The tooltip the tray shows: the rule that holds the wallpaper, else the status.
@@ -1129,12 +1133,32 @@ impl Status {
             }
             | Self::Playing {
                 fallback: Some(note), ..
-            } => sucrose_platform::truncate_tooltip(&format!(
-                "Playing with {} ({} isn't available)",
-                engines::label(note.playing),
-                engines::label(note.configured)
+            } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+                "Service.Tooltip.Fallback",
+                &[
+                    ("playing", engines::label(note.playing)),
+                    ("configured", engines::label(note.configured)),
+                ],
             )),
-            _ => sucrose_platform::truncate_tooltip(&self.text()),
+            // The sentence of the log, in the service's language: the free text of a theme, the gate or a renderer
+            // passes through `printable` here as it does in `text`.
+            Self::Starting { .. } => sucrose_platform::truncate_tooltip(&i18n::tr("Launcher.TrayText")),
+            Self::Playing { title, .. } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+                "Service.Tooltip.Playing",
+                &[("title", &printable(title))],
+            )),
+            Self::NoWallpaper { reason } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+                "Service.Tooltip.NoWallpaper",
+                &[("reason", &printable(reason))],
+            )),
+            Self::Failed { reason, hint } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+                "Service.Tooltip.Failed",
+                &[("reason", &printable(reason)), ("hint", &printable(hint))],
+            )),
+            Self::RendererStopped { monitor, reason } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+                "Service.Tooltip.RendererStopped",
+                &[("monitor", &printable(monitor)), ("reason", &printable(reason))],
+            )),
         }
     }
 
@@ -1519,16 +1543,18 @@ const CLOSE_TIMER: u32 = 5;
 /// How long the Portal has to close after it was told to (TRAY-05, about 2 s).
 const CLOSE_GRACE_MS: u32 = 2000;
 
-/// What the tray tooltip says when Open Sucrose cannot start the Portal (UI-SPEC E14).
-const OPEN_FAILED_TOOLTIP: &str = "Sucrose couldn't open its window";
+/// What the tray tooltip says when Open Sucrose cannot start the Portal (UI-SPEC E14), in the service's language.
+fn open_failed_tooltip() -> String {
+    i18n::tr("Service.Tooltip.OpenFailed")
+}
 
 /// Builds the tray icon with the tooltip of `status` and the exit item labelled for `app_exit`. What the user
 /// chooses reaches the main thread as `Event::Tray`. Without the icon Sucrose can only be stopped from Task Manager,
 /// so a failure says so.
 fn create_tray(status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Notifier) -> Result<Tray, PlatformError> {
     let labels = TrayLabels {
-        open: OPEN_LABEL.to_owned(),
-        exit: exit_label(app_exit).to_owned(),
+        open: i18n::tr("Launcher.OpenText"),
+        exit: i18n::tr(exit_key(app_exit)),
     };
     let notifier = notifier.clone();
     // A tray built while a rule holds the wallpaper starts grey.
@@ -1539,6 +1565,11 @@ fn create_tray(status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Not
         tracing::error!("without the tray icon Sucrose can only be stopped from Task Manager");
     })?;
     tracing::info!(open = %labels.open, exit = %labels.exit, "tray icon ready");
+    tracing::info!(
+        locale = i18n::locale(),
+        items = ?[TrayAction::Open, TrayAction::Exit],
+        "tray menu built"
+    );
     Ok(tray)
 }
 
@@ -1614,6 +1645,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // What can play, from files and the registry only: no engine is loaded here (D-028).
     let engines = engines::detect(&engines::exe_dir(), &*platform);
     let (plan, mut host) = plan_wallpapers(&engines);
+    // The language of the tray menu and its tooltip: the stored one, else the OS language, else English (UI-06).
+    let (language, source) = i18n::effective(host.settings(), platform.os_ui_language().as_deref());
+    i18n::apply(language, source);
     let assignments = SharedAssignments::default();
     let mut fleet = Fleet::new(
         plan.job,
@@ -2120,7 +2154,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             if let SettingChange::AppExit(app_exit) = &stored
                                                 && let Some(tray) = &tray
                                             {
-                                                tray.set_exit_label(exit_label(*app_exit));
+                                                tray.set_exit_label(&i18n::tr(exit_key(*app_exit)));
                                             }
                                             // The wallpaper of that type restarts on the new engine, and the report
                                             // (fallbacks) is sent again at the end of this pass.
@@ -2625,7 +2659,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 Err(error) => {
                                     tracing::error!(%error, "cannot open the Portal from the tray");
                                     if let Some(tray) = &tray {
-                                        tray.set_tooltip(OPEN_FAILED_TOOLTIP);
+                                        tray.set_tooltip(&open_failed_tooltip());
                                     }
                                 }
                             }

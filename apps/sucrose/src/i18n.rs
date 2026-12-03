@@ -1,0 +1,190 @@
+//! The service's own language (UI-06, D-24): the tray menu and the tooltip are labelled from the small locale set in
+//! `locales/` (the legacy Launcher texts of the 25 languages and the service's own keys), never from the Portal's strings.
+//!
+//! The locale of rust-i18n is a process-wide setting, which the parallel tests of this crate would share; a test build
+//! keeps it per thread instead, the rest of the module is the same.
+
+use sucrose_core::language::{Language, Source};
+use sucrose_config::model::Settings;
+
+/// The language the service labels its texts in now, as its lowercase locale code; English before the first [`apply`].
+#[cfg(not(test))]
+static APPLIED: std::sync::Mutex<&'static str> = std::sync::Mutex::new("en");
+
+#[cfg(test)]
+thread_local! {
+    static APPLIED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("en") };
+}
+
+/// The locale the texts are looked up in now.
+pub fn locale() -> &'static str {
+    #[cfg(not(test))]
+    {
+        *APPLIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    #[cfg(test)]
+    {
+        APPLIED.with(std::cell::Cell::get)
+    }
+}
+
+/// The language the stored `General.Culture` and the OS UI language lead to, and where it came from (a stored code outside
+/// the 25 counts as unset).
+pub fn effective(settings: &Settings, os: Option<&str>) -> (Language, Source) {
+    Language::effective(settings.general.culture.as_deref(), os)
+}
+
+/// Makes `language` the language of every text of the service and logs it. `source` says where the choice came from.
+pub fn apply(language: Language, source: Source) {
+    #[cfg(not(test))]
+    {
+        *APPLIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = language.locale();
+    }
+    #[cfg(test)]
+    APPLIED.with(|applied| applied.set(language.locale()));
+    tracing::info!(code = language.locale(), source = %source, "service language applied");
+}
+
+/// The text of `key` in the language applied now; a key the language has no text for reads in English.
+pub fn tr(key: &str) -> String {
+    text(key, locale())
+}
+
+/// The text of `key` in `locale`, with the English text standing in for a missing one.
+fn text(key: &str, locale: &str) -> String {
+    rust_i18n::t!(key, locale = locale).into_owned()
+}
+
+/// The text of `key` with each `%{name}` filled from `values`.
+pub fn tr_with(key: &str, values: &[(&str, &str)]) -> String {
+    fill(tr(key), values)
+}
+
+/// `template` with each `%{name}` replaced by its value; a name without a value stays as written.
+fn fill(template: String, values: &[(&str, &str)]) -> String {
+    values.iter().fold(template, |text, (name, value)| {
+        text.replace(&format!("%{{{name}}}"), value)
+    })
+}
+
+/// The English text of `key`, for a test that must not depend on the language another test applied.
+#[cfg(test)]
+pub fn english(key: &str) -> String {
+    text(key, sucrose_core::language::ENGLISH.locale())
+}
+
+#[cfg(test)]
+mod tests {
+    use sucrose_core::language::{ALL, ENGLISH};
+
+    use super::*;
+
+    /// Every key the service asks for, so a language file that lost one is caught.
+    const KEYS: &[&str] = &[
+        "Launcher.OpenText",
+        "Launcher.CloseText",
+        "Launcher.ExitText",
+        "Launcher.TrayText",
+        "Launcher.WallCloseText",
+        "Launcher.WallReloadText",
+        "Launcher.WallOpenText",
+        "Launcher.SettingText",
+        "Launcher.ReportText",
+        "Launcher.PausedText",
+        "Launcher.ClosedText",
+        "Launcher.WallCloseAll",
+        "Launcher.WallReloadAll",
+        "Service.Tooltip.Playing",
+        "Service.Tooltip.NoWallpaper",
+        "Service.Tooltip.Failed",
+        "Service.Tooltip.RendererStopped",
+        "Service.Tooltip.Fallback",
+        "Service.Tooltip.Rule",
+        "Service.Tooltip.OpenFailed",
+    ];
+
+    #[test]
+    fn english_is_the_language_before_one_is_applied() {
+        assert_eq!(locale(), "en");
+        assert_eq!(tr("Launcher.OpenText"), "Open Sucrose");
+    }
+
+    #[test]
+    fn applying_a_language_changes_every_text_of_this_thread() {
+        let turkish = Language::from_code("TR").expect("Turkish is one of the 25");
+        apply(turkish, Source::Settings);
+        assert_eq!(locale(), "tr");
+        assert_ne!(tr("Launcher.OpenText"), english("Launcher.OpenText"));
+        apply(ENGLISH, Source::Default);
+        assert_eq!(tr("Launcher.OpenText"), "Open Sucrose");
+    }
+
+    #[test]
+    fn every_language_resolves_every_key_the_service_uses() {
+        for language in ALL {
+            for key in KEYS {
+                let found = text(key, language.locale());
+                assert!(
+                    !found.is_empty() && found != *key,
+                    "{} has no text for {key}",
+                    language.locale()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_only_english_has_reads_in_english_in_every_language() {
+        for language in ALL {
+            assert_eq!(
+                text("Launcher.WallCloseAll", language.locale()),
+                "Close All Wallpapers",
+                "{}",
+                language.locale()
+            );
+        }
+    }
+
+    #[test]
+    fn placeholders_are_filled_by_name_and_a_missing_value_stays_visible() {
+        assert_eq!(
+            fill("%{a} and %{b}".to_owned(), &[("a", "one"), ("b", "two")]),
+            "one and two"
+        );
+        assert_eq!(fill("%{a} and %{b}".to_owned(), &[("a", "one")]), "one and %{b}");
+        assert_eq!(
+            tr_with("Service.Tooltip.Playing", &[("title", "Theme")]),
+            "Sucrose — playing Theme"
+        );
+    }
+
+    #[test]
+    fn the_language_follows_the_stored_code_then_the_os() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            effective(&settings, None).0.locale(),
+            "en",
+            "no code and no OS language is English"
+        );
+        settings.general.culture = Some("DE".to_owned());
+        assert_eq!(effective(&settings, Some("tr-TR")).0.locale(), "de");
+        settings.general.culture = Some("xx".to_owned());
+        assert_eq!(
+            effective(&settings, Some("tr-TR")).0.locale(),
+            "tr",
+            "an unknown code counts as unset"
+        );
+    }
+
+    #[test]
+    fn the_locales_folder_holds_only_locale_files() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        for entry in std::fs::read_dir(folder).expect("the locales folder exists") {
+            let name = entry.expect("an entry").file_name().to_string_lossy().into_owned();
+            assert!(
+                (name.starts_with("launcher.") || name.starts_with("service.")) && name.ends_with(".yml"),
+                "{name} is no locale file"
+            );
+        }
+    }
+}

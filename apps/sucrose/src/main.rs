@@ -13,6 +13,7 @@ mod data_hub;
 mod engines;
 mod fullscreen;
 mod governor;
+mod i18n;
 mod install;
 mod library_ops;
 mod lifecycle;
@@ -31,6 +32,9 @@ mod topology;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
+
+// The service's own locale set (D-24): the legacy Launcher texts and the service's keys. Missing texts read in English.
+rust_i18n::i18n!("locales", fallback = "en");
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]

@@ -16,12 +16,16 @@ use sucrose_core::language;
 use crate::workspace_root;
 
 /// What one conversion target reads and writes: the legacy resource folders, the key filter and the output folder.
-/// The service gets its own target in a later plan; every target shares the converter below.
+/// The Portal and the service each have one; every target shares the converter below.
 struct Target {
     /// The name `--target` takes.
     name: &'static str,
     /// Folders of the legacy resources, relative to the workspace root.
     roots: &'static [&'static str],
+    /// Language-neutral legacy files (no language code in the name) whose keys every language of the target gets.
+    neutral: &'static [&'static str],
+    /// File stem of the generated files of the target (`legacy` for `legacy.<xx>.yml`).
+    generated: &'static str,
     /// Folder of the generated locale files, relative to the workspace root.
     out_dir: &'static str,
     /// Key prefixes that belong to the target; every other legacy key stays out.
@@ -84,6 +88,8 @@ const PORTAL: Target = Target {
         "src/Library/Sucrose.Resources/Locales/Portal",
         "src/Library/Sucrose.Resources/Locales/Property",
     ],
+    neutral: &["Portal.xaml"],
+    generated: "legacy",
     out_dir: "apps/sucrose-portal/locales",
     prefixes: PREFIXES,
     exact: EXACT_KEYS,
@@ -92,8 +98,23 @@ const PORTAL: Target = Target {
     review: "apps/sucrose-portal/translation-review.yml",
 };
 
+/// The service: the tray menu and tooltip texts of the legacy Launcher (D-24). The service has its own small locale set and
+/// never embeds the Portal's strings. The neutral `Launcher.xaml` holds only icon file names, so it is not read.
+const SERVICE: Target = Target {
+    name: "service",
+    roots: &["src/Library/Sucrose.Resources/Locales/Launcher"],
+    neutral: &[],
+    generated: "launcher",
+    out_dir: "apps/sucrose/locales",
+    prefixes: &["Launcher."],
+    exact: &[],
+    replaced: &[],
+    rust_only: "service",
+    review: "apps/sucrose/translation-review.yml",
+};
+
 /// Every target; `--target` picks one, the default is all of them.
-const TARGETS: [&Target; 1] = [&PORTAL];
+const TARGETS: [&Target; 2] = [&PORTAL, &SERVICE];
 
 /// What `--check` prints for each committed file that is out of date.
 const STALE: &str = "stale: run cargo xtask localize";
@@ -259,7 +280,7 @@ fn quote(text: &str) -> String {
 }
 
 /// Collects the English and language-neutral XAML files below `dir`, in a stable order.
-fn collect_files(dir: &Path, lang: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect_files(dir: &Path, lang: &str, neutral: &[&str], out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()?;
@@ -267,11 +288,11 @@ fn collect_files(dir: &Path, lang: &str, out: &mut Vec<PathBuf>) -> std::io::Res
     let suffix = format!(".{lang}.xaml");
     for path in entries {
         if path.is_dir() {
-            collect_files(&path, lang, out)?;
+            collect_files(&path, lang, neutral, out)?;
             continue;
         }
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if name == "Portal.xaml" || name.ends_with(&suffix) {
+        if neutral.contains(&name) || name.ends_with(&suffix) {
             out.push(path);
         }
     }
@@ -289,7 +310,7 @@ fn generate(root: &Path, target: &Target, lang: &str) -> Result<(String, usize),
 fn entries(root: &Path, target: &Target, lang: &str) -> Result<BTreeMap<String, String>, String> {
     let mut files = Vec::new();
     for xaml_root in target.roots {
-        collect_files(&root.join(xaml_root), lang, &mut files)
+        collect_files(&root.join(xaml_root), lang, target.neutral, &mut files)
             .map_err(|error| format!("cannot read {xaml_root}: {error}"))?;
     }
     let mut entries = BTreeMap::new();
@@ -651,7 +672,7 @@ fn problems(root: &Path, target: &Target) -> Result<Vec<String>, String> {
     let legacy_english = entries(root, target, "EN")?;
     for language in language::ALL.iter().filter(|language| language.code() != "EN") {
         let texts = entries(root, target, language.code())?;
-        let file = format!("legacy.{}.yml", language.locale());
+        let file = format!("{}.{}.yml", target.generated, language.locale());
         found.extend(
             check_language(&legacy_english, &texts)
                 .into_iter()
@@ -701,7 +722,7 @@ fn review_edit(root: &Path, target: &Target, lang: &str, mark: bool) -> Result<(
     fs::write(&path, render_review(&review)).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-/// `cargo xtask localize [--lang <XX>|all] [--target portal] [--check | --review-check | --review-mark <xx> | --review-clear <xx>]`
+/// `cargo xtask localize [--lang <XX>|all] [--target portal|service] [--check | --review-check | --review-mark <xx> | --review-clear <xx>]`
 pub fn run(args: &[String]) -> ExitCode {
     match run_inner(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -722,10 +743,10 @@ fn languages(value: &str) -> Result<Vec<&'static str>, String> {
         .ok_or_else(|| format!("--lang: '{value}' is not one of the 25 languages (or all)"))
 }
 
-/// The generated file of a language: `legacy.<xx>.yml` in lowercase.
+/// The generated file of a language: `<stem>.<xx>.yml` in lowercase (`legacy` for the Portal, `launcher` for the service).
 fn legacy_path(root: &Path, target: &Target, lang: &str) -> PathBuf {
     root.join(target.out_dir)
-        .join(format!("legacy.{}.yml", lang.to_lowercase()))
+        .join(format!("{}.{}.yml", target.generated, lang.to_lowercase()))
 }
 
 fn run_inner(args: &[String]) -> Result<(), String> {
@@ -759,7 +780,7 @@ fn run_inner(args: &[String]) -> Result<(), String> {
                 .iter()
                 .copied()
                 .find(|target| target.name == name)
-                .ok_or_else(|| format!("--target: '{name}' is not a target (portal)"))?,
+                .ok_or_else(|| format!("--target: '{name}' is not a target (portal, service)"))?,
         ],
     };
     let root = workspace_root();
@@ -1007,6 +1028,8 @@ mod tests {
     const TEST_TARGET: Target = Target {
         name: "test",
         roots: &["Locales"],
+        neutral: &["K.xaml"],
+        generated: "gen",
         out_dir: "out",
         prefixes: &["K."],
         exact: &[],
