@@ -17,6 +17,16 @@
 //! - the `User-Agent` is `General.UserAgent` only when it matches the pattern the Soferity server checks
 //!   (digits, dots and fixed words, so no user name or path can be in it), else [`DEFAULT_USER_AGENT`].
 //!
+//! Agent-level calls: the agent carries [`TOTAL_TIMEOUT`], so a request with that total is sent with the agent's own config
+//! (an agent-level call, in ureq's words). That is every `get_bytes`, and a `download_to` whose cap needs no more time than
+//! that at [`MIN_BYTES_PER_SECOND`] (a cap of 112 MiB or less). Only a download that gets a longer total carries a config of
+//! its own (a request-level call), which differs in the total time alone. ureq 3.5 treats the two differently: an
+//! agent-level call builds the rustls client config (the platform verifier and the store of TLS sessions) on the first TLS
+//! connection and the agent keeps it; a request-level call never fills that cache: it uses the cached value when there is
+//! one and the TLS settings are the same, and builds a new one for each new connection when there is none. So a client that
+//! has made one agent-level call sets TLS up once, for its larger downloads too; a client that only makes downloads with a
+//! larger cap (the installer download of the service, 128 MiB) sets it up once per new connection, a few times per download.
+//!
 //! Test seam (D-03): with the cargo feature `test-support` (dev-dependencies only, enforced by `tests/policy.rs`),
 //! `Client::for_test` builds a client that fetches plain `http` from one `127.0.0.1` origin and nothing else, and directly:
 //! it uses no proxy, whatever the proxy variables of the machine say. No app flag, setting or environment variable reaches it.
@@ -40,9 +50,10 @@ use std::{
 };
 
 use ureq::{
-    Agent, Body,
+    Agent, Body, RequestBuilder,
     http::{Response, Uri},
     tls::{RootCerts, TlsConfig},
+    typestate::WithoutBody,
 };
 
 /// The `General.UserAgent` default of the C# app (equal to `sucrose_config::model::DEFAULT_USER_AGENT`, tested).
@@ -234,6 +245,8 @@ impl Client {
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(READ_TIMEOUT))
+            // The total of an agent-level call; `request` sets another total on the request itself.
+            .timeout_global(Some(TOTAL_TIMEOUT))
             // Redirects are followed by this crate so every hop meets the address policy (and a test can prove it).
             .max_redirects(0)
             .http_status_as_error(false);
@@ -352,11 +365,7 @@ impl Client {
         for followed in 0..=MAX_REDIRECTS {
             let uri = self.check(&current)?;
             let response = self
-                .agent
-                .get(&current)
-                .config()
-                .timeout_global(Some(total))
-                .build()
+                .request(&current, total)
                 .call()
                 .map_err(|error| classify(error, || lookup_fails(&uri)))?;
             let status = response.status().as_u16();
@@ -379,6 +388,18 @@ impl Client {
             }
         }
         Err(HttpError::Io(format!("more than {MAX_REDIRECTS} redirects")))
+    }
+
+    /// The GET of `url` that may take `total`. The agent carries [`TOTAL_TIMEOUT`], so a request with that total is an
+    /// agent-level call, the only kind that lets ureq keep the TLS setup of the agent; only another total is set on the
+    /// request itself ("Agent-level calls" in the crate doc).
+    fn request(&self, url: &str, total: Duration) -> RequestBuilder<WithoutBody> {
+        let request = self.agent.get(url);
+        if total == TOTAL_TIMEOUT {
+            request
+        } else {
+            request.config().timeout_global(Some(total)).build()
+        }
     }
 
     /// Refuses an address the policy does not allow, before any connection is made.
@@ -712,10 +733,34 @@ mod tests {
     }
 
     #[test]
-    fn the_total_time_is_set_for_each_request_and_not_once_on_the_agent() {
+    fn the_agent_carries_the_total_time_of_an_agent_level_call() {
         let timeouts = Client::new(None).agent.config().timeouts();
-        assert_eq!(timeouts.global, None);
+        assert_eq!(timeouts.global, Some(TOTAL_TIMEOUT));
         assert_eq!(timeouts.per_call, None);
+    }
+
+    #[test]
+    fn only_a_request_with_another_total_carries_a_config_of_its_own() {
+        let client = Client::new(None);
+        // ureq 3.5 keeps the config of a request in the extensions of the request and puts nothing else there for a GET, so
+        // an agent-level call has none. Nothing is sent here.
+        let own_config = |total: Duration| {
+            !client
+                .request("https://example.com/file", total)
+                .extensions_ref()
+                .expect("the address is valid")
+                .is_empty()
+        };
+        assert!(!own_config(TOTAL_TIMEOUT), "what get_bytes asks for");
+        assert!(
+            !own_config(download_total(112 << 20)),
+            "a download whose cap needs no more than the total of the agent"
+        );
+        assert!(
+            own_config(download_total(128 << 20)),
+            "the installer cap of the service needs more"
+        );
+        assert!(own_config(download_total(1 << 30)));
     }
 
     #[test]
