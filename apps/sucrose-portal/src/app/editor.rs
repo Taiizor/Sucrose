@@ -770,7 +770,7 @@ impl Render for PropertiesEditor {
                     this.on_escape(window, cx);
                 }
             }))
-            .child(TitleBar::new().child(crate::theme::title_text(tr("Property.WindowTitle"))))
+            .child(crate::theme::title_bar().child(crate::theme::title_text(tr("Property.WindowTitle"))))
             .child(
                 h_flex()
                     .h(px(56.))

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 pub mod editor;
 
-use gpui_kit::component::{ActiveTheme, TitleBar, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{Backdrop, EngineType, ThemeMode};
@@ -810,7 +810,7 @@ impl Render for PortalApp {
                 .size_full()
                 .bg(cx.theme().background.opacity(alpha))
                 .text_color(cx.theme().foreground)
-                .child(TitleBar::new().child(theme::title_text(crate::window_title())))
+                .child(theme::title_bar().child(theme::title_text(crate::window_title())))
                 .child(self.header.clone())
                 .when_some(
                     banner::connection_banner(self.state, cx.listener(|this, _: &ClickEvent, _, _| this.link.retry())),
@@ -858,6 +858,10 @@ mod tests {
     /// How far inside its edge of the window the title may sit: the padding of the title bar, which is 12 px, or the 80 px
     /// macOS keeps free at the left for its own window buttons.
     const TITLE_EDGE: f32 = 100.0;
+    /// How far inside the right edge the title ends at least in a right-to-left language: the 12 px of the title bar at
+    /// its start edge. On Windows and Linux the component pads that edge; on macOS it pads only the left, and
+    /// `theme::title_bar` adds the room.
+    const TITLE_INSET: f32 = 12.0;
 
     /// The Portal window as it opens before the service has answered (no Welcome among the early events), in the language
     /// of `code`. The sender keeps the channel of the link's events open, as a connecting Portal has it.
@@ -976,7 +980,8 @@ mod tests {
 
     /// The title bar mirrors as a whole, as the legacy one did: in a right-to-left language the caption buttons are at the
     /// left (gpui-component draws them there) and the window title is at the start edge, the right, not beside the
-    /// buttons.
+    /// buttons. It keeps the padding of the bar there and does not end at the very edge of the window, which is what the
+    /// component alone gives on macOS (read in its source; this test runs there in CI only).
     #[gpui_kit::test]
     fn rtl_title_bar_puts_the_title_at_the_start_edge(cx: &mut TestAppContext) {
         let (_app, window, _events) = portal_before_the_welcome("EN", cx);
@@ -998,9 +1003,10 @@ mod tests {
                 bounds_of("window-title", window),
                 bounds_of("header-settings-gear", window),
             );
+            let inset = WIDTH - f32::from(title.right());
             assert!(
-                WIDTH - f32::from(title.right()) <= TITLE_EDGE,
-                "{code}: the title ends at the right edge: {title:?}"
+                (TITLE_INSET..=TITLE_EDGE).contains(&inset),
+                "{code}: the title ends at the right edge, at least {TITLE_INSET} px inside it: {title:?}"
             );
             assert!(
                 gear.right() <= title.left(),

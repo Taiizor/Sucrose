@@ -6,7 +6,7 @@
 //! no watcher (D-008): the file is parsed once at start.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar, h_flex};
 use gpui_kit::*;
 use sucrose_core::{
     language::{Direction, Language},
@@ -216,10 +216,30 @@ pub fn row() -> Div {
     }
 }
 
-/// The title of a window as the child of gpui-component's `TitleBar`: at the start edge of the bar, the left in LTR and
-/// the right in RTL, where the legacy title bar had it when the whole window mirrored. The bar that takes the children is
-/// a physical row of the component (only its caption buttons follow the layout direction), so the title sits in a row
-/// of ours that fills that bar.
+/// The room between the window title and the start edge of the title bar: what gpui-component's `TitleBar` pads its
+/// start edge with on Windows and Linux.
+const TITLE_INSET: Pixels = px(12.);
+
+/// gpui-component's `TitleBar` for a window whose title is a [`title_text`]. On Windows and Linux the component pads the
+/// start edge of the bar by [`TITLE_INSET`] itself. On macOS it pads the left in every direction (80 px, the room of the
+/// window buttons the OS draws there), so the title of a right-to-left window would end at the very edge of the window.
+/// In RTL the bar therefore sets the inset at its start edge itself: the value the component already has there on
+/// Windows and Linux, the room that is missing on macOS. In LTR it sets nothing, because a left padding of ours would
+/// replace the 80 px of macOS. The macOS side is read in the pinned source, not run (docs/GPUI.md "Right-to-left
+/// (D-23)", limit 5).
+pub fn title_bar() -> TitleBar {
+    let bar = TitleBar::new();
+    if direction().is_rtl() {
+        bar.pad_start(TITLE_INSET)
+    } else {
+        bar
+    }
+}
+
+/// The title of a window as the child of a [`title_bar`]: at the start edge of the bar, the left in LTR and the right
+/// in RTL, where the legacy title bar had it when the whole window mirrored. The bar that takes the children is a
+/// physical row of the component (only its caption buttons follow the layout direction), so the title sits in a row of
+/// ours that fills that bar.
 pub fn title_text(title: impl IntoElement) -> Div {
     row().flex_1().child(
         div()
@@ -463,7 +483,7 @@ mod tests {
     use super::{
         DARK_NAME, LIGHT_NAME, Mirror as _, Run, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance,
         appearance_steps, apply_root_fill, backdrop_active, bidi_wrap, direction, effective_dark_for, icon_flips,
-        own_direction, page_alpha, root_fill, row, strip_bidi_controls,
+        own_direction, page_alpha, root_fill, row, strip_bidi_controls, title_bar,
     };
     use crate::i18n::test_log;
     use gpui_kit::assets::IconName;
@@ -719,6 +739,32 @@ mod tests {
         assert_eq!(row().style().flex_direction, Some(FlexDirection::RowReverse));
         speak("he");
         assert_eq!(row().style().flex_direction, Some(FlexDirection::RowReverse));
+    }
+
+    /// The inset of the window title (finding N-1 of the 05-03 review). Read on the bar's own style, because the effect is
+    /// on macOS and only the pinned source of the component says what it adds there: 80 px at the left in every direction.
+    #[test]
+    fn theme_title_bar_is_inset_at_its_start_edge_in_rtl_and_sets_nothing_in_ltr() {
+        speak("en");
+        let mut bar = title_bar();
+        let padding = &bar.style().padding;
+        assert_eq!(
+            (padding.left, padding.right),
+            (None, None),
+            "left to right: the padding of the component stays, the 80 px of macOS too"
+        );
+        for rtl in ["ar", "he"] {
+            speak(rtl);
+            let mut bar = title_bar();
+            let padding = &bar.style().padding;
+            assert_eq!(
+                padding.right,
+                Some(px(12.).into()),
+                "{rtl}: the start edge is the right"
+            );
+            assert_eq!(padding.left, None, "{rtl}: the left padding of the component stays");
+        }
+        speak("en");
     }
 
     #[test]
