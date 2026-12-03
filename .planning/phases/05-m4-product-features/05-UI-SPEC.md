@@ -218,7 +218,7 @@ Directional icons that flip: `ArrowLeft`, `ArrowRight`, `ChevronLeft`, `ChevronR
 - Numbers, versions, sizes, paths, URLs, file names, hex colors and CompatibilityType codes inside RTL text are isolated as left-to-right runs (Unicode isolates), so "v26.12.3" or "C:\Users\..." never reorders.
 - A text field takes its direction from its first strong character (legacy behavior for TextBoxes) and aligns to the start edge of the UI; email, URL and path fields are always left-to-right text aligned to the start edge.
 - Quotes (`Portal.Quoting*`) and theme titles are rendered in their own direction inside their container.
-- GPUI's text shaping on Windows is DirectWrite, which shapes and reorders bidirectional text; research must verify cursor movement and selection in an Arabic and a Hebrew field and record any gap in `docs/GPUI.md` and `docs/FEATURES.md` (D-23). A gap that cannot be closed is listed there as a known limitation, not hidden.
+- GPUI's text shaping on Windows is DirectWrite, which shapes and reorders bidirectional text [corrected after the 05-03 review: the pinned gpui-pre-windows 0.3.12 draws the glyphs of a right-to-left run from left to right, so the reordering inside a run does not reach the screen; see `docs/GPUI.md` "Right-to-left (D-23)" limit 1]; research must verify cursor movement and selection in an Arabic and a Hebrew field and record any gap in `docs/GPUI.md` and `docs/FEATURES.md` (D-23). A gap that cannot be closed is listed there as a known limitation, not hidden.
 
 ### Text expansion and clipping
 

@@ -153,7 +153,7 @@ Scratch data folder `target/rtl-a` (a library of two synthetic themes, settings 
 2026-12-03T17:14:37.257411Z  INFO sucrose_portal::i18n: language applied code="ar" direction=Rtl source=settings
 ```
 
-(The first line is the OS language applied before the Welcome arrives, the second the stored language: the 05-02 behavior.) The capture shows: the caption buttons and the title at the top left, the header mirrored (Library tab at the right, the search box next to it, the gear at the left), the first card of the library at the right with the next one to its left, the card titles right aligned, the Customize icon of the focused card at its top left corner, the status bar mirrored (copyright at the left, the release at the right) and the Arabic words shaped and in order. Both processes were stopped with `taskkill.exe` and `tasklist.exe` showed no Rust Sucrose process afterwards. The capture of the first task (before the library was converted) is `target/rtl-a/portal-ar.png`, the second `target/rtl-a/portal-ar2.png` (both in the ignored `target/` folder).
+(The first line is the OS language applied before the Welcome arrives, the second the stored language: the 05-02 behavior.) The capture shows: the caption buttons and the title at the top left, the header mirrored (Library tab at the right, the search box next to it, the gear at the left), the first card of the library at the right with the next one to its left, the card titles right aligned, the Customize icon of the focused card at its top left corner, and the status bar mirrored (the release at the right, the quote "Saudade" right aligned in the part that reaches the left edge; the window is 916 px wide, under the 1000 px the copyright needs, so no copyright is shown). The Arabic text is not in order: the glyphs of every right-to-left run are placed from left to right, so the Library tab label and the search hint read backwards, letters and words (corrected after the review, finding MH-1: the first version of this paragraph said "shaped and in order" and named the copyright; `docs/GPUI.md` "Right-to-left (D-23)" limit 1 has the cause). Both processes were stopped with `taskkill.exe` and `tasklist.exe` showed no Rust Sucrose process afterwards. The capture of the first task (before the library was converted) is `target/rtl-a/portal-ar.png`, the second `target/rtl-a/portal-ar2.png` (both in the ignored `target/` folder).
 
 ## Task Commits
 
@@ -227,14 +227,14 @@ Not run, only read or reasoned:
 - No Linux or macOS build; the new code has no `cfg(target_os)` arm (only `cfg(test)` and `cfg_attr(not(test))`).
 - Toasts mirror through gpui-component's `logical_anchor` (read in its source and its tests), no GPUI test of the toast position was written and none was captured.
 - Hebrew was only run in the unit tests (bounds), not captured; the dialogs, the pagination bar and the card overlays in Arabic were measured by bounds, not captured (the capture shows the library, the hover ring and one Customize icon).
-- Open assumption A2: that DirectWrite honours the Unicode isolates for a sentence that ends in a period or a number. The capture shows Arabic words ordered correctly, but no such sentence was on screen; eye check R1 of step 05-18 decides, and `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C if it does not.
+- Open assumption A2: that DirectWrite honours the Unicode isolates for a sentence that ends in a period or a number. No such sentence was on screen, and the capture shows the Arabic text drawn backwards (finding MH-1), so it says nothing about the isolates; eye check R1 of step 05-18 decides, and `bidi_wrap` switches to the embeddings U+202B/U+202A ... U+202C if it does not.
 - Caret and selection across direction boundaries (R2), the native tray menu (05-07) and font fallback on the other pages (05-18) are not measured.
 - The fill direction of the install dialog's `Progress` bar in RTL was not looked at (UI-SPEC lists progress bars; the settings sliders are 05-04).
 - Windows RTL taskbar: the tray hint illustration puts the icon at the end of a mirrored row; whether a real RTL Windows taskbar has the tray at the left was not checked.
 
 ## Issues Encountered
 
-None open. The pre-existing flaky service test above is recorded, not fixed (out of scope).
+One open, found by the post-execution review (finding MH-1): on Windows the pinned gpui-pre-windows 0.3.12 places the glyphs of a right-to-left run from left to right, so Arabic and Hebrew text reads backwards in the mirrored Portal. The cause is in the dependency (`DrawGlyphRun` in its `src/direct_write.rs`), the fix changes a pinned dependency and is a maintainer decision; `docs/GPUI.md` "Right-to-left (D-23)" limit 1 records it. The pre-existing flaky service test above is recorded, not fixed (out of scope).
 
 ## Known Stubs
 
@@ -252,6 +252,7 @@ None - no external service configuration required.
 
 - 05-04 converts `settings/`, `app/editor.rs`, `app/editor/controls.rs` and `background.rs`, empties `PENDING_05_04` and removes the `expect(dead_code)` line of `Mirror` once every helper is used; the editor's two dialog footers become `dialogs::footer()`.
 - 05-07 checks the native tray menu; 05-18 has the eye checks R1 (a sentence ending in a period or a number, the isolates) and R2 (caret and selection across directions) and the font fallback captures.
+- Before 05-04 builds on this plan the maintainer decides how the glyph order of right-to-left runs is fixed (`docs/GPUI.md` "Right-to-left (D-23)" limit 1, finding MH-1); the 05-18 eye checks of Arabic and Hebrew text cannot pass before that.
 - UI-06 is partial: this SUMMARY marks nothing complete.
 
 ## Self-Check: PASSED
