@@ -553,6 +553,63 @@ mod tests {
     }
 
     #[test]
+    fn every_language_resolves_the_required_keys() {
+        // A key a language does not translate falls back to English, so it resolves to text in each of the 25 locales.
+        for language in sucrose_core::language::ALL {
+            let unresolved: Vec<&str> = REQUIRED_KEYS
+                .iter()
+                .copied()
+                .filter(|key| {
+                    let text = rust_i18n::t!(*key, locale = language.locale()).into_owned();
+                    text.trim().is_empty() || text == *key
+                })
+                .collect();
+            assert!(unresolved.is_empty(), "{}: {unresolved:?}", language.code());
+        }
+    }
+
+    #[test]
+    fn locales_folder_holds_only_locale_files() {
+        // rust-i18n embeds every *.yml below the folder as a locale named by the last dot segment of its file name, so a
+        // review list or any other YAML there would become a locale in the binary.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .expect("the locales folder")
+            .map(|entry| {
+                entry
+                    .expect("a directory entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert!(!names.is_empty());
+        for name in &names {
+            let stem = name
+                .strip_suffix(".yml")
+                .unwrap_or_else(|| panic!("{name} is not a .yml file"));
+            let (kind, locale) = stem
+                .split_once('.')
+                .unwrap_or_else(|| panic!("{name} has no locale segment"));
+            assert!(
+                matches!(kind, "legacy" | "sucrose"),
+                "{name}: only legacy.<xx>.yml and sucrose.<xx>.yml"
+            );
+            assert!(
+                sucrose_core::language::ALL
+                    .iter()
+                    .any(|language| language.locale() == locale),
+                "{name}: {locale} is not one of the 25 languages"
+            );
+        }
+        for language in sucrose_core::language::ALL {
+            let legacy = format!("legacy.{}.yml", language.locale());
+            assert!(names.contains(&legacy), "{legacy} is missing");
+        }
+    }
+
+    #[test]
     fn a_legacy_key_resolves_in_every_language() {
         // An untranslated key falls back to English, so each of the 25 locales resolves to text, never to the key.
         for language in sucrose_core::language::ALL {

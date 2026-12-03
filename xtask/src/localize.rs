@@ -5,11 +5,12 @@
 //! (lowercase codes: rust-i18n names a locale after the last dot segment of the file name). The legacy files are only
 //! read, never changed, and the hand-written `sucrose.<xx>.yml` files are never touched.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use sha2::{Digest, Sha256};
 use sucrose_core::language;
 
 use crate::workspace_root;
@@ -30,6 +31,11 @@ struct Target {
     /// Legacy keys the target words differently: left out of the generated files and defined in the hand-written
     /// `sucrose.<xx>.yml` instead, so no key is defined in two files.
     replaced: &'static [&'static str],
+    /// File stem of the hand-written files of the target (`sucrose` for `sucrose.<xx>.yml`), next to the generated ones.
+    rust_only: &'static str,
+    /// The review list of the target's machine translations, relative to the workspace root (outside the locale folder,
+    /// because rust-i18n embeds every `*.yml` below it as a locale).
+    review: &'static str,
 }
 
 /// The Portal: its pages and the properties editor (Property.*).
@@ -75,6 +81,8 @@ const PORTAL: Target = Target {
         "Property.ColorPicker.Confirm",
         "Property.Type.NotSupport",
     ],
+    rust_only: "sucrose",
+    review: "apps/sucrose-portal/translation-review.yml",
 };
 
 /// Every target; `--target` picks one, the default is all of them.
@@ -265,6 +273,13 @@ fn collect_files(dir: &Path, lang: &str, out: &mut Vec<PathBuf>) -> std::io::Res
 
 /// Reads the legacy resources of one language and builds the YAML text.
 fn generate(root: &Path, target: &Target, lang: &str) -> Result<(String, usize), String> {
+    let entries = entries(root, target, lang)?;
+    let count = entries.len();
+    Ok((to_yaml(&entries), count))
+}
+
+/// The key to text entries of one language of a target, merged from its legacy resource files.
+fn entries(root: &Path, target: &Target, lang: &str) -> Result<BTreeMap<String, String>, String> {
     let mut files = Vec::new();
     for xaml_root in target.roots {
         collect_files(&root.join(xaml_root), lang, &mut files)
@@ -288,11 +303,398 @@ fn generate(root: &Path, target: &Target, lang: &str) -> Result<(String, usize),
             }
         }
     }
-    let count = entries.len();
-    Ok((to_yaml(&entries), count))
+    Ok(entries)
 }
 
-/// `cargo xtask localize [--lang <XX>|all] [--target portal] [--check]`
+/// Product and technical names that stay as they are in every language: a translation that keeps one of them (and
+/// nothing else a translator would translate) is not "English left in". A name is added here in a reviewed change.
+const UNTRANSLATED_NAMES: [&str; 13] = [
+    "Sucrose",
+    "Windows",
+    "macOS",
+    "Linux",
+    "Discord",
+    "CEF",
+    "WebView2",
+    "mpv",
+    "libVLC",
+    "Media Foundation",
+    "GIF",
+    "URL",
+    "YouTube",
+];
+
+/// A problem found in a locale file: the key and what is wrong with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Problem {
+    key: String,
+    message: String,
+}
+
+impl Problem {
+    fn new(key: &str, message: impl Into<String>) -> Self {
+        Self {
+            key: key.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The legacy `{n}` and the named `%{name}` placeholders of a text, each as it is written.
+fn placeholders(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let named = rest[..open].ends_with('%');
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        let name = &after[..close];
+        let valid = if named {
+            !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        } else {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_digit())
+        };
+        if valid {
+            found.insert(if named {
+                format!("%{{{name}}}")
+            } else {
+                format!("{{{name}}}")
+            });
+            rest = &after[close + 1..];
+        } else {
+            rest = after;
+        }
+    }
+    found
+}
+
+/// What is wrong with the entries of a language compared with the English ones: a key English does not have, an empty
+/// text, a placeholder English has and the text lacks, or one the text has and English does not. A key the language
+/// does not translate is no problem here: it falls back to English.
+fn check_language(english: &BTreeMap<String, String>, other: &BTreeMap<String, String>) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for (key, text) in other {
+        let Some(source) = english.get(key) else {
+            problems.push(Problem::new(key, "is not a key of the English file"));
+            continue;
+        };
+        if text.trim().is_empty() {
+            problems.push(Problem::new(key, "has an empty text"));
+        }
+        let (wanted, found) = (placeholders(source), placeholders(text));
+        for missing in wanted.difference(&found) {
+            problems.push(Problem::new(key, format!("lacks the placeholder {missing}")));
+        }
+        for extra in found.difference(&wanted) {
+            problems.push(Problem::new(
+                key,
+                format!("has the placeholder {extra} that English does not have"),
+            ));
+        }
+    }
+    problems
+}
+
+/// The keys of the English file a language file does not define: a hand-written language file is complete (a machine
+/// translation covers every key), unlike a generated one.
+fn missing_keys(english: &BTreeMap<String, String>, other: &BTreeMap<String, String>) -> Vec<Problem> {
+    english
+        .keys()
+        .filter(|key| !other.contains_key(*key))
+        .map(|key| {
+            Problem::new(
+                key,
+                "is missing (a Rust-only language file has every key of the English file)",
+            )
+        })
+        .collect()
+}
+
+/// Whether an English text holds nothing a translator would translate: placeholders, digits, punctuation, whitespace
+/// and `UNTRANSLATED_NAMES` entries.
+fn translates_to_itself(text: &str) -> bool {
+    let mut rest = text.to_owned();
+    for placeholder in placeholders(text) {
+        rest = rest.replace(&placeholder, " ");
+    }
+    let mut names = UNTRANSLATED_NAMES;
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    for name in names {
+        rest = rest.replace(name, " ");
+    }
+    !rest.chars().any(char::is_alphabetic)
+}
+
+/// The key of a Rust-only translation whose text still equals the English text (D-22: English is the fallback of a
+/// missing key, never a written translation), unless one of three allowances holds: the English text has nothing to
+/// translate, the legacy file of the language keeps that exact text (`kept`: a loanword the human translators
+/// kept), or the key is listed under `same-as-english` in the review list (`listed`).
+fn english_left(
+    english: &BTreeMap<String, String>,
+    other: &BTreeMap<String, String>,
+    kept: &BTreeSet<String>,
+    listed: &BTreeSet<String>,
+    review: &str,
+    lang: &str,
+) -> Vec<Problem> {
+    other
+        .iter()
+        .filter(|(key, text)| english.get(*key) == Some(*text))
+        .filter(|(key, text)| !translates_to_itself(text) && !kept.contains(*text) && !listed.contains(*key))
+        .map(|(key, _)| {
+            Problem::new(
+                key,
+                format!(
+                    "is still the English text; translate it, or list it under `same-as-english: {lang}:` in {review} if it must stay English"
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The English texts the legacy file of a language keeps unchanged for the same key.
+fn kept_in_legacy(english: &BTreeMap<String, String>, other: &BTreeMap<String, String>) -> BTreeSet<String> {
+    other
+        .iter()
+        .filter(|(key, text)| english.get(*key) == Some(*text))
+        .map(|(_, text)| text.clone())
+        .collect()
+}
+
+/// The SHA-256 of a text as lowercase hex: the review list's record of the text a machine translation was written with.
+fn text_hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The text of a double-quoted scalar at the start of `text` and what follows it.
+fn read_quoted(text: &str) -> Option<(String, &str)> {
+    let body = text.strip_prefix('"')?;
+    let mut chars = body.char_indices();
+    let mut value = String::new();
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, &body[index + 1..])),
+            '\\' => match chars.next()?.1 {
+                'n' => value.push('\n'),
+                'r' => value.push('\r'),
+                't' => value.push('\t'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).map(|(_, digit)| digit).collect();
+                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                other => value.push(other),
+            },
+            c => value.push(c),
+        }
+    }
+    None
+}
+
+/// The key and text of a flat `"key": "text"` line, or `None` for a comment, a blank line or anything else.
+fn parse_flat_line(line: &str) -> Option<(String, String)> {
+    let (key, rest) = read_quoted(line.trim_start())?;
+    let (text, _) = read_quoted(rest.strip_prefix(':')?.trim_start())?;
+    Some((key, text))
+}
+
+/// The entries of a flat locale file (the hand-written ones use the same `"key": "text"` lines as the generated ones).
+fn parse_flat(text: &str) -> BTreeMap<String, String> {
+    text.lines().filter_map(parse_flat_line).collect()
+}
+
+/// The hand-written file of a language of a target, or `None` when it does not exist yet.
+fn read_rust_only(root: &Path, target: &Target, lang: &str) -> Result<Option<BTreeMap<String, String>>, String> {
+    let path = root
+        .join(target.out_dir)
+        .join(format!("{}.{}.yml", target.rust_only, lang.to_lowercase()));
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(parse_flat(&text))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// What the review list records: per language the keys of its machine translations with the hash of the text each was
+/// written with, and per language the keys that may stay English (`same-as-english`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Review {
+    marks: BTreeMap<String, BTreeMap<String, String>>,
+    same_as_english: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The section of the review list that holds the keys that may stay English.
+const SAME_AS_ENGLISH: &str = "same-as-english";
+
+/// Reads a review list: `<xx>:` at column 0 with `"key": "hash"` lines below it, and `same-as-english:` with `<xx>:`
+/// and a list of quoted keys below it.
+fn parse_review(text: &str) -> Result<Review, String> {
+    let mut review = Review::default();
+    let mut section = String::new();
+    let mut lang = String::new();
+    for (number, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let bad = || format!("the review list: line {} is not understood: {line}", number + 1);
+        if !line.starts_with(' ') {
+            section = trimmed.strip_suffix(':').ok_or_else(bad)?.to_owned();
+            lang.clear();
+        } else if section == SAME_AS_ENGLISH {
+            if let Some(item) = trimmed.strip_prefix("- ") {
+                let (key, _) = read_quoted(item.trim()).ok_or_else(bad)?;
+                if lang.is_empty() {
+                    return Err(bad());
+                }
+                review.same_as_english.entry(lang.clone()).or_default().insert(key);
+            } else {
+                lang = trimmed.strip_suffix(':').ok_or_else(bad)?.to_owned();
+                review.same_as_english.entry(lang.clone()).or_default();
+            }
+        } else {
+            let (key, hash) = parse_flat_line(line).ok_or_else(bad)?;
+            review.marks.entry(section.clone()).or_default().insert(key, hash);
+        }
+    }
+    Ok(review)
+}
+
+/// The text of a review list: sorted, one line per key.
+fn render_review(review: &Review) -> String {
+    let mut text = String::from(
+        "# Machine translations of the Rust-only strings that nobody has reviewed yet (D-22), kept by 'cargo xtask localize'\n\
+         # (--review-mark <xx>, --review-clear <xx>, --review-check). No app reads this file. A language code at column 0 lists\n\
+         # its keys with the SHA-256 of the text each was written with; 'same-as-english:' lists the keys that may stay English.\n",
+    );
+    for (lang, keys) in review.marks.iter().filter(|(_, keys)| !keys.is_empty()) {
+        text.push_str(&format!("{lang}:\n"));
+        for (key, hash) in keys {
+            text.push_str(&format!("  {}: {}\n", quote(key), quote(hash)));
+        }
+    }
+    if review.same_as_english.values().any(|keys| !keys.is_empty()) {
+        text.push_str(&format!("{SAME_AS_ENGLISH}:\n"));
+        for (lang, keys) in review.same_as_english.iter().filter(|(_, keys)| !keys.is_empty()) {
+            text.push_str(&format!("  {lang}:\n"));
+            for key in keys {
+                text.push_str(&format!("    - {}\n", quote(key)));
+            }
+        }
+    }
+    text
+}
+
+/// The review list of a target; a missing list is an empty one.
+fn read_review(root: &Path, target: &Target) -> Result<Review, String> {
+    match fs::read_to_string(root.join(target.review)) {
+        Ok(text) => parse_review(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Review::default()),
+        Err(error) => Err(format!("cannot read {}: {error}", target.review)),
+    }
+}
+
+/// What the review list says that no longer holds: `stale` keys (listed, but the file or the key is gone) fail the
+/// check; `reviewed` keys (the text differs from the recorded hash, so a person changed it) are only reported.
+fn review_report(
+    review: &Review,
+    english: &BTreeMap<String, String>,
+    translations: &BTreeMap<String, BTreeMap<String, String>>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut stale, mut reviewed) = (Vec::new(), Vec::new());
+    for (lang, marks) in &review.marks {
+        for (key, hash) in marks {
+            match translations.get(lang).and_then(|texts| texts.get(key)) {
+                None => stale.push(format!("{lang}: {key} is listed for review but no longer exists")),
+                Some(text) if text_hash(text) != *hash => reviewed.push(format!("{lang}: {key}")),
+                Some(_) => {}
+            }
+        }
+    }
+    for (lang, keys) in &review.same_as_english {
+        for key in keys.iter().filter(|key| !english.contains_key(*key)) {
+            stale.push(format!(
+                "{lang}: {key} is listed under {SAME_AS_ENGLISH} but is no key of the English file"
+            ));
+        }
+    }
+    (stale, reviewed)
+}
+
+/// Every Rust-only translation of a target by language code; a language without a file is left out.
+fn rust_only_translations(root: &Path, target: &Target) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    let mut all = BTreeMap::new();
+    for language in language::ALL.iter().filter(|language| language.code() != "EN") {
+        if let Some(texts) = read_rust_only(root, target, language.code())? {
+            all.insert(language.locale().to_owned(), texts);
+        }
+    }
+    Ok(all)
+}
+
+/// All problems of the committed locale files of a target (the generated files are compared with their source by the
+/// caller): placeholders and keys of every generated file against English, the key set and placeholders of every
+/// Rust-only file against the English one, English left in a translation, and the review list.
+fn problems(root: &Path, target: &Target) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let legacy_english = entries(root, target, "EN")?;
+    for language in language::ALL.iter().filter(|language| language.code() != "EN") {
+        let texts = entries(root, target, language.code())?;
+        let file = format!("legacy.{}.yml", language.locale());
+        found.extend(
+            check_language(&legacy_english, &texts)
+                .into_iter()
+                .map(|problem| format!("{file}: {} {}", problem.key, problem.message)),
+        );
+    }
+    let english = read_rust_only(root, target, "EN")?
+        .ok_or_else(|| format!("{}.en.yml is missing in {}", target.rust_only, target.out_dir))?;
+    let review = read_review(root, target)?;
+    let translations = rust_only_translations(root, target)?;
+    for (locale, texts) in &translations {
+        let file = format!("{}.{locale}.yml", target.rust_only);
+        let code = locale.to_uppercase();
+        let kept = kept_in_legacy(&legacy_english, &entries(root, target, &code)?);
+        let listed = review.same_as_english.get(locale).cloned().unwrap_or_default();
+        let all = check_language(&english, texts)
+            .into_iter()
+            .chain(missing_keys(&english, texts))
+            .chain(english_left(&english, texts, &kept, &listed, target.review, locale));
+        found.extend(all.map(|problem| format!("{file}: {} {}", problem.key, problem.message)));
+    }
+    let (stale, reviewed) = review_report(&review, &english, &translations);
+    found.extend(stale.into_iter().map(|line| format!("{}: {line}", target.review)));
+    for line in reviewed {
+        println!("{}: reviewed (a person changed the text): {line}", target.review);
+    }
+    Ok(found)
+}
+
+/// `--review-mark <xx>` (`mark` true) or `--review-clear <xx>` for one language of a target: records every key of the
+/// language's Rust-only file with the hash of its text, or removes every record of the language (never the
+/// `same-as-english` entries).
+fn review_edit(root: &Path, target: &Target, lang: &str, mark: bool) -> Result<(), String> {
+    let mut review = read_review(root, target)?;
+    let locale = lang.to_lowercase();
+    if mark {
+        let texts = read_rust_only(root, target, lang)?
+            .ok_or_else(|| format!("{}.{locale}.yml does not exist in {}", target.rust_only, target.out_dir))?;
+        let marks = texts.iter().map(|(key, text)| (key.clone(), text_hash(text))).collect();
+        println!("{}: {} keys of {locale} marked for review", target.review, texts.len());
+        review.marks.insert(locale, marks);
+    } else {
+        let removed = review.marks.remove(&locale).map_or(0, |marks| marks.len());
+        println!("{}: {removed} review marks of {locale} cleared", target.review);
+    }
+    let path = root.join(target.review);
+    fs::write(&path, render_review(&review)).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// `cargo xtask localize [--lang <XX>|all] [--target portal] [--check | --review-check | --review-mark <xx> | --review-clear <xx>]`
 pub fn run(args: &[String]) -> ExitCode {
     match run_inner(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -323,12 +725,22 @@ fn run_inner(args: &[String]) -> Result<(), String> {
     let mut lang = "all".to_owned();
     let mut target_name = None;
     let mut check = false;
+    let mut review_check = false;
+    let mut review_edits: Vec<(String, bool)> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--lang" => it.next().ok_or("--lang needs a value")?.clone_into(&mut lang),
             "--target" => target_name = Some(it.next().ok_or("--target needs a value")?.clone()),
             "--check" => check = true,
+            "--review-check" => review_check = true,
+            flag @ ("--review-mark" | "--review-clear") => {
+                let value = it.next().ok_or_else(|| format!("{flag} needs a language code"))?;
+                let language = language::Language::from_code(value)
+                    .filter(|language| language.code() != "EN")
+                    .ok_or_else(|| format!("{flag}: '{value}' is not a translated language (English is the source)"))?;
+                review_edits.push((language.code().to_owned(), flag == "--review-mark"));
+            }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
@@ -344,8 +756,40 @@ fn run_inner(args: &[String]) -> Result<(), String> {
         ],
     };
     let root = workspace_root();
+    if review_check || !review_edits.is_empty() {
+        let mut found = Vec::new();
+        for target in targets {
+            for (lang, mark) in &review_edits {
+                review_edit(&root, target, lang, *mark)?;
+            }
+            if review_check {
+                let english = read_rust_only(&root, target, "EN")?
+                    .ok_or_else(|| format!("{}.en.yml is missing in {}", target.rust_only, target.out_dir))?;
+                let (stale, reviewed) = review_report(
+                    &read_review(&root, target)?,
+                    &english,
+                    &rust_only_translations(&root, target)?,
+                );
+                found.extend(stale.into_iter().map(|line| format!("{}: {line}", target.review)));
+                for line in reviewed {
+                    println!("{}: reviewed (a person changed the text): {line}", target.review);
+                }
+            }
+        }
+        if !found.is_empty() {
+            for line in &found {
+                eprintln!("{line}");
+            }
+            return Err(format!("{} problem(s) in the review list", found.len()));
+        }
+        return Ok(());
+    }
     let mut stale = 0;
+    let mut other_problems = Vec::new();
     for target in targets {
+        if check {
+            other_problems.extend(problems(&root, target)?);
+        }
         for lang in &langs {
             let (yaml, count) = generate(&root, target, lang)?;
             let path = legacy_path(&root, target, lang);
@@ -367,8 +811,14 @@ fn run_inner(args: &[String]) -> Result<(), String> {
             println!("wrote {count} keys to {}", path.display());
         }
     }
-    if stale > 0 {
-        return Err(format!("{stale} file(s) {STALE}"));
+    for line in &other_problems {
+        eprintln!("{line}");
+    }
+    if stale > 0 || !other_problems.is_empty() {
+        return Err(format!(
+            "{stale} file(s) {STALE}; {} problem(s) in the locale files",
+            other_problems.len()
+        ));
     }
     Ok(())
 }
@@ -500,5 +950,340 @@ mod tests {
         ] {
             assert!(!keep_key(&PORTAL, key), "{key} should be dropped");
         }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()))
+            .collect()
+    }
+
+    fn set(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// A scratch folder below target/ that starts empty.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = crate::target_dir().join("localize-tests").join(tag);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a scratch folder");
+        dir
+    }
+
+    const TEST_TARGET: Target = Target {
+        name: "test",
+        roots: &["Locales"],
+        out_dir: "out",
+        prefixes: &["K."],
+        exact: &[],
+        replaced: &[],
+        rust_only: "own",
+        review: "out/review.yml",
+    };
+
+    #[test]
+    fn a_bom_rtl_text_and_numeric_entities_convert_like_a_plain_file() {
+        let root = scratch("bom");
+        fs::create_dir_all(root.join("Locales")).unwrap();
+        let body = format!(
+            "{HEADER}<system:String x:Key=\"K.Title\">&#x627;&#1604;&#1605;&#1603;&#1578;&#1576;&#1577; &amp; {{0}}</system:String></ResourceDictionary>"
+        );
+        fs::write(root.join("Locales").join("K.AR.xaml"), format!("\u{feff}{body}")).unwrap();
+        fs::write(root.join("Locales").join("K.HE.xaml"), &body).unwrap();
+        let with_bom = entries(&root, &TEST_TARGET, "AR").unwrap();
+        let without = entries(&root, &TEST_TARGET, "HE").unwrap();
+        assert_eq!(with_bom, without);
+        assert_eq!(
+            with_bom["K.Title"],
+            "\u{627}\u{644}\u{645}\u{643}\u{62a}\u{628}\u{629} & {0}"
+        );
+    }
+
+    #[test]
+    fn an_empty_text_is_dropped_so_the_key_falls_back_to_english() {
+        let root = scratch("empty");
+        fs::create_dir_all(root.join("Locales")).unwrap();
+        let body = format!(
+            "{HEADER}<system:String x:Key=\"K.A\">  </system:String><system:String x:Key=\"K.B\">b</system:String></ResourceDictionary>"
+        );
+        fs::write(root.join("Locales").join("K.TR.xaml"), body).unwrap();
+        assert_eq!(entries(&root, &TEST_TARGET, "TR").unwrap(), map(&[("K.B", "b")]));
+    }
+
+    #[test]
+    fn placeholders_finds_numbered_and_named_ones_only() {
+        assert_eq!(
+            placeholders("{0} of {1} in %{bin} and %{count}"),
+            set(&["{0}", "{1}", "%{bin}", "%{count}"])
+        );
+        assert_eq!(
+            placeholders("no placeholder, a { brace } and {} and %{} and {x}"),
+            set(&[])
+        );
+        assert_eq!(placeholders("{ {0}"), set(&["{0}"]));
+        assert_eq!(placeholders("unterminated {0"), set(&[]));
+        assert_eq!(placeholders("{0}{0}"), set(&["{0}"]));
+    }
+
+    #[test]
+    fn check_language_reports_extra_keys_empty_texts_and_placeholder_differences() {
+        let english = map(&[("A", "Open {0}"), ("B", "Move to %{bin}"), ("C", "Plain")]);
+        let good = map(&[("A", "{0} aç"), ("C", "Düz")]);
+        assert!(
+            check_language(&english, &good).is_empty(),
+            "a missing key falls back to English"
+        );
+        let bad = map(&[("A", "aç"), ("B", "%{bin} ve %{os}"), ("C", " "), ("D", "x")]);
+        let messages: Vec<String> = check_language(&english, &bad)
+            .into_iter()
+            .map(|problem| format!("{} {}", problem.key, problem.message))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "A lacks the placeholder {0}",
+                "B has the placeholder %{os} that English does not have",
+                "C has an empty text",
+                "D is not a key of the English file",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_keys_lists_the_english_keys_a_rust_only_file_lacks() {
+        let english = map(&[("A", "a"), ("B", "b")]);
+        assert!(missing_keys(&english, &map(&[("A", "x"), ("B", "y")])).is_empty());
+        let problems = missing_keys(&english, &map(&[("A", "x")]));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].key, "B");
+    }
+
+    #[test]
+    fn english_text_in_a_translation_fails_unless_allowed() {
+        let english = map(&[
+            ("Plain", "Open the window"),
+            ("Names", "Sucrose / Windows"),
+            ("Digits", "{0} / %{count} - 42"),
+            ("Loan", "Video"),
+            ("Listed", "Reset"),
+            ("Translated", "Close"),
+        ]);
+        let translation = english.clone();
+        let mut translated = english.clone();
+        translated.insert("Translated".to_owned(), "Kapat".to_owned());
+        let none = BTreeSet::new();
+        let failing = |other: &BTreeMap<String, String>, kept: &BTreeSet<String>, listed: &BTreeSet<String>| {
+            english_left(&english, other, kept, listed, "review.yml", "de")
+                .into_iter()
+                .map(|problem| problem.key)
+                .collect::<Vec<_>>()
+        };
+        // Allowance (a): names, placeholders, digits and punctuation never fail; the rest does.
+        assert_eq!(
+            failing(&translation, &none, &none),
+            ["Listed", "Loan", "Plain", "Translated"]
+        );
+        // One failing case: a translated key passes, an English one fails with the review list named.
+        assert_eq!(failing(&translated, &none, &none), ["Listed", "Loan", "Plain"]);
+        let message = &english_left(&english, &translation, &none, &none, "review.yml", "de")[0].message;
+        assert!(
+            message.contains("is still the English text") && message.contains("same-as-english: de:"),
+            "{message}"
+        );
+        assert!(message.contains("review.yml"), "{message}");
+        // Allowance (b): the legacy file of the language keeps the text (the German Video).
+        assert_eq!(failing(&translated, &set(&["Video"]), &none), ["Listed", "Plain"]);
+        // Allowance (c): the key is listed under same-as-english.
+        assert_eq!(
+            failing(&translated, &set(&["Video"]), &set(&["Listed", "Plain"])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_text_with_only_names_placeholders_digits_and_punctuation_translates_to_itself() {
+        for text in [
+            "Sucrose",
+            "Media Foundation / libVLC",
+            "{0}",
+            "%{count} %{bin}",
+            "1.5 - 2",
+            "...",
+            "mpv, CEF, GIF",
+        ] {
+            assert!(translates_to_itself(text), "{text}");
+        }
+        for text in ["Open", "Sucrose settings", "%{count} themes", "Ünicode"] {
+            assert!(!translates_to_itself(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn kept_in_legacy_collects_the_texts_a_language_left_unchanged() {
+        let english = map(&[("A", "Video"), ("B", "Library"), ("C", "Home")]);
+        let german = map(&[("A", "Video"), ("B", "Bibliothek")]);
+        assert_eq!(kept_in_legacy(&english, &german), set(&["Video"]));
+    }
+
+    #[test]
+    fn a_flat_line_reads_back_what_quote_wrote() {
+        for text in [
+            "plain",
+            "say \"hi\" \\ now\nnext\ttab",
+            "caf\u{e9} \u{a9} \u{627}",
+            "tab\u{1}ctl",
+            "%{bin} {0}",
+        ] {
+            let line = format!("{}: {}", quote("Portal.Key"), quote(text));
+            assert_eq!(
+                parse_flat_line(&line),
+                Some(("Portal.Key".to_owned(), text.to_owned())),
+                "{text:?}"
+            );
+        }
+        assert_eq!(parse_flat_line("# a comment"), None);
+        assert_eq!(parse_flat_line(""), None);
+        assert_eq!(parse_flat_line("\"unterminated: \"x\""), None);
+    }
+
+    #[test]
+    fn the_review_list_round_trips_and_a_missing_list_is_empty() {
+        let mut review = Review::default();
+        review
+            .marks
+            .entry("tr".to_owned())
+            .or_default()
+            .insert("Portal.A".to_owned(), text_hash("a"));
+        review
+            .marks
+            .entry("de".to_owned())
+            .or_default()
+            .insert("Portal.B".to_owned(), text_hash("b"));
+        review
+            .same_as_english
+            .entry("de".to_owned())
+            .or_default()
+            .insert("Portal.Video".to_owned());
+        let text = render_review(&review);
+        assert!(text.contains("\ntr:\n  \"Portal.A\": \""), "{text}");
+        assert!(text.contains("\n  de:\n    - \"Portal.Video\"\n"), "{text}");
+        assert_eq!(parse_review(&text).unwrap(), review);
+        assert_eq!(parse_review("").unwrap(), Review::default());
+        assert!(parse_review("tr:\n  not a pair\n").is_err());
+        let root = scratch("nolist");
+        assert_eq!(read_review(&root, &TEST_TARGET).unwrap(), Review::default());
+    }
+
+    #[test]
+    fn the_hash_of_a_text_is_its_sha256_in_lowercase_hex() {
+        assert_eq!(
+            text_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn review_report_tells_a_changed_text_from_a_stale_key() {
+        let english = map(&[("A", "a"), ("B", "b")]);
+        let translations = BTreeMap::from([("tr".to_owned(), map(&[("A", "changed by a person"), ("B", "b-tr")]))]);
+        let mut review = Review::default();
+        let marks = review.marks.entry("tr".to_owned()).or_default();
+        marks.insert("A".to_owned(), text_hash("the machine text"));
+        marks.insert("B".to_owned(), text_hash("b-tr"));
+        marks.insert("Gone".to_owned(), text_hash("x"));
+        review
+            .marks
+            .entry("fr".to_owned())
+            .or_default()
+            .insert("A".to_owned(), text_hash("x"));
+        review
+            .same_as_english
+            .entry("tr".to_owned())
+            .or_default()
+            .insert("Removed".to_owned());
+        let (stale, reviewed) = review_report(&review, &english, &translations);
+        assert_eq!(reviewed, ["tr: A"]);
+        assert_eq!(stale.len(), 3, "{stale:?}");
+        assert!(stale.iter().any(|line| line.starts_with("tr: Gone")), "{stale:?}");
+        assert!(stale.iter().any(|line| line.starts_with("fr: A")), "{stale:?}");
+        assert!(stale.iter().any(|line| line.starts_with("tr: Removed")), "{stale:?}");
+    }
+
+    #[test]
+    fn review_mark_and_clear_edit_one_language_and_keep_the_same_as_english_entries() {
+        let root = scratch("review");
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(
+            root.join("out").join("own.tr.yml"),
+            "# c\n\"K.A\": \"a-tr\"\n\"K.B\": \"b-tr\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("out").join("review.yml"),
+            "same-as-english:\n  tr:\n    - \"K.A\"\n",
+        )
+        .unwrap();
+        review_edit(&root, &TEST_TARGET, "TR", true).unwrap();
+        let review = read_review(&root, &TEST_TARGET).unwrap();
+        assert_eq!(
+            review.marks["tr"],
+            BTreeMap::from([
+                ("K.A".to_owned(), text_hash("a-tr")),
+                ("K.B".to_owned(), text_hash("b-tr")),
+            ])
+        );
+        review_edit(&root, &TEST_TARGET, "TR", false).unwrap();
+        let review = read_review(&root, &TEST_TARGET).unwrap();
+        assert!(review.marks.is_empty());
+        assert_eq!(review.same_as_english["tr"], set(&["K.A"]));
+        assert!(
+            review_edit(&root, &TEST_TARGET, "DE", true).is_err(),
+            "no own.de.yml yet"
+        );
+    }
+
+    #[test]
+    fn every_generated_language_is_a_sound_subset_of_english() {
+        let root = workspace_root();
+        let english = entries(&root, &PORTAL, "EN").unwrap();
+        for language in language::ALL {
+            let texts = entries(&root, &PORTAL, language.code()).unwrap();
+            assert!(texts.len() <= english.len(), "{}", language.code());
+            let found = check_language(&english, &texts);
+            assert!(found.is_empty(), "{}: {found:?}", language.code());
+            assert!(
+                texts.values().all(|text| !text.trim().is_empty()),
+                "{}",
+                language.code()
+            );
+        }
+    }
+
+    #[test]
+    fn the_committed_locale_files_have_no_problem() {
+        let root = workspace_root();
+        for target in TARGETS {
+            let found = problems(&root, target).unwrap();
+            assert!(found.is_empty(), "{}: {found:?}", target.name);
+        }
+    }
+
+    #[test]
+    fn the_committed_legacy_files_are_the_generated_ones() {
+        let root = workspace_root();
+        for language in language::ALL {
+            let (yaml, _) = generate(&root, &PORTAL, language.code()).unwrap();
+            let committed = fs::read_to_string(legacy_path(&root, &PORTAL, language.code())).unwrap();
+            assert_eq!(committed.replace("\r\n", "\n"), yaml, "{}", language.code());
+        }
+    }
+
+    #[test]
+    fn languages_names_one_of_the_25_or_all() {
+        assert_eq!(languages("all").unwrap().len(), 25);
+        assert_eq!(languages("tr").unwrap(), ["TR"]);
+        assert_eq!(languages("TR").unwrap(), ["TR"]);
+        assert!(languages("FA").is_err());
     }
 }
