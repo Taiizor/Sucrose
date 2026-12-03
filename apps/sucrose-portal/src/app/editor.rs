@@ -1521,8 +1521,17 @@ mod tests {
         (app, window, sender)
     }
 
+    /// Lets the pending work run and draws one frame of the window.
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
     /// The language switch of the whole Portal (UI-06): after it nothing is left in the old language, and the selected
-    /// page, the scroll position, the focus and the typed text are what they were.
+    /// page, the focus, the typed text and the scroll offset the General page holds are what they were. The scroll
+    /// position of the page on screen is `live_switch_keeps_the_scroll_position_of_the_shown_general_page`.
     #[gpui_kit::test]
     fn live_switch_relabels_every_page(cx: &mut TestAppContext) {
         use crate::{
@@ -1562,24 +1571,21 @@ mod tests {
             "the Welcome applied the stored language"
         );
 
-        fn draw(window: &mut VisualTestContext) {
-            window.run_until_parked();
-            window.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-        }
         let show = |window: &mut VisualTestContext, mode: Mode| {
             app.update_in(window, |app, window, cx| app.set_mode(mode, window, cx));
             draw(window);
         };
 
-        // The state the switch must not touch: text typed in the search box (library), a scrolled General page, the
-        // developer port field with the keyboard in it.
+        // The state the switch must not touch: text typed in the search box (library), a scroll offset in the handle
+        // of the General page, the developer port field with the keyboard in it. The keyboard is on the Other page, so
+        // the General page is not drawn between here and the comparison: this is its handle's value only.
         let search = app.read_with(window, |app, cx| app.header.read(cx).search_box().clone());
         search.update_in(window, |state, window, cx| state.set_value("abc", window, cx));
         show(window, Mode::Settings(SettingsTab::General));
-        let scroll = app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().clone());
-        scroll.set_offset(point(px(0.), px(-40.)));
+        app.read_with(window, |app, cx| {
+            let scroll = app.general.read(cx).scroll_handle();
+            scroll.set_offset(point(px(0.), px(-40.)));
+        });
         show(window, Mode::Settings(SettingsTab::Other));
         let port = app.read_with(window, |app, cx| app.other.read(cx).port_state().clone());
         port.update_in(window, |state, window, cx| state.set_value("9333", window, cx));
@@ -1606,7 +1612,8 @@ mod tests {
             focused: window.update(|window, _| focus.is_focused(window)),
             search: search.read_with(window, |state, _| state.value().to_string()),
             port: port.read_with(window, |state, _| state.value().to_string()),
-            scroll: scroll.offset(),
+            // Read from the page each time: a handle the switch replaced would read zero.
+            scroll: app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().offset()),
             selections: app.read_with(window, |app, cx| {
                 let mut shown = app.general.read(cx).selection_snapshot(cx);
                 shown.extend(app.personal.read(cx).selection_snapshot(cx));
@@ -1632,7 +1639,7 @@ mod tests {
         assert_eq!(before.port, "9333");
         assert!(
             before.scroll.y != px(0.),
-            "the General page is scrolled: {:?}",
+            "the General page holds a scroll offset: {:?}",
             before.scroll
         );
         assert!(!before.dropdowns.is_empty(), "the editor has its dropdown");
@@ -1693,7 +1700,7 @@ mod tests {
         assert_eq!(
             keep(window),
             before,
-            "the page, the scroll position, the focus, the typed text and the selections"
+            "the page, the held scroll offset, the focus, the typed text and the selections"
         );
 
         // Every select holds its options in German again.
@@ -1802,6 +1809,60 @@ mod tests {
                 .1;
             assert_eq!(editor.label_of("go", control), "Başlat");
         });
+    }
+
+    /// The language row is on the General page, so that page is on screen when the language changes: it is drawn again
+    /// in the new language and stays where it was scrolled to.
+    #[gpui_kit::test]
+    fn live_switch_keeps_the_scroll_position_of_the_shown_general_page(cx: &mut TestAppContext) {
+        use crate::{
+            ipc::LinkEvent,
+            settings::{Mode, SettingsTab},
+        };
+        use sucrose_core::language::Language;
+        use sucrose_ipc::portal::{PortalSettings, SettingChange};
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+        // The stored language is English, so the run does not depend on the OS language of the machine.
+        let settings = PortalSettings {
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        let (app, window, _events) = portal_window(cx, link, settings);
+        // A window too short for the page, so its column scrolls.
+        window.simulate_resize(gpui_kit::size(px(1000.), px(480.)));
+        let general = Mode::Settings(SettingsTab::General);
+        app.update_in(window, |app, window, cx| app.set_mode(general, window, cx));
+        draw(window);
+        let offset = |window: &mut VisualTestContext| {
+            app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().offset())
+        };
+        let scrolled = point(px(0.), px(-40.));
+        app.read_with(window, |app, cx| {
+            app.general.read(cx).scroll_handle().set_offset(scrolled)
+        });
+        draw(window);
+        // A frame cuts the offset of a column that does not scroll back to zero, so this proves the page is scrolled.
+        assert_eq!(offset(window), scrolled, "the drawn page is scrolled");
+
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("DE".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        draw(window);
+
+        assert_eq!(
+            window.update(|_, cx| crate::i18n::applied_language(cx)),
+            Language::from_code("de").expect("German is one of the 25")
+        );
+        assert_eq!(app.read_with(window, |app, _| app.mode), general);
+        assert_eq!(
+            offset(window),
+            scrolled,
+            "the frame after the switch shows the page where it was"
+        );
     }
 
     /// A stored language that names the language already shown (none was stored, so the OS language was followed)
