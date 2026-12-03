@@ -2285,7 +2285,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     } else if let Some(root) = sucrose_core::paths::cache_dir() {
                                         let prerequisite = Prerequisite::from_view(prerequisite);
                                         let reporter = notifier.clone();
-                                        match InstallWorker::start(prerequisite, Arc::new(SystemSteps), root, move |stage| {
+                                        match InstallWorker::start(prerequisite, Arc::new(SystemSteps::new(&host.settings().general.user_agent)), root, move |stage| {
                                             reporter.send(Event::Install(stage));
                                         }) {
                                             Ok(worker) => {

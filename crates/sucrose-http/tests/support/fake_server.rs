@@ -1,0 +1,197 @@
+//! A tiny HTTP/1.1 fixture server on 127.0.0.1 for the client tests of every round (D-03): std only, no TLS, no crate.
+//! Routes answer a status, headers and a body, or redirect; every request is recorded so a test can assert on the headers.
+
+#![allow(dead_code, reason = "each test target uses a different part of the fixture")]
+
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+/// What a path answers.
+#[derive(Clone)]
+pub struct Route {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Whether the response carries a Content-Length (without it the body ends when the server closes the connection).
+    pub content_length: bool,
+    /// A Content-Length that differs from the body (the connection then closes early or late).
+    pub declared_length: Option<usize>,
+}
+
+impl Route {
+    /// 200 with this body and its Content-Length.
+    pub fn ok(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body: body.into(),
+            content_length: true,
+            declared_length: None,
+        }
+    }
+
+    /// An answer with this status and an empty body.
+    pub fn status(status: u16) -> Self {
+        Self {
+            status,
+            ..Self::ok(Vec::new())
+        }
+    }
+
+    /// A redirect (302) to `location`.
+    pub fn redirect(location: &str) -> Self {
+        Self {
+            status: 302,
+            headers: vec![("Location".to_owned(), location.to_owned())],
+            ..Self::ok(Vec::new())
+        }
+    }
+
+    /// 200 without a Content-Length.
+    pub fn without_length(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            content_length: false,
+            ..Self::ok(body)
+        }
+    }
+
+    /// 200 that declares `declared` bytes and sends the body (fewer) before closing.
+    pub fn truncated(body: impl Into<Vec<u8>>, declared: usize) -> Self {
+        Self {
+            declared_length: Some(declared),
+            ..Self::ok(body)
+        }
+    }
+}
+
+/// One request the server saw.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub method: String,
+    pub path: String,
+    /// Header names lower-cased.
+    pub headers: HashMap<String, String>,
+}
+
+pub struct FakeServer {
+    address: SocketAddr,
+    seen: Arc<Mutex<Vec<Recorded>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FakeServer {
+    /// Starts the server on a free port; unknown paths answer 404.
+    pub fn start(routes: Vec<(&str, Route)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port on 127.0.0.1");
+        let address = listener.local_addr().expect("the bound address");
+        let routes: Arc<HashMap<String, Route>> = Arc::new(
+            routes
+                .into_iter()
+                .map(|(path, route)| (path.to_owned(), route))
+                .collect(),
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = stream else { continue };
+                    let (routes, seen) = (Arc::clone(&routes), Arc::clone(&seen));
+                    thread::spawn(move || serve(stream, &routes, &seen));
+                }
+            })
+        };
+        Self {
+            address,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// The origin, `http://127.0.0.1:<port>`.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// The address of `path`.
+    pub fn at(&self, path: &str) -> String {
+        format!("{}{path}", self.url())
+    }
+
+    /// Every request so far, in arrival order.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.seen.lock().expect("requests").clone()
+    }
+}
+
+impl Drop for FakeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accept loop so it sees the flag.
+        let _ = TcpStream::connect(self.address);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(mut stream: TcpStream, routes: &HashMap<String, Route>, seen: &Mutex<Vec<Recorded>>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return,
+        }
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.split("\r\n");
+    let mut request_line = lines.next().unwrap_or_default().split(' ');
+    let method = request_line.next().unwrap_or_default().to_owned();
+    let path = request_line.next().unwrap_or_default().to_owned();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    seen.lock().expect("requests").push(Recorded {
+        method,
+        path: path.clone(),
+        headers,
+    });
+
+    let route = routes
+        .get(path.split('?').next().unwrap_or_default())
+        .cloned()
+        .unwrap_or_else(|| Route::status(404));
+    let mut response = format!("HTTP/1.1 {} Fake\r\nConnection: close\r\n", route.status);
+    for (name, value) in &route.headers {
+        response.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if route.content_length {
+        response.push_str(&format!(
+            "Content-Length: {}\r\n",
+            route.declared_length.unwrap_or(route.body.len())
+        ));
+    }
+    response.push_str("\r\n");
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.write_all(&route.body);
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Both);
+}

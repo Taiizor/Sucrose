@@ -23,6 +23,7 @@ sucrose-engine-mpv = { path = "crates/sucrose-engine-mpv" }
 sucrose-engine-vlc = { path = "crates/sucrose-engine-vlc" }
 sucrose-engine-webview2 = { path = "crates/sucrose-engine-webview2" }
 sucrose-engine-web = { path = "crates/sucrose-engine-web" }
+sucrose-http = { path = "crates/sucrose-http" }
 sucrose-ipc = { path = "crates/sucrose-ipc" }
 sucrose-log = { path = "crates/sucrose-log" }
 sucrose-platform = { path = "crates/sucrose-platform" }
@@ -73,7 +74,8 @@ tray-icon = { version = "0.26.1", default-features = false }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-ureq = "3.5.2"
+# SEC-01, D-40: the one HTTP client of the product, reached only through crates/sucrose-http. Platform roots (the OS certificate store through rustls-platform-verifier) so company and antivirus roots work, 05-RESEARCH Pitfall 11; rustls only, so no SSL2, SSL3, TLS 1.0 or 1.1.
+ureq = { version = "3.5.2", features = ["platform-verifier"] }
 # D-013: the WebView2 bindings (COM wrappers and event handlers) for the WebView2 engine; verdict OK in the 04-RESEARCH package audit. Its windows requirement matches the workspace copy, so no second windows build; the loader is linked statically by webview2-com-sys.
 webview2-com = "0.39.1"
 # Same version interprocess 2.4.9 already depends on, so no second copy is built.

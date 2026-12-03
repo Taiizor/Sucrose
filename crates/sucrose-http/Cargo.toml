@@ -1,0 +1,26 @@
+[package]
+name = "sucrose-http"
+description = "The one HTTP client of Sucrose: TLS validation, https only, byte caps (SEC-01)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ureq = { workspace = true }
+
+[features]
+# D-03: `Client::for_test` talks plain http to 127.0.0.1 only. No `[dependencies]` entry may turn this on (tests/policy.rs).
+test-support = []
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# The tests of tests/ need `Client::for_test`; a dev-dependency on the crate itself turns the feature on for test builds only.
+sucrose-http = { path = ".", features = ["test-support"] }
+sucrose-config = { workspace = true }
+
+[lints]
+workspace = true

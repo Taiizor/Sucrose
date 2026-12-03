@@ -8,8 +8,7 @@
 //! stages and the cleanup are tested with fakes; [`SystemSteps`] is the real thing.
 
 use std::{
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
@@ -17,7 +16,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
 };
 
 use sucrose_ipc::portal::{InstallFailureView, InstallStageView, PrerequisiteView};
@@ -31,9 +29,6 @@ pub const MAX_INSTALLER_BYTES: u64 = 128 << 20;
 /// The Evergreen Bootstrapper of the WebView2 Runtime, the short link the C# app uses (D-15). It redirects to Microsoft's
 /// download servers; the download only follows redirects to HTTPS.
 const WEBVIEW2_BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
-
-/// How often the download reports its progress.
-const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// Exit codes of a Microsoft installer that are not a failure: success, "another version is already installed"
 /// (ERROR_PRODUCT_VERSION) and "success, restart needed" (ERROR_SUCCESS_REBOOT_REQUIRED). Whether the prerequisite is
@@ -341,8 +336,21 @@ impl InstallWorker {
     }
 }
 
-/// The real steps: ureq over HTTPS, the platform's signature check and shell launch.
-pub struct SystemSteps;
+/// The real steps: the shared client of `sucrose-http` (validated TLS, https only, SEC-01), the platform's signature check
+/// and shell launch.
+pub struct SystemSteps {
+    client: sucrose_http::Client,
+}
+
+impl SystemSteps {
+    /// The real steps; `user_agent` is `General.UserAgent` (the client sends it only when it matches the server pattern).
+    #[must_use]
+    pub fn new(user_agent: &str) -> Self {
+        Self {
+            client: sucrose_http::Client::new(Some(user_agent)),
+        }
+    }
+}
 
 impl Steps for SystemSteps {
     fn download(
@@ -352,57 +360,13 @@ impl Steps for SystemSteps {
         cancel: &AtomicBool,
         progress: Progress<'_>,
     ) -> Result<(), DownloadError> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| DownloadError::Failed(format!("{what}: {error}"));
-        if !url.starts_with("https://") {
-            return Err(DownloadError::Failed("the address is not https".to_owned()));
-        }
         // https_only also refuses a redirect to plain http; the signature check, not the address, is the authority.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .timeout_global(Some(Duration::from_secs(30 * 60)))
-            .build()
-            .into();
-        let response = agent
-            .get(url)
-            .call()
-            .map_err(|error| failed("the request failed", &error))?;
-        let total = response.body().content_length();
-        if total.is_some_and(|total| total > MAX_INSTALLER_BYTES) {
-            return Err(DownloadError::Failed("the installer is larger than allowed".to_owned()));
-        }
-        let mut body = response.into_body();
-        let mut reader = body.with_config().limit(MAX_INSTALLER_BYTES).reader();
-        let mut out = File::create_new(dest).map_err(|error| failed("the file could not be created", &error))?;
-        let mut buffer = vec![0_u8; 64 * 1024];
-        let mut received = 0_u64;
-        let mut last_report = Instant::now();
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(DownloadError::Cancelled);
-            }
-            let count = reader
-                .read(&mut buffer)
-                .map_err(|error| failed("the download broke off", &error))?;
-            if count == 0 {
-                break;
-            }
-            out.write_all(&buffer[..count])
-                .map_err(|error| failed("the file could not be written", &error))?;
-            received += count as u64;
-            if last_report.elapsed() >= PROGRESS_EVERY {
-                last_report = Instant::now();
-                progress(received, total);
-            }
-        }
-        out.flush()
-            .map_err(|error| failed("the file could not be written", &error))?;
-        if total.is_some_and(|total| total != received) {
-            return Err(DownloadError::Failed(format!("{received} of {total:?} bytes arrived")));
-        }
-        progress(received, total);
-        Ok(())
+        self.client
+            .download_to(url, dest, MAX_INSTALLER_BYTES, cancel, progress)
+            .map_err(|error| match error.kind() {
+                sucrose_http::ErrorKind::Cancelled => DownloadError::Cancelled,
+                _ => DownloadError::Failed(error.to_string()),
+            })
     }
 
     fn verify(&self, path: &Path) -> Result<(), String> {
@@ -832,7 +796,7 @@ mod tests {
             cancel: &AtomicBool,
             progress: Progress<'_>,
         ) -> Result<(), DownloadError> {
-            SystemSteps.download(url, dest, cancel, progress)
+            SystemSteps::new(sucrose_http::DEFAULT_USER_AGENT).download(url, dest, cancel, progress)
         }
 
         fn verify(&self, path: &Path) -> Result<(), String> {
@@ -901,7 +865,7 @@ mod tests {
         let middle = bytes.len() / 2;
         bytes[middle] ^= 0xFF;
         fs::write(&steps.keep, &bytes).expect("the changed copy can be written");
-        let refused = SystemSteps.verify(&steps.keep);
+        let refused = SystemSteps::new(sucrose_http::DEFAULT_USER_AGENT).verify(&steps.keep);
         println!("one byte changed: {refused:?}");
         assert!(refused.is_err(), "a copy with one byte changed must be refused");
     }

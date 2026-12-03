@@ -21,13 +21,13 @@ sucrose-engine-mpv = { workspace = true }
 sucrose-engine-vlc = { workspace = true }
 sucrose-engine-webview2 = { workspace = true }
 sucrose-engine-web = { workspace = true }
+sucrose-http = { workspace = true }
 sucrose-ipc = { workspace = true }
 sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
 sucrose-sysinfo = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }
-ureq = { workspace = true }
 
 [lints]
 workspace = true

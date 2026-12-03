@@ -1,0 +1,565 @@
+//! The one HTTP client of Sucrose (SEC-01, D-40).
+//!
+//! Every request Sucrose's own code makes goes through [`Client`]: the prerequisite download of the service, the
+//! engine fetch of `cargo xtask fetch-engines`, and, in later rounds, the store, the update check and the report upload.
+//! This is the only crate that names `ureq` (a policy test keeps it that way), so the rules below hold everywhere:
+//!
+//! - the certificate chain is validated against the operating system's trusted roots ([`ureq::tls::RootCerts::PlatformVerifier`],
+//!   so company and antivirus roots work); nothing here switches validation off (policy test);
+//! - only `https` addresses are fetched, and a redirect to anything else is refused before a connection is made;
+//!   redirects are followed by this crate, in order, up to [`MAX_REDIRECTS`];
+//! - rustls speaks TLS 1.2 and 1.3 only: SSL 2, SSL 3, TLS 1.0 and TLS 1.1 do not exist in this stack;
+//! - every call has a byte cap that is counted on the bytes read (never trusted from `Content-Length`), and timeouts on
+//!   connecting and on every read;
+//! - the `User-Agent` is `General.UserAgent` only when it matches the pattern the Soferity server checks
+//!   (digits, dots and fixed words, so no user name or path can be in it), else [`DEFAULT_USER_AGENT`].
+//!
+//! Test seam (D-03): with the cargo feature `test-support` (dev-dependencies only, enforced by `tests/policy.rs`),
+//! `Client::for_test` builds a client that fetches plain `http` from one `127.0.0.1` origin and nothing else. No app flag,
+//! setting or environment variable reaches it.
+//!
+//! The system proxy of Windows is not read by ureq; users behind a proxy set `HTTPS_PROXY`.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ureq::{
+    Agent, Body,
+    http::{Response, Uri},
+    tls::{RootCerts, TlsConfig},
+};
+
+/// The `General.UserAgent` default of the C# app (equal to `sucrose_config::model::DEFAULT_USER_AGENT`, tested).
+pub const DEFAULT_USER_AGENT: &str = "Sucrose/2.4 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+
+/// How long connecting (name lookup, TCP and the TLS handshake) may take.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long one read of the response may wait for the next bytes.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long one whole request, body included, may take.
+pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// The most redirects a request follows; the next one is an error.
+pub const MAX_REDIRECTS: u32 = 3;
+
+/// How often a download reports its progress.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// The waits before the second and the third try of a GET that could not connect.
+const RETRY_WAITS: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3)];
+
+/// The size of one read of a download.
+const READ_CHUNK: usize = 64 * 1024;
+
+/// The progress callback of a download: bytes received and bytes expected, when known.
+pub type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>);
+
+/// What went wrong, for the callers that show "broken" and "unknown" differently (D-37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The network is not reachable or the host name does not resolve (or the connection timed out).
+    Unreachable,
+    /// The TLS handshake or the certificate check failed.
+    Tls,
+    /// The server answered with this status (a 3xx without a usable Location is reported the same way).
+    Status(u16),
+    /// The body is larger than the caller's cap.
+    TooLarge,
+    /// The caller stopped the download.
+    Cancelled,
+    /// The address is not https (or, in a test client, not the allowed origin), also after a redirect.
+    Insecure,
+    /// Anything else: a broken connection while reading, too many redirects, a file that cannot be written.
+    Io,
+}
+
+/// A request that did not produce a body.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HttpError {
+    /// The network is not reachable or the host does not resolve.
+    #[error("the host could not be reached: {0}")]
+    Unreachable(String),
+    /// The TLS handshake or the certificate check failed.
+    #[error("the secure connection could not be established: {0}")]
+    Tls(String),
+    /// The server answered with an error status.
+    #[error("the server answered with status {0}")]
+    Status(u16),
+    /// The body is larger than the cap.
+    #[error("the body is larger than the allowed {cap} bytes")]
+    TooLarge {
+        /// The cap the caller gave.
+        cap: u64,
+    },
+    /// The caller stopped the download.
+    #[error("the download was cancelled")]
+    Cancelled,
+    /// The address (or a redirect target) is not allowed.
+    #[error("the address is not allowed: {0}")]
+    Insecure(String),
+    /// A broken connection, too many redirects or a file problem.
+    #[error("{0}")]
+    Io(String),
+}
+
+impl HttpError {
+    /// The class of the error.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Unreachable(_) => ErrorKind::Unreachable,
+            Self::Tls(_) => ErrorKind::Tls,
+            Self::Status(code) => ErrorKind::Status(*code),
+            Self::TooLarge { .. } => ErrorKind::TooLarge,
+            Self::Cancelled => ErrorKind::Cancelled,
+            Self::Insecure(_) => ErrorKind::Insecure,
+            Self::Io(_) => ErrorKind::Io,
+        }
+    }
+}
+
+/// Whether `user_agent` matches the pattern the Soferity server checks:
+/// `^Sucrose/([\d.]+) \((?:Windows NT ([\d.]+); )?Wallpaper Engine\) SucroseWebKit$` (legacy `Readonly.cs`), without a regex crate.
+#[must_use]
+pub fn is_valid_user_agent(user_agent: &str) -> bool {
+    let Some(rest) = user_agent.strip_prefix("Sucrose/") else {
+        return false;
+    };
+    let Some((version, rest)) = rest.split_once(" (") else {
+        return false;
+    };
+    let digits_dots = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.');
+    if !digits_dots(version) {
+        return false;
+    }
+    let Some(inner) = rest.strip_suffix(") SucroseWebKit") else {
+        return false;
+    };
+    match inner.strip_prefix("Windows NT ") {
+        Some(tail) => tail.strip_suffix("; Wallpaper Engine").is_some_and(digits_dots),
+        None => inner == "Wallpaper Engine",
+    }
+}
+
+/// Which addresses a client fetches.
+#[derive(Debug, Clone)]
+enum Policy {
+    /// The product: https only.
+    Https,
+    /// Tests: plain http to this origin (`http://127.0.0.1:<port>`) only.
+    #[cfg(any(test, feature = "test-support"))]
+    Origin(String),
+}
+
+/// The shared HTTP client. Cloning is cheap and the clones share one connection pool, so one client serves every thread of a
+/// process; each process builds its own with the same policy.
+#[derive(Debug, Clone)]
+pub struct Client {
+    agent: Agent,
+    policy: Policy,
+    retry_waits: &'static [Duration],
+}
+
+impl Client {
+    /// The product client. `user_agent` is `General.UserAgent`; it is sent only when [`is_valid_user_agent`] accepts it,
+    /// else [`DEFAULT_USER_AGENT`] is.
+    #[must_use]
+    pub fn new(user_agent: Option<&str>) -> Self {
+        Self::build(user_agent, Policy::Https, RETRY_WAITS)
+    }
+
+    /// A client for tests (D-03): plain http, to `base_url` (`http://127.0.0.1:<port>`) only, with short retry waits.
+    ///
+    /// # Panics
+    ///
+    /// When `base_url` is not an `http://127.0.0.1:<port>` origin.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_test(base_url: &str) -> Self {
+        Self::for_test_with_user_agent(base_url, None)
+    }
+
+    /// [`Client::for_test`] with a `General.UserAgent` value, to test the header.
+    ///
+    /// # Panics
+    ///
+    /// When `base_url` is not an `http://127.0.0.1:<port>` origin.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_test_with_user_agent(base_url: &str, user_agent: Option<&str>) -> Self {
+        let origin = base_url.trim_end_matches('/');
+        let port = origin.strip_prefix("http://127.0.0.1:");
+        assert!(
+            port.is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())),
+            "a test client only allows http://127.0.0.1:<port>"
+        );
+        const TEST_WAITS: &[Duration] = &[Duration::from_millis(10), Duration::from_millis(30)];
+        Self::build(user_agent, Policy::Origin(origin.to_owned()), TEST_WAITS)
+    }
+
+    fn build(user_agent: Option<&str>, policy: Policy, retry_waits: &'static [Duration]) -> Self {
+        let user_agent = user_agent
+            .filter(|value| is_valid_user_agent(value))
+            .unwrap_or(DEFAULT_USER_AGENT);
+        let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
+        let agent: Agent = Agent::config_builder()
+            .tls_config(tls)
+            .https_only(matches!(policy, Policy::Https))
+            .user_agent(user_agent)
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_per_read(Some(READ_TIMEOUT))
+            .timeout_global(Some(TOTAL_TIMEOUT))
+            // Redirects are followed by this crate so every hop meets the address policy (and a test can prove it).
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            agent,
+            policy,
+            retry_waits,
+        }
+    }
+
+    /// GETs `url` and returns the body. A body of more than `cap` bytes is [`ErrorKind::TooLarge`]; exactly `cap` is fine and an
+    /// empty body is empty bytes. A request that cannot connect is tried twice more, after 1 s and 3 s.
+    ///
+    /// # Errors
+    ///
+    /// An [`HttpError`] of the class that says what happened.
+    pub fn get_bytes(&self, url: &str, cap: u64) -> Result<Vec<u8>, HttpError> {
+        let mut waits = self.retry_waits.iter();
+        loop {
+            match self.get_bytes_once(url, cap) {
+                // Only a failure to connect is tried again: no byte has arrived, so nothing can be doubled.
+                Err(error) if error.kind() == ErrorKind::Unreachable => match waits.next() {
+                    Some(wait) => {
+                        tracing::debug!(%error, "the request could not connect, trying again");
+                        thread::sleep(*wait);
+                    }
+                    None => return Err(error),
+                },
+                other => return other,
+            }
+        }
+    }
+
+    fn get_bytes_once(&self, url: &str, cap: u64) -> Result<Vec<u8>, HttpError> {
+        let response = self.open(url)?;
+        let total = response.body().content_length();
+        if total.is_some_and(|total| total > cap) {
+            return Err(HttpError::TooLarge { cap });
+        }
+        let mut body = response.into_body();
+        let mut reader = body.with_config().limit(cap.saturating_add(1)).reader();
+        let mut bytes = Vec::new();
+        let mut buffer = vec![0_u8; READ_CHUNK];
+        loop {
+            let count = reader.read(&mut buffer).map_err(read_error)?;
+            if count == 0 {
+                return Ok(bytes);
+            }
+            if bytes.len() as u64 + count as u64 > cap {
+                return Err(HttpError::TooLarge { cap });
+            }
+            bytes.extend_from_slice(&buffer[..count]);
+        }
+    }
+
+    /// GETs `url` into `dest` through `<dest>.part`, which is renamed on success and removed on any failure. `cancel` is looked at
+    /// before the request and before every read; `progress` is called on the first bytes, at most every 250 ms after, and once at the
+    /// end. A body of more than `cap` bytes, or shorter than a given `Content-Length`, fails.
+    ///
+    /// # Errors
+    ///
+    /// An [`HttpError`] of the class that says what happened.
+    pub fn download_to(
+        &self,
+        url: &str,
+        dest: &Path,
+        cap: u64,
+        cancel: &AtomicBool,
+        progress: Progress<'_>,
+    ) -> Result<(), HttpError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(HttpError::Cancelled);
+        }
+        let response = self.open(url)?;
+        let total = response.body().content_length();
+        if total.is_some_and(|total| total > cap) {
+            return Err(HttpError::TooLarge { cap });
+        }
+        // A decoded body is not as long as the Content-Length of the encoded one, so the length is compared only without it.
+        let encoded = response.headers().contains_key("content-encoding");
+        let part = part_path(dest);
+        let result = stream_to(
+            response.into_body(),
+            &part,
+            cap,
+            cancel,
+            progress,
+            total.filter(|_| !encoded),
+        );
+        match result {
+            Ok(()) => fs::rename(&part, dest).map_err(|error| {
+                let _ = fs::remove_file(&part);
+                HttpError::Io(format!("the file could not be moved into place: {error}"))
+            }),
+            Err(error) => {
+                let _ = fs::remove_file(&part);
+                Err(error)
+            }
+        }
+    }
+
+    /// Sends the GET and follows redirects, each hop checked against the address policy; returns the 2xx response.
+    fn open(&self, url: &str) -> Result<Response<Body>, HttpError> {
+        let mut current = url.to_owned();
+        for followed in 0..=MAX_REDIRECTS {
+            let uri = self.check(&current)?;
+            let response = self.agent.get(&current).call().map_err(classify)?;
+            let status = response.status().as_u16();
+            match status {
+                200..=299 => return Ok(response),
+                301 | 302 | 303 | 307 | 308 => {
+                    if followed == MAX_REDIRECTS {
+                        return Err(HttpError::Io(format!("more than {MAX_REDIRECTS} redirects")));
+                    }
+                    let next = response
+                        .headers()
+                        .get("location")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|location| resolve(&uri, location))
+                        .ok_or(HttpError::Status(status))?;
+                    tracing::debug!(status, "following a redirect");
+                    current = next;
+                }
+                other => return Err(HttpError::Status(other)),
+            }
+        }
+        Err(HttpError::Io(format!("more than {MAX_REDIRECTS} redirects")))
+    }
+
+    /// Refuses an address the policy does not allow, before any connection is made.
+    fn check(&self, url: &str) -> Result<Uri, HttpError> {
+        let uri: Uri = url
+            .parse()
+            .map_err(|_| HttpError::Insecure("the address cannot be read".to_owned()))?;
+        let allowed = match &self.policy {
+            Policy::Https => uri.scheme_str() == Some("https") && uri.host().is_some_and(|host| !host.is_empty()),
+            #[cfg(any(test, feature = "test-support"))]
+            Policy::Origin(origin) => url
+                .strip_prefix(origin.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?')),
+        };
+        if allowed {
+            Ok(uri)
+        } else {
+            Err(HttpError::Insecure(format!(
+                "only https addresses are fetched (scheme {:?})",
+                uri.scheme_str().unwrap_or("none")
+            )))
+        }
+    }
+}
+
+/// `<dest>.part`, appended to the whole file name.
+fn part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// Copies the body into `part`, counting what is read.
+fn stream_to(
+    mut body: Body,
+    part: &Path,
+    cap: u64,
+    cancel: &AtomicBool,
+    progress: Progress<'_>,
+    total: Option<u64>,
+) -> Result<(), HttpError> {
+    let write_error = |error: io::Error| HttpError::Io(format!("the file could not be written: {error}"));
+    let mut reader = body.with_config().limit(cap.saturating_add(1)).reader();
+    let mut out = File::create(part).map_err(write_error)?;
+    let mut buffer = vec![0_u8; READ_CHUNK];
+    let mut received = 0_u64;
+    let mut last_report: Option<Instant> = None;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(HttpError::Cancelled);
+        }
+        let count = reader.read(&mut buffer).map_err(read_error)?;
+        if count == 0 {
+            break;
+        }
+        received += count as u64;
+        if received > cap {
+            return Err(HttpError::TooLarge { cap });
+        }
+        out.write_all(&buffer[..count]).map_err(write_error)?;
+        if last_report.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+            last_report = Some(Instant::now());
+            progress(received, total);
+        }
+    }
+    out.flush().map_err(write_error)?;
+    drop(out);
+    if total.is_some_and(|total| total != received) {
+        return Err(HttpError::Io(format!("{received} of {total:?} bytes arrived")));
+    }
+    progress(received, total);
+    Ok(())
+}
+
+/// Resolves a `Location` value against the address that was fetched.
+fn resolve(base: &Uri, location: &str) -> Option<String> {
+    if let Some((scheme, _)) = location.split_once("://")
+        && !scheme.is_empty()
+        && scheme.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return Some(location.to_owned());
+    }
+    let scheme = base.scheme_str()?;
+    let authority = base.authority()?;
+    if let Some(rest) = location.strip_prefix("//") {
+        Some(format!("{scheme}://{rest}"))
+    } else if location.starts_with('/') {
+        Some(format!("{scheme}://{authority}{location}"))
+    } else {
+        let path = base.path();
+        let directory = &path[..path.rfind('/').map_or(0, |index| index + 1)];
+        Some(format!("{scheme}://{authority}{directory}{location}"))
+    }
+}
+
+/// An error while reading the body (after the connection was made).
+fn read_error(error: io::Error) -> HttpError {
+    if let Some(ureq::Error::BodyExceedsLimit(_)) =
+        error.get_ref().and_then(|inner| inner.downcast_ref::<ureq::Error>())
+    {
+        return HttpError::Io("the body is longer than the limit".to_owned());
+    }
+    HttpError::Io(format!("the download broke off: {error}"))
+}
+
+/// Maps a ureq error of the request (connect, handshake, headers) onto the classes the callers know.
+fn classify(error: ureq::Error) -> HttpError {
+    let text = error.to_string();
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => {
+            HttpError::Unreachable(text)
+        }
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::Pem(_) | ureq::Error::TlsRequired => {
+            HttpError::Tls(text)
+        }
+        ureq::Error::RequireHttpsOnly(_) => HttpError::Insecure(text),
+        ureq::Error::StatusCode(code) => HttpError::Status(code),
+        ureq::Error::Io(ref io_error) => classify_io(io_error, text),
+        _ => HttpError::Io(text),
+    }
+}
+
+/// Whether a message is one of rustls's handshake and certificate errors.
+fn looks_like_tls(message: &str) -> bool {
+    const MARKERS: [&str; 7] = [
+        "invalid peer certificate",
+        "received fatal alert",
+        "received corrupt message",
+        "peer is incompatible",
+        "peer misbehaved",
+        "peer sent no certificates",
+        "no server certificate",
+    ];
+    MARKERS.iter().any(|marker| message.contains(marker))
+}
+
+fn classify_io(error: &io::Error, text: String) -> HttpError {
+    use io::ErrorKind as Kind;
+    // A handshake failure arrives as an io error whose inner error is rustls's own (ureq 3.5 wraps it that way). Naming that
+    // type would need a direct dependency on rustls, so its messages are matched instead; this path only sees errors of the
+    // request phase, before any body byte.
+    let mut source: Option<&(dyn std::error::Error + 'static)> = error.get_ref().map(|inner| inner as _);
+    while let Some(inner) = source {
+        if matches!(
+            inner.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::Rustls(_) | ureq::Error::Tls(_))
+        ) || looks_like_tls(&inner.to_string())
+        {
+            return HttpError::Tls(text);
+        }
+        source = inner.source();
+    }
+    match error.kind() {
+        Kind::ConnectionRefused
+        | Kind::ConnectionReset
+        | Kind::ConnectionAborted
+        | Kind::NotConnected
+        | Kind::TimedOut
+        | Kind::HostUnreachable
+        | Kind::NetworkUnreachable
+        | Kind::NetworkDown
+        | Kind::AddrNotAvailable => HttpError::Unreachable(text),
+        _ => HttpError::Io(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rustls_certificate_messages_are_tls_errors() {
+        for message in [
+            "invalid peer certificate: Expired",
+            "invalid peer certificate: UnknownIssuer",
+            "invalid peer certificate: NotValidForName",
+            "received fatal alert: HandshakeFailure",
+        ] {
+            let error = io::Error::other(message);
+            assert_eq!(
+                classify_io(&error, message.to_owned()).kind(),
+                ErrorKind::Tls,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_io_errors_keep_their_class() {
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        assert_eq!(
+            classify_io(&refused, "refused".to_owned()).kind(),
+            ErrorKind::Unreachable
+        );
+        let broken = io::Error::other("the pipe broke");
+        assert_eq!(classify_io(&broken, "broken".to_owned()).kind(), ErrorKind::Io);
+    }
+
+    #[test]
+    fn relative_locations_resolve_against_the_fetched_address() {
+        let base: Uri = "https://example.com/a/b?x=1".parse().expect("uri");
+        assert_eq!(resolve(&base, "/c").as_deref(), Some("https://example.com/c"));
+        assert_eq!(resolve(&base, "c").as_deref(), Some("https://example.com/a/c"));
+        assert_eq!(
+            resolve(&base, "//other.example/d").as_deref(),
+            Some("https://other.example/d")
+        );
+        assert_eq!(
+            resolve(&base, "http://other.example/d").as_deref(),
+            Some("http://other.example/d")
+        );
+        assert_eq!(
+            resolve(&base, "HTTP://other.example/d").as_deref(),
+            Some("HTTP://other.example/d")
+        );
+    }
+}
