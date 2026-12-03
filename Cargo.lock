@@ -9684,11 +9684,11 @@ dependencies = [
  "sucrose-config",
  "sucrose-core",
  "sucrose-engine-vlc",
+ "sucrose-http",
  "sucrose-platform",
  "sysinfo 0.40.4",
  "tar",
  "toml 1.2.2+spec-1.1.0",
- "ureq",
 ]
 
 [[package]]

@@ -45,6 +45,7 @@ crates/
   sucrose-core/         # domain types and formats: themes (SucroseInfo/Properties/Compatible), wallpaper types, paths; no OS code
   sucrose-log/          # logging setup shared by the binaries
   sucrose-config/       # settings (new versioned format) + migration from legacy Setting/*.json
+  sucrose-http/         # the one HTTP client: ureq with platform TLS roots, https only, byte caps, the Soferity User-Agent; SEC-01, D-40
   sucrose-ipc/          # messages + local-socket transport + single instance
   sucrose-platform/     # Platform trait + windows/, macos/, linux-x11/, linux-wayland/
   sucrose-engine/       # Engine identities, availability report, per-type engine choice (choose_engine), shared clock follower, the shared stretch rectangles (`fit`), the Engine/EngineClock/SurfacePump traits
@@ -69,6 +70,7 @@ exp/                    # experiments, not part of the product
 - Only `sucrose-platform`, `sucrose-sysinfo` (D-039) and `sucrose-engine-*` may contain `unsafe` and OS-specific code (D-011). Other crates use `cfg` only to pick an implementation, never to implement one.
 - Apps depend on crates; crates never depend on apps.
 - The UI never links engine crates.
+- Only `sucrose-http` calls `ureq`; a crate (or xtask) that needs HTTP depends on `sucrose-http`. Nothing switches certificate validation off, the lock file holds no `native-tls` or `openssl`, and no `[dependencies]` entry turns on the `test-support` feature (`crates/sucrose-http/tests/policy.rs`, SEC-01, D-40).
 
 ## Platform layer
 

@@ -17,7 +17,7 @@ How to move a capability from the C# app (`src/`, read-only) to the Rust workspa
 | Newtonsoft.Json | Manager, Pipe, Signal, Transmission | `serde` + `serde_json` |
 | CsvHelper | Localizer | `csv` (if still needed by `xtask`) |
 | SharpCompress | Bundle, Update | `zip`, `sevenz-rust2` |
-| Downloader | Update | own updater (`sucrose-update`, D-019) on `ureq`, resumable, bandwidth limit |
+| Downloader | Update | own updater (`sucrose-update`, D-019) on the shared client `sucrose-http`, resumable, bandwidth limit |
 | DiscordRichPresence | Launcher | `discord-rich-presence` |
 | NAudio | Backgroundog (audio capture) | `wasapi` (Windows loopback) or `cpal`; PipeWire on Linux |
 | MathNet.Numerics | Backgroundog (FFT) | `realfft` |

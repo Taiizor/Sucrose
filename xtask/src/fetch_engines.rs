@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
 
 use bzip2::read::BzDecoder;
 use serde::{Deserialize, Serialize};
@@ -934,40 +934,22 @@ fn obtain_archive(pin: &Pin, from: Option<&Path>, archive: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Downloads `url` through the shared client (validated TLS, https only, SEC-01, D-40); the cap is the pinned size and the
+/// SHA256 check after it stays the authority (T-02-01).
 fn download(url: &str, size: u64, dest: &Path) -> Result<(), String> {
     println!("downloading {url} ({} MiB)", size >> 20);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    let response = agent
-        .get(url)
-        .call()
+    let client = sucrose_http::Client::new(None);
+    client
+        .download_to(url, dest, size, &AtomicBool::new(false), &mut |_, _| {})
         .map_err(|e| format!("download of {url} failed: {e}"))?;
-    let mut body = response.into_body();
-    let mut reader = body.with_config().limit(size).reader();
-
-    let partial = dest.with_extension("part");
-    let mut out = File::create(&partial).map_err(|e| format!("cannot create {}: {e}", partial.display()))?;
-    let copied = io::copy(&mut reader, &mut out).map_err(|e| format!("download of {url} failed: {e}"));
-    let flushed = out
-        .flush()
-        .map_err(|e| format!("cannot write {}: {e}", partial.display()));
-    drop(out);
-    let outcome = copied.and_then(|bytes| {
-        flushed?;
-        if bytes == size {
-            Ok(())
-        } else {
-            Err(format!("download of {url} ended after {bytes} of {size} bytes"))
-        }
-    });
-    match outcome {
-        Ok(()) => fs::rename(&partial, dest).map_err(|e| format!("cannot move {} into place: {e}", partial.display())),
-        Err(message) => {
-            let _ = fs::remove_file(&partial);
-            Err(message)
-        }
+    let bytes = fs::metadata(dest)
+        .map_err(|e| format!("cannot read {}: {e}", dest.display()))?
+        .len();
+    if bytes == size {
+        Ok(())
+    } else {
+        let _ = fs::remove_file(dest);
+        Err(format!("download of {url} ended after {bytes} of {size} bytes"))
     }
 }
 
