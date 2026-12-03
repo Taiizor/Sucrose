@@ -32,6 +32,19 @@ macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reporte
   - **Round E — packaging:** SVC-03, SVC-04 (installer, updater, uninstaller, C# migration).
   - **Round F — lock screen:** DESK-10, built on the Round A spike outcome.
   - UI-04 and TRAY-02 cover keys and menu items whose features arrive in later rounds. Round A builds the pages and the menu with what exists; each later round adds its own keys and items in their legacy places (Phase 3 D-16 pattern). A requirement completed across rounds follows the Phase 4 convention ("partial in Round X, completes in Round Y"; `requirements-completed` marks completion).
+  - **Round A plans (05-01..05-20) — confirmed by the maintainer on 2026-12-03 before the plan check** (every recommendation taken):
+    - Priority (D-36) is proven on the maintainer's PC in 05-18 steps S3–S5: consent at the start of 05-18, the write goes through the maintainer's own UAC prompt, the previous `Userinit` value is saved first and must read back exactly the same after S5; the backup key `HKLM\Software\Sucrose\UserinitBackup` stays until the Round E uninstaller removes it.
+    - TRAY-04 is marked when the startup entries are written, read back and removed correctly; that Windows starts Sucrose from them at sign-in is proven in the Round E Sandbox trials (signing in here would also start the installed C# app and read the real data folder).
+    - Deviation from the UI-SPEC: when the startup mode changes, the new entry is written and read back first, then the old one is removed, so a failure or a refused UAC prompt never leaves the PC without an entry for the stored mode.
+    - DESK-09 steps W1 (the Windows picture set per monitor from the theme thumbnail, then restored and compared; needs DISPLAY9) and W2 (the maintainer turns a Windows slideshow on briefly, then restores their own background by hand) run in 05-18.
+    - The +40% text-length captures use a Portal build feature `pseudo-locale` (off by default, built only into `target/pseudo`, never in CI or a release); it is not an app flag.
+    - New `docs/DECISIONS.md` entries: the startup modes, D-35 and D-36 (05-09), and the lock-screen spike outcome (05-20, shown to the maintainer before it is written); the numbers are the next free ones at execution time (planned D-053, D-054). D-40 and D-41 go into `docs/FEATURES.md` only.
+    - No new settings keys in Round A; new IPC messages and fields are appended under protocol version 14.
+    - The xtask engine downloads also move to `sucrose-http` (one HTTP client); the only new crate in `Cargo.lock` is `rustls-platform-verifier`.
+    - 20 plans instead of the research's 9 steps (no plan above 14 files; translations in four plans of six languages; the spike has its own checkpoint).
+    - The spike needs a Hyper-V VM with Windows 11, a local account with a password, a checkpoint taken before the install and a way to copy files in and out. Without a VM, S0 and the stale-registration cleanup still run, S1 is recorded as pending and Round F starts with the S1 run.
+    - The Turkish review (D-22) is 05-18 step TR1; the Turkish review marks are removed only after the maintainer says "Türkçe tamam".
+    - The Phase 5 goal is not written as a user story (MVP mode); the plans say so and do not invent one.
 - **D-02:** **Each round ends with a short maintainer checkpoint**: at most about 30 minutes, the step-to-requirement table shown up front, only steps that mark a requirement, one sample per engine. RAM/CPU measurements run unattended (release build).
 - **D-03:** **The real Soferity server:** reads (store index, `Pattern`, files, `Kernel/Release`) go to the real v8 endpoints. Writes (telemetry, exception, report, upload/publish) go to a local fake server in automated tests. The fake server URL is injected from test code, not through an app flag or setting. A real write happens only in a maintainer checkpoint, with the maintainer's approval.
 
