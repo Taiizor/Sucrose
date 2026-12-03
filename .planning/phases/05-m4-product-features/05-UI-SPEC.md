@@ -584,7 +584,7 @@ A native OS menu on the right button (a left click does nothing, a double-click 
 |---|-------------------|--------------|--------------|
 | 1 | Open Sucrose (`OpenText`) | always | the Portal is not running |
 | 2 | separator | a wallpaper runs, or a startable theme exists | — |
-| 3 | Close Wallpaper (`WallCloseText`); "Close All Wallpapers" while more than one monitor runs one (D-33) | a wallpaper runs | not paused |
+| 3 | Close Wallpaper (`WallCloseText`); "Close All Wallpapers" while more than one monitor runs one (D-33); a Span is one wallpaper over every monitor and keeps the singular label | a wallpaper runs | not paused |
 | 4 | Reload Wallpaper (`WallReloadText`); "Reload All Wallpapers" likewise | a wallpaper runs | not paused |
 | 5 | Change Wallpaper (`WallChangeText`), follows D-20 (Round D) | a wallpaper runs and cycling is on with another compatible theme | not paused |
 | 6 | Customize Wallpaper (`WallCustomizeText`): a direct item when one theme runs; with several themes a submenu of "Monitor {n}: {theme title}" (title cut at 32 characters) | a running theme has properties | not paused |

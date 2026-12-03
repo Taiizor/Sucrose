@@ -1619,9 +1619,10 @@ impl TrayMemo {
     }
 }
 
-/// The monitors that run a wallpaper now: a renderer runs for the monitor and no rule closed it.
-fn running_wallpapers(fleet: &Fleet, supervisor: &Supervisor) -> Vec<RunningWallpaper> {
-    let running = supervisor.slots();
+/// The monitors that run a wallpaper now: the renderer of the monitor's slot is one of `running` (the slots with a
+/// renderer process) and the service has not closed it. One entry per renderer: two monitors that play the same theme
+/// are two, and a Span, one renderer over every monitor, is one.
+fn running_wallpapers(fleet: &Fleet, running: &[u8]) -> Vec<RunningWallpaper> {
     fleet
         .monitors
         .iter()
@@ -1646,7 +1647,7 @@ fn tray_state(
     memo: &mut TrayMemo,
     legacy_root: Option<&Path>,
 ) -> TrayState {
-    let running = running_wallpapers(fleet, supervisor);
+    let running = running_wallpapers(fleet, &supervisor.slots());
     let startable_selected = running.is_empty() && memo.startable(host, fleet, legacy_root);
     TrayState {
         running,
@@ -9680,16 +9681,9 @@ mod tests {
     fn a_tray_close_in_span_closes_the_one_renderer_and_open_wallpaper_starts_one_over_every_monitor_again() {
         let (mut fleet, renderers, logs, mut host, dir) =
             per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-close-span");
-        fleet.placement.mode = DisplayScreenType::SpanAcross;
         host.update(|settings| settings.engine.display_screen_type = DisplayScreenType::SpanAcross)
             .expect("the settings are saved");
-        // The renderer connection of the fixture stands in for the one renderer of the span.
-        let span = placement::span_target(&fleet.connected, ScreenArea::DisplayBound, "main").expect("a target");
-        let slot = fleet.slots.slot_of(D1).expect("a slot");
-        fleet.monitors = vec![span.monitor.clone()];
-        fleet.targets = BTreeMap::from([(SPAN_TARGET.to_owned(), "main".to_owned())]);
-        fleet.slots = SlotMap::default();
-        assert_eq!(fleet.slots.assign(SPAN_TARGET), Some(slot));
+        let slot = span_of_main(&mut fleet);
         let supervisor = no_spawn_supervisor();
         let ctx = Ctx {
             supervisor: &supervisor,
@@ -9803,6 +9797,164 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The device names `running_wallpapers` lists for the renderer slots `running`.
+    fn running_ids(fleet: &Fleet, running: &[u8]) -> Vec<String> {
+        running_wallpapers(fleet, running)
+            .into_iter()
+            .map(|wallpaper| wallpaper.monitor_id)
+            .collect()
+    }
+
+    /// What the tray's Close item reads while the renderers of the slots `running` run.
+    fn close_label(fleet: &Fleet, running: &[u8]) -> String {
+        let menu = tray_menu::build(&TrayState {
+            running: running_wallpapers(fleet, running),
+            rule: RuleState::None,
+            portal_running: false,
+            startable_selected: false,
+            app_exit: true,
+        });
+        menu.iter()
+            .find_map(|entry| match entry {
+                TrayEntry::Item {
+                    action: TrayAction::CloseWallpapers,
+                    text,
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the menu has a Close item")
+    }
+
+    #[test]
+    fn two_monitors_that_play_the_same_theme_count_as_two_in_per_display_and_in_duplicate() {
+        let (mut fleet, _renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "main")], &both_monitors(), "tray-running-two");
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+
+        assert_eq!(
+            running_ids(&fleet, &slots),
+            [D1, D9],
+            "Per display: one entry per monitor, not per theme"
+        );
+        assert_eq!(close_label(&fleet, &slots), "Close All Wallpapers");
+        duplicate_of_main(&mut fleet);
+        assert_eq!(
+            running_ids(&fleet, &slots),
+            [D1, D9],
+            "Duplicate: one renderer and one entry per monitor"
+        );
+        assert_eq!(close_label(&fleet, &slots), "Close All Wallpapers");
+
+        // Only a renderer that runs and that the service has not closed counts.
+        assert_eq!(
+            running_ids(&fleet, &slots[..1]),
+            [D1],
+            "the renderer of DISPLAY9 does not run"
+        );
+        assert_eq!(close_label(&fleet, &slots[..1]), "Close Wallpaper");
+        fleet.rule_closed.close(slots[1], false);
+        assert_eq!(
+            running_ids(&fleet, &slots),
+            [D1],
+            "a renderer the service closed (a rule, a restart, a library move) is left out"
+        );
+        assert!(running_ids(&fleet, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_span_over_two_monitors_is_one_wallpaper_and_keeps_the_singular_labels() {
+        let (mut fleet, _renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-running-span");
+        let slot = span_of_main(&mut fleet);
+
+        assert_eq!(
+            running_ids(&fleet, &[slot]),
+            [SPAN_TARGET],
+            "one renderer covers both monitors"
+        );
+        assert_eq!(close_label(&fleet, &[slot]), "Close Wallpaper");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_tray_state_offers_open_wallpaper_after_a_tray_close_while_a_theme_of_the_stored_placement_can_start() {
+        let (mut fleet, renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "tray-state");
+        // Only the theme of DISPLAY9 is in the library: the selected theme ("main") cannot start.
+        write_video_theme(&dir, "other");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let mut memo = TrayMemo::default();
+
+        // This supervisor has no renderer process, so nothing counts as running.
+        let idle = tray_state(&host, &fleet, &supervisor, false, &mut memo, Some(&dir));
+        assert!(idle.running.is_empty());
+        assert!(
+            !idle.startable_selected,
+            "with nothing closed from the tray it is the selected theme that has to start"
+        );
+
+        close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx).expect("the wallpaper was closed");
+        let closed = tray_state(&host, &fleet, &supervisor, true, &mut memo, Some(&dir));
+
+        assert!(closed.running.is_empty() && closed.portal_running);
+        assert!(
+            closed.startable_selected,
+            "a theme the stored placement names can start"
+        );
+        assert_eq!(
+            tray_menu::actions(&tray_menu::build(&closed)),
+            [
+                TrayAction::Open,
+                TrayAction::OpenWallpaper,
+                TrayAction::Settings,
+                TrayAction::ReportIssue,
+                TrayAction::Exit
+            ]
+        );
+        assert!(
+            !tray_state(&host, &fleet, &supervisor, false, &mut TrayMemo::default(), None).startable_selected,
+            "without a library folder nothing can start"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tray_reload_restarts_the_renderer_of_every_monitor_whatever_its_theme() {
+        let (mut fleet, renderers, logs, host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "tray-reload");
+        write_video_theme(&dir, "main");
+        write_video_theme(&dir, "other");
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+
+        let closed = reload_wallpapers(&host, &mut fleet, Some(&dir), &renderers);
+
+        assert_eq!(closed, Ok(2), "the renderers of both themes restart");
+        for slot in slots {
+            assert!(was_told_to_close(&logs, slot), "slot {slot}");
+            assert!(
+                fleet.rule_closed.back.contains(&slot),
+                "slot {slot} is wanted back once it has ended"
+            );
+        }
+        assert_eq!(
+            fleet.jobs["other"].title, "Title of other",
+            "the job is built again from the settings and the library as they are now"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_selected_theme_is_the_one_on_the_target_monitor_in_per_display_and_the_single_one_otherwise() {
         let (mut fleet, _renderers, _logs, _host, dir) =
@@ -9880,6 +10032,19 @@ mod tests {
     fn duplicate_of_main(fleet: &mut Fleet) {
         fleet.placement.mode = DisplayScreenType::SameDuplicate;
         "main".clone_into(&mut fleet.placement.selected);
+    }
+
+    /// Turns a fixture whose one renderer is on DISPLAY1 into a Span of "main" over the connected monitors: that
+    /// renderer's connection stands in for the one renderer of the span. Returns its slot.
+    fn span_of_main(fleet: &mut Fleet) -> u8 {
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        let span = placement::span_target(&fleet.connected, ScreenArea::DisplayBound, "main").expect("a target");
+        let slot = fleet.slots.slot_of(D1).expect("a slot");
+        fleet.monitors = vec![span.monitor];
+        fleet.targets = BTreeMap::from([(SPAN_TARGET.to_owned(), "main".to_owned())]);
+        fleet.slots = SlotMap::default();
+        assert_eq!(fleet.slots.assign(SPAN_TARGET), Some(slot));
+        slot
     }
 
     #[test]

@@ -11,7 +11,8 @@ use crate::i18n::tr;
 /// The address Report Issue opens: the legacy Report box's "Report an Issue" target, the same one the Portal's Help uses.
 pub const REPORT_ISSUE_URL: &str = "https://github.com/Taiizor/Sucrose/issues/new/choose";
 
-/// One wallpaper that runs now: the monitor whose renderer plays it. Two monitors with the same theme are two.
+/// One wallpaper that runs now: the monitor whose renderer plays it. Two monitors with the same theme are two; a Span,
+/// one renderer over every monitor, is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningWallpaper {
     /// The device name of the monitor, as the fleet knows it.
@@ -275,17 +276,6 @@ mod tests {
         assert!(!texts(&two).contains(&"Close Wallpaper".to_owned()));
         // The actions are the same: only the words change.
         assert_eq!(actions(&one), actions(&two));
-    }
-
-    #[test]
-    fn two_monitors_that_play_the_same_theme_count_as_two() {
-        // The state names monitors, not themes: the plural follows the number of monitors that run a wallpaper.
-        let menu = build(&TrayState {
-            running: on(&["a", "b"]),
-            ..state()
-        });
-
-        assert!(texts(&menu).contains(&"Close All Wallpapers".to_owned()));
     }
 
     #[test]
