@@ -810,7 +810,7 @@ impl Render for PortalApp {
                 .size_full()
                 .bg(cx.theme().background.opacity(alpha))
                 .text_color(cx.theme().foreground)
-                .child(TitleBar::new().child(div().text_xs().child(crate::window_title())))
+                .child(TitleBar::new().child(theme::title_text(crate::window_title())))
                 .child(self.header.clone())
                 .when_some(
                     banner::connection_banner(self.state, cx.listener(|this, _: &ClickEvent, _, _| this.link.retry())),
@@ -855,6 +855,9 @@ mod tests {
 
     /// The width of the windows the layout tests open, in logical pixels.
     const WIDTH: f32 = 1000.0;
+    /// How far inside its edge of the window the title may sit: the padding of the title bar, which is 12 px, or the 80 px
+    /// macOS keeps free at the left for its own window buttons.
+    const TITLE_EDGE: f32 = 100.0;
 
     /// The Portal window as it opens before the service has answered (no Welcome among the early events), in the language
     /// of `code`. The sender keeps the channel of the link's events open, as a connecting Portal has it.
@@ -969,6 +972,41 @@ mod tests {
             1,
             "the window is not destroyed while the app runs"
         );
+    }
+
+    /// The title bar mirrors as a whole, as the legacy one did: in a right-to-left language the caption buttons are at the
+    /// left (gpui-component draws them there) and the window title is at the start edge, the right, not beside the
+    /// buttons.
+    #[gpui_kit::test]
+    fn rtl_title_bar_puts_the_title_at_the_start_edge(cx: &mut TestAppContext) {
+        let (_app, window, _events) = portal_before_the_welcome("EN", cx);
+        let (title, gear) = (
+            bounds_of("window-title", window),
+            bounds_of("header-settings-gear", window),
+        );
+        assert!(
+            f32::from(title.left()) <= TITLE_EDGE,
+            "English: the title starts at the left edge: {title:?}"
+        );
+        assert!(
+            title.right() <= gear.left(),
+            "English: the title {title:?} is left of the gear {gear:?}"
+        );
+        for code in ["AR", "HE"] {
+            let (_app, window, _events) = portal_before_the_welcome(code, cx);
+            let (title, gear) = (
+                bounds_of("window-title", window),
+                bounds_of("header-settings-gear", window),
+            );
+            assert!(
+                WIDTH - f32::from(title.right()) <= TITLE_EDGE,
+                "{code}: the title ends at the right edge: {title:?}"
+            );
+            assert!(
+                gear.right() <= title.left(),
+                "{code}: the title {title:?} is right of the gear {gear:?}"
+            );
+        }
     }
 
     #[test]

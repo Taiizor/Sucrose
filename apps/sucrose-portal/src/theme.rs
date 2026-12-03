@@ -216,6 +216,19 @@ pub fn row() -> Div {
     }
 }
 
+/// The title of a window as the child of gpui-component's `TitleBar`: at the start edge of the bar, the left in LTR and
+/// the right in RTL, where the legacy title bar had it when the whole window mirrored. The bar that takes the children is
+/// a physical row of the component (only its caption buttons follow the layout direction), so the title sits in a row
+/// of ours that fills that bar.
+pub fn title_text(title: impl IntoElement) -> Div {
+    row().flex_1().child(
+        div()
+            .debug_selector(|| "window-title".to_string())
+            .text_xs()
+            .child(title),
+    )
+}
+
 /// Styling helpers by logical edge: `start` is the left edge in LTR and the right edge in RTL, `end` the opposite. They read
 /// [`direction`], so a call site needs no `cx` and no language check. Physical edge calls are kept out of the Portal's own
 /// views by the test `no_physical_edges_outside_the_allow_list`.
