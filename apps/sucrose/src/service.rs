@@ -42,7 +42,7 @@ use sucrose_ipc::{
 };
 use sucrose_platform::{
     EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers, MonitorInfo,
-    PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayLabels,
+    PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry,
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
@@ -60,7 +60,7 @@ use crate::{
     i18n,
     install::{InstallStage, InstallWorker, Prerequisite, SystemSteps},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
-    lifecycle::{Closing, exit_key, should_exit, start_actions},
+    lifecycle::{Closing, should_exit, start_actions},
     modules::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
         tray_action,
@@ -81,6 +81,7 @@ use crate::{
     topology::{
         Debounce, SlotMap, TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, TimerCommand, primary, web_profile_owner, with_area,
     },
+    tray_menu::{self, MenuChange, RunningWallpaper, TrayCommand, TrayState},
 };
 
 /// What the threads of the service tell its main thread.
@@ -1548,34 +1549,172 @@ fn open_failed_tooltip() -> String {
     i18n::tr("Service.Tooltip.OpenFailed")
 }
 
-/// Builds the tray icon with the tooltip of `status` and the exit item labelled for `app_exit`. What the user
-/// chooses reaches the main thread as `Event::Tray`. Without the icon Sucrose can only be stopped from Task Manager,
-/// so a failure says so.
-fn create_tray(status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Notifier) -> Result<Tray, PlatformError> {
-    let labels = TrayLabels {
-        open: i18n::tr("Launcher.OpenText"),
-        exit: i18n::tr(exit_key(app_exit)),
-    };
+/// What the tray menu needs the service to remember between two events.
+#[derive(Default)]
+struct TrayMemo {
+    /// The entries the tray shows now.
+    shown: Vec<TrayEntry>,
+    /// The theme a tray Close closed, while nothing is selected any more (Span and Duplicate clear `Library.Selected` when a
+    /// wallpaper is removed): Open Wallpaper starts it again, as the legacy tray starts the selected theme after Close.
+    closed_theme: Option<String>,
+    /// The last look at whether the theme Open Wallpaper would start can start.
+    startable: Option<StartableCheck>,
+}
+
+/// One answer of the gate for the theme Open Wallpaper would start, kept for a few seconds: the menu is rebuilt after
+/// every event and must not read the theme's files each time.
+struct StartableCheck {
+    location: PathBuf,
+    folder: String,
+    startable: bool,
+    at: Instant,
+}
+
+/// How long [`StartableCheck`] holds.
+const STARTABLE_TTL: Duration = Duration::from_secs(5);
+
+impl TrayMemo {
+    /// The theme Open Wallpaper starts: the selected one, else the one a tray Close closed.
+    fn candidate(&self, host: &SettingsHost) -> Option<String> {
+        let selected = &host.settings().library.selected;
+        if selected.is_empty() {
+            self.closed_theme.clone()
+        } else {
+            Some(selected.clone())
+        }
+    }
+
+    /// Whether the library holds a theme Open Wallpaper can start: it exists and its version is one the app can use
+    /// (the legacy rule of the item).
+    fn startable(&mut self, host: &SettingsHost, legacy_root: Option<&Path>) -> bool {
+        let (Some(root), Some(folder)) = (legacy_root, self.candidate(host)) else {
+            return false;
+        };
+        let location = host.settings().library_location(root);
+        if let Some(check) = &self.startable
+            && check.location == location
+            && check.folder == folder
+            && check.at.elapsed() < STARTABLE_TTL
+        {
+            return check.startable;
+        }
+        let startable = check_selected(&location, &folder, &app_version(), PLAYABLE).is_ok();
+        self.startable = Some(StartableCheck {
+            location,
+            folder,
+            startable,
+            at: Instant::now(),
+        });
+        startable
+    }
+}
+
+/// The monitors that run a wallpaper now: a renderer runs for the monitor and no rule closed it.
+fn running_wallpapers(fleet: &Fleet, supervisor: &Supervisor) -> Vec<RunningWallpaper> {
+    let running = supervisor.slots();
+    fleet
+        .monitors
+        .iter()
+        .filter(|monitor| {
+            fleet
+                .slots
+                .slot_of(&monitor.id)
+                .is_some_and(|slot| running.contains(&slot) && !fleet.rule_closed.is_closed(slot))
+        })
+        .map(|monitor| RunningWallpaper {
+            monitor_id: monitor.id.clone(),
+        })
+        .collect()
+}
+
+/// What the tray menu is built from, read from the state the service holds now.
+fn tray_state(
+    host: &SettingsHost,
+    fleet: &Fleet,
+    supervisor: &Supervisor,
+    portal_running: bool,
+    memo: &mut TrayMemo,
+    legacy_root: Option<&Path>,
+) -> TrayState {
+    let running = running_wallpapers(fleet, supervisor);
+    if !running.is_empty() {
+        // A wallpaper plays again: what a Close remembered is no longer wanted.
+        memo.closed_theme = None;
+    }
+    let startable_selected = running.is_empty() && memo.startable(host, legacy_root);
+    TrayState {
+        running,
+        rule: fleet.rule_state(),
+        portal_running,
+        startable_selected,
+        app_exit: host.settings().general.app_exit,
+    }
+}
+
+/// Builds the tray icon with the tooltip of `status` and the menu of `entries`. What the user chooses reaches the main
+/// thread as `Event::Tray`. Without the icon Sucrose can only be stopped from Task Manager, so a failure says so.
+fn create_tray(
+    status: &Status,
+    rule: ActiveRule,
+    entries: &[TrayEntry],
+    notifier: &Notifier,
+) -> Result<Tray, PlatformError> {
     let notifier = notifier.clone();
     // A tray built while a rule holds the wallpaper starts grey.
-    let tray = Tray::new(tray_icon(rule), &tray_tooltip(status, rule), &labels, move |action| {
+    let tray = Tray::new(tray_icon(rule), &tray_tooltip(status, rule), entries, move |action| {
         notifier.send(Event::Tray(action));
     })
     .inspect_err(|_| {
         tracing::error!("without the tray icon Sucrose can only be stopped from Task Manager");
     })?;
-    tracing::info!(open = %labels.open, exit = %labels.exit, "tray icon ready");
     tracing::info!(
         locale = i18n::locale(),
-        items = ?[TrayAction::Open, TrayAction::Exit],
+        items = ?tray_menu::actions(entries),
         "tray menu built"
     );
     Ok(tray)
 }
 
-/// The tray as a module (D-008): not built at all when `enabled` is false.
-fn build_tray(enabled: bool, status: &Status, rule: ActiveRule, app_exit: bool, notifier: &Notifier) -> Option<Tray> {
-    start_module("tray", enabled, || create_tray(status, rule, app_exit, notifier))
+/// The tray as a module (D-008): not built at all when `enabled` is false. The menu is built from `state`; `memo` then
+/// holds what the tray shows.
+fn build_tray(
+    enabled: bool,
+    status: &Status,
+    rule: ActiveRule,
+    state: &TrayState,
+    memo: &mut TrayMemo,
+    notifier: &Notifier,
+) -> Option<Tray> {
+    let entries = tray_menu::build(state);
+    let tray = start_module("tray", enabled, || create_tray(status, rule, &entries, notifier));
+    memo.shown = if tray.is_some() { entries } else { Vec::new() };
+    tray
+}
+
+/// Puts the tray menu in step with `state` after an event: nothing when the entries are the ones shown, the items changed in
+/// place when only texts or enabled flags differ, a new menu when the sequence of items differs. Runs on the loop thread
+/// only (muda items belong to the thread that pumps the loop).
+fn refresh_tray(tray: Option<&mut Tray>, memo: &mut TrayMemo, state: &TrayState) {
+    let Some(tray) = tray else {
+        return;
+    };
+    let entries = tray_menu::build(state);
+    let change = tray_menu::changes(&memo.shown, &entries);
+    if change == MenuChange::Same {
+        return;
+    }
+    match tray.apply(&entries) {
+        Ok(()) => {
+            let items = tray_menu::actions(&entries);
+            if change == MenuChange::Rebuild {
+                tracing::info!(locale = i18n::locale(), ?items, "tray menu built");
+            } else {
+                tracing::info!(locale = i18n::locale(), ?items, "tray menu updated");
+            }
+            memo.shown = entries;
+        }
+        Err(error) => tracing::warn!(%error, "cannot update the tray menu"),
+    }
 }
 
 /// The Portal executable that sits next to this one.
@@ -1740,17 +1879,26 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
 
     let tray_proxy = event_loop.proxy();
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
+    let legacy_root = legacy_data_dir();
+    let mut tray_memo = TrayMemo::default();
+    let first_menu = tray_state(
+        &host,
+        &fleet,
+        &supervisor,
+        false,
+        &mut tray_memo,
+        legacy_root.as_deref(),
+    );
     let mut tray = build_tray(
         plan.app_visible,
         &status,
         fleet.rule(),
-        host.settings().general.app_exit,
+        &first_menu,
+        &mut tray_memo,
         &notifier,
     );
     // The rule the tray shows, so that only a change of it touches the icon.
     let mut tray_rule: ActiveRule = None;
-    // Whether the Open item is enabled: it is greyed out while the Portal is open.
-    let mut open_enabled = true;
     // Startup with the OS: the entry is always this executable's own, and the C# entry is looked up only when the
     // Portal asks (the General page opens), so the last answer is kept for the other replies.
     let startup_exe = std::env::current_exe().unwrap_or_default();
@@ -1802,7 +1950,6 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut last_runtime: Option<RuntimeState> = None;
     // The engine report last offered to the Portal, so that only a change is sent; reset when a Portal registers or asks.
     let mut last_engines: Option<EngineReportView> = None;
-    let legacy_root = legacy_data_dir();
     let timers = event_loop.timers();
     // The memory report exists only while a Portal is connected (D-19): nothing runs until one registers.
     let mut memory = MemoryModule::default();
@@ -2133,15 +2280,22 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 check_exit = true;
                                                 match tray_action(tray.is_some(), *visible) {
                                                     ModuleAction::Create => {
+                                                        let menu = tray_state(
+                                                            &host,
+                                                            &fleet,
+                                                            &supervisor,
+                                                            portals.registered_pid().is_some(),
+                                                            &mut tray_memo,
+                                                            legacy_root.as_deref(),
+                                                        );
                                                         tray = build_tray(
                                                             true,
                                                             &status,
                                                             fleet.rule(),
-                                                            host.settings().general.app_exit,
+                                                            &menu,
+                                                            &mut tray_memo,
                                                             &notifier,
                                                         );
-                                                        // A new item is enabled; the sync after the events fixes it.
-                                                        open_enabled = true;
                                                     }
                                                     ModuleAction::Drop => {
                                                         tray = None;
@@ -2150,12 +2304,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                     ModuleAction::Keep => {}
                                                 }
                                             }
-                                            // The exit item says Close Applications or Exit, live.
-                                            if let SettingChange::AppExit(app_exit) = &stored
-                                                && let Some(tray) = &tray
-                                            {
-                                                tray.set_exit_label(&i18n::tr(exit_key(*app_exit)));
-                                            }
+                                            // The exit item says Close Applications or Exit, live: the menu is rebuilt from the
+                                            // state at the end of this pass.
                                             // The wallpaper of that type restarts on the new engine, and the report
                                             // (fallbacks) is sent again at the end of this pass.
                                             if let Some(kind) = engine_change_kind(&stored) {
@@ -2697,12 +2847,117 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             check_exit = true;
                         }
                     }
+                    // The other items: what each means comes from `tray_menu::route`, from the state the menu was built from.
+                    Event::Tray(action) => {
+                        let menu = tray_state(
+                            &host,
+                            &fleet,
+                            &supervisor,
+                            portals.registered_pid().is_some(),
+                            &mut tray_memo,
+                            legacy_root.as_deref(),
+                        );
+                        let command = tray_menu::route(action, &menu);
+                        if quitting {
+                            tracing::debug!(?command, "a tray item was chosen while the service stops, ignored");
+                        } else {
+                            match command {
+                                TrayCommand::OpenPortal(page) => {
+                                    if portals.registered_pid().is_some() {
+                                        // The item is greyed out while the Portal is open, but a click that was already
+                                        // on its way is not: bring the open Portal to the page.
+                                        portals.send(PortalEvent::Focus { page: Some(page) });
+                                    } else if spawn_pending(portal_spawned, Instant::now()) {
+                                        tracing::debug!("Settings chosen while the Portal is starting, ignored");
+                                    } else {
+                                        match open_portal(Some(page)) {
+                                            Ok(()) => portal_spawned = Some(Instant::now()),
+                                            Err(error) => {
+                                                tracing::error!(%error, "cannot open the Portal from the tray");
+                                                if let Some(tray) = &tray {
+                                                    tray.set_tooltip(&open_failed_tooltip());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                TrayCommand::OpenUrl(url) => match platform.open_url(url) {
+                                    Ok(()) => tracing::info!("the issue page was opened in the browser"),
+                                    Err(error) => tracing::warn!(%error, "cannot open the issue page"),
+                                },
+                                TrayCommand::Close(monitors) => {
+                                    tracing::info!(monitors = monitors.len(), "Close Wallpaper chosen from the tray");
+                                    let closed = close_wallpapers(
+                                        &monitors,
+                                        &mut host,
+                                        &mut fleet,
+                                        &Ctx {
+                                            supervisor: &supervisor,
+                                            renderers: &renderers,
+                                        },
+                                    );
+                                    if closed.theme.is_some() {
+                                        tray_memo.closed_theme = closed.theme;
+                                    }
+                                    if let Some(next) = closed.status {
+                                        status = next;
+                                        tracing::info!(status = %status.text(), "wallpaper status");
+                                        if let Some(tray) = &tray {
+                                            show_tray(tray, &status, fleet.rule());
+                                        }
+                                    }
+                                }
+                                TrayCommand::Reload(monitors) => {
+                                    match reload_wallpapers(&host, &mut fleet, legacy_root.as_deref(), &renderers) {
+                                        Ok(closed) => tracing::info!(
+                                            monitors = monitors.len(),
+                                            renderers = closed,
+                                            "Reload Wallpaper chosen from the tray, the wallpapers restart"
+                                        ),
+                                        Err(reason) => tracing::warn!(%reason, "the wallpapers could not be reloaded"),
+                                    }
+                                }
+                                TrayCommand::OpenWallpaper => {
+                                    if let Some(folder) = tray_memo.candidate(&host) {
+                                        let done = handle_use(
+                                            &folder,
+                                            &mut host,
+                                            &mut fleet,
+                                            legacy_root.as_deref(),
+                                            platform.as_ref(),
+                                            &Ctx {
+                                                supervisor: &supervisor,
+                                                renderers: &renderers,
+                                            },
+                                        );
+                                        tracing::info!(outcome = ?done.outcome, "Open Wallpaper chosen from the tray");
+                                        if let Some(next) = done.status {
+                                            status = next;
+                                            tracing::info!(status = %status.text(), "wallpaper status");
+                                            if let Some(tray) = &tray {
+                                                show_tray(tray, &status, fleet.rule());
+                                            }
+                                        }
+                                    }
+                                }
+                                // Open and the exit item are handled by their own arms above.
+                                TrayCommand::Open | TrayCommand::Exit => {}
+                            }
+                        }
+                    }
                     Event::Launch { page, reply } => {
                         // A launch while the tray is wanted but was removed by Exit shows it again (the legacy
                         // relaunch does the same).
                         if !quitting && tray.is_none() && host.settings().general.app_visible {
-                            tray = build_tray(true, &status, fleet.rule(), host.settings().general.app_exit, &notifier);
-                            open_enabled = true;
+                            let menu = tray_state(
+                                &host,
+                                &fleet,
+                                &supervisor,
+                                portals.registered_pid().is_some(),
+                                &mut tray_memo,
+                                legacy_root.as_deref(),
+                            );
+                            tray = build_tray(true, &status, fleet.rule(), &menu, &mut tray_memo, &notifier);
                         }
                         let answer = if quitting {
                             LaunchReply::Refused {
@@ -2763,14 +3018,6 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             {
                 tracing::info!("nothing needs the service, exiting");
                 tray_proxy.quit();
-            }
-            // The Open item is greyed out exactly while a Portal is registered.
-            let portal_open = portals.registered_pid().is_some();
-            if open_enabled == portal_open {
-                open_enabled = !portal_open;
-                if let Some(tray) = &tray {
-                    tray.set_open_enabled(open_enabled);
-                }
             }
             // The memory report follows the Portal: started when one is registered, stopped when it is gone.
             if !quitting {
@@ -3001,6 +3248,19 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Flow::Continue
         }
         })();
+        // The menu follows the state after every event, not only when it opens (UI-SPEC "Tray menu"): a wallpaper that
+        // started or stopped, a rule, the Portal coming or going, AppExit, the selection, the language.
+        if tray.is_some() {
+            let menu = tray_state(
+                &host,
+                &fleet,
+                &supervisor,
+                portals.registered_pid().is_some(),
+                &mut tray_memo,
+                legacy_root.as_deref(),
+            );
+            refresh_tray(tray.as_mut(), &mut tray_memo, &menu);
+        }
         sync_graphic_adapter(
             &mut graphic_resolved,
             &mut fleet,
@@ -6540,6 +6800,54 @@ fn plan_for(
     // Debug formatting for the text a theme or the settings supply: control characters show as escapes.
     tracing::info!(theme = ?selected, kind = ?theme.info.kind, source = ?theme.info.source, "selected theme");
     job_for(&theme, engine, pause, theme_mode, user_agent, engines)
+}
+
+/// What a tray Close did.
+struct ClosedByTray {
+    /// The new tray status, when no renderer is left.
+    status: Option<Status>,
+    /// The theme that was closed, for Open Wallpaper to start again.
+    theme: Option<String>,
+}
+
+/// Close Wallpaper from the tray (D-33): every monitor in `monitors` loses its wallpaper through the path of the Portal's
+/// Remove Wallpaper (T-05-13): in Per display the entry of each monitor leaves the assignments and its renderer closes;
+/// in Span and Duplicate the single wallpaper stops. No theme or file is deleted and no C# process is touched.
+fn close_wallpapers(monitors: &[String], host: &mut SettingsHost, fleet: &mut Fleet, ctx: &Ctx<'_>) -> ClosedByTray {
+    let selected = host.settings().library.selected.clone();
+    let theme = Some(selected)
+        .filter(|selected| !selected.is_empty())
+        .or_else(|| monitors.first().map(|id| fleet.theme_of_monitor(id)))
+        .filter(|theme| !theme.is_empty());
+    let mut status = None;
+    if fleet.placement.mode == DisplayScreenType::PerDisplay {
+        for id in monitors {
+            let Some(stable) = fleet
+                .monitors
+                .iter()
+                .find(|monitor| monitor.id == *id)
+                .map(|monitor| monitor.stable_id().to_owned())
+            else {
+                continue;
+            };
+            status = handle_remove(Some(&stable), host, fleet, ctx).or(status);
+        }
+    } else if !monitors.is_empty() {
+        status = handle_remove(None, host, fleet, ctx);
+    }
+    ClosedByTray { status, theme }
+}
+
+/// Reload Wallpaper from the tray (D-33): the wallpapers of every theme that has a job restart, built again from the
+/// settings as saved now, through the restart of the Portal's prompt. Returns how many renderers were closed to come back.
+fn reload_wallpapers(
+    host: &SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&Path>,
+    renderers: &SharedRenderers,
+) -> Result<usize, String> {
+    let engines: Vec<EngineType> = fleet.jobs.values().map(|job| job.engine).collect();
+    restart_wallpapers(&engines, host, fleet, legacy_root, renderers)
 }
 
 /// The wallpaper type whose engine `change` sets, `None` for every other setting.

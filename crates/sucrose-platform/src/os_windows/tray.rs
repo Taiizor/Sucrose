@@ -1,10 +1,10 @@
-//! The notification-area icon of the service: a tooltip and a menu with Open and an exit item (TRAY-01, D-14).
+//! The notification-area icon of the service: a tooltip and a menu the service builds from its state (TRAY-01, TRAY-02, D-14).
 
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use tray_icon::{
     Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
-    menu::{Menu, MenuEvent, MenuId, MenuItem},
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 use windows::Win32::UI::{
     HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi},
@@ -12,7 +12,7 @@ use windows::Win32::UI::{
 };
 
 use super::os_error;
-use crate::{PlatformError, TrayAction, TrayLabels, icon};
+use crate::{PlatformError, TrayAction, TrayEntry, icon};
 
 /// The icon resource format version `CreateIconFromResourceEx` expects.
 const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
@@ -20,10 +20,10 @@ const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 /// What the service wants to hear when the user acts on the icon.
 type Callback = Arc<dyn Fn(TrayAction) + Send + Sync>;
 
-/// Which menu items and icon the process-wide event handlers answer for, and whom they tell.
+/// Which menu items and icon the process-wide event handlers answer for, and whom they tell. Only the ids of the menu the
+/// icon shows now are in `items` (T-05-11): the wiring is replaced with the menu, so an id of an old menu is ignored.
 struct Wiring {
-    open: MenuId,
-    exit: MenuId,
+    items: Vec<(MenuId, TrayAction)>,
     icon: TrayIconId,
     on_action: Callback,
 }
@@ -43,14 +43,8 @@ fn install_handlers() {
     HANDLERS.call_once(|| {
         MenuEvent::set_event_handler(Some(|event: MenuEvent| {
             let routed = wiring().as_ref().and_then(|wiring| {
-                let action = if event.id == wiring.open {
-                    TrayAction::Open
-                } else if event.id == wiring.exit {
-                    TrayAction::Exit
-                } else {
-                    return None;
-                };
-                Some((action, Arc::clone(&wiring.on_action)))
+                let (_, action) = wiring.items.iter().find(|(id, _)| *id == event.id)?;
+                Some((*action, Arc::clone(&wiring.on_action)))
             });
             if let Some((action, on_action)) = routed {
                 on_action(action);
@@ -79,8 +73,34 @@ fn install_handlers() {
 /// The service's tray icon. Dropping it removes the icon.
 pub struct Tray {
     icon: TrayIcon,
-    open: MenuItem,
-    exit: MenuItem,
+    /// The entries the menu shows now, so [`Tray::apply`] can tell a new text from a new structure.
+    shown: Vec<TrayEntry>,
+    /// The menu item of each `TrayEntry::Item` of `shown`, in order.
+    items: Vec<MenuItem>,
+}
+
+/// A menu built from `entries`: the menu, its items in the order of the `Item` entries and their ids with the action each
+/// one stands for.
+type Built = (Menu, Vec<MenuItem>, Vec<(MenuId, TrayAction)>);
+
+fn build_menu(entries: &[TrayEntry]) -> Result<Built, PlatformError> {
+    let menu = Menu::new();
+    let mut items = Vec::new();
+    let mut ids = Vec::new();
+    for entry in entries {
+        match entry {
+            TrayEntry::Item { action, text, enabled } => {
+                let item = MenuItem::new(text, *enabled, None);
+                menu.append(&item).map_err(|e| menu_error(&e))?;
+                ids.push((item.id().clone(), *action));
+                items.push(item);
+            }
+            TrayEntry::Separator => menu
+                .append(&PredefinedMenuItem::separator())
+                .map_err(|e| menu_error(&e))?,
+        }
+    }
+    Ok((menu, items, ids))
 }
 
 impl std::fmt::Debug for Tray {
@@ -115,21 +135,17 @@ fn menu_error(error: &tray_icon::menu::Error) -> PlatformError {
 }
 
 impl Tray {
-    /// Shows the tray icon with the tooltip and a menu of two items, Open and the exit item, labelled by `labels`.
-    /// Choosing an item, or a left double-click on the icon (Open), calls `on_action` on the thread that pumps the
-    /// message loop, so it must only hand the action over (for example to a channel). Must run on that thread.
+    /// Shows the tray icon with the tooltip and a menu of `entries`. Choosing an item, or a left double-click on the icon
+    /// (Open), calls `on_action` on the thread that pumps the message loop, so it must only hand the action over (for
+    /// example to a channel). Must run on that thread.
     pub fn new(
         ico: &[u8],
         tooltip: &str,
-        labels: &TrayLabels,
+        entries: &[TrayEntry],
         on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Result<Self, PlatformError> {
         let icon = load_icon(ico)?;
-        let open = MenuItem::new(&labels.open, true, None);
-        let exit = MenuItem::new(&labels.exit, true, None);
-        let menu = Menu::new();
-        menu.append(&open).map_err(|e| menu_error(&e))?;
-        menu.append(&exit).map_err(|e| menu_error(&e))?;
+        let (menu, items, ids) = build_menu(entries)?;
         install_handlers();
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -143,12 +159,43 @@ impl Tray {
                 message: e.to_string(),
             })?;
         *wiring() = Some(Wiring {
-            open: open.id().clone(),
-            exit: exit.id().clone(),
+            items: ids,
             icon: tray.id().clone(),
             on_action: Arc::new(on_action),
         });
-        Ok(Self { icon: tray, open, exit })
+        Ok(Self {
+            icon: tray,
+            shown: entries.to_vec(),
+            items,
+        })
+    }
+
+    /// Puts the menu in step with `entries`. When only texts or enabled flags differ from what is shown, the items
+    /// change in place; when the sequence of actions or separators differs, the menu is replaced by a new one and the
+    /// wiring of the old ids goes with it. Must run on the thread that pumps the message loop.
+    pub fn apply(&mut self, entries: &[TrayEntry]) -> Result<(), PlatformError> {
+        if TrayEntry::same_structure(&self.shown, entries) {
+            let mut items = self.items.iter();
+            for entry in entries {
+                if let (TrayEntry::Item { text, enabled, .. }, Some(item)) = (entry, items.next()) {
+                    if item.text() != *text {
+                        item.set_text(text);
+                    }
+                    if item.is_enabled() != *enabled {
+                        item.set_enabled(*enabled);
+                    }
+                }
+            }
+        } else {
+            let (menu, items, ids) = build_menu(entries)?;
+            self.icon.set_menu(Some(Box::new(menu)));
+            self.items = items;
+            if let Some(current) = wiring().as_mut().filter(|wiring| wiring.icon == *self.icon.id()) {
+                current.items = ids;
+            }
+        }
+        self.shown = entries.to_vec();
+        Ok(())
     }
 
     /// Replaces the icon with the best entry of the ICO file `ico`; a file that cannot be read leaves the icon as it
@@ -170,16 +217,6 @@ impl Tray {
             tracing::warn!(%error, "cannot update the tray tooltip");
         }
     }
-
-    /// Enables or greys out the Open item (it is greyed out while the Portal is open).
-    pub fn set_open_enabled(&self, enabled: bool) {
-        self.open.set_enabled(enabled);
-    }
-
-    /// Replaces the text of the exit item (it follows AppExit).
-    pub fn set_exit_label(&self, label: &str) {
-        self.exit.set_text(label);
-    }
 }
 
 impl Drop for Tray {
@@ -187,7 +224,7 @@ impl Drop for Tray {
         // The callback holds what the service needs for this run; later events of this icon are not wanted. A tray
         // built after this one owns the wiring by then and is left alone.
         let mut current = wiring();
-        if current.as_ref().is_some_and(|wiring| wiring.open == *self.open.id()) {
+        if current.as_ref().is_some_and(|wiring| wiring.icon == *self.icon.id()) {
             *current = None;
         }
     }

@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     AppWindow, AppWindowError, DpiAwareness, Flow, LoopEnd, LoopEvent, Placement, PlatformError, RectPx, TrayAction,
-    TrayLabels,
+    TrayEntry,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
     input::{InputEvent, MouseButton, ShellPress},
@@ -185,7 +185,7 @@ impl Tray {
     pub fn new(
         _ico: &[u8],
         _tooltip: &str,
-        _labels: &TrayLabels,
+        _entries: &[TrayEntry],
         _on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Result<Self, PlatformError> {
         Err(PlatformError::Unsupported("tray icon"))
@@ -198,10 +198,9 @@ impl Tray {
     pub fn set_tooltip(&self, _tooltip: &str) {}
 
     /// Does nothing on this OS.
-    pub fn set_open_enabled(&self, _enabled: bool) {}
-
-    /// Does nothing on this OS.
-    pub fn set_exit_label(&self, _label: &str) {}
+    pub fn apply(&mut self, _entries: &[TrayEntry]) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 /// An Application wallpaper's program. Not available on this OS: nothing can start an exe and embed its window here.

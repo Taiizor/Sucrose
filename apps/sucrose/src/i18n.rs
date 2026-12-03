@@ -4,8 +4,8 @@
 //! The locale of rust-i18n is a process-wide setting, which the parallel tests of this crate would share; a test build
 //! keeps it per thread instead, the rest of the module is the same.
 
-use sucrose_core::language::{Language, Source};
 use sucrose_config::model::Settings;
+use sucrose_core::language::{Language, Source};
 
 /// The language the service labels its texts in now, as its lowercase locale code; English before the first [`apply`].
 #[cfg(not(test))]
@@ -111,6 +111,14 @@ mod tests {
 
     #[test]
     fn applying_a_language_changes_every_text_of_this_thread() {
+        // English again when the test ends, even by a panic: a single-threaded run shares the thread between tests.
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                apply(ENGLISH, Source::Default);
+            }
+        }
+        let _restore = Restore;
         let turkish = Language::from_code("TR").expect("Turkish is one of the 25");
         apply(turkish, Source::Settings);
         assert_eq!(locale(), "tr");

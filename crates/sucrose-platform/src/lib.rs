@@ -49,22 +49,64 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 
-/// What the user chose on the tray icon (D-14).
+/// What the user chose on the tray icon (D-14, TRAY-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     /// Open Sucrose: from the menu item or a left double-click on the icon.
     Open,
+    /// Close Wallpaper, or Close All Wallpapers while more than one monitor runs one (D-33).
+    CloseWallpapers,
+    /// Reload Wallpaper, or Reload All Wallpapers likewise (D-33).
+    ReloadWallpapers,
+    /// Open Wallpaper: start the selected theme while no wallpaper runs.
+    OpenWallpaper,
+    /// Settings: the Portal at the General page.
+    Settings,
+    /// Report Issue: the issue page in the default browser.
+    ReportIssue,
     /// The exit item: Close Applications or Exit, by what its label says.
     Exit,
 }
 
-/// The texts of the tray menu items. The service owns them, so the platform crate carries no language.
+/// One entry of the tray menu. The service owns the texts, so the platform crate carries no language.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayLabels {
-    /// The Open item.
-    pub open: String,
-    /// The exit item.
-    pub exit: String,
+pub enum TrayEntry {
+    /// An item that tells the service `action` when it is chosen.
+    Item {
+        /// What choosing the item means.
+        action: TrayAction,
+        /// The label.
+        text: String,
+        /// Whether the item can be chosen.
+        enabled: bool,
+    },
+    /// A separator line.
+    Separator,
+}
+
+impl TrayEntry {
+    /// Whether `old` and `new` have the same structure: the same sequence of separators and actions. Only the texts and
+    /// the enabled flags may differ then, and the menu changes in place; any other difference needs a new menu.
+    #[must_use]
+    pub fn same_structure(old: &[Self], new: &[Self]) -> bool {
+        old.len() == new.len()
+            && old.iter().zip(new).all(|pair| match pair {
+                (Self::Separator, Self::Separator) => true,
+                (Self::Item { action: a, .. }, Self::Item { action: b, .. }) => a == b,
+                _ => false,
+            })
+    }
+}
+
+/// Whether `url` is an address `Platform::open_url` may open: `https://` with a host, and no whitespace or control
+/// character anywhere (T-05-12). Nothing else (`http`, `file`, a program name, a path) is ever handed to the shell.
+#[must_use]
+pub fn is_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// A clock in nanoseconds that every process on this machine reads the same way, for comparing moments across
@@ -619,6 +661,13 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("detecting another application's sound"))
     }
 
+    /// Opens the `https://` address `url` in the default browser. Anything that is not an https address
+    /// ([`is_https_url`]) is refused with [`PlatformError::Failed`] and nothing is started.
+    fn open_url(&self, url: &str) -> Result<(), PlatformError> {
+        let _ = url;
+        Err(PlatformError::Unsupported("opening an address"))
+    }
+
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where
     /// the installer asks for one (Sucrose never elevates itself), waits for it to end and returns its exit code. A
     /// refused prompt or a launch failure is a [`PlatformError::Os`].
@@ -652,5 +701,80 @@ mod tests {
     #[test]
     fn memory_detail_is_empty_where_the_os_has_no_reading() {
         assert_eq!(super::memory_detail(), super::MemoryDetail::default());
+    }
+
+    #[test]
+    fn only_https_addresses_with_a_host_may_be_opened() {
+        use super::is_https_url;
+        assert!(is_https_url("https://github.com/Taiizor/Sucrose/issues/new/choose"));
+        assert!(is_https_url("https://example.org"));
+        assert!(is_https_url("https://example.org?x=1"));
+        for refused in [
+            "http://github.com",
+            "HTTPS://github.com",
+            "file:///C:/Windows/System32/calc.exe",
+            "calc.exe",
+            "C:\\Windows\\notepad.exe",
+            "https://",
+            "https:///path",
+            "https://?x=1",
+            "https://exa mple.org",
+            "https://example.org/\n",
+            "https://example.org/\u{0}",
+            "ftp://example.org",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(!is_https_url(refused), "{refused:?}");
+        }
+    }
+
+    fn item(action: super::TrayAction, text: &str, enabled: bool) -> super::TrayEntry {
+        super::TrayEntry::Item {
+            action,
+            text: text.to_owned(),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn a_menu_with_other_texts_or_flags_keeps_its_structure() {
+        use super::TrayAction::{Exit, Open};
+        let old = [
+            item(Open, "Open Sucrose", true),
+            super::TrayEntry::Separator,
+            item(Exit, "Exit", true),
+        ];
+        let relabelled = [
+            item(Open, "Sucrose'yi Aç", false),
+            super::TrayEntry::Separator,
+            item(Exit, "Çıkış", true),
+        ];
+        assert!(super::TrayEntry::same_structure(&old, &relabelled));
+        assert!(super::TrayEntry::same_structure(&[], &[]));
+    }
+
+    #[test]
+    fn a_menu_with_other_actions_or_separators_has_another_structure() {
+        use super::TrayAction::{CloseWallpapers, Exit, Open};
+        let old = [
+            item(Open, "a", true),
+            super::TrayEntry::Separator,
+            item(Exit, "b", true),
+        ];
+        let fewer = [item(Open, "a", true), item(Exit, "b", true)];
+        let swapped = [
+            item(Open, "a", true),
+            super::TrayEntry::Separator,
+            item(CloseWallpapers, "b", true),
+        ];
+        let separator_moved = [
+            super::TrayEntry::Separator,
+            item(Open, "a", true),
+            item(Exit, "b", true),
+        ];
+        assert!(!super::TrayEntry::same_structure(&old, &fewer));
+        assert!(!super::TrayEntry::same_structure(&old, &swapped));
+        assert!(!super::TrayEntry::same_structure(&old, &separator_moved));
     }
 }

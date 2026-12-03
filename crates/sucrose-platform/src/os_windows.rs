@@ -19,6 +19,7 @@ mod session;
 mod surface;
 mod tray;
 mod trust;
+mod url;
 
 use std::{
     io,
@@ -152,6 +153,10 @@ impl Platform for Current {
 
     fn verify_microsoft_signature(&self, path: &Path) -> Result<SignerInfo, TrustError> {
         trust::verify_microsoft_signature(path)
+    }
+
+    fn open_url(&self, url: &str) -> Result<(), PlatformError> {
+        url::open_url(url)
     }
 
     fn run_installer(&self, path: &Path, args: &str) -> Result<i32, PlatformError> {

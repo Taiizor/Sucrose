@@ -28,6 +28,7 @@ mod sound;
 mod startup;
 mod supervisor;
 mod topology;
+mod tray_menu;
 
 use std::process::ExitCode;
 
