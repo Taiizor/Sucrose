@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{PortalClient, TestService, service_runs};
+use std::time::{Duration, Instant};
+
+use common::{PortalClient, TestService, service_log, service_runs};
 use serde_json::json;
 use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange};
 
@@ -49,4 +51,83 @@ fn a_culture_change_is_saved_and_broadcast() {
         panic!("the first event is not a Welcome: {event:?}");
     };
     assert_eq!(settings.culture.as_deref(), Some("DE"));
+}
+
+/// The time of day of a log line, in microseconds: the line starts with the RFC 3339 time the default
+/// `tracing_subscriber::fmt` timer writes (`2026-12-03T23:00:33.443181Z`).
+fn micros_of_day(line: &str) -> Option<u64> {
+    let time = line.split_whitespace().next()?.split_once('T')?.1.trim_end_matches('Z');
+    let (clock, fraction) = time.split_once('.')?;
+    let mut parts = clock.split(':').map(|part| part.parse::<u64>());
+    let (hours, minutes, seconds) = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+    // Six digits are microseconds; a timer with fewer or more digits is scaled to them.
+    let digits: String = fraction.chars().take(6).collect();
+    let micros = format!("{digits:0<6}").parse::<u64>().ok()?;
+    Some(((hours * 60 + minutes) * 60 + seconds) * 1_000_000 + micros)
+}
+
+/// The log line that holds `first` and the first line after it that holds `second`, once both are in the service log (the
+/// log is written by a non-blocking worker, so a line may arrive a moment after the event it reports).
+fn two_lines_in_order(service: &TestService, first: &str, second: &str) -> Option<(String, String)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = service_log(service);
+        let mut lines = log.lines();
+        if let Some(earlier) = lines.find(|line| line.contains(first))
+            && let Some(later) = lines.find(|line| line.contains(second))
+        {
+            return Some((earlier.to_owned(), later.to_owned()));
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn a_culture_change_relabels_the_tray_within_a_second() {
+    if !service_runs("a_culture_change_relabels_the_tray_within_a_second") {
+        return;
+    }
+    // The tray is shown, as tests/portal.rs does for its tray tests.
+    let service = TestService::start("culture-tray", &json!({ "General": { "AppVisible": true } }));
+    let (mut portal, first) = PortalClient::hello(&service, None);
+    assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+
+    portal.request(&PortalRequest::Change(SettingChange::Culture(Some("DE".to_owned()))));
+
+    assert_eq!(
+        portal.next_event(),
+        Some(PortalEvent::Changed(SettingChange::Culture(Some("DE".to_owned()))))
+    );
+    let (applied, updated) = two_lines_in_order(
+        &service,
+        "service language applied code=\"de\"",
+        "tray menu updated locale=\"de\"",
+    )
+    .expect("the service log holds the language line and then the relabel line");
+    eprintln!("{applied}");
+    eprintln!("{updated}");
+    let (applied_at, updated_at) = (
+        micros_of_day(&applied).expect("the language line starts with a time"),
+        micros_of_day(&updated).expect("the relabel line starts with a time"),
+    );
+    // A midnight between the two lines is one day later.
+    let apart = (updated_at + 86_400_000_000 - applied_at) % 86_400_000_000;
+    assert!(
+        apart < 1_000_000,
+        "the menu was relabelled {apart} microseconds after the language changed"
+    );
+}
+
+#[test]
+fn the_time_of_a_log_line_is_read_in_microseconds() {
+    assert_eq!(
+        micros_of_day("2026-12-03T23:00:33.443181Z  INFO sucrose::i18n: x"),
+        Some(((23 * 60) * 60 + 33) * 1_000_000 + 443_181)
+    );
+    assert_eq!(micros_of_day("2026-12-03T00:00:01.5Z INFO"), Some(1_500_000));
+    assert_eq!(micros_of_day("no time here"), None);
 }

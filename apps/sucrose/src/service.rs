@@ -2306,6 +2306,18 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             }
                                             // The exit item says Close Applications or Exit, live: the menu is rebuilt from the
                                             // state at the end of this pass.
+                                            // The language: every text of the service follows in the same loop turn. The menu is
+                                            // relabelled at the end of this pass; the tooltip is set here.
+                                            if matches!(stored, SettingChange::Culture(_)) {
+                                                let os = platform.os_ui_language();
+                                                if i18n::language_changed(host.settings(), os.as_deref()) {
+                                                    let (language, source) = i18n::effective(host.settings(), os.as_deref());
+                                                    i18n::apply(language, source);
+                                                }
+                                                if let Some(tray) = &tray {
+                                                    show_tray(tray, &status, fleet.rule());
+                                                }
+                                            }
                                             // The wallpaper of that type restarts on the new engine, and the report
                                             // (fallbacks) is sent again at the end of this pass.
                                             if let Some(kind) = engine_change_kind(&stored) {
@@ -9820,6 +9832,35 @@ mod tests {
             assert!(sucrose_platform::icon::pick_ico_entry(ico, 16).is_some());
         }
         assert_ne!(TRAY_ICON, TRAY_ICON_GRAY);
+    }
+
+    #[test]
+    fn a_language_change_gives_the_tooltip_new_text() {
+        struct English;
+        impl Drop for English {
+            fn drop(&mut self) {
+                i18n::apply(sucrose_core::language::ENGLISH, sucrose_core::language::Source::Default);
+            }
+        }
+        let _english = English;
+        let paused = Some((RuleCondition::Lock, PerformanceType::Pause));
+        let playing = Status::Playing {
+            title: "Cyber Samurai".to_owned(),
+            fallback: None,
+        };
+        let before = (tray_tooltip(&playing, None), tray_tooltip(&playing, paused));
+        assert_eq!(before.0, "Sucrose — playing Cyber Samurai");
+        assert_eq!(before.1, "Paused: Session Lock");
+
+        let turkish = sucrose_core::language::Language::from_code("TR").expect("Turkish is one of the 25");
+        i18n::apply(turkish, sucrose_core::language::Source::Settings);
+        let after = (tray_tooltip(&playing, None), tray_tooltip(&playing, paused));
+
+        // The service's own sentences are English until their translations arrive (they read in English in every language);
+        // the legacy words inside them, Paused and Closed, follow the language.
+        assert_eq!(before.0, after.0, "a service-only sentence reads in English");
+        assert_ne!(before.1, after.1, "the rule line follows the language");
+        assert!(after.1.ends_with("Session Lock"), "{}", after.1);
     }
 
     #[test]

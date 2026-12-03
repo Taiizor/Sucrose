@@ -34,6 +34,11 @@ pub fn effective(settings: &Settings, os: Option<&str>) -> (Language, Source) {
     Language::effective(settings.general.culture.as_deref(), os)
 }
 
+/// Whether the settings and the OS language lead to another language than the one applied now.
+pub fn language_changed(settings: &Settings, os: Option<&str>) -> bool {
+    effective(settings, os).0.locale() != locale()
+}
+
 /// Makes `language` the language of every text of the service and logs it. `source` says where the choice came from.
 pub fn apply(language: Language, source: Source) {
     #[cfg(not(test))]
@@ -182,6 +187,26 @@ mod tests {
             "tr",
             "an unknown code counts as unset"
         );
+    }
+
+    #[test]
+    fn a_stored_code_or_the_os_language_that_differs_from_the_applied_one_is_a_change() {
+        let mut settings = Settings::default();
+        assert!(
+            !language_changed(&settings, None),
+            "English is applied and nothing else is asked for"
+        );
+        assert!(
+            language_changed(&settings, Some("tr-TR")),
+            "the OS language is another one"
+        );
+        settings.general.culture = Some("EN".to_owned());
+        assert!(
+            !language_changed(&settings, Some("tr-TR")),
+            "the stored code wins over the OS"
+        );
+        settings.general.culture = Some("DE".to_owned());
+        assert!(language_changed(&settings, None));
     }
 
     #[test]
