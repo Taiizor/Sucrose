@@ -323,7 +323,9 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
     fn full_text(&self) -> SharedString {
         match &self.suffix {
             None => self.title.clone(),
-            Some(suffix) => SharedString::from(format!("{} ({suffix})", self.title)),
+            // The title and the suffix are texts of their own: put together they are one right-to-left run in Arabic
+            // and Hebrew, or the suffix would stand at the left of the title it follows.
+            Some(suffix) => SharedString::from(crate::i18n::composed_line(&format!("{} ({suffix})", self.title))),
         }
     }
 
@@ -833,6 +835,41 @@ mod tests {
             .debug_bounds("select-value")
             .expect("the box shows the chosen option");
         assert_eq!(rest_pointer(value.center(), window), ["Built-in (Not installed)"]);
+    }
+
+    #[test]
+    fn rtl_a_choice_with_a_suffix_reads_as_one_right_to_left_line() {
+        let texts = || {
+            (
+                i18n::tr("Portal.MainWindow.MenuLibrary"),
+                i18n::tr("Portal.WallpaperSettingPage.Engine.NotInstalled"),
+            )
+        };
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let (title, suffix) = texts();
+            // The title and the suffix are each a run of their own; the line around them is one right-to-left run, so
+            // the suffix in its parentheses follows the title from the right.
+            assert_eq!(
+                Choice::new(1_u8, title.clone())
+                    .with_suffix(suffix.clone())
+                    .full_text()
+                    .as_ref(),
+                format!("\u{2067}{title} ({suffix})\u{2069}"),
+                "{locale}"
+            );
+            // Without a suffix the option is its title, which is a run already.
+            assert_eq!(Choice::new(1_u8, title.clone()).full_text(), title, "{locale}");
+        }
+        test_log::set_locale("en");
+        let (title, suffix) = texts();
+        assert_eq!(
+            Choice::new(1_u8, title.clone())
+                .with_suffix(suffix.clone())
+                .full_text()
+                .as_ref(),
+            format!("{title} ({suffix})")
+        );
     }
 
     #[test]

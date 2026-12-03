@@ -316,6 +316,18 @@ pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabl
     notes.iter().map(|note| &**note).collect::<Vec<&str>>().join(" ")
 }
 
+/// The description of the Startup row with the notes of [`startup_note`] after it. The description and each note are
+/// texts of their own, so with a note the description is a line put together from several texts: one right-to-left run
+/// in Arabic and Hebrew, or the notes would stand at the left of the description they follow.
+fn startup_description(note: &str) -> SharedString {
+    let base = tr("Portal.GeneralSettingPage.ApplicationStartup.Description");
+    if note.is_empty() {
+        base
+    } else {
+        SharedString::from(i18n::composed_line(&format!("{base} {note}")))
+    }
+}
+
 /// The options of the language row that show at once; the list scrolls beyond them.
 const LANGUAGE_VISIBLE: usize = 8;
 
@@ -972,17 +984,9 @@ impl Render for GeneralPage {
         .build(cx);
 
         // The notes are part of the description, so they wrap with it; they wait for the first answer of the service.
-        let description = {
-            let base = tr("Portal.GeneralSettingPage.ApplicationStartup.Description");
-            let note = self.startup_info.map_or_else(String::new, |info| {
-                startup_note(info.mode, info.entry_present, info.legacy_entry, info.disabled_by_os)
-            });
-            if note.is_empty() {
-                base
-            } else {
-                SharedString::from(format!("{base} {note}"))
-            }
-        };
+        let description = startup_description(&self.startup_info.map_or_else(String::new, |info| {
+            startup_note(info.mode, info.entry_present, info.legacy_entry, info.disabled_by_os)
+        }));
         let startup = SettingRow::new(tr("Portal.GeneralSettingPage.ApplicationStartup"), Some(description))
             .control(select_box(&self.startup, disabled), SELECT_WIDTH)
             .state(state)
@@ -1217,7 +1221,7 @@ mod tests {
 
     use super::{
         BackdropReason, LocationProblem, MoveEffect, Picked, backdrop_options, image_choice, move_effect,
-        precheck_destination, reason_text, startup_note, startup_options, truncate_path,
+        precheck_destination, reason_text, startup_description, startup_note, startup_options, truncate_path,
     };
     use crate::background::BackgroundError;
 
@@ -1463,6 +1467,40 @@ mod tests {
             assert!(startup_note(mode, true, true, false).contains(BOTH_APPS), "{mode:?}");
         }
         assert_eq!(startup_note(StartupMode::None, false, true, false), BOTH_APPS);
+    }
+
+    #[test]
+    fn rtl_the_startup_description_and_its_notes_are_one_right_to_left_line() {
+        use crate::i18n::{test_log, tr};
+        const DESCRIPTION: &str = "Portal.GeneralSettingPage.ApplicationStartup.Description";
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            // Two notes. Each text is a run of its own; the notes themselves stay plain text joined by a space.
+            let note = startup_note(StartupMode::Normal, false, true, false);
+            assert_eq!(
+                note,
+                format!(
+                    "{} {}",
+                    tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"),
+                    tr("Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry")
+                ),
+                "{locale}"
+            );
+            // The line around the description and its notes is one right-to-left run, so the notes follow the
+            // description from the right.
+            assert_eq!(
+                startup_description(&note).as_ref(),
+                format!("\u{2067}{} {note}\u{2069}", tr(DESCRIPTION)),
+                "{locale}"
+            );
+            // Without a note the description is the text of its key, which is a run already.
+            assert_eq!(startup_description(""), tr(DESCRIPTION), "{locale}");
+        }
+        test_log::set_locale("en");
+        assert_eq!(
+            startup_description(BOTH_APPS).as_ref(),
+            format!("{} {BOTH_APPS}", tr(DESCRIPTION))
+        );
     }
 
     #[test]

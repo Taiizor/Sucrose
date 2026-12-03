@@ -30,7 +30,7 @@ use crate::{
         install::open_install_dialog,
         restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
     },
-    i18n::{tr, tr_with},
+    i18n::{composed_line, tr, tr_with},
     ipc::ServiceLink,
     theme,
 };
@@ -401,7 +401,9 @@ pub fn alert_text(
         ),
     };
     match hint_text(engine, state) {
-        Some(hint) => SharedString::from(format!("{sentence} {hint}")),
+        // The sentence and the hint are texts of their own: put together they are one right-to-left run in Arabic and
+        // Hebrew, or the hint would stand at the left of the sentence it follows.
+        Some(hint) => SharedString::from(composed_line(&format!("{sentence} {hint}"))),
         None => sentence,
     }
 }
@@ -1902,6 +1904,52 @@ mod tests {
             ),
             "mpv isn't available, so Video wallpapers play with libVLC for now. The mpv files are missing or can't be loaded. Reinstall Sucrose to repair them."
         );
+    }
+
+    #[test]
+    fn rtl_the_engine_alert_with_its_hint_is_one_right_to_left_line() {
+        use super::{engine_label_key, type_label_key};
+        use crate::i18n::{test_log, tr, tr_with};
+        let (kind, engine, fallback) = (
+            WallpaperType::Video,
+            EngineType::MpvPlayerLive,
+            EngineType::VlcPlayerLive,
+        );
+        let files = EngineState::NotLoadable {
+            reason: "x".to_owned(),
+            hint: HintView::FilesMissing,
+        };
+        for locale in ["ar", "he"] {
+            test_log::set_locale(locale);
+            let sentence = tr_with(
+                "Portal.WallpaperSettingPage.Engine.Fallback",
+                &[
+                    ("engine", &tr(engine_label_key(engine))),
+                    ("type", &tr(type_label_key(kind))),
+                    ("fallback", &tr(engine_label_key(fallback))),
+                ],
+            );
+            let hint = hint_text(engine, &files).expect("missing files have a hint");
+            // The sentence and the hint are each a run of their own; the line around them is one right-to-left run, so
+            // the hint follows the sentence from the right.
+            assert_eq!(
+                alert_text(kind, engine, Some(fallback), &files).as_ref(),
+                format!("\u{2067}{sentence} {hint}\u{2069}"),
+                "{locale}"
+            );
+            // Without a hint the alert is the sentence, which is a run already.
+            assert_eq!(
+                alert_text(
+                    kind,
+                    engine,
+                    Some(fallback),
+                    &EngineState::Unsupported { architecture: false }
+                ),
+                sentence,
+                "{locale}"
+            );
+        }
+        test_log::set_locale("en");
     }
 
     #[test]
