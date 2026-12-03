@@ -514,13 +514,16 @@ impl PerformancePage {
     }
 
     /// The language changed: every select holds its options in the new language again, with the same value chosen. The
-    /// adapter lists carry the translated empty text, so they are built again too.
+    /// adapter lists carry the translated empty text, so they are built again too. The hosts of the ping select are
+    /// names, not words, and stay.
     pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         super::row::set_choices(&self.pause, pause_choices(), window, cx);
         super::row::set_choices(&self.scope, scope_choices(), window, cx);
         for (_, select) in &self.actions {
             super::row::set_choices(select, action_choices(), window, cx);
         }
+        super::row::set_choices(&self.upload_unit, unit_choices(), window, cx);
+        super::row::set_choices(&self.download_unit, unit_choices(), window, cx);
         self.show_adapters(true, window, cx);
         cx.notify();
     }
@@ -537,6 +540,8 @@ impl PerformancePage {
                 .iter()
                 .map(|(_, select)| format!("{:?}", select.read(cx).selected_value())),
         );
+        shown.push(format!("{:?}", self.upload_unit.read(cx).selected_value()));
+        shown.push(format!("{:?}", self.download_unit.read(cx).selected_value()));
         shown
     }
 

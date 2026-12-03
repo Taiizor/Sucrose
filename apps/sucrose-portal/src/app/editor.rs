@@ -1509,11 +1509,14 @@ mod tests {
 
         // The Portal window, with the settings the service reported (the developer port field shows).
         // The stored language is English, so the run does not depend on the OS language of the machine.
-        let settings = PortalSettings {
+        let mut settings = PortalSettings {
             developer_mode: true,
             culture: Some("EN".to_owned()),
             ..PortalSettings::default()
         };
+        // The default view has no unit, and a select with no value could not show that the switch keeps it.
+        settings.performance.upload_type = "Megabyte".to_owned();
+        settings.performance.download_type = "Kilobyte".to_owned();
         let runtime = RuntimeState {
             selected: None,
             running: false,
@@ -1646,6 +1649,7 @@ mod tests {
                     &[],
                     "Portal.PerformanceSettingPage.Graphic.GraphicAdapter.Empty",
                 )),
+                titles(performance::unit_choices()),
                 titles(wallpaper::input_type_choices()),
                 titles(wallpaper::input_module_choices()),
                 titles(wallpaper::screen_layout_choices()),
@@ -1687,6 +1691,13 @@ mod tests {
                 "a select still lists {old:?}; the German list is {new:?}"
             );
         }
+        // Two selects hold the units (upload and download): one list given once would leave the other in the old language.
+        let units = titles(performance::unit_choices());
+        assert_eq!(
+            built.iter().filter(|list| **list == units).count(),
+            2,
+            "the upload and the download unit select each get their options again: {built:?}"
+        );
         // The new keys of the Rust-only texts have no German text yet (they fall back to English), the legacy ones do.
         let translated = german.iter().zip(&english).filter(|(new, old)| new != old).count();
         assert!(
