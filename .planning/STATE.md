@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-01-PLAN.md
-last_updated: "2026-12-03T14:30:55.341Z"
+stopped_at: Completed 05-02-PLAN.md
+last_updated: "2026-12-03T15:42:32.886Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: beec165c831328fd8eafc673345a3953ad50b5cd
+state_head: d5be17da859a6925135852591d3e8fa7eea8e127
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 171
+  completed_plans: 172
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 2 of 20
+Plan: 3 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -227,6 +227,7 @@ Progress: [█████░░░░░] 50%
 | Phase 04 P90 | 3 min | 2 tasks | 8 files |
 | Phase 04 P91 | 32 min | 3 tasks | 2 files |
 | Phase 05 P01 | 23 min | 2 tasks | 35 files |
+| Phase 05 P02 | 26min | 2 tasks | 20 files |
 
 ## Accumulated Context
 
@@ -503,6 +504,9 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-01: apply_language takes (language, source, cx) so the language applied log line carries its source
 - [Phase 05]: 05-01: a review-list entry whose text differs from its hash is reported as reviewed and does not fail --check; only a stale key fails
 - [Phase 05]: 05-01: synth-library --set refuses a value the settings model does not keep as written (Settings::from_slice reads invalid values as the default)
+- [Phase 05]: 05-02: the service stores General.Culture as the uppercase Language code and refuses a code outside the 25 languages
+- [Phase 05]: 05-02: the General select shows the applied language; a language the Portal has no texts for leaves the previous one and shows the save-failed toast
+- [Phase 05]: 05-02: test builds keep the rust-i18n locale per thread (i18n::test_log) so a language-switch test cannot turn parallel tests German
 
 ### Pending Todos
 
@@ -578,6 +582,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T14:30:36.506Z
-Stopped at: Completed 05-01-PLAN.md
+Last session: 2026-12-03T15:42:08.819Z
+Stopped at: Completed 05-02-PLAN.md
 Resume file: None
