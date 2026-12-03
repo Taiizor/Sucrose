@@ -1344,15 +1344,22 @@ mod tests {
         queue.try_iter().collect()
     }
 
-    /// The bounds of the label of the slider control, its bar and its value in the editor drawn in the language of `code`,
-    /// and the middle of the window.
-    fn editor_parts(code: &str, cx: &mut TestAppContext) -> ([Bounds<Pixels>; 3], Pixels) {
+    /// The editor over [`DOCUMENT`] drawn in the language of `code` in a window of 400 x 600, with the queue of the
+    /// requests it sends.
+    fn drawn_editor<'a>(
+        code: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<PropertiesEditor>,
+        &'a mut VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let language = Language::from_code(code).expect("one of the 25 languages");
             crate::i18n::apply_language(language, Source::Settings, cx);
         });
-        let (link, _queue) = ServiceLink::recording();
+        let (link, queue) = ServiceLink::recording();
         let (editor, window) =
             cx.add_window_view(move |window, cx| PropertiesEditor::new("calls", "Calls", link, window, cx));
         window.simulate_resize(size(px(400.), px(600.)));
@@ -1361,6 +1368,13 @@ mod tests {
         window.update(|window, cx| {
             _ = window.draw(cx);
         });
+        (editor, window, queue)
+    }
+
+    /// The bounds of the label of the slider control, its bar and its value in the editor drawn in the language of `code`,
+    /// and the middle of the window.
+    fn editor_parts(code: &str, cx: &mut TestAppContext) -> ([Bounds<Pixels>; 3], Pixels) {
+        let (_editor, window, _queue) = drawn_editor(code, cx);
         let parts = ["property-label-text", "property-slider-bar", "property-slider-value"].map(|selector| {
             window
                 .debug_bounds(selector)
@@ -1386,6 +1400,41 @@ mod tests {
             assert!(
                 value.right() <= bar.left(),
                 "{code}: the slider value {value:?} is left of its bar {bar:?}"
+            );
+        }
+    }
+
+    /// The value the slider of [`DOCUMENT`] (-5 to 5) takes when the mouse is pressed a quarter of the bar in from its
+    /// left edge, in the editor drawn in the language of `code`.
+    fn pressed_a_quarter_in(code: &str, cx: &mut TestAppContext) -> f64 {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        let (editor, window, _queue) = drawn_editor(code, cx);
+        let bar = window
+            .debug_bounds("property-slider-bar")
+            .unwrap_or_else(|| panic!("{code}: the editor has its slider bar"));
+        let at = point(bar.left() + bar.size.width / 4., bar.center().y);
+        window.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        window.run_until_parked();
+        editor.read_with(window, |editor, _| editor.sliders[0].value)
+    }
+
+    /// The slider itself follows the direction, not only the row around it: gpui-component places its fill and thumb
+    /// by the logical edges and gpui-base maps the pointer from the start edge, both from the layout direction that
+    /// `apply_language` sets. The Portal adds nothing to the slider; this shows that its direction reaches the component.
+    #[gpui_kit::test]
+    fn rtl_editor_slider_grows_from_the_start_edge(cx: &mut TestAppContext) {
+        let english = pressed_a_quarter_in("EN", cx);
+        assert!(
+            english < 0.0,
+            "English: a quarter in from the left is below the middle of the range, got {english}"
+        );
+        for code in ["AR", "HE"] {
+            let value = pressed_a_quarter_in(code, cx);
+            assert!(
+                value > 0.0,
+                "{code}: a quarter in from the left is above the middle, the slider grows from the right; got {value}"
             );
         }
     }
