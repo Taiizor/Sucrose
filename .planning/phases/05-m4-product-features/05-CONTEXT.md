@@ -1,0 +1,322 @@
+# Phase 5: M4 — Product features - Context
+
+**Gathered:** 2026-12-03
+**Status:** Ready for planning
+
+<domain>
+## Phase Boundary
+
+A C# user can switch to the Rust app for daily use. Phase 5 delivers, on Windows:
+- the store (Soferity v8) with the legacy-compatible cache and the theme report;
+- theme authoring: create all six types, edit with per-language title and description, review, delete, import `.zip` with the `CompatibilityType` codes, export, publish; the card context menu (LIB-05) and drag and drop onto the library (LIB-07);
+- wallpaper cycling, the live lock and sign-in screen wallpaper (DESK-10), hiding the desktop icons, the OS wallpaper from the theme thumbnail, keeping the computer awake;
+- the 25 languages with RTL and a live switch, every settings key of `portal.md` §4, the full tray menu, Priority and Scheduler startup;
+- Discord Rich Presence, crash reports and telemetry with the legacy opt-outs, logs and the log bundle, backup/restore/reset and clearing;
+- an own signed installer, updater and uninstaller that installs over and migrates the C# install; TLS validation on every connection.
+
+Requirements: STOR-01..05, THEM-01..05, LIB-05, LIB-07, SVC-01..08, DESK-08..11, UI-04, UI-06, TRAY-02, TRAY-04, FMT-04, FMT-05, SEC-01 (31).
+
+macOS and Linux follow in Phases 6–7; anything those OSes cannot do is reported through platform capabilities, never faked (D-002). Platform-neutral crates (store protocol, update verification, i18n) stay cross-platform.
+
+</domain>
+
+<decisions>
+## Implementation Decisions
+
+### Planning rounds and process
+- **D-01:** **Phase 5 is planned in six rounds, each planned only after the previous one has executed** (the Phase 4 D-31 pattern; later rounds cite real symbols, source grounding is on). Plan numbers and threat IDs continue across rounds.
+  - **Round A — foundation:** UI-06 (25 languages, RTL, live switch), UI-04 (settings pages), TRAY-02, TRAY-04, DESK-08, DESK-09, DESK-11, SEC-01 (one shared HTTP client with TLS validation), plus the DESK-10 lock screen spike (D-16).
+  - **Round B — store:** STOR-01..05, FMT-05.
+  - **Round C — themes:** THEM-01..05, FMT-04, LIB-05, LIB-07.
+  - **Round D — services:** SVC-01, SVC-02, SVC-05, SVC-06, SVC-07, SVC-08.
+  - **Round E — packaging:** SVC-03, SVC-04 (installer, updater, uninstaller, C# migration).
+  - **Round F — lock screen:** DESK-10, built on the Round A spike outcome.
+  - UI-04 and TRAY-02 cover keys and menu items whose features arrive in later rounds. Round A builds the pages and the menu with what exists; each later round adds its own keys and items in their legacy places (Phase 3 D-16 pattern). A requirement completed across rounds follows the Phase 4 convention ("partial in Round X, completes in Round Y"; `requirements-completed` marks completion).
+- **D-02:** **Each round ends with a short maintainer checkpoint**: at most about 30 minutes, the step-to-requirement table shown up front, only steps that mark a requirement, one sample per engine. RAM/CPU measurements run unattended (release build).
+- **D-03:** **The real Soferity server:** reads (store index, `Pattern`, files, `Kernel/Release`) go to the real v8 endpoints. Writes (telemetry, exception, report, upload/publish) go to a local fake server in automated tests. The fake server URL is injected from test code, not through an app flag or setting. A real write happens only in a maintainer checkpoint, with the maintainer's approval.
+
+### Installer, C# migration and uninstaller (SVC-04)
+- **D-04:** **Per-user install into `%LocalAppData%\Sucrose`, replacing the C# install.**
+  - The installer removes the C# program folders (`Sucrose.Backgroundog` … `Sucrose.Watchdog`, including `Sucrose.Runtime` and `Sucrose.Undo`).
+  - It takes over the Desktop and Start Menu shortcuts `Sucrose Wallpaper Engine.lnk` and the `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sucrose` entry.
+  - `%AppData%\Sucrose` (settings, library, cache, Showcase, `Properties`, `Web`) stays in place; the existing migration applies (Phase 3 D-01, Phase 4 D-20/D-35).
+  - The app itself needs no UAC. Going back to C# means re-running the C# installer.
+  - — **Reversibility:** one-way — once released, every later updater and uninstaller relies on this layout, and C# installs are replaced in place. **Confirmed by the maintainer on 2026-12-03.**
+- **D-05:** **The installer converts the C# startup entry** (this resolves the Phase 3 deferred item).
+  - It removes the C# entry: the HKCU Run value, the `\Sucrose\Autorun for Sucrose` task, or the C# Launcher path in Winlogon `Userinit` (through UAC).
+  - It writes the Rust entry in the same mode; `RunStartup` is already migrated. Normal mode → Run value `Sucrose.Service` (D-034). Scheduler → task `\Sucrose\Sucrose.Service` (D-35). Priority → `Userinit` (D-36).
+  - Phase 3 D-08 still holds for the Portal: the Portal never touches a C# entry; only the installer's migration converts it.
+- **D-06:** **The Rust package can be picked up by the C# updater.**
+  - It is published with the asset names the C# updater looks for in v8 `Kernel/Release`: `Sucrose_Bundle_.NET_11.0_<x64|x86|ARM64>_<version>.exe`, and the `.7z` form with the installer inside.
+  - The installer accepts the legacy silent flags `-s`, `/s`, `-silent`, `/silent`.
+  - Research confirms the C# matching rules: `ExtensionType`, the `.NET_Framework_4.8` fallback, `Versionly.Compare` against the D-029 version, the 7z magic check.
+  - It is proven in Windows Sandbox in this phase. When to publish is the maintainer's release decision, not part of this phase.
+  - — **Reversibility:** one-way — once published, every C# install with auto-update pulls the Rust app. **Confirmed by the maintainer on 2026-12-03.**
+- **D-07:** **The installer UI is a small GPUI window** (`apps/sucrose-setup`, planned in `docs/ARCHITECTURE.md`).
+  - It uses the system language with the Portal's 25 languages and RTL, and shows a progress bar, an error page and Start at the end.
+  - Silent mode shows no window.
+  - The legacy Bundle's 60+ languages and random background images are not carried over; record that in `docs/FEATURES.md`.
+- **D-08:** **Installer, update, migration and uninstall trials run in Windows Sandbox.** The maintainer's machine runs Windows 11 Education, and `WindowsSandbox.exe` is present.
+  - Each trial installs the real C# package first, then runs the Rust installer, an update and the uninstaller.
+  - The maintainer's own C# install and `%AppData%\Sucrose` are never touched by these trials.
+  - The maintainer opens the Sandbox; the plan ships the configuration and the script (generated by `cargo xtask`, D-014).
+- **D-09:** **Stage, verify, then swap.**
+  - The package is extracted to a staging folder and its signature and every file hash are verified; only then are the old program folders replaced.
+  - Any failure leaves the previous install (C# or Rust) working.
+  - The legacy Bundle wiped the install folder on failure; record the fix under "Legacy problems not to carry over".
+- **D-10:** **Uninstaller.**
+  - The legacy dialog stays: Yes (app and settings), No (app only, keep settings), Cancel.
+  - The quiet uninstall (`-s`, `QuietUninstallString`) really runs (it was a no-op) and keeps the data, like No.
+  - Every mode removes every startup entry (Run value, task, `Userinit` part) and every GPU-preference value, including the DESK-12 value for sucrose.exe.
+  - It unregisters the lock screen provider through its elevated step (D-17).
+
+### Updates and signing (SVC-03, D-019, D-025)
+- **D-11:** **Update packages carry an Ed25519 signature plus SHA-256.**
+  - The signature is a detached file published as one more asset of the release, so v8 `Kernel/Release` needs no change.
+  - Ed25519 is the trust anchor on every OS.
+  - Authenticode is required only when the package is signed with a certificate Windows trusts and the publisher name matches. It is skipped while the certificate is self-signed (D-14), so a certificate change never breaks updates.
+  - Reuse `crates/sucrose-platform/src/os_windows/trust.rs` for the Authenticode part.
+  - On a failed check: delete the file and show the error; Try Again downloads again; manual download opens the release page, never the raw asset URL. The legacy TRY AGAIN opened the unverified asset in the browser.
+  - — **Reversibility:** one-way — the public keys and the signature format ship inside every updater, and a released version can only verify what it knows. **Confirmed by the maintainer on 2026-12-03.**
+- **D-12:** **Keys.**
+  - `cargo xtask` generates the key pair.
+  - The private key never enters the repository. xtask reads its location from an environment variable, like signtool (D-025), and never logs it.
+  - Two public keys are embedded: the active one and an offline backup. If the active key leaks, an update signed with the backup key rotates to a new pair.
+  - — **Reversibility:** one-way — same reason as D-11. **Confirmed by the maintainer on 2026-12-03.**
+- **D-13:** **Update settings.**
+  - `ExtensionType` (`.exe` / `.7z`) stays visible.
+  - `ModuleType` (Native/Downloader) is migrated and kept but not shown: the Rust updater has one downloader, so the choice would do nothing. Record it in `docs/FEATURES.md`.
+  - Channels (Release/PreRelease), `Auto`, `AutoType` and the bandwidth limit stay, with the legacy limit-type bug fixed (SVC-03). `ServerType` is already gone (D-020).
+- **D-14:** **Windows code-signing certificate.**
+  - The current certificate is self-signed (`CN=Taiizor`, `CA:TRUE`) and expires on 2027-01-04. Windows does not trust it, so signed files still show an unknown publisher.
+  - Before Round E, research compares trusted options and the maintainer picks one: SignPath Foundation (free signing for open-source projects), Certum Open Source Code Signing, and whether Azure Artifact Signing is available from Turkey. A new `docs/DECISIONS.md` entry then supersedes D-025's "existing certificate".
+  - Until then, development builds are signed with a new self-signed certificate made with a new key and a new password.
+  - All signatures are RFC 3161 timestamped (`/tr`), so signed files stay valid after a certificate expires.
+  - signtool keeps reading the certificate location and password from environment variables (D-025).
+
+### Lock screen (DESK-10, D-026)
+- **D-15:** **Mechanism: the hardened legacy approach.**
+  - A Rust `cdylib` dummy credential provider (no tile) makes LogonUI load Sucrose's DLL. The DLL's XAML hook feeds Video/GIF frames into the lock-screen image elements (`docs/legacy/lock-screen.md` §4).
+  - A `docs/DECISIONS.md` entry records the mechanism before Round F builds it (D-026). `unsafe` stays in an FFI crate with `// SAFETY:` comments (D-011).
+  - — **Reversibility:** costly — the elevated install layout, the provider CLSID and the matching uninstaller and updater steps depend on it. **Confirmed by the maintainer on 2026-12-03.**
+- **D-16:** **A spike in Round A decides whether live playback works** on the maintainer's Windows build.
+  - It loads the Rust `cdylib` into LogonUI and shows live video through the XAML hook.
+  - If it works, Round F builds the feature.
+  - If not, the feature falls back to the official still-image lock-screen API (a frame or the thumbnail of the theme, live playback reported as unsupported), and the outcome goes into `docs/DECISIONS.md`.
+  - The spike's maintainer step is a lock and an unlock.
+- **D-17:** **Hardening against the legacy problems** (`lock-screen.md` §7–8).
+  - The DLL is installed into an admin-only folder (for example under Program Files) and its signature is verified before registration. The legacy DLL was registered from `%LocalAppData%`.
+  - Registration and unregistration go through an explicit UAC step. Turning the feature off unregisters the provider (D-008); the legacy version left it registered and inert.
+  - The uninstaller and the updater have matching elevated steps.
+  - There are no long waits in `DllMain`, and the native side does no SYSTEM writes into user-writable folders.
+- **D-18:** **SYSTEM-side code reads only a protected copy of the medium.**
+  - The medium is copied through UAC into an admin-only folder; the SYSTEM code never opens a path from the user's library. Sync with Desktop updates the same copy.
+  - Research finds the route with the fewest UAC prompts. If every change needs one, Sync with Desktop runs only on an explicit user action; record that in `docs/FEATURES.md`.
+- **D-19:** **The Windhawk mod `lock-screen-live-wallpaper` (v1.1.0, GPL-3.0) is the reference and a code source for the spike.**
+  - Use it for the XAML hook, the LogonUI/LockApp split, the fail-safe, the crash guard, hardware decoding with software fallback and the first-frame cache.
+  - Code may be ported with attribution once research confirms license compatibility with Sucrose's `GPL-3.0-only`.
+  - Sucrose loads its own DLL through its credential provider; there is no dependency on Windhawk.
+  - Keep the legacy user-visible parts: the "Lock Screen" card action for Video/GIF with "(Selected)", Enable, Fit (Cover/Fill/Fit/Center), Mute, Sync with Desktop.
+
+### Wallpaper cycling (SVC-01)
+- **D-20:** **A new setting decides how cycling treats several monitors.** It lives in the Wallpaper Cycling dialog, with three choices:
+  - **Each monitor in its own order** (default);
+  - **All monitors to the same theme**;
+  - **Only the target monitor** (the Display Preferences `ScreenDevice` target, Phase 4 D-02).
+
+  The maintainer asked for a choice whose default is the most sensible one for every user. The default fits every case:
+  - one monitor: all three choices act the same;
+  - a migrated `PerDisplay` + `ScreenDevice` setup fills one monitor, so only that monitor cycles, exactly as in C#;
+  - a user who put different themes on different monitors keeps the variety.
+
+  Rules:
+  - All monitors switch on one timer. In Random, two monitors get the same theme only when there is no other choice.
+  - The exclusion list is shared.
+  - The tray "Change Wallpaper" follows the setting.
+  - In Span and Duplicate there is only one theme, so the row is disabled with the reason in a tooltip.
+  - It is a new key in `Setting/Sucrose.json`; record it as "New" in `docs/FEATURES.md`.
+  - — **Reversibility:** costly — a new versioned settings key; removing it later needs a migration step. **Confirmed by the maintainer on 2026-12-03.**
+- **D-21:** **The cycling timer stops while a performance rule pauses or closes the wallpaper** and continues from where it was when the wallpaper resumes. It restarts from zero when the app restarts (`PassingTime` is not migrated, Phase 3 D-05).
+
+### Localization (UI-06, D-015)
+- **D-22:** **Rust-only strings are translated into the other 24 languages now.** Examples: the display map, the install dialog, the certificate switch, the new cycling setting.
+  - Each translation is marked "machine translation, needs review", and the mark survives the POEditor export and import.
+  - The maintainer reviews the Turkish strings in a checkpoint.
+  - English is the fallback only for keys that are still missing.
+- **D-23:** **Full RTL mirroring for Arabic and Hebrew**, as the legacy WPF `FlowDirection` did.
+  - The layout is mirrored (navigation moves to the right, directional icons flip) and text runs right to left.
+  - This includes the properties editor window and the installer window.
+  - Anything GPUI cannot do is found by research and recorded in `docs/FEATURES.md` and `docs/GPUI.md`.
+- **D-24:** **`cargo xtask localize` stays re-runnable until M7.**
+  - It refreshes the legacy keys (`legacy.*.yml`) from the C# XAML dictionaries and never touches the Rust-only keys (`sucrose.*.yml`).
+  - After M7 removes the C# code, the YAML files are the only source.
+
+### Theme authoring (THEM-01..05, LIB-05, LIB-07)
+- **D-25:** **Guard against copying a whole parent folder** (Web and Application themes, THEM-01).
+  - Before copying, the dialog shows the folder path, file count and size.
+  - It refuses drive roots, the user profile root, Desktop, Documents, Downloads, Program Files and similar folders, and folders above a size limit (about 2 GB; research sets the exact limit). It then asks for a suitable subfolder.
+- **D-26:** **When the user picks no preview, one is generated.**
+  - Video: a short, small GIF made with the bundled engines (no external ffmpeg tool).
+  - GIF: a downscaled copy.
+  - Other types: the embedded default `Preview.gif`.
+  - The thumbnail still comes from the Windows shell when the user picks none (THEM-01).
+  - Library hover previews become meaningful; record it as an improvement.
+- **D-27:** **Deleting a theme moves its folder to the recycle bin.**
+  - The confirmation stays (`DeleteConfirm`), and a selected, running theme still cannot be deleted.
+  - The theme's `Properties` copies are deleted, as for corrupt themes (Phase 3 D-09).
+  - Record it in `docs/FEATURES.md`.
+
+### Backup, reset and clearing (SVC-08)
+- **D-28:** **A backup is one `.zip`** holding `Setting/Sucrose.json` and the `Properties` folder; no web data, no library.
+  - Restore accepts this zip, and also a C# backup folder (`*.json`).
+  - A C# backup is converted with the existing `crates/sucrose-config` migration.
+- **D-29:** **Reset Settings rewrites `Sucrose.json` with the legacy defaults (D-024)** and marks the migration as done, so the C# settings never come back. Re-importing on demand was declined in Phase 3. The previous file is kept as `.bak`.
+- **D-30:** **Clear Library moves the themes to the recycle bin** after a confirmation, consistent with D-27.
+
+### Crash reports and telemetry (SVC-05, SVC-06)
+- **D-31:** **The crash dialog is shown only for user-facing processes.**
+  - The Portal and the properties editor show the dialog.
+  - A service crash shows a notice at the next start.
+  - Renderer crashes restart silently within the existing budget (3 per 60 s per monitor, `apps/sucrose/src/supervisor.rs`); a notice appears only when the budget is used up.
+  - With `ExceptionData` off nothing is written or sent (SVC-05, D-017).
+- **D-32:** **Analytic telemetry keeps its payload structure and hashed identity (MD5-GUID)**, so the server statistics continue.
+  - The raw user name, Windows SID (`UserIdentifier`), device serial (`UserIdentifying`) and `LibraryLocation` path are sent empty.
+  - A new `docs/DECISIONS.md` entry narrows D-018, and `docs/FEATURES.md` records it.
+  - Online, Update, Download and Search posts keep their legacy payloads and cadence; the opt-outs stay (D-024).
+
+### Tray and Discord with several monitors (TRAY-02, SVC-02)
+- **D-33:** **Tray Close and Reload Wallpaper apply to every monitor.**
+  - Customize opens directly when one theme runs; otherwise a submenu picks the monitor, like Customize on the Display Preferences map.
+  - Change Wallpaper follows D-20.
+- **D-34:** **Discord Rich Presence stays as in the legacy app** ("Wallpaper Engine", random statements and images, Browse/Download buttons) and adds Discord Canary detection.
+  - It never shows the theme name, which would be public. Phase 4 already scrubbed theme titles from the docs.
+  - Correct the wording of ROADMAP success criterion 4 ("Discord Rich Presence shows the wallpaper") to match.
+
+### Startup modes (TRAY-04)
+- **D-35:** **The Scheduler task is `\Sucrose\Sucrose.Service`**: the D-034 name, in the `\Sucrose\` folder, separate from the C# `\Sucrose\Autorun for Sucrose`. While C# is still installed, turning Scheduler on in the Rust Portal never overwrites the C# task. — **Reversibility:** one-way — the uninstaller and updater of every later version must find this name. **Confirmed by the maintainer on 2026-12-03.**
+- **D-36:** **Priority mode keeps the legacy mechanism.**
+  - The executable path is appended to `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit` through UAC, as Skylark `WindowsStartupPriority` did.
+  - The maintainer chose this after being told the risks, which go into the threat model as accepted risks:
+    - it is machine-wide: every user's logon runs the first user's executable from a folder that user can write, which opens a path between users;
+    - a broken `Userinit` value blocks every logon;
+    - the legacy removal can miss the value (the `.exe` extension mismatch in `SetStartupRegistry`).
+  - Hardening that keeps the behavior: a read-modify-write that always preserves the `userinit.exe` part, a backup of the previous value, a read-back check after writing, exact-match removal, and removal in the migration (D-05) and the uninstaller (D-10).
+  - — **Reversibility:** costly — the migration and the uninstaller must clean the value.
+
+### Store (STOR-01..05, FMT-05)
+- **D-37:** **Offline detection talks to Soferity directly.**
+  - Network unreachable or the Soferity host does not resolve → Broken.
+  - An HTTP or parse error → Unknown.
+  - The legacy DNS probe of 8 third-party hosts (Bing, Baidu, Google, …) is not carried over.
+- **D-38:** **When `StoreStart` auto-starts an installed theme, it goes where Use would put it**: the target monitor (Phase 4 D-02). In Span or Duplicate it is applied as the one theme.
+- **D-39:** **`SucroseStore.json` is written with content instead of empty**: store category, store key, installed version, install date.
+  - The C# app only checks that the file exists (`ThemeShare` publish block), so this stays compatible.
+  - Reading an empty legacy marker stays valid.
+  - The store-theme update feature that uses this data is deferred (see Deferred Ideas).
+  - — **Reversibility:** costly — a later version's update feature reads this format.
+
+### Claude's Discretion
+- HTTP: one shared client for store, telemetry, report/upload, update and installs: the workspace `ureq` 3.5, already used by `apps/sucrose/src/install.rs` and xtask. It has TLS validation, SSL2/SSL3 off (SEC-01), timeouts and size caps. Crate layout per `docs/ARCHITECTURE.md` (`sucrose-store`, `sucrose-update`, `apps/sucrose-setup`).
+- The lock screen `cdylib` crate name and COM plumbing; the official API used by the D-16 fallback.
+- DESK-08, DESK-09 (OS wallpaper from the thumbnail, per monitor where the OS allows, OS slideshow off), DESK-11 (keep awake without UAC where possible): legacy behavior.
+- Settings page layout in the legacy order (`portal.md` §4), including a new System page with the SVC-07/SVC-08 actions.
+- Discord: how Discord processes are detected (process events or the legacy 5 s poll), as an optional module that exists only while `DiscordConnect` is on (D-008).
+- Store preview GIF memory bound (reuse the UI-07 bounded cache), cache TTL per `StoreDuration`, the per-card cache layout (FMT-05).
+- Telemetry cadence as legacy (Online every 120–150 s, Analytic until the first success, Update/Download/Search posts).
+- Import of a theme that already exists, the import result list and the `CompatibilityType` texts.
+- The form of the Windows Sandbox configuration and script, generated by `cargo xtask`.
+- The tooling that keeps the D-22 review marks through POEditor.
+
+</decisions>
+
+<canonical_refs>
+## Canonical References
+
+**Downstream agents MUST read these before planning or implementing.**
+
+### Planning and scope
+- `.planning/ROADMAP.md` → Phase 5 — goal, success criteria 1–5, notes (D-026 lock screen decision first, v8 endpoints per D-022, Ed25519 per D-019, signtool env vars per D-025, defaults per D-024)
+- `.planning/REQUIREMENTS.md` — STOR-01..05, THEM-01..05, LIB-05, LIB-07, SVC-01..08, DESK-08..11, UI-04, UI-06, TRAY-02, TRAY-04, FMT-04, FMT-05, SEC-01
+- `.planning/phases/03-m2-service-ipc-and-portal-connected/03-CONTEXT.md` — D-01 settings path, D-08 startup entry names, D-10 Showcase, D-16 settings pages pattern, D-18 card menu, D-20 i18n keys; deferred items now in this phase
+- `.planning/phases/04-m3-engines-and-the-wallpaper-api/04-CONTEXT.md` — D-01/D-02/D-08 monitors and the target monitor, D-15 verified download, D-20 `Properties`, D-31 planning rounds, D-35 web data outside `Cache`
+
+### Decisions
+- `docs/DECISIONS.md` — D-002, D-007, D-008, D-011, D-014, D-015 (rust-i18n), D-017 (secure by default), D-018 (telemetry; narrowed by D-32 here), D-019 (installer/updater), D-020 (Soferity only), D-022 (v8 until the API rewrite), D-024 (defaults), D-025 (code signing; superseded in part by D-14 here), D-026 (lock screen), D-027 (architectures), D-028, D-029 (version scheme), D-034 (start entry name)
+
+### Legacy behavior
+- `docs/legacy/portal.md` — §2 library card and drag and drop, §3 store page, §4 every settings key (UI-04), §5 ThemeCreate/Edit/Delete/Review/Import/Share/Report, WallpaperCycling, DisplayPreferences, §6 localization
+- `docs/legacy/services.md` — §2 Commandog (Startup, StartupP, Scheduler, Temp, Reset, Import/Export), §3 Launcher tray menu and Discord, §4 Watchdog, §5 Reportdog, §7 Undo, §8 Update, §9 Bundle, §10 Localizer
+- `docs/legacy/formats.md` — §1.3 settings keys (Cycling, Hook, Update, Library), §3 theme formats and archive validation (FMT-04), §4 store protocol, caching, install flow, other Soferity endpoints (FMT-05)
+- `docs/legacy/lock-screen.md` — the whole file; §7 failure modes and security, §8 porting notes
+- `docs/FEATURES.md` — Store, Themes, Portal UI, Tray and app lifecycle, Services and integration, Legacy problems not to carry over
+
+### Outside the repository (maintainer's machine; never copy secrets from them)
+- `../Private/Others/Lock Screen/lock-screen-live-wallpaper/` — Windhawk mod `lock-screen-live-wallpaper.wh.cpp` and `README.md` (D-19)
+- `../Private/Web/` — Soferity API source; `Sucrose/Controllers/Version8/` holds the v8 Kernel (Release, Pattern, File, Download), Optional (Report, Upload, Feedback), Telemetry and Exception controllers (STOR-01, SVC-03, SVC-06)
+- `../../../Skylark/Lib/Skylark/` — Skylark library source; `src/Skylark.Wing/Helper/WindowsStartupPriority.cs` is the Priority mechanism (D-36); other `Skylark.Wing` helpers back legacy startup, shortcuts and `Versionly.Compare`
+- `../Certificate/` — the current self-signed certificate (public part `sucrosecert.pem`) and the openssl/osslsigncode/signtool command notes (D-14). Contains private keys: read only the public certificate and command lines, never commit anything from it.
+- These directories are listed in `.claude/settings.local.json` `additionalDirectories`.
+
+</canonical_refs>
+
+<code_context>
+## Existing Code Insights
+
+### Reusable Assets
+- `crates/sucrose-platform/src/os_windows/trust.rs` (WinVerifyTrust) and `apps/sucrose/src/install.rs` (HTTPS-only download with timeouts, size cap, private `Cache/Install/<unique>` folder, Authenticode check before running): the pattern for the updater, the installer's own checks and store downloads.
+- `apps/sucrose-portal/src/dialogs/install.rs`: a dialog with download, check and install states (Stop, Try Again); a model for the updater UI, publish and import progress.
+- `crates/sucrose-platform/src/autostart.rs`, `os_windows/autostart.rs` and `apps/sucrose/src/startup.rs`: the Normal mode writes the `Sucrose.Service` Run value; Priority and Scheduler are placeholders that "wait for Phase 5 (TRAY-04)".
+- `crates/sucrose-platform/src/trash.rs` and `apps/sucrose/src/library_ops.rs`: moves to the recycle bin (D-27, D-30); the library operations worker.
+- `apps/sucrose-portal/src/i18n.rs`, `apps/sucrose-portal/locales/legacy.en.yml` and `sucrose.en.yml`, `xtask/src/localize.rs`: rust-i18n with legacy key names; the XAML conversion already exists for English.
+- `apps/sucrose-portal/src/settings/` (`general`, `personal`, `performance`, `wallpaper`, `other`, `arguments`, `row`): the settings pages to complete (UI-04); there is no System page yet.
+- `crates/sucrose-platform/src/os_windows/tray.rs` and `apps/sucrose/src/service.rs`: the tray with Open and the exit item; the grey paused icon and the `Paused:`/`Closed:` tooltip already exist (Phase 4 governor).
+- `apps/sucrose-portal/src/library/card.rs`: theme cards (Use, Customize on hover); LIB-05 adds the context menu.
+- `apps/sucrose/src/placement.rs`: which monitor gets which theme (`plan_targets`, the target monitor); used by cycling (D-20) and `StoreStart` (D-38).
+- `apps/sucrose/src/modules.rs`: the single start gate for optional modules (D-008); cycling, Discord, telemetry upload and update checks join it.
+- `apps/sucrose/src/governor.rs`: rule state, which stops the cycling timer (D-21).
+- `apps/sucrose/src/supervisor.rs`: `RestartBudget` (3 crashes per 60 s per monitor) for D-31.
+- `crates/sucrose-config` (`migrate.rs`, `legacy.rs`, `store.rs`): the legacy migration, reused for restoring a C# backup (D-28) and marking migration done on reset (D-29); the atomic store with `.bak`.
+- `crates/sucrose-core`: theme parsing, the library scan, `version::app_version()` (D-029) for THEM and FMT-04.
+- `crates/sucrose-engine-mf` and `crates/sucrose-engine-gif`: Media Foundation and GIF decoding for preview generation (D-26) and possibly the lock screen spike.
+
+### Established Patterns
+- Service as the only settings writer (D-032); the Portal sends `SettingChange`. New keys (D-20, update and lock screen settings) go through the versioned `Setting/Sucrose.json`.
+- Append-only IPC with `PROTOCOL_VERSION` / `PORTAL_PROTOCOL_VERSION` bumps for new messages (cycling state, update progress, store install, crash notices).
+- Every user-visible string through rust-i18n with legacy key names (Phase 3 D-20).
+- Verified downloads: HTTPS only, size caps, a signature check before anything runs (Phase 4 D-15).
+- Optional modules do not exist while their setting is off (D-008); measure RAM/CPU in release builds and record notable numbers in `docs/MEASUREMENTS.md`.
+- Scratch `SUCROSE_DATA_DIR` for app runs; the maintainer's real data is read-only.
+
+### Integration Points
+- Portal header actions: Create Wallpaper and Wallpaper Cycling (deferred from Phase 3) join Display Preferences.
+- The card context menu calls the existing Use and Customize actions (Phase 4 D-19).
+- The installer writes `%LocalAppData%\Sucrose` and reads `Setting/Sucrose.json`; the updater is started by the service (`Auto`, `AutoType`) and from the tray and Portal.
+- The lock screen adds an elevated helper path; the uninstaller and updater gain matching steps.
+
+</code_context>
+
+<specifics>
+## Specific Ideas
+
+- Cycling (D-20), in the maintainer's words: the user can choose, but the default must be the one that makes the most sense for every user.
+- The maintainer's machine: C# 26.11.22.0 at `%LocalAppData%\Sucrose` with the `HKCU\…\Uninstall\Sucrose` entry; startup mode 3 with the task `\Sucrose\Autorun for Sucrose` and no Run value; Windows 11 Education with Windows Sandbox available.
+- The maintainer raised the certificate expiry (January 2027) and has no experience with macOS or Linux signing; the macOS and Linux notes are under Deferred Ideas.
+
+</specifics>
+
+<deferred>
+## Deferred Ideas
+
+- **Store-theme updates in the library** (maintainer idea, 2026-12-03, deferred by the maintainer; not in Phase 5). The details already discussed:
+  - `SucroseStore.json` carries the store identity (D-39 writes it now).
+  - The library card shows an update badge and an Update action: the user applies it; the update downloads to a temporary folder, is verified, replaces the theme, restarts it when running and keeps the user's `Properties` customizations (new defaults for changed keys).
+  - Legacy store themes with an empty marker are matched by an exact SucroseInfo title + author + source against the store cache; unmatched ones show no updates.
+- **macOS and Linux signing:** Apple Developer ID and notarization (Phase 6, D-025); Linux package or repository GPG signing with the package formats (Phase 7). The Ed25519 update signature (D-11) already covers all three OSes.
+- Considered and not chosen, kept for the record: a cycling interval per monitor and cycling on/off per monitor; the legacy Bundle's 60+ languages and background images; showing the theme name on Discord; going through Windhawk for the lock screen; re-importing C# settings on reset.
+
+</deferred>
+
+---
+
+*Phase: 05-m4-product-features*
+*Context gathered: 2026-12-03*
