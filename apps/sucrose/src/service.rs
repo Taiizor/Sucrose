@@ -1558,17 +1558,14 @@ struct TrayMemo {
     startable: Option<StartableCheck>,
 }
 
-/// One answer of the gate for the themes Open Wallpaper would start, kept for a few seconds: the menu is rebuilt after
-/// every event and must not read the themes' files each time.
+/// One answer of the gate for the themes Open Wallpaper would start. The menu state is built after every loop event and
+/// must not read the themes' files each time on the loop thread (D-012), so the answer is kept until the library
+/// location or the themes asked about change, or until [`TrayMemo::invalidate`]: no clock asks again.
 struct StartableCheck {
     location: PathBuf,
     folders: Vec<String>,
     startable: bool,
-    at: Instant,
 }
-
-/// How long [`StartableCheck`] holds.
-const STARTABLE_TTL: Duration = Duration::from_secs(5);
 
 /// The themes Open Wallpaper would start. After a tray Close: the ones the stored placement puts on the connected
 /// monitors, because every closed monitor gets its own theme back. Otherwise the selected one (`Library.Selected`),
@@ -1591,9 +1588,31 @@ fn open_candidates(host: &SettingsHost, fleet: &Fleet) -> Vec<String> {
 }
 
 impl TrayMemo {
+    /// Forgets the last look at the themes Open Wallpaper would start, so the next menu state asks the gate again. For
+    /// every event that can change the answer without changing the library location or the themes asked about: a Use,
+    /// a Remove Wallpaper, a tray Close or Open Wallpaper, a finished library maintenance or move. A plan that adds
+    /// another way to change theme files (delete, import, edit) calls it there too.
+    fn invalidate(&mut self) {
+        self.startable = None;
+    }
+
     /// Whether the library holds a theme Open Wallpaper can start: it exists and its version is one the app can use
     /// (the legacy rule of the item).
     fn startable(&mut self, host: &SettingsHost, fleet: &Fleet, legacy_root: Option<&Path>) -> bool {
+        self.startable_by(host, fleet, legacy_root, |location, folder| {
+            check_selected(location, folder, &app_version(), PLAYABLE).is_ok()
+        })
+    }
+
+    /// [`TrayMemo::startable`] with `gate` deciding whether the theme `folder` of the library `location` can start. The
+    /// gate reads files, so it is asked only when no answer is kept for this location and these themes.
+    fn startable_by(
+        &mut self,
+        host: &SettingsHost,
+        fleet: &Fleet,
+        legacy_root: Option<&Path>,
+        gate: impl Fn(&Path, &str) -> bool,
+    ) -> bool {
         let folders = open_candidates(host, fleet);
         let Some(root) = legacy_root.filter(|_| !folders.is_empty()) else {
             return false;
@@ -1602,18 +1621,14 @@ impl TrayMemo {
         if let Some(check) = &self.startable
             && check.location == location
             && check.folders == folders
-            && check.at.elapsed() < STARTABLE_TTL
         {
             return check.startable;
         }
-        let startable = folders
-            .iter()
-            .any(|folder| check_selected(&location, folder, &app_version(), PLAYABLE).is_ok());
+        let startable = folders.iter().any(|folder| gate(&location, folder));
         self.startable = Some(StartableCheck {
             location,
             folders,
             startable,
-            at: Instant::now(),
         });
         startable
     }
@@ -2449,6 +2464,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             show_tray(tray, &status, fleet.rule());
                                         }
                                     }
+                                    // The Use looked at the theme's files itself: the tray asks about them again.
+                                    tray_memo.invalidate();
                                     portals.send(PortalEvent::UseResult {
                                         folder,
                                         outcome: done.outcome,
@@ -2471,6 +2488,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             show_tray(tray, &status, fleet.rule());
                                         }
                                     }
+                                    tray_memo.invalidate();
                                 }
                                 PortalRequest::DetectEngines => {
                                     // Look again: an engine installed or repaired meanwhile is used from the next start of
@@ -2685,6 +2703,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     }
                     Event::LibraryOps(done) => {
                         library_job = false;
+                        // The maintenance may have moved a damaged theme away.
+                        tray_memo.invalidate();
                         // Recorded only now, after the copies succeeded; a failed save only means the next run finds the
                         // folders there and records them.
                         if !done.copied.is_empty()
@@ -2744,6 +2764,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             quitting,
                         }
                         .step(step);
+                        if progress.ended {
+                            tray_memo.invalidate();
+                        }
                         settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
                     }
                     Event::PropertiesImported(result) => {
@@ -2922,6 +2945,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             show_tray(tray, &status, fleet.rule());
                                         }
                                     }
+                                    tray_memo.invalidate();
                                 }
                                 TrayCommand::Reload(monitors) => {
                                     match reload_wallpapers(&host, &mut fleet, legacy_root.as_deref(), &renderers) {
@@ -2976,6 +3000,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             show_tray(tray, &status, fleet.rule());
                                         }
                                     }
+                                    // Whatever the start found: the tray asks about the themes again.
+                                    tray_memo.invalidate();
                                 }
                                 // Open and the exit item are handled by their own arms above.
                                 TrayCommand::Open | TrayCommand::Exit => {}
@@ -3038,6 +3064,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 quitting,
             }
             .drive();
+            if progress.ended {
+                tray_memo.invalidate();
+            }
             settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
             let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
             if settle_exit(finished, fleet.library_move.is_some(), &mut exit_held) {
@@ -9952,6 +9981,52 @@ mod tests {
             fleet.jobs["other"].title, "Title of other",
             "the job is built again from the settings and the library as they are now"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_startable_check_reads_the_theme_once_until_it_is_invalidated_or_another_theme_is_asked_about() {
+        let (fleet, _renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-startable");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gate = |location: &Path, folder: &str| {
+            asked.borrow_mut().push((location.to_path_buf(), folder.to_owned()));
+            folder == "main"
+        };
+        let mut memo = TrayMemo::default();
+
+        // The menu state is built after every loop event (once a second while a rule holds the wallpaper or the Portal
+        // is open): however many come and however long it takes, the theme's files are read once. No clock asks again.
+        for _ in 0..100 {
+            assert!(memo.startable_by(&host, &fleet, Some(&dir), gate));
+        }
+        assert_eq!(
+            *asked.borrow(),
+            [(dir.join("Library"), "main".to_owned())],
+            "one look at the theme for a hundred events"
+        );
+
+        memo.invalidate();
+        assert!(memo.startable_by(&host, &fleet, Some(&dir), gate));
+        assert!(memo.startable_by(&host, &fleet, Some(&dir), gate));
+        assert_eq!(
+            asked.borrow().len(),
+            2,
+            "an event that can change the answer asks once more"
+        );
+
+        host.update(|settings| "gone".clone_into(&mut settings.library.selected))
+            .expect("the settings are saved");
+        assert!(!memo.startable_by(&host, &fleet, Some(&dir), gate));
+        assert!(!memo.startable_by(&host, &fleet, Some(&dir), gate));
+        assert_eq!(asked.borrow().len(), 3, "another selection is another question");
+
+        // Nothing selected, or no library folder: the gate is not asked at all.
+        host.update(|settings| settings.library.selected.clear())
+            .expect("the settings are saved");
+        assert!(!memo.startable_by(&host, &fleet, Some(&dir), gate));
+        assert!(!memo.startable_by(&host, &fleet, None, gate));
+        assert_eq!(asked.borrow().len(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 
