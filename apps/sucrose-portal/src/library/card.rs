@@ -21,7 +21,7 @@ use crate::{
     i18n::{composed_line, tr, tr_count_with, tr_with},
     ipc::ServiceLink,
     settings::performance::rule_keys,
-    theme::Mirror as _,
+    theme::{Mirror as _, own_direction},
 };
 
 /// Height of the strip with the title and the description.
@@ -429,7 +429,8 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
             .into_any_element(),
     };
     // The strip sits on the image: its colors are the overlay exceptions of the UI-SPEC. It spans the whole width, so it
-    // has no start or end edge to mirror.
+    // has no start or end edge to mirror. The title and the description are drawn in their own direction, whatever the
+    // language of the Portal (the legacy card did the same); the accessible label above keeps the plain title.
     let strip = div()
         .absolute()
         .left_0() // rtl: physical
@@ -456,7 +457,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(white())
                 .truncate()
-                .child(data.title),
+                .child(own_direction(&data.title)),
         )
         .when_some(data.description, |strip, description| {
             strip.child(
@@ -466,7 +467,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
                     .line_height(px(16.))
                     .text_color(white().opacity(0.82))
                     .truncate()
-                    .child(description),
+                    .child(own_direction(&description)),
             )
         });
     div()

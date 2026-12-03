@@ -424,6 +424,15 @@ pub fn bidi_wrap(text: &str, run: Run) -> String {
     wrapped
 }
 
+/// `text` as it is drawn in its own direction (UI-SPEC Mixed-direction text): cleaned of bidirectional controls and
+/// isolated by its first strong character, in every language of the Portal. For a text that comes from a theme file (a
+/// title, a description) at the place it is drawn: a Hebrew or Arabic title is ordered from the right in an English Portal
+/// too, and no title reorders what stands next to it. The legacy card set the flow direction of both texts from the text.
+/// Tooltips, accessible names and search keep the plain text.
+pub fn own_direction(text: &str) -> SharedString {
+    SharedString::from(bidi_wrap(&strip_bidi_controls(text), Run::FirstStrong))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::WindowAppearance;
@@ -441,7 +450,7 @@ mod tests {
     use super::{
         DARK_NAME, LIGHT_NAME, Mirror as _, Run, SUCROSE_THEMES, WARNING_ICON_DARK, WARNING_ICON_LIGHT, appearance,
         appearance_steps, apply_root_fill, backdrop_active, bidi_wrap, direction, effective_dark_for, icon_flips,
-        page_alpha, root_fill, row, strip_bidi_controls,
+        own_direction, page_alpha, root_fill, row, strip_bidi_controls,
     };
     use crate::i18n::test_log;
     use gpui_kit::assets::IconName;
@@ -827,6 +836,27 @@ mod tests {
         let hostile = "a\u{2069}b\u{202E}c\u{2066}d\u{200F}e\u{061C}f";
         assert_eq!(strip_bidi_controls(hostile), "abcdef");
         assert_eq!(strip_bidi_controls("C:\\Users\\x"), "C:\\Users\\x");
+    }
+
+    #[test]
+    fn theme_a_text_of_a_theme_is_drawn_in_its_own_direction_in_every_language() {
+        // The language of the Portal does not matter: the text decides, by its first strong character.
+        for code in ["en", "ar"] {
+            speak(code);
+            assert_eq!(
+                own_direction("שלום עולם 2").as_ref(),
+                "\u{2068}שלום עולם 2\u{2069}",
+                "{code}"
+            );
+            assert_eq!(own_direction("Rain 2").as_ref(), "\u{2068}Rain 2\u{2069}", "{code}");
+            // A title is not trusted: a control it carries cannot close the isolate early or turn the text around.
+            assert_eq!(
+                own_direction("a\u{2069}b\u{202E}c").as_ref(),
+                "\u{2068}abc\u{2069}",
+                "{code}"
+            );
+        }
+        speak("en");
     }
 
     /// The files of the Portal whose physical edges plan 05-04 still converts: the settings pages, the properties editor

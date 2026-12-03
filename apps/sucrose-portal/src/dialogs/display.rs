@@ -1177,14 +1177,20 @@ impl DisplayPreferences {
             ),
             None => tr("Portal.DisplayPreferences.AllScreens"),
         };
-        let wallpaper = match row.theme.as_deref() {
-            Some(folder) => self.theme_title(folder, cx),
-            None => tr("Portal.DisplayPreferences.NoWallpaper").to_string(),
+        // The tooltip says the plain title; the row draws it in the title's own direction.
+        let (wallpaper, wallpaper_shown) = match row.theme.as_deref() {
+            Some(folder) => {
+                let title = self.theme_title(folder, cx);
+                let shown = theme::own_direction(&title);
+                (title, shown)
+            }
+            None => {
+                let none = tr("Portal.DisplayPreferences.NoWallpaper");
+                (none.to_string(), none)
+            }
         };
-        let detail = match row.size {
-            Some(size) => format!("{}, {wallpaper}", resolution_text(size)),
-            None => wallpaper,
-        };
+        let detail = row_detail(row.size, &wallpaper);
+        let detail_shown = row_detail(row.size, &wallpaper_shown);
         let link = self.link.clone();
         let remove = row.remove_request();
         let customize = row
@@ -1204,7 +1210,7 @@ impl DisplayPreferences {
             .min_w_0()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(div().text_sm().font_semibold().truncate().child(name.clone()))
-            .child(div().text_xs().text_color(muted).truncate().child(detail));
+            .child(div().text_xs().text_color(muted).truncate().child(detail_shown));
         let badge = row.number.map(|number| {
             div()
                 .flex_none()
@@ -1318,7 +1324,7 @@ impl DisplayPreferences {
                 let wallpaper = missing
                     .theme
                     .as_deref()
-                    .map(|folder| self.theme_title(folder, cx))
+                    .map(|folder| theme::own_direction(&self.theme_title(folder, cx)))
                     .unwrap_or_default();
                 let link = self.link.clone();
                 let remove = missing.remove_request();
@@ -1363,6 +1369,14 @@ impl DisplayPreferences {
             )
             .child(v_flex().gap_1().children(rows))
             .into_any_element()
+    }
+}
+
+/// The second line of a monitor's row: "<width> x <height>, <wallpaper>", or the wallpaper alone for the row of all screens.
+fn row_detail(size: Option<(i32, i32)>, wallpaper: &str) -> String {
+    match size {
+        Some(size) => format!("{}, {wallpaper}", resolution_text(size)),
+        None => wallpaper.to_owned(),
     }
 }
 
@@ -1449,6 +1463,18 @@ mod tests {
             display(DISPLAY1, 1, [0, 0, 1920, 1080], Some("a")),
             display(DISPLAY9, 9, [1920, 0, 3840, 1080], None),
         ])
+    }
+
+    #[test]
+    fn the_row_draws_the_theme_title_in_its_own_direction_and_the_tooltip_keeps_it_plain() {
+        // The tooltip is built from the plain title, the drawn line from the title in its own direction.
+        assert_eq!(super::row_detail(Some((1920, 1080)), "Rain"), "1920 x 1080, Rain");
+        assert_eq!(super::row_detail(None, "Rain"), "Rain");
+        let shown = crate::theme::own_direction("שלום 2");
+        assert_eq!(
+            super::row_detail(Some((1920, 1080)), &shown),
+            "1920 x 1080, \u{2068}שלום 2\u{2069}"
+        );
     }
 
     #[test]
