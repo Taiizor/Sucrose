@@ -838,12 +838,115 @@ impl Render for PortalApp {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext};
-    use sucrose_ipc::portal::PortalPage;
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+    use sucrose_core::language::{Language, Source};
+    use sucrose_ipc::portal::{PortalEvent, PortalPage, PortalSettings, RuleState, RuntimeState};
     use sucrose_platform::PlatformError;
 
     use super::{PortalApp, dwm_result_text};
-    use crate::{close::HIDDEN_BEFORE_CLOSE, ipc::ServiceLink};
+    use crate::{
+        close::HIDDEN_BEFORE_CLOSE,
+        i18n,
+        ipc::{LinkEvent, ServiceLink},
+        theme,
+    };
+
+    /// The width of the windows the layout tests open, in logical pixels.
+    const WIDTH: f32 = 1000.0;
+
+    /// The Portal window as it opens before the service has answered (no Welcome among the early events), in the language
+    /// of `code`. The sender keeps the channel of the link's events open, as a connecting Portal has it.
+    fn portal_before_the_welcome<'a>(
+        code: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<PortalApp>,
+        &'a mut VisualTestContext,
+        async_channel::Sender<LinkEvent>,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Os, cx);
+        });
+        let (link, _queue) = ServiceLink::recording();
+        let (sender, events) = async_channel::bounded(1);
+        let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, Vec::new(), events, window, cx));
+            *handed.borrow_mut() = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = slot.borrow().clone().expect("the app was built with the window");
+        window.simulate_resize(size(px(WIDTH), px(600.)));
+        draw(window);
+        (app, window, sender)
+    }
+
+    /// Lets the pending work run and draws one frame of the window.
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// The bounds of the element a view marked with `debug_selector` as `name`, in the frame drawn last.
+    fn bounds_of(name: &'static str, window: &mut VisualTestContext) -> Bounds<Pixels> {
+        window
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("the window has {name}"))
+    }
+
+    /// The cold start (docs/GPUI.md "Right-to-left (D-23)"): the Portal had to start the service, so its window opened in
+    /// the OS language before the stored one was known. The Welcome that arrives afterwards applies the stored language
+    /// as a live switch does: the direction turns and the header is mirrored in the next frame.
+    #[gpui_kit::test]
+    fn a_welcome_after_the_window_opened_mirrors_the_portal(cx: &mut TestAppContext) {
+        let (app, window, _events) = portal_before_the_welcome("EN", cx);
+        assert!(!theme::direction().is_rtl(), "the window opened left to right");
+        let (tab, gear) = (
+            bounds_of("header-library-tab", window),
+            bounds_of("header-settings-gear", window),
+        );
+        assert!(
+            tab.right() <= gear.left(),
+            "before the Welcome the Library tab {tab:?} is left of the gear {gear:?}"
+        );
+
+        let settings = PortalSettings {
+            culture: Some("AR".to_owned()),
+            ..PortalSettings::default()
+        };
+        let runtime = RuntimeState {
+            selected: None,
+            running: false,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: false,
+            running_engines: Vec::new(),
+            displays: Vec::new(),
+        };
+        app.update_in(window, |app, window, cx| {
+            app.on_link_event(LinkEvent::Event(PortalEvent::Welcome { settings, runtime }), window, cx);
+        });
+        draw(window);
+
+        assert!(theme::direction().is_rtl(), "the stored language was applied");
+        let (tab, gear) = (
+            bounds_of("header-library-tab", window),
+            bounds_of("header-settings-gear", window),
+        );
+        assert!(
+            gear.right() <= tab.left(),
+            "after the Welcome the Library tab {tab:?} is right of the gear {gear:?}"
+        );
+    }
 
     #[gpui_kit::test]
     fn a_close_request_without_the_tray_hint_keeps_the_portal_window_from_being_destroyed(cx: &mut TestAppContext) {
