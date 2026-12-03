@@ -404,7 +404,8 @@ pub fn icon_flips(name: &IconName, direction: Direction) -> bool {
 }
 
 /// The icon `name`, mirrored horizontally in RTL when it has a direction. Every call site that shows one of the six
-/// directional icons builds it through this, so no screen decides on its own.
+/// directional icons builds it through this, so no screen decides on its own (the test
+/// `no_directional_icon_outside_flip_icon` fails on a call site that does not).
 pub fn flip_icon(name: IconName) -> Icon {
     let flip = icon_flips(&name, direction());
     let icon = Icon::new(name);
@@ -1015,6 +1016,67 @@ mod tests {
             .collect()
     }
 
+    /// The names of the six icons that point sideways: the ones [`icon_flips`] answers for.
+    const DIRECTIONAL_ICONS: [&str; 6] = [
+        "ArrowLeft",
+        "ArrowRight",
+        "ChevronLeft",
+        "ChevronRight",
+        "Search",
+        "RotateCcw",
+    ];
+
+    /// The lines of `source` that name one of the six directional icons anywhere but as the argument of `flip_icon(`,
+    /// with their numbers. The name is taken whole (`IconName::SearchX` is another icon). A comment line is not looked at.
+    fn unflipped_icon_lines(source: &str) -> Vec<(usize, &str)> {
+        const PREFIX: &str = "IconName::";
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                !line.trim().starts_with("//")
+                    && line.match_indices(PREFIX).any(|(at, _)| {
+                        let name = &line[at + PREFIX.len()..];
+                        let length: usize = name
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .map(char::len_utf8)
+                            .sum();
+                        DIRECTIONAL_ICONS.contains(&&name[..length]) && !line[..at].ends_with("flip_icon(")
+                    })
+            })
+            .map(|(number, line)| (number + 1, line))
+            .collect()
+    }
+
+    #[test]
+    fn theme_guard_sees_a_directional_icon_that_is_not_built_through_flip_icon() {
+        for hit in [
+            ".icon(IconName::RotateCcw)",
+            "Icon::new(IconName::Search)",
+            ".prefix(Icon::new(IconName::ChevronRight).small())",
+            "let back = IconName::ArrowLeft;",
+            ".icon(theme::flip_icon(IconName::ArrowLeft)).child(IconName::ArrowRight)",
+        ] {
+            assert_eq!(
+                unflipped_icon_lines(hit).len(),
+                1,
+                "{hit} shows a directional icon as it is"
+            );
+        }
+        for pass in [
+            ".icon(theme::flip_icon(IconName::ArrowLeft))",
+            ".icon(crate::theme::flip_icon(IconName::RotateCcw))",
+            ".prefix(theme::flip_icon(IconName::Search).small())",
+            "Icon::new(IconName::SearchX)",
+            ".icon(IconName::RefreshCw)",
+            ".icon(IconName::ChevronDown)",
+            "// .icon(IconName::RotateCcw) in a comment",
+        ] {
+            assert!(unflipped_icon_lines(pass).is_empty(), "{pass} needs no flip_icon");
+        }
+    }
+
     #[test]
     fn theme_guard_sees_the_physical_calls_it_names_and_only_those() {
         for hit in [
@@ -1135,6 +1197,38 @@ mod tests {
             footers.is_empty(),
             "dialog footers built without dialogs::footer() (the primary action would move to the left end in a right-to-left language):\n{}",
             footers.join("\n")
+        );
+    }
+
+    /// UI-SPEC Mirroring: the six directional icons flip in a right-to-left language, through one helper at the call
+    /// site. The flip itself is private to the component's icon and no bounds test can see it, so the call sites are
+    /// scanned: one of the six names anywhere in the Portal's own views but inside `flip_icon(` fails.
+    #[test]
+    fn no_directional_icon_outside_flip_icon() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        assert!(files.len() > 20, "the scan found the Portal sources");
+        let mut hits = Vec::new();
+        for file in files {
+            let relative = file
+                .strip_prefix(&source)
+                .expect("under the source folder")
+                .to_string_lossy()
+                .replace('\\', "/");
+            // This file names the six icons to say which ones flip.
+            if relative == "theme.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("a source file reads");
+            for (number, line) in unflipped_icon_lines(&text) {
+                hits.push(format!("{relative}:{number}: {}", line.trim()));
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "directional icons built without theme::flip_icon (they would not mirror in Arabic and Hebrew):\n{}",
+            hits.join("\n")
         );
     }
 

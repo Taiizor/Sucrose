@@ -811,7 +811,7 @@ impl Render for PropertiesEditor {
                                     .ghost()
                                     .w(px(32.))
                                     .h(px(32.))
-                                    .icon(IconName::RotateCcw)
+                                    .icon(crate::theme::flip_icon(IconName::RotateCcw))
                                     .tooltip(tr("Property.RestoreTip"))
                                     .accessibility_label(tr("Property.RestoreTip"))
                                     .disabled(!actions)
