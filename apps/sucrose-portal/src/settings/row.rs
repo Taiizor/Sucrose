@@ -241,6 +241,14 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         self
     }
 
+    /// The whole text of the option, its suffix included: what a listener hears and the tooltip of the select's box.
+    fn full_text(&self) -> SharedString {
+        match &self.suffix {
+            None => self.title.clone(),
+            Some(suffix) => SharedString::from(format!("{} ({suffix})", self.title)),
+        }
+    }
+
     /// The title and its muted suffix as one element, for the trigger and the list.
     fn titled(&self) -> AnyElement {
         match &self.suffix {
@@ -259,17 +267,28 @@ impl<T: Clone + PartialEq + 'static> SelectItem for Choice<T> {
 
     fn title(&self) -> SharedString {
         // The text a listener hears: the suffix is part of the meaning.
-        let title = match &self.suffix {
-            None => self.title.clone(),
-            Some(suffix) => SharedString::from(format!("{} ({suffix})", self.title)),
-        };
+        let title = self.full_text();
         #[cfg(test)]
         crate::i18n::test_log::note("select-title", &title);
         title
     }
 
+    /// What the box of the select shows for the chosen option. The box cuts a long text with an ellipsis, so the whole
+    /// text is its tooltip (UI-SPEC: select value). The select does not hand its options back, so the option builds it.
     fn display_title(&self) -> Option<AnyElement> {
-        self.suffix.is_some().then(|| self.titled())
+        let full = self.full_text();
+        Some(
+            div()
+                .id("select-value")
+                .debug_selector(|| "select-value".to_owned())
+                .child(self.titled())
+                .tooltip(move |window, cx| {
+                    #[cfg(test)]
+                    crate::i18n::test_log::note("select-tooltip", &full);
+                    Tooltip::new(full.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        )
     }
 
     fn value(&self) -> &T {
@@ -473,7 +492,90 @@ impl PortField {
 
 #[cfg(test)]
 mod tests {
-    use super::{ControlState, commit_number, commit_port, control_state, label_text, slider_percent};
+    use std::time::Duration;
+
+    // Not `use gpui_kit::*`: its `test` macro would shadow the built-in attribute.
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px,
+    };
+
+    use super::{
+        Choice, ChoiceSelect, ControlState, SELECT_WIDTH, choice_select, commit_number, commit_port, control_state,
+        label_text, select_box, slider_percent,
+    };
+    use crate::i18n::test_log;
+
+    /// One select in its box, as a settings row holds it.
+    struct Boxed {
+        select: ChoiceSelect<u8>,
+    }
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().p_4().child(select_box(&self.select, false))
+        }
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// Rests the pointer on `at` for longer than a tooltip waits; returns the texts of the select tooltips that came up.
+    fn rest_pointer(at: Point<Pixels>, window: &mut VisualTestContext) -> Vec<String> {
+        test_log::start();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        test_log::take()
+            .into_iter()
+            .filter(|(key, _)| key == "select-tooltip")
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn settings_select_value_has_its_whole_text_as_the_tooltip(cx: &mut TestAppContext) {
+        const LONG: &str = "An adapter whose name is far longer than a box of two hundred pixels can show";
+        cx.update(gpui_kit::init);
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let options = vec![
+                Choice::new(1_u8, SharedString::from(LONG)),
+                Choice::new(2, SharedString::from("Built-in")).with_suffix(SharedString::from("Not installed")),
+            ];
+            Boxed {
+                select: choice_select(options, None, window, cx),
+            }
+        });
+        let select = host.read_with(window, |host, _| host.select.clone());
+
+        // Nothing is chosen: the box shows its placeholder, which has no longer text behind it.
+        draw(window);
+        assert!(window.debug_bounds("select-value").is_none());
+
+        select.update_in(window, |state, window, cx| state.set_selected_value(&1, window, cx));
+        draw(window);
+        let value = window
+            .debug_bounds("select-value")
+            .expect("the box shows the chosen option");
+        assert!(
+            value.size.width < px(SELECT_WIDTH),
+            "the long text is cut inside the box: {value:?}"
+        );
+        assert_eq!(rest_pointer(value.center(), window), [LONG]);
+
+        // The suffix is part of the text.
+        window.simulate_mouse_move(point(px(900.), px(700.)), None, Modifiers::none());
+        select.update_in(window, |state, window, cx| state.set_selected_value(&2, window, cx));
+        draw(window);
+        let value = window
+            .debug_bounds("select-value")
+            .expect("the box shows the chosen option");
+        assert_eq!(rest_pointer(value.center(), window), ["Built-in (Not installed)"]);
+    }
 
     #[test]
     fn settings_port_inside_the_range_is_kept() {
