@@ -7,7 +7,7 @@
 | ureq: one agent with platform roots, https only, timeouts, caps | INTEGRATE | 05-05 |
 | ureq: disable_verification | OPT-OUT | explicitly out of scope: SEC-01 and D-40 forbid it; a policy test fails on any use |
 | ureq: native-tls backend | OPT-OUT | explicitly out of scope: rustls only (TLS 1.2 and 1.3), no SSL2 or SSL3 (SEC-01) |
-| ureq: system proxy discovery | OPT-OUT | not available in ureq; HTTPS_PROXY is documented in FEATURES (05-05) |
+| ureq: system proxy discovery | OPT-OUT | not decided yet: ureq 3.5.2 reads a static Windows system proxy only with its feature win-system-proxy, off in the workspace; the maintainer chooses; until then HTTPS_PROXY (FEATURES, 05-05) |
 | soferity v8: Kernel/Release read | INTEGRATE | the live TLS test of 05-05 |
 | soferity v8: Store.json, Kernel/Pattern, Kernel/File, downloads | OPT-OUT | not needed yet: the store arrives in Round B (STOR-01..05, FMT-05) |
 | soferity v8: Optional/Report and Report/Check | OPT-OUT | not needed yet: the theme report arrives in Round B (STOR-05) |

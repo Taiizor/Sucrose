@@ -21,7 +21,10 @@
 //! `Client::for_test` builds a client that fetches plain `http` from one `127.0.0.1` origin and nothing else, and directly:
 //! it uses no proxy, whatever the proxy variables of the machine say. No app flag, setting or environment variable reaches it.
 //!
-//! The system proxy of Windows is not read by ureq; users behind a proxy set `HTTPS_PROXY`.
+//! Proxy: ureq takes a proxy from `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (`NO_PROXY` lists the exceptions), so today a user
+//! behind a proxy sets `HTTPS_PROXY`. The system proxy of Windows, which the C# app used, is not read: the pinned ureq can
+//! read a static one through its cargo feature `win-system-proxy`, and the workspace does not turn that feature on. Whether
+//! to turn it on is an open choice that waits for the maintainer (docs/FEATURES.md, "Legacy problems not to carry over").
 
 use std::{
     fs::{self, File},
