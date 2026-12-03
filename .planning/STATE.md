@@ -1,18 +1,18 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 5
+current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Phase 5 UI-SPEC approved
-last_updated: "2026-12-03T05:06:44.698Z"
+stopped_at: Completed 05-01-PLAN.md
+last_updated: "2026-12-03T14:30:55.341Z"
 last_activity: 2026-12-03
-last_activity_desc: "Completed quick task 261203-2uy: upstream cef-rs PR branch pushed to the fork, PR not opened"
-state_head: 57efd0428b41bba303a2d9de21ef83d451322558
+last_activity_desc: Phase 05 execution started
+state_head: beec165c831328fd8eafc673345a3953ad50b5cd
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 170
+  completed_plans: 171
   percent: 50
 ---
 
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-02)
 
 **Core value:** An existing user upgrades and loses nothing (themes, store, web wallpapers and their JavaScript API, settings migrated automatically) while the new app uses less memory and CPU than the C# one.
-**Current focus:** Phase 5 — M4 — Product features
+**Current focus:** Phase 05 — M4 — Product features
 
 ## Current Position
 
-Phase: 5 (M4 — Product features) — READY TO EXECUTE
-Plan: Not started
+Phase: 05 (M4 — Product features) — EXECUTING
+Plan: 2 of 20
 Status: Ready to execute
-Last activity: 2026-12-03 - Completed quick task 261203-2uy: Prepare the upstream cef-rs PR branch feat/windows-x86-stdcall on Taiizor/cef-rs (ef9da370): 32-bit Windows stdcall port on dev 158, tests_shared example fix, windows-x86 CI job; PR draft for review, no PR opened
+Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
 
 Progress: [█████░░░░░] 50%
@@ -226,6 +226,7 @@ Progress: [█████░░░░░] 50%
 | Phase 04 P89 | 18 min | 3 tasks | 14 files |
 | Phase 04 P90 | 3 min | 2 tasks | 8 files |
 | Phase 04 P91 | 32 min | 3 tasks | 2 files |
+| Phase 05 P01 | 23 min | 2 tasks | 35 files |
 
 ## Accumulated Context
 
@@ -499,6 +500,9 @@ Recent decisions affecting current work:
 - [Phase 04]: Phase closed 2026-12-02: the re-verification passed 7/7 after the fixes of D13 (f32f21d6), D15 (9635f8ac), D14 (ad6d2a68, ec5e4a56) and the first editor window placement (59ee006b); UAT 6/6; accepted F-91-1, the black first CEF start while the antivirus scans the CEF files, and CR-02 for legacy parity (AR-04-21)
 - [Phase 05]: Planned in six rounds (05-CONTEXT D-01, maintainer decision 2026-12-03). Round A planned (2026-12-03): 05-01..05-20 (waves 1..20, one plan per wave, parallelization off), threat IDs T-05-01..T-05-40. Research answers (D-06 asset names under .NET_Framework_4.8, D-14 SignPath Foundation, D-16 spike S0 on the PC and S1 in a VM first, D-18 Sync with Desktop on Apply, D-19 license, D-32 fixed placeholder instead of empty fields, D-40 TLS scope, D-41 Simplified Chinese) and the planner's Round A confirmations (Priority proven on the real machine with consent, TRAY-04 marked without a sign-in test, new startup entry written before the old one is removed, DESK-09 W1/W2 desktop steps, pseudo-locale build feature, planned DECISIONS D-053/D-054, protocol 14) are recorded in 05-CONTEXT. Plan check: a frontmatter pass (0 issues, the haiku checker read no task in full), then a content pass by seven parallel checkers by plan group at the maintainer's request: 4 blockers and 18 warnings, then 14 warnings, then 15 warnings at the 3-iteration cap; the maintainer chose one guided extra round, and a narrow fix verification passed all groups with 0 blockers and 0 warnings.
 - [Phase 05]: Round A coverage gate override (approved deferral, 05-CONTEXT D-01): the 22 requirements of Rounds B–E (STOR-01..05, THEM-01..05, LIB-05, LIB-07, SVC-01..08, FMT-04, FMT-05) and their 18 CONTEXT decisions (D-04, D-06, D-07, D-09, D-11, D-12, D-14, D-21, D-25, D-27..D-32, D-34, D-38, D-39) are deferred to their round, not dropped; every Round A requirement (UI-06, SEC-01, TRAY-04, DESK-08, DESK-09, DESK-11; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F) and decision is covered.
+- [Phase 05]: 05-01: apply_language takes (language, source, cx) so the language applied log line carries its source
+- [Phase 05]: 05-01: a review-list entry whose text differs from its hash is reported as reviewed and does not fail --check; only a stale key fails
+- [Phase 05]: 05-01: synth-library --set refuses a value the settings model does not keep as written (Settings::from_slice reads invalid values as the default)
 
 ### Pending Todos
 
@@ -574,6 +578,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T02:08:32.885Z
-Stopped at: Phase 5 UI-SPEC approved
-Resume file: .planning/phases/05-m4-product-features/05-UI-SPEC.md
+Last session: 2026-12-03T14:30:36.506Z
+Stopped at: Completed 05-01-PLAN.md
+Resume file: None
