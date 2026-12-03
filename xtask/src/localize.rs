@@ -970,12 +970,38 @@ mod tests {
         keys.iter().map(|key| (*key).to_owned()).collect()
     }
 
-    /// A scratch folder below target/ that starts empty.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = crate::target_dir().join("localize-tests").join(tag);
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("a scratch folder");
-        dir
+    /// A scratch folder of this test process that starts empty and is removed on drop: two test runs at the same time,
+    /// also with one shared target folder, never touch each other's files, and no run leaves a folder behind.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("sucrose-localize-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("a scratch folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_scratch_folder_belongs_to_this_process_and_is_removed_on_drop() {
+        let scratch = Scratch::new("drop");
+        let dir = scratch.0.clone();
+        let name = dir.file_name().expect("a folder name").to_string_lossy().into_owned();
+        assert!(name.contains(&std::process::id().to_string()), "{name}");
+        assert!(dir.is_dir());
+        fs::write(dir.join("file.txt"), "x").unwrap();
+        drop(scratch);
+        assert!(!dir.exists(), "{name} is removed with its content");
+        // A second scratch with the same tag starts empty again.
+        let again = Scratch::new("drop");
+        assert!(again.0.is_dir() && !again.0.join("file.txt").exists());
     }
 
     const TEST_TARGET: Target = Target {
@@ -991,15 +1017,16 @@ mod tests {
 
     #[test]
     fn a_bom_rtl_text_and_numeric_entities_convert_like_a_plain_file() {
-        let root = scratch("bom");
+        let scratch = Scratch::new("bom");
+        let root = &scratch.0;
         fs::create_dir_all(root.join("Locales")).unwrap();
         let body = format!(
             "{HEADER}<system:String x:Key=\"K.Title\">&#x627;&#1604;&#1605;&#1603;&#1578;&#1576;&#1577; &amp; {{0}}</system:String></ResourceDictionary>"
         );
         fs::write(root.join("Locales").join("K.AR.xaml"), format!("\u{feff}{body}")).unwrap();
         fs::write(root.join("Locales").join("K.HE.xaml"), &body).unwrap();
-        let with_bom = entries(&root, &TEST_TARGET, "AR").unwrap();
-        let without = entries(&root, &TEST_TARGET, "HE").unwrap();
+        let with_bom = entries(root, &TEST_TARGET, "AR").unwrap();
+        let without = entries(root, &TEST_TARGET, "HE").unwrap();
         assert_eq!(with_bom, without);
         assert_eq!(
             with_bom["K.Title"],
@@ -1009,13 +1036,14 @@ mod tests {
 
     #[test]
     fn an_empty_text_is_dropped_so_the_key_falls_back_to_english() {
-        let root = scratch("empty");
+        let scratch = Scratch::new("empty");
+        let root = &scratch.0;
         fs::create_dir_all(root.join("Locales")).unwrap();
         let body = format!(
             "{HEADER}<system:String x:Key=\"K.A\">  </system:String><system:String x:Key=\"K.B\">b</system:String></ResourceDictionary>"
         );
         fs::write(root.join("Locales").join("K.TR.xaml"), body).unwrap();
-        assert_eq!(entries(&root, &TEST_TARGET, "TR").unwrap(), map(&[("K.B", "b")]));
+        assert_eq!(entries(root, &TEST_TARGET, "TR").unwrap(), map(&[("K.B", "b")]));
     }
 
     #[test]
@@ -1178,8 +1206,9 @@ mod tests {
         assert_eq!(parse_review(&text).unwrap(), review);
         assert_eq!(parse_review("").unwrap(), Review::default());
         assert!(parse_review("tr:\n  not a pair\n").is_err());
-        let root = scratch("nolist");
-        assert_eq!(read_review(&root, &TEST_TARGET).unwrap(), Review::default());
+        let scratch = Scratch::new("nolist");
+        let root = &scratch.0;
+        assert_eq!(read_review(root, &TEST_TARGET).unwrap(), Review::default());
     }
 
     #[test]
@@ -1219,7 +1248,8 @@ mod tests {
 
     #[test]
     fn review_mark_and_clear_edit_one_language_and_keep_the_same_as_english_entries() {
-        let root = scratch("review");
+        let scratch = Scratch::new("review");
+        let root = &scratch.0;
         fs::create_dir_all(root.join("out")).unwrap();
         fs::write(
             root.join("out").join("own.tr.yml"),
@@ -1231,8 +1261,8 @@ mod tests {
             "same-as-english:\n  tr:\n    - \"K.A\"\n",
         )
         .unwrap();
-        review_edit(&root, &TEST_TARGET, "TR", true).unwrap();
-        let review = read_review(&root, &TEST_TARGET).unwrap();
+        review_edit(root, &TEST_TARGET, "TR", true).unwrap();
+        let review = read_review(root, &TEST_TARGET).unwrap();
         assert_eq!(
             review.marks["tr"],
             BTreeMap::from([
@@ -1240,12 +1270,12 @@ mod tests {
                 ("K.B".to_owned(), text_hash("b-tr")),
             ])
         );
-        review_edit(&root, &TEST_TARGET, "TR", false).unwrap();
-        let review = read_review(&root, &TEST_TARGET).unwrap();
+        review_edit(root, &TEST_TARGET, "TR", false).unwrap();
+        let review = read_review(root, &TEST_TARGET).unwrap();
         assert!(review.marks.is_empty());
         assert_eq!(review.same_as_english["tr"], set(&["K.A"]));
         assert!(
-            review_edit(&root, &TEST_TARGET, "DE", true).is_err(),
+            review_edit(root, &TEST_TARGET, "DE", true).is_err(),
             "no own.de.yml yet"
         );
     }
