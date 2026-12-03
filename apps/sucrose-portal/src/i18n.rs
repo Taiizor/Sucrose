@@ -49,6 +49,10 @@ pub fn applied_language(cx: &App) -> Language {
 /// Whether the Portal has texts for `language`: its locale is among the locales compiled into the binary. A language
 /// without them cannot be applied (the UI would stay on the previous one).
 pub fn language_available(language: Language) -> bool {
+    #[cfg(test)]
+    if test_log::lacks(language.locale()) {
+        return false;
+    }
     rust_i18n::available_locales!()
         .iter()
         .any(|locale| locale.as_ref() == language.locale())
@@ -91,7 +95,8 @@ pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
     SharedString::from(filled)
 }
 
-/// What the GPUI tests read: the locale of the thread and a log of every text [`tr`] and [`tr_with`] produced.
+/// What the GPUI tests read: the locale of the thread and a log of every text [`tr`] and [`tr_with`] produced. A test can
+/// also take the texts of one locale away from its thread.
 #[cfg(test)]
 pub mod test_log {
     use std::cell::RefCell;
@@ -99,6 +104,29 @@ pub mod test_log {
     thread_local! {
         static LOCALE: RefCell<Option<String>> = const { RefCell::new(None) };
         static LOG: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+        static WITHOUT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Gives the locale that [`without`] took away back to the thread when it is dropped.
+    pub struct Without;
+
+    impl Drop for Without {
+        fn drop(&mut self) {
+            WITHOUT.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
+    /// Takes the texts of `locale` away from this thread until the guard is dropped. Every locale file is compiled in,
+    /// so this is how a test meets a language that cannot be applied.
+    #[must_use]
+    pub fn without(locale: &str) -> Without {
+        WITHOUT.with(|slot| *slot.borrow_mut() = Some(locale.to_owned()));
+        Without
+    }
+
+    /// Whether a test took the texts of `locale` away from this thread.
+    pub fn lacks(locale: &str) -> bool {
+        WITHOUT.with(|slot| slot.borrow().as_deref() == Some(locale))
     }
 
     /// Makes `locale` the locale of this thread only, which `apply_language` does in a test build.

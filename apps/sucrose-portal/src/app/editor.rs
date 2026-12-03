@@ -1870,6 +1870,110 @@ mod tests {
         assert_eq!(built, ["Düz|Dikey|Yatay"]);
     }
 
+    /// The Portal in English with German picked in the language select, as it stands while the request is on its way.
+    fn portal_with_german_picked(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<crate::app::PortalApp>,
+        &mut VisualTestContext,
+        async_channel::Sender<crate::ipc::LinkEvent>,
+    ) {
+        use sucrose_core::language::{ENGLISH, Language};
+        use sucrose_ipc::portal::PortalSettings;
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+        // The stored language is English, so the run does not depend on the OS language of the machine.
+        let settings = PortalSettings {
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        let (app, window, events) = portal_window(cx, link, settings);
+        let german = Language::from_code("de").expect("German is one of the 25");
+        let select = app.read_with(window, |app, cx| app.general.read(cx).language_select().clone());
+        select.update_in(window, |state, window, cx| {
+            state.set_selected_value(&german, window, cx)
+        });
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
+            Some(german),
+            "the select shows the pick"
+        );
+        assert_eq!(window.update(|_, cx| crate::i18n::applied_language(cx)), ENGLISH);
+        assert!(window.update(|window, cx| window.notifications(cx).is_empty()));
+        (app, window, events)
+    }
+
+    /// The service refuses the picked language: the select shows the language of the Portal again and a toast says that
+    /// the setting was not saved (UI-SPEC E1, error).
+    #[gpui_kit::test]
+    fn language_refused_by_the_service_returns_the_select_and_raises_the_save_failed_toast(cx: &mut TestAppContext) {
+        use crate::{i18n::test_log, ipc::LinkEvent};
+        use sucrose_core::language::ENGLISH;
+        use sucrose_ipc::portal::SettingChange;
+
+        let (app, window, _events) = portal_with_german_picked(cx);
+
+        test_log::start();
+        app.update_in(window, |app, window, cx| {
+            let refusal = PortalEvent::Rejected {
+                change: SettingChange::Culture(Some("DE".to_owned())),
+                reason: String::new(),
+            };
+            app.on_link_event(LinkEvent::Event(refusal), window, cx);
+        });
+        let during = test_log::take();
+
+        assert_eq!(
+            app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
+            Some(ENGLISH)
+        );
+        assert_eq!(window.update(|_, cx| crate::i18n::applied_language(cx)), ENGLISH);
+        assert!(
+            during.iter().any(|(key, _)| key == "Portal.Setting.SaveFailed"),
+            "the toast text was not asked for: {during:?}"
+        );
+        assert_eq!(window.update(|window, cx| window.notifications(cx).len()), 1);
+    }
+
+    /// The service stored a language this Portal has no texts for: the Portal stays in the language it had, the select
+    /// shows that one again and the same toast appears (UI-SPEC E1, error).
+    #[gpui_kit::test]
+    fn language_without_texts_leaves_the_portal_in_the_one_it_had(cx: &mut TestAppContext) {
+        use crate::{i18n::test_log, ipc::LinkEvent};
+        use sucrose_core::language::ENGLISH;
+        use sucrose_ipc::portal::SettingChange;
+
+        let (app, window, _events) = portal_with_german_picked(cx);
+        let _no_german = test_log::without("de");
+
+        test_log::start();
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("DE".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        let during = test_log::take();
+
+        assert_eq!(window.update(|_, cx| crate::i18n::applied_language(cx)), ENGLISH);
+        assert_eq!(
+            app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
+            Some(ENGLISH)
+        );
+        assert!(
+            !during.iter().any(|(key, _)| key == "select-items"),
+            "no select was built again for a language that was not applied: {during:?}"
+        );
+        let failed = "Portal.Setting.SaveFailed";
+        let english = rust_i18n::t!(failed, locale = "en").to_string();
+        assert!(
+            during.iter().any(|(key, text)| key == failed && *text == english),
+            "the toast text was not asked for in English: {during:?}"
+        );
+        assert_eq!(window.update(|window, cx| window.notifications(cx).len()), 1);
+    }
+
     #[gpui_kit::test]
     fn the_all_controls_fixture_builds_every_control_in_file_order(cx: &mut TestAppContext) {
         let (editor, window, queue) = all_controls_editor(cx, Some("TR"));

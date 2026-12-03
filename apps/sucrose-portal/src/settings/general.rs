@@ -696,6 +696,12 @@ impl GeneralPage {
         self.language.read(cx).selected_value().copied()
     }
 
+    /// The language select, for the tests that leave it where a pick in its list does.
+    #[cfg(test)]
+    pub fn language_select(&self) -> &ChoiceSelect<Language> {
+        &self.language
+    }
+
     /// The scroll position of the page, for the live switch test.
     #[cfg(test)]
     pub fn scroll_handle(&self) -> &ScrollHandle {
@@ -1708,6 +1714,17 @@ mod sound_tests {
             requests(&queue),
             [PortalRequest::Change(SettingChange::Culture(Some("DE".to_owned())))]
         );
+        // A pick in the list leaves the select on the picked language; the event alone, sent by hand above, does not.
+        select.update_in(window, |state, window, cx| {
+            state.set_selected_value(&german, window, cx)
+        });
+        window.run_until_parked();
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(german),
+            "the select shows the pick until the service answers"
+        );
+        assert!(requests(&queue).is_empty(), "showing a value sends nothing");
 
         // The service refused: the select returns to the language that is applied.
         page.update_in(window, |page, window, cx| {
