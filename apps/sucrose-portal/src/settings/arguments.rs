@@ -300,6 +300,19 @@ impl ArgumentsEditor {
         }
     }
 
+    /// The language changed: the hints of the boxes are in the new language; what was typed stays.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for fields in &self.fields {
+            fields.name.update(cx, |state, cx| {
+                state.set_placeholder(tr("Portal.WallpaperSettingPage.Arguments.NamePlaceholder"), window, cx);
+            });
+            fields.value.update(cx, |state, cx| {
+                state.set_placeholder(tr("Portal.WallpaperSettingPage.Arguments.ValuePlaceholder"), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// Whether the keyboard is in one of the boxes (Escape then belongs to the box).
     pub fn focused(&self, window: &Window, cx: &App) -> bool {
         self.fields.iter().any(|fields| {

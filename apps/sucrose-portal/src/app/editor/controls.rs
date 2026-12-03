@@ -28,7 +28,7 @@ use crate::{
     close::close_window,
     dialogs::{DIALOG_WIDTH, body},
     i18n::{tr, tr_with},
-    settings::row::{Choice, ChoiceSelect, choice_select, on_choice},
+    settings::row::{Choice, ChoiceSelect, choice_select, on_choice, set_choices},
 };
 
 /// The width of a control: the window's 400 px minus the 16 px padding on both sides.
@@ -223,6 +223,29 @@ fn swatch_color(text: &str) -> Rgba {
 }
 
 impl PropertiesEditor {
+    /// The options of every dropdown again, in the texts of `culture`; the chosen index stays.
+    pub(super) fn rebuild_dropdowns(&mut self, culture: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(properties) = &self.properties else { return };
+        for (key, control) in &properties.list {
+            let ControlKind::Dropdown { items, .. } = &control.kind else {
+                continue;
+            };
+            let Some(Field {
+                state: FieldState::Dropdown(select),
+                ..
+            }) = self.fields.iter().find(|field| &field.key == key)
+            else {
+                continue;
+            };
+            let choices: Vec<Choice<usize>> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| Choice::new(index, SharedString::from(localized(properties, culture, item))))
+                .collect();
+            set_choices(select, choices, window, cx);
+        }
+    }
+
     /// Creates the state of the controls that need one; `properties` is the document just read.
     pub(super) fn build_fields(&mut self, properties: &SucroseProperties, window: &mut Window, cx: &mut Context<Self>) {
         let culture = self.culture().map(str::to_owned);

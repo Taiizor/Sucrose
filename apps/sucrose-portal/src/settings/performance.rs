@@ -513,6 +513,33 @@ impl PerformancePage {
         cx.notify();
     }
 
+    /// The language changed: every select holds its options in the new language again, with the same value chosen. The
+    /// adapter lists carry the translated empty text, so they are built again too.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::row::set_choices(&self.pause, pause_choices(), window, cx);
+        super::row::set_choices(&self.scope, scope_choices(), window, cx);
+        for (_, select) in &self.actions {
+            super::row::set_choices(select, action_choices(), window, cx);
+        }
+        self.show_adapters(true, window, cx);
+        cx.notify();
+    }
+
+    /// The values the selects show now, for the live switch test.
+    #[cfg(test)]
+    pub fn selection_snapshot(&self, cx: &App) -> Vec<String> {
+        let mut shown = vec![
+            format!("{:?}", self.pause.read(cx).selected_value()),
+            format!("{:?}", self.scope.read(cx).selected_value()),
+        ];
+        shown.extend(
+            self.actions
+                .iter()
+                .map(|(_, select)| format!("{:?}", select.read(cx).selected_value())),
+        );
+        shown
+    }
+
     /// Shows the adapter selections, with their lists when `items` is set.
     fn show_adapters(&self, items: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (graphic, network) = self.settings.as_ref().map_or(("", ""), |settings| {
@@ -538,9 +565,7 @@ impl PerformancePage {
             ),
         ] {
             if items {
-                select.update(cx, |state, cx| {
-                    state.set_items(adapter_choices(list, empty), window, cx)
-                });
+                super::row::set_choices(select, adapter_choices(list, empty), window, cx);
             }
             let shown = adapter_selected(list, stored, effective).unwrap_or_default();
             show_choice(select, &shown, window, cx);

@@ -259,10 +259,13 @@ impl<T: Clone + PartialEq + 'static> SelectItem for Choice<T> {
 
     fn title(&self) -> SharedString {
         // The text a listener hears: the suffix is part of the meaning.
-        match &self.suffix {
+        let title = match &self.suffix {
             None => self.title.clone(),
             Some(suffix) => SharedString::from(format!("{} ({suffix})", self.title)),
-        }
+        };
+        #[cfg(test)]
+        crate::i18n::test_log::note("select-title", &title);
+        title
     }
 
     fn display_title(&self) -> Option<AnyElement> {
@@ -306,6 +309,25 @@ pub fn choice_select<T: Clone + PartialEq + 'static, V: 'static>(
         .and_then(|value| items.iter().position(|choice| &choice.value == value))
         .map(IndexPath::new);
     cx.new(|cx| SelectState::new(items, index, window, cx))
+}
+
+/// Replaces the options of `select` and keeps the selected value (the language changed, the texts of the options with it).
+pub fn set_choices<T: Clone + PartialEq + 'static>(
+    select: &ChoiceSelect<T>,
+    items: Vec<Choice<T>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    #[cfg(test)]
+    crate::i18n::test_log::note(
+        "select-items",
+        &items
+            .iter()
+            .map(|choice| choice.title.to_string())
+            .collect::<Vec<_>>()
+            .join("|"),
+    );
+    select.update(cx, |state, cx| state.set_items(items, window, cx));
 }
 
 /// Shows `value` in the select without telling anyone (a broadcast value, or the revert of a rejected change).

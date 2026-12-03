@@ -23,7 +23,7 @@ use sucrose_ipc::portal::{
 use super::arguments::{ArgumentsEditor, saved_list};
 use super::row::{
     Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, control_state, footer_line,
-    label_text, on_choice, select_box, show_choice,
+    label_text, on_choice, select_box, set_choices, show_choice,
 };
 use crate::{
     dialogs::{
@@ -816,6 +816,37 @@ impl WallpaperPage {
             || self.editors().iter().any(|editor| editor.read(cx).focused(window, cx))
     }
 
+    /// The language changed: every select holds its options in the new language again, with the same value chosen, and the
+    /// boxes of the argument editors carry their hints in it.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        set_choices(&self.input_type, input_type_choices(), window, cx);
+        set_choices(&self.input_module, input_module_choices(), window, cx);
+        set_choices(&self.screen_layout, screen_layout_choices(), window, cx);
+        set_choices(&self.stretch, stretch_choices(), window, cx);
+        self.refresh(window, cx);
+        for editor in [&self.arguments, &self.web_arguments] {
+            editor.update(cx, |editor, cx| editor.rebuild_labels(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The values the selects show now, for the live switch test.
+    #[cfg(test)]
+    pub fn selection_snapshot(&self, cx: &App) -> Vec<String> {
+        let mut shown: Vec<String> = self
+            .selects
+            .iter()
+            .map(|select| format!("{:?}", select.read(cx).selected_value()))
+            .collect();
+        shown.extend([
+            format!("{:?}", self.input_type.read(cx).selected_value()),
+            format!("{:?}", self.input_module.read(cx).selected_value()),
+            format!("{:?}", self.screen_layout.read(cx).selected_value()),
+            format!("{:?}", self.stretch.read(cx).selected_value()),
+        ]);
+        shown
+    }
+
     /// Puts the choices and the broadcast engine into every select, without telling anyone.
     fn refresh(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = &self.settings else { return };
@@ -823,7 +854,7 @@ impl WallpaperPage {
             let stored = row.value(settings);
             let items = engine_choices(row, self.engines.as_ref(), stored);
             let select = &self.selects[row.index()];
-            select.update(cx, |state, cx| state.set_items(items, window, cx));
+            set_choices(select, items, window, cx);
             show_choice(select, &stored, window, cx);
         }
         show_choice(&self.input_type, &settings.input_type, window, cx);

@@ -109,10 +109,19 @@ pub fn group(title: SharedString, rows: Vec<AnyElement>) -> AnyElement {
 
 /// The scroll column of a settings page: centered, at most [`COLUMN_MAX_WIDTH`] wide, 16 px padding, 24 px between groups.
 pub fn column(id: &'static str, groups: Vec<AnyElement>) -> AnyElement {
-    div()
-        .id(id)
-        .size_full()
-        .overflow_y_scroll()
+    column_with(div().id(id).size_full().overflow_y_scroll(), groups)
+}
+
+/// [`column`] whose scroll position the page reads and keeps in `scroll`.
+pub fn column_tracked(id: &'static str, scroll: &ScrollHandle, groups: Vec<AnyElement>) -> AnyElement {
+    column_with(
+        div().id(id).size_full().overflow_y_scroll().track_scroll(scroll),
+        groups,
+    )
+}
+
+fn column_with(scroller: impl ParentElement + IntoElement, groups: Vec<AnyElement>) -> AnyElement {
+    scroller
         .child(
             v_flex()
                 .w_full()

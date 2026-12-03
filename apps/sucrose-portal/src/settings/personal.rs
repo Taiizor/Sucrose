@@ -132,6 +132,22 @@ impl PersonalPage {
         }
     }
 
+    /// The language changed: the sort selects hold their options in the new language again, with the same value chosen.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::row::set_choices(&self.sort_mode, sort_mode_choices(), window, cx);
+        super::row::set_choices(&self.sort_kind, sort_kind_choices(), window, cx);
+        cx.notify();
+    }
+
+    /// The values the selects show now, for the live switch test.
+    #[cfg(test)]
+    pub fn selection_snapshot(&self, cx: &App) -> Vec<String> {
+        vec![
+            format!("{:?}", self.sort_mode.read(cx).selected_value()),
+            format!("{:?}", self.sort_kind.read(cx).selected_value()),
+        ]
+    }
+
     /// Whether the service is connected.
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {

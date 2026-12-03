@@ -24,8 +24,8 @@ use sucrose_ipc::portal::{
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, on_choice, select_box, select_box_visible, show_choice,
-    slider_percent,
+    choice_select, control_state, footer_line, label_text, on_choice, select_box, select_box_visible, set_choices,
+    show_choice, slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -244,7 +244,7 @@ pub fn volume_icon(percent: u8) -> IconName {
     }
 }
 
-fn theme_choices() -> Vec<Choice<ThemeMode>> {
+pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
     [
         (ThemeMode::Light, "Portal.GeneralSettingPage.ThemeMode.Light"),
         (ThemeMode::Dark, "Portal.GeneralSettingPage.ThemeMode.Dark"),
@@ -328,14 +328,14 @@ fn machine_note_shown(language: Language) -> bool {
     !REVIEWED_LANGUAGES.contains(&language.code())
 }
 
-fn notify_choices() -> Vec<Choice<bool>> {
+pub(crate) fn notify_choices() -> Vec<Choice<bool>> {
     vec![
         Choice::new(true, tr("Portal.GeneralSettingPage.NotifyIcon.Notify.Show")),
         Choice::new(false, tr("Portal.GeneralSettingPage.NotifyIcon.Notify.Hide")),
     ]
 }
 
-fn backdrop_choices(supported: bool) -> Vec<Choice<Backdrop>> {
+pub(crate) fn backdrop_choices(supported: bool) -> Vec<Choice<Backdrop>> {
     backdrop_options(supported, std::env::consts::OS)
         .into_iter()
         .map(|option| {
@@ -355,7 +355,7 @@ fn backdrop_choices(supported: bool) -> Vec<Choice<Backdrop>> {
         .collect()
 }
 
-fn stretch_choices() -> Vec<Choice<Stretch>> {
+pub(crate) fn stretch_choices() -> Vec<Choice<Stretch>> {
     [
         (Stretch::None, "Portal.Enum.Stretch.None"),
         (Stretch::Fill, "Portal.Enum.Stretch.Fill"),
@@ -372,6 +372,10 @@ pub struct GeneralPage {
     link: ServiceLink,
     settings: Option<PortalSettings>,
     connected: bool,
+    /// The scroll position of the page, kept while the labels are built again.
+    scroll: ScrollHandle,
+    /// Whether this OS can show a window backdrop; the Backdrop options are built from it again at a language switch.
+    window_backdrop: bool,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -475,6 +479,8 @@ impl GeneralPage {
             link,
             settings: None,
             connected: false,
+            scroll: ScrollHandle::new(),
+            window_backdrop,
             background,
             language,
             language_shown,
@@ -672,6 +678,43 @@ impl GeneralPage {
             .into_iter()
             .map(|language| Choice::new(language, SharedString::from(language.name())))
             .collect()
+    }
+
+    /// The language changed: every select holds its options in the new language again, with the same value chosen.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        set_choices(&self.theme, theme_choices(), window, cx);
+        set_choices(&self.startup, startup_options(), window, cx);
+        set_choices(&self.notify, notify_choices(), window, cx);
+        set_choices(&self.backdrop, backdrop_choices(self.window_backdrop), window, cx);
+        set_choices(&self.stretch, stretch_choices(), window, cx);
+        cx.notify();
+    }
+
+    /// The language the select shows, for the live switch test.
+    #[cfg(test)]
+    pub fn language_snapshot(&self, cx: &App) -> Option<Language> {
+        self.language.read(cx).selected_value().copied()
+    }
+
+    /// The scroll position of the page, for the live switch test.
+    #[cfg(test)]
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// The values the selects show now, for the live switch test.
+    #[cfg(test)]
+    pub fn selection_snapshot(&self, cx: &App) -> Vec<String> {
+        fn shown<T: Clone + PartialEq + std::fmt::Debug + 'static>(select: &ChoiceSelect<T>, cx: &App) -> String {
+            format!("{:?}", select.read(cx).selected_value())
+        }
+        vec![
+            shown(&self.theme, cx),
+            shown(&self.startup, cx),
+            shown(&self.notify, cx),
+            shown(&self.backdrop, cx),
+            shown(&self.stretch, cx),
+        ]
     }
 
     /// The Portal now shows `language`: the select shows it, and the machine-translation note follows it.
@@ -1141,8 +1184,9 @@ impl Render for GeneralPage {
         .state(state)
         .build(cx);
 
-        super::column(
+        super::column_tracked(
             "settings-general",
+            &self.scroll,
             vec![
                 super::group(
                     tr(GROUP_TITLES[0]),

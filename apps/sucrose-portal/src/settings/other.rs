@@ -185,6 +185,18 @@ impl OtherPage {
         }
     }
 
+    /// The Debugging Port field, for the live switch test.
+    #[cfg(test)]
+    pub fn port_state(&self) -> &Entity<gpui_kit::component::input::InputState> {
+        &self.port.state
+    }
+
+    /// The language changed. The page keeps no translated text of its own (the monitor names are the OS's), so it only
+    /// draws again.
+    pub fn rebuild_labels(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
     /// The service reported what runs (Welcome and Runtime): the Screen select lists the monitors of the web wallpapers.
     pub fn set_runtime(&mut self, runtime: &RuntimeState, window: &mut Window, cx: &mut Context<Self>) {
         self.running.clone_from(&runtime.running_engines);

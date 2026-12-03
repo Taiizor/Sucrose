@@ -74,6 +74,20 @@ pub struct Header {
 }
 
 impl Header {
+    /// The language changed: the hint of the search box is in the new language; what was typed stays.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            state.set_placeholder(tr("Portal.MainWindow.SearchBoxHint"), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The search box and the hint it shows, for the live switch test.
+    #[cfg(test)]
+    pub fn search_box(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
     /// The header that filters `library`.
     pub fn new(
         library: Entity<LibraryView>,

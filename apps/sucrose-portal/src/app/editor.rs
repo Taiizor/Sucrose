@@ -687,6 +687,17 @@ impl PropertiesEditor {
         }
     }
 
+    /// The language changed: the labels of the controls are looked up for `culture` (the stored language) again, the
+    /// dropdowns hold their items in it and the window title follows. Values, scroll position and typed text stay.
+    pub fn rebuild_labels(&mut self, culture: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.as_mut() {
+            view.culture = culture.map(str::to_owned);
+        }
+        self.rebuild_dropdowns(culture, window, cx);
+        window.set_window_title(&tr("Property.WindowTitle"));
+        cx.notify();
+    }
+
     /// The culture the file's texts are looked up for.
     fn culture(&self) -> Option<&str> {
         self.view.as_ref().and_then(|view| view.culture.as_deref())
@@ -889,6 +900,27 @@ pub fn only_editor_left(cx: &App) -> bool {
     !windows.is_empty() && windows.iter().all(|window| window.window_id() == handle.window_id())
 }
 
+/// The language changed: the editor window, if it is open, shows its texts in it (`culture` is the stored language).
+pub fn on_language_changed(culture: Option<&str>, cx: &mut App) {
+    let Some(EditorSlot(Some((handle, view)))) = cx.try_global::<EditorSlot>() else {
+        return;
+    };
+    let (handle, Some(view)) = (*handle, view.upgrade()) else {
+        return;
+    };
+    let culture = culture.map(str::to_owned);
+    handle
+        .update(cx, move |_, window, cx| {
+            view.update(cx, |editor, cx| editor.rebuild_labels(culture.as_deref(), window, cx));
+        })
+        .ok();
+}
+
+/// Makes `view` in the window `handle` the editor that language switches and events of the service reach.
+pub(crate) fn track(handle: AnyWindowHandle, view: WeakEntity<PropertiesEditor>, cx: &mut App) {
+    cx.set_global(EditorSlot(Some((handle, view))));
+}
+
 /// Hands an event of the service to the editor window, if it is open.
 pub fn forward(event: &PortalEvent, cx: &mut App) {
     let Some(EditorSlot(Some((handle, view)))) = cx.try_global::<EditorSlot>() else {
@@ -967,7 +999,7 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
             return;
         }
     };
-    cx.set_global(EditorSlot(Some((handle, view.downgrade()))));
+    track(handle, view.downgrade(), cx);
     let Some((_, placed)) = placed else {
         tracing::info!("editor placed by the OS: the monitors are not known");
         return;
@@ -1448,6 +1480,300 @@ mod tests {
         });
         let _ = requests(&queue);
         (editor, window, queue)
+    }
+
+    /// The language switch of the whole Portal (UI-06): after it nothing is left in the old language, and the selected
+    /// page, the scroll position, the focus and the typed text are what they were.
+    #[gpui_kit::test]
+    fn live_switch_relabels_every_page(cx: &mut TestAppContext) {
+        use crate::{
+            i18n::test_log,
+            ipc::LinkEvent,
+            settings::{Mode, SettingsTab, general, performance, personal, row::Choice, wallpaper},
+        };
+        use gpui_kit::Focusable as _;
+        use std::{cell::RefCell, rc::Rc};
+        use sucrose_core::language::{ENGLISH, Language};
+        use sucrose_ipc::portal::{PortalPage, PortalSettings, RuleState, RuntimeState, SettingChange};
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _queue) = ServiceLink::recording();
+
+        // The editor window, open on the all-controls theme and known to the language switch.
+        let (editor, editor_window) = rooted_editor(cx, link.clone());
+        answer(&editor, "typed", 1, ALL_CONTROLS, editor_window);
+        editor_window.run_until_parked();
+        let editor_handle = editor_window.windows()[0];
+        cx.update(|cx| super::track(editor_handle, editor.downgrade(), cx));
+
+        // The Portal window, with the settings the service reported (the developer port field shows).
+        // The stored language is English, so the run does not depend on the OS language of the machine.
+        let settings = PortalSettings {
+            developer_mode: true,
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        let runtime = RuntimeState {
+            selected: None,
+            running: false,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: false,
+            running_engines: Vec::new(),
+            displays: Vec::new(),
+        };
+        let early = vec![LinkEvent::Event(PortalEvent::Welcome { settings, runtime })];
+        let (_sender, events) = async_channel::bounded(1);
+        let slot: Rc<RefCell<Option<Entity<crate::app::PortalApp>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app =
+                cx.new(|cx| crate::app::PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
+            *handed.borrow_mut() = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = slot.borrow().clone().expect("the app was built with the window");
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
+            Some(ENGLISH),
+            "the Welcome applied the stored language"
+        );
+
+        fn draw(window: &mut VisualTestContext) {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        }
+        let show = |window: &mut VisualTestContext, mode: Mode| {
+            app.update_in(window, |app, window, cx| app.set_mode(mode, window, cx));
+            draw(window);
+        };
+
+        // The state the switch must not touch: text typed in the search box (library), a scrolled General page, the
+        // developer port field with the keyboard in it.
+        let search = app.read_with(window, |app, cx| app.header.read(cx).search_box().clone());
+        search.update_in(window, |state, window, cx| state.set_value("abc", window, cx));
+        show(window, Mode::Settings(SettingsTab::General));
+        let scroll = app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().clone());
+        scroll.set_offset(point(px(0.), px(-40.)));
+        show(window, Mode::Settings(SettingsTab::Other));
+        let port = app.read_with(window, |app, cx| app.other.read(cx).port_state().clone());
+        port.update_in(window, |state, window, cx| state.set_value("9333", window, cx));
+        let focus = port.read_with(window, |state, cx| state.focus_handle(cx));
+        window.update(|window, cx| window.focus(&focus, cx));
+        draw(window);
+        assert!(
+            window.update(|window, _| focus.is_focused(window)),
+            "the port field has the keyboard"
+        );
+
+        #[derive(Debug, PartialEq)]
+        struct Kept {
+            mode: Mode,
+            focused: bool,
+            search: String,
+            port: String,
+            scroll: gpui_kit::Point<gpui_kit::Pixels>,
+            selections: Vec<String>,
+            dropdowns: Vec<String>,
+        }
+        let keep = |window: &mut VisualTestContext| Kept {
+            mode: app.read_with(window, |app, _| app.mode),
+            focused: window.update(|window, _| focus.is_focused(window)),
+            search: search.read_with(window, |state, _| state.value().to_string()),
+            port: port.read_with(window, |state, _| state.value().to_string()),
+            scroll: scroll.offset(),
+            selections: app.read_with(window, |app, cx| {
+                let mut shown = app.general.read(cx).selection_snapshot(cx);
+                shown.extend(app.personal.read(cx).selection_snapshot(cx));
+                shown.extend(app.performance.read(cx).selection_snapshot(cx));
+                shown.extend(app.wallpaper.read(cx).selection_snapshot(cx));
+                shown
+            }),
+            dropdowns: editor.read_with(window, |editor, cx| {
+                editor
+                    .fields
+                    .iter()
+                    .filter_map(|field| match &field.state {
+                        controls::FieldState::Dropdown(select) => {
+                            Some(format!("{:?}", select.read(cx).selected_value()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }),
+        };
+        let before = keep(window);
+        assert_eq!(before.search, "abc");
+        assert_eq!(before.port, "9333");
+        assert!(
+            before.scroll.y != px(0.),
+            "the General page is scrolled: {:?}",
+            before.scroll
+        );
+        assert!(!before.dropdowns.is_empty(), "the editor has its dropdown");
+        assert!(
+            before.selections.iter().all(|shown| shown != "None"),
+            "every select shows its value: {:?}",
+            before.selections
+        );
+
+        // The titles of every select, built from the keys now (English) and later (German).
+        fn titles<T: Clone + PartialEq + 'static>(choices: Vec<Choice<T>>) -> String {
+            choices
+                .iter()
+                .map(|choice| choice.title.to_string())
+                .collect::<Vec<_>>()
+                .join("|")
+        }
+        let lists = || {
+            vec![
+                titles(general::theme_choices()),
+                titles(general::startup_options()),
+                titles(general::notify_choices()),
+                titles(general::backdrop_choices(false)),
+                titles(general::stretch_choices()),
+                titles(personal::sort_mode_choices()),
+                titles(personal::sort_kind_choices()),
+                titles(performance::pause_choices()),
+                titles(performance::scope_choices()),
+                titles(performance::action_choices()),
+                titles(performance::adapter_choices(
+                    &[],
+                    "Portal.PerformanceSettingPage.Graphic.GraphicAdapter.Empty",
+                )),
+                titles(wallpaper::input_type_choices()),
+                titles(wallpaper::input_module_choices()),
+                titles(wallpaper::screen_layout_choices()),
+                titles(wallpaper::stretch_choices()),
+            ]
+        };
+        let english = lists();
+
+        // The switch, as the service's broadcast of the stored language brings it.
+        test_log::start();
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("DE".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        let during = test_log::take();
+        let german = lists();
+        test_log::take();
+
+        // The language select shows the new language; nothing the switch must keep has moved.
+        assert_eq!(
+            app.read_with(window, |app, cx| app.general.read(cx).language_snapshot(cx)),
+            Language::from_code("de")
+        );
+        assert_eq!(
+            keep(window),
+            before,
+            "the page, the scroll position, the focus, the typed text and the selections"
+        );
+
+        // Every select holds its options in German again.
+        let built: Vec<&str> = during
+            .iter()
+            .filter(|(key, _)| key == "select-items")
+            .map(|(_, text)| text.as_str())
+            .collect();
+        for (new, old) in german.iter().zip(&english) {
+            assert!(
+                built.contains(&new.as_str()),
+                "a select still lists {old:?}; the German list is {new:?}"
+            );
+        }
+        // The new keys of the Rust-only texts have no German text yet (they fall back to English), the legacy ones do.
+        let translated = german.iter().zip(&english).filter(|(new, old)| new != old).count();
+        assert!(
+            translated >= 3,
+            "the German option lists are {german:?}, the English ones {english:?}"
+        );
+
+        // The hint of the search box, and the editor: its window title and its dropdowns were built again, its labels
+        // follow the stored language.
+        let de = |key: &str| rust_i18n::t!(key, locale = "de").to_string();
+        let en = |key: &str| rust_i18n::t!(key, locale = "en").to_string();
+        let hint = "Portal.MainWindow.SearchBoxHint";
+        assert_ne!(de(hint), en(hint));
+        assert!(
+            during.iter().any(|(key, text)| key == hint && *text == de(hint)),
+            "the search hint was not built again"
+        );
+        assert_eq!(
+            editor.read_with(window, |editor, _| editor.culture().map(str::to_owned)),
+            Some("DE".to_owned())
+        );
+        window
+            .update_window(editor_handle, |_, window, cx| {
+                _ = window.draw(cx);
+            })
+            .expect("the editor window draws");
+        let drawn = test_log::take();
+        let status = "Property.RestoreTip";
+        assert_ne!(de(status), en(status));
+        assert!(
+            drawn.iter().any(|(key, text)| key == status && *text == de(status)),
+            "the editor drew {drawn:?}"
+        );
+
+        // The first row of every page and the Library tab are translated by the draw that follows the switch.
+        for (mode, key) in [
+            (Mode::Library, "Portal.MainWindow.MenuLibrary"),
+            (
+                Mode::Settings(SettingsTab::General),
+                "Portal.GeneralSettingPage.ApplicationLanguage",
+            ),
+            (
+                Mode::Settings(SettingsTab::Personal),
+                "Portal.PersonalSettingPage.Delete",
+            ),
+            (
+                Mode::Settings(SettingsTab::Performance),
+                "Portal.PerformanceSettingPage.Counter",
+            ),
+            (
+                Mode::Settings(SettingsTab::Wallpaper),
+                "Portal.WallpaperSettingPage.InputMode",
+            ),
+            (Mode::Settings(SettingsTab::Other), "Portal.OtherSettingPage.Developer"),
+        ] {
+            show(window, mode);
+            let drawn = test_log::take();
+            assert_ne!(de(key), en(key), "{key} is not translated in German");
+            assert!(
+                drawn
+                    .iter()
+                    .any(|(drawn_key, text)| drawn_key == key && *text == de(key)),
+                "{mode:?}: {key} was not drawn in German"
+            );
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|(drawn_key, text)| drawn_key == key && *text == en(key)),
+                "{mode:?}: {key} was drawn in English"
+            );
+        }
+
+        // The editor's labels come from the table of the stored language: Turkish has its own.
+        app.update_in(window, |app, window, cx| {
+            let change = SettingChange::Culture(Some("TR".to_owned()));
+            app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
+        });
+        editor.read_with(window, |editor, _| {
+            let properties = editor.properties.as_ref().expect("document");
+            let control = &properties
+                .list
+                .iter()
+                .find(|(name, _)| name == "go")
+                .expect("control")
+                .1;
+            assert_eq!(editor.label_of("go", control), "Başlat");
+        });
     }
 
     #[gpui_kit::test]
