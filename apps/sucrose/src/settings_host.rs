@@ -12,7 +12,10 @@ use sucrose_config::{
     model::{Backgroundog, Settings},
     store::{LoadOutcome, Store},
 };
-use sucrose_core::settings::{EngineType, PerformanceType, RuleCondition};
+use sucrose_core::{
+    language::Language,
+    settings::{EngineType, PerformanceType, RuleCondition},
+};
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
     MAX_ADAPTER_TEXT, MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PING_HOSTS, PerformanceView,
@@ -147,8 +150,22 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
         SettingChange::VolumeSilentSensitivity(value) => {
             SettingChange::VolumeSilentSensitivity(value.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY))
         }
+        SettingChange::Culture(code) => SettingChange::Culture(check_culture(code)?),
         other => other,
     })
+}
+
+/// What the Portal is told when a language code is none of the 25 languages.
+pub const CULTURE_UNKNOWN: &str = "This language is not known.";
+
+/// The language is unset (follow the OS) or one of the 25 codes, stored in capitals as the legacy file keeps it (T-05-03).
+fn check_culture(code: Option<String>) -> Result<Option<String>, String> {
+    match code {
+        None => Ok(None),
+        Some(code) => Language::from_code(&code)
+            .map(|language| Some(language.code().to_owned()))
+            .ok_or_else(|| CULTURE_UNKNOWN.to_owned()),
+    }
 }
 
 /// The highest Engine Volume (legacy `WallpaperVolume`).
@@ -427,6 +444,7 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::VolumeDesktop(value) => settings.engine.volume_desktop = *value,
         SettingChange::VolumeSilent(value) => settings.engine.volume_silent = *value,
         SettingChange::VolumeSilentSensitivity(value) => settings.engine.volume_silent_sensitivity = *value,
+        SettingChange::Culture(value) => settings.general.culture.clone_from(value),
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -531,6 +549,7 @@ fn view_of(settings: &Settings) -> PortalSettings {
             silent: settings.engine.volume_silent,
             sensitivity: settings.engine.volume_silent_sensitivity,
         },
+        culture: settings.general.culture.clone(),
     }
 }
 
@@ -1201,6 +1220,57 @@ mod tests {
         let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
         let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
         assert_eq!(json["Engine"]["WebViewSmartScreen"], true);
+    }
+
+    #[test]
+    fn a_known_language_code_is_stored_in_capitals_and_shown_and_none_clears_it() {
+        let scratch = Scratch::new("culture");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        assert_eq!(
+            host.view().culture,
+            None,
+            "unset by default: the OS language is followed"
+        );
+
+        assert_eq!(
+            host.apply(SettingChange::Culture(Some("DE".to_owned()))),
+            Ok(SettingChange::Culture(Some("DE".to_owned())))
+        );
+        assert_eq!(host.view().culture.as_deref(), Some("DE"));
+        // Lowercase input and surrounding blanks are normalized to the stored form.
+        assert_eq!(
+            host.apply(SettingChange::Culture(Some(" tr ".to_owned()))),
+            Ok(SettingChange::Culture(Some("TR".to_owned())))
+        );
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["General"]["Culture"], "TR");
+
+        assert_eq!(
+            host.apply(SettingChange::Culture(None)),
+            Ok(SettingChange::Culture(None))
+        );
+        assert_eq!(host.view().culture, None);
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert!(json["General"].get("Culture").is_none(), "the key goes with the value");
+    }
+
+    #[test]
+    fn an_unknown_language_code_is_refused_and_changes_nothing() {
+        let scratch = Scratch::new("culture-unknown");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        host.apply(SettingChange::Culture(Some("fr".to_owned())))
+            .expect("a known code");
+
+        for code in ["xx", "", "ENG", "zh-TW", "../../etc"] {
+            assert_eq!(
+                host.apply(SettingChange::Culture(Some(code.to_owned()))),
+                Err(CULTURE_UNKNOWN.to_owned()),
+                "{code:?}"
+            );
+        }
+        assert_eq!(host.view().culture.as_deref(), Some("FR"));
     }
 
     #[test]

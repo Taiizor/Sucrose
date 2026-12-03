@@ -14,19 +14,23 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::*;
-use sucrose_core::settings::{Backdrop, Stretch, ThemeMode};
+use sucrose_core::{
+    language::{self, Language},
+    settings::{Backdrop, Stretch, ThemeMode},
+};
 use sucrose_ipc::portal::{
     MoveOutcome, MoveRefusal, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode,
 };
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, on_choice, select_box, show_choice, slider_percent,
+    choice_select, control_state, footer_line, label_text, on_choice, select_box, select_box_visible, show_choice,
+    slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
     dialogs::move_library,
-    i18n::{tr, tr_with},
+    i18n::{self, tr, tr_with},
     ipc::ServiceLink,
     library, toast,
 };
@@ -313,6 +317,17 @@ pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabl
     notes.iter().map(|note| &**note).collect::<Vec<&str>>().join(" ")
 }
 
+/// The options of the language row that show at once; the list scrolls beyond them.
+const LANGUAGE_VISIBLE: usize = 8;
+
+/// The languages whose texts are all reviewed by a person: no machine-translation note is shown for them (D-22).
+const REVIEWED_LANGUAGES: [&str; 2] = ["EN", "TR"];
+
+/// Whether the language row tells that the newer texts of `language` are machine translated.
+fn machine_note_shown(language: Language) -> bool {
+    !REVIEWED_LANGUAGES.contains(&language.code())
+}
+
 fn notify_choices() -> Vec<Choice<bool>> {
     vec![
         Choice::new(true, tr("Portal.GeneralSettingPage.NotifyIcon.Notify.Show")),
@@ -359,6 +374,10 @@ pub struct GeneralPage {
     connected: bool,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
+    /// The Application Language select over the 25 languages.
+    language: ChoiceSelect<Language>,
+    /// The language the Portal shows now; the select shows it again when a change is refused or cannot be applied.
+    language_shown: Language,
     theme: ChoiceSelect<ThemeMode>,
     startup: ChoiceSelect<StartupMode>,
     notify: ChoiceSelect<bool>,
@@ -398,6 +417,8 @@ impl GeneralPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let language_shown = i18n::applied_language(cx);
+        let language = choice_select(Self::language_choices(), Some(&language_shown), window, cx);
         let theme = choice_select(theme_choices(), None, window, cx);
         let startup = choice_select(startup_options(), None, window, cx);
         let notify = choice_select(notify_choices(), None, window, cx);
@@ -407,6 +428,10 @@ impl GeneralPage {
         let volume = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0));
         let sensitivity = NumberField::new(SENSITIVITY_RANGE.0, SENSITIVITY_RANGE.1, window, cx);
         let subscriptions = vec![
+            // No confirmation: the language applies at once and the service keeps it (UI-06).
+            on_choice(&language, window, cx, |this, language, _, _| {
+                this.send(SettingChange::Culture(Some(language.code().to_owned())));
+            }),
             on_choice(&theme, window, cx, |this, mode, _, _| {
                 this.send(SettingChange::ThemeMode(mode));
             }),
@@ -451,6 +476,8 @@ impl GeneralPage {
             settings: None,
             connected: false,
             background,
+            language,
+            language_shown,
             theme,
             startup,
             notify,
@@ -638,6 +665,22 @@ impl GeneralPage {
         cx.notify();
     }
 
+    /// The options of the Application Language select: the 25 languages by their own names.
+    /// Each is shown by its own name, never translated, in the legacy order.
+    pub fn language_choices() -> Vec<Choice<Language>> {
+        language::ALL
+            .into_iter()
+            .map(|language| Choice::new(language, SharedString::from(language.name())))
+            .collect()
+    }
+
+    /// The Portal now shows `language`: the select shows it, and the machine-translation note follows it.
+    pub fn show_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
+        self.language_shown = language;
+        show_choice(&self.language, &language, window, cx);
+        cx.notify();
+    }
+
     /// The page was opened (or the service reported again while it is shown): ask the service about the start entries.
     /// They are read only now, never polled (D-08).
     pub fn on_opened(&mut self, cx: &mut Context<Self>) {
@@ -672,6 +715,8 @@ impl GeneralPage {
         self.settings = Some(settings.clone());
         match change {
             SettingChange::ThemeMode(_) => show_choice(&self.theme, &settings.theme_mode, window, cx),
+            // The select shows the language that is applied; a refused change puts it back.
+            SettingChange::Culture(_) => show_choice(&self.language, &self.language_shown, window, cx),
             SettingChange::AppVisible(_) => show_choice(&self.notify, &settings.app_visible, window, cx),
             SettingChange::Backdrop(_) => show_choice(&self.backdrop, &settings.backdrop, window, cx),
             SettingChange::BackgroundStretch(_) => {
@@ -688,7 +733,8 @@ impl GeneralPage {
 
     /// Whether the keyboard is in a select of this page (Escape then belongs to it).
     pub fn field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.theme.read(cx).focus_handle(cx).contains_focused(window, cx)
+        self.language.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.theme.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.startup.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.notify.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.backdrop.read(cx).focus_handle(cx).contains_focused(window, cx)
@@ -849,6 +895,25 @@ impl Render for GeneralPage {
         let disabled = state.disabled();
         let settings = self.settings.clone();
         let muted = cx.theme().muted_foreground;
+
+        let mut language_row = SettingRow::new(
+            tr("Portal.GeneralSettingPage.ApplicationLanguage"),
+            Some(tr("Portal.GeneralSettingPage.ApplicationLanguage.Description")),
+        )
+        .control(
+            select_box_visible(&self.language, disabled, LANGUAGE_VISIBLE),
+            SELECT_WIDTH,
+        );
+        // The legacy texts are human translations; only the newer ones are machine translated (D-22).
+        if machine_note_shown(self.language_shown) {
+            language_row = language_row.footer(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("Portal.GeneralSettingPage.ApplicationLanguage.MachineNote")),
+            );
+        }
+        let language_row = language_row.state(state).build(cx);
 
         let theme = SettingRow::new(
             tr("Portal.GeneralSettingPage.ThemeMode"),
@@ -1079,7 +1144,10 @@ impl Render for GeneralPage {
         super::column(
             "settings-general",
             vec![
-                super::group(tr(GROUP_TITLES[0]), vec![theme, startup, notify, backdrop]),
+                super::group(
+                    tr(GROUP_TITLES[0]),
+                    vec![language_row, theme, startup, notify, backdrop],
+                ),
                 super::group(tr(GROUP_TITLES[1]), vec![sound_row]),
                 super::group(tr(GROUP_TITLES[2]), vec![library_row]),
             ],
@@ -1381,29 +1449,17 @@ mod sound_tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange, SoundView};
 
+    use gpui_kit::component::select::SelectEvent;
+
     use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, volume_icon};
     use crate::{background::BackgroundImage, ipc::ServiceLink};
 
     fn settings() -> PortalSettings {
         PortalSettings {
-            app_visible: true,
             app_exit: false,
-            run_startup: 0,
-            theme_mode: sucrose_core::settings::ThemeMode::default(),
-            backdrop: sucrose_core::settings::Backdrop::default(),
-            background_image: String::new(),
-            background_stretch: sucrose_core::settings::Stretch::default(),
             background_opacity: 0,
             library_pagination: 1,
-            adaptive_layout: 0,
-            adaptive_margin: 5,
-            library_preview: false,
-            library_preview_hide: false,
-            library_sort_mode: sucrose_core::settings::SortMode::default(),
-            library_sort_kind: sucrose_core::settings::SortKind::default(),
-            library_location: String::new(),
             library_move: false,
-            delete_corrupt: false,
             hint_tray_icon: false,
             gif_engine: sucrose_core::settings::EngineType::default(),
             url_engine: sucrose_core::settings::EngineType::default(),
@@ -1411,22 +1467,7 @@ mod sound_tests {
             video_engine: sucrose_core::settings::EngineType::default(),
             youtube_engine: sucrose_core::settings::EngineType::default(),
             application_engine: sucrose_core::settings::EngineType::default(),
-            wallpaper_loop: true,
-            wallpaper_shuffle: true,
-            hardware_acceleration: true,
-            input_type: sucrose_core::settings::InputType::default(),
-            input_module_type: sucrose_core::settings::InputModuleType::default(),
-            input_desktop: false,
-            allow_invalid_certificates: false,
-            developer_mode: false,
-            developer_port: 0,
-            webview_smartscreen: false,
-            screen_device: String::new(),
-            display_screen_type: sucrose_core::settings::DisplayScreenType::PerDisplay,
-            screen_type: sucrose_core::settings::ScreenArea::default(),
-            stretch: sucrose_core::settings::Stretch::default(),
-            performance: Box::default(),
-            sound: SoundView::default(),
+            ..PortalSettings::default()
         }
     }
 
@@ -1579,5 +1620,77 @@ mod sound_tests {
         assert!(requests(&queue).is_empty());
         // The field returns to the reported value.
         assert_eq!(field.read_with(window, |state, _| state.value().to_string()), "3");
+    }
+
+    #[test]
+    fn language_the_select_lists_the_25_languages_by_their_own_names() {
+        let choices = GeneralPage::language_choices();
+
+        assert_eq!(choices.len(), 25);
+        for (choice, language) in choices.iter().zip(sucrose_core::language::ALL) {
+            assert_eq!(choice.value, language);
+            assert_eq!(&*choice.title, language.name(), "never translated");
+        }
+        let names: Vec<&str> = choices.iter().map(|choice| &*choice.title).collect();
+        assert!(names.contains(&"Deutsch") && names.contains(&"English") && names.contains(&"Türkçe"));
+    }
+
+    #[test]
+    fn language_the_machine_note_is_for_every_language_but_english_and_turkish() {
+        for language in sucrose_core::language::ALL {
+            assert_eq!(
+                super::machine_note_shown(language),
+                !matches!(language.code(), "EN" | "TR"),
+                "{}",
+                language.code()
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn language_choosing_one_sends_the_culture_change_and_a_refusal_shows_the_applied_one(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &settings(), true);
+        let select = page.read_with(window, |page, _| page.language.clone());
+        let german = sucrose_core::language::Language::from_code("de").expect("German is one of the 25");
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(sucrose_core::language::ENGLISH),
+            "the applied language is selected"
+        );
+
+        select.update(window, |_, cx| cx.emit(SelectEvent::Confirm(Some(german))));
+        window.run_until_parked();
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::Change(SettingChange::Culture(Some("DE".to_owned())))]
+        );
+
+        // The service refused: the select returns to the language that is applied.
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(&settings(), &SettingChange::Culture(Some("DE".to_owned())), window, cx);
+        });
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(sucrose_core::language::ENGLISH)
+        );
+
+        // Applied: the select shows the new language.
+        page.update_in(window, |page, window, cx| page.show_language(german, window, cx));
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(german)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn language_without_a_connection_nothing_is_sent(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &settings(), false);
+        let select = page.read_with(window, |page, _| page.language.clone());
+        let german = sucrose_core::language::Language::from_code("de").expect("German is one of the 25");
+
+        select.update(window, |_, cx| cx.emit(SelectEvent::Confirm(Some(german))));
+        window.run_until_parked();
+
+        assert!(requests(&queue).is_empty());
     }
 }

@@ -819,24 +819,10 @@ mod tests {
 
     fn settings() -> PortalSettings {
         PortalSettings {
-            app_visible: true,
             app_exit: false,
-            run_startup: 0,
-            theme_mode: sucrose_core::settings::ThemeMode::default(),
-            backdrop: sucrose_core::settings::Backdrop::default(),
-            background_image: String::new(),
-            background_stretch: sucrose_core::settings::Stretch::default(),
             background_opacity: 0,
             library_pagination: 1,
-            adaptive_layout: 0,
-            adaptive_margin: 5,
-            library_preview: false,
-            library_preview_hide: false,
-            library_sort_mode: sucrose_core::settings::SortMode::default(),
-            library_sort_kind: sucrose_core::settings::SortKind::default(),
-            library_location: String::new(),
             library_move: false,
-            delete_corrupt: false,
             hint_tray_icon: false,
             gif_engine: sucrose_core::settings::EngineType::default(),
             url_engine: sucrose_core::settings::EngineType::default(),
@@ -844,22 +830,7 @@ mod tests {
             video_engine: sucrose_core::settings::EngineType::default(),
             youtube_engine: sucrose_core::settings::EngineType::default(),
             application_engine: sucrose_core::settings::EngineType::default(),
-            wallpaper_loop: true,
-            wallpaper_shuffle: true,
-            hardware_acceleration: true,
-            input_type: sucrose_core::settings::InputType::default(),
-            input_module_type: sucrose_core::settings::InputModuleType::default(),
-            input_desktop: false,
-            allow_invalid_certificates: false,
-            developer_mode: false,
-            developer_port: 0,
-            webview_smartscreen: false,
-            screen_device: String::new(),
-            display_screen_type: sucrose_core::settings::DisplayScreenType::PerDisplay,
-            screen_type: sucrose_core::settings::ScreenArea::default(),
-            stretch: sucrose_core::settings::Stretch::default(),
-            performance: Box::default(),
-            sound: sucrose_ipc::portal::SoundView::default(),
+            ..PortalSettings::default()
         }
     }
 

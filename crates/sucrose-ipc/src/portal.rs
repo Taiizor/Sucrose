@@ -18,7 +18,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 13;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 14;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -738,6 +738,10 @@ pub enum SettingChange {
     /// How often, in seconds, the others-silent rule looks for another application's sound, 1..=10
     /// (`Engine.VolumeSilentSensitivity`, PLAY-04). Appended after [`SettingChange::VolumeSilent`].
     VolumeSilentSensitivity(u8),
+    /// The language of the Portal and the service (`General.Culture`, UI-06): `None` follows the OS language, `Some` holds
+    /// one of the 25 two-letter codes. The service accepts only those, stores the code in capitals as the legacy file does
+    /// and tells every Portal; each Portal applies it at once. Appended after [`SettingChange::VolumeSilentSensitivity`].
+    Culture(Option<String>),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -947,6 +951,58 @@ pub struct PortalSettings {
     pub performance: Box<PerformanceView>,
     /// The volume and the two sound rules (PLAY-02..04).
     pub sound: SoundView,
+    /// The stored language code (`General.Culture`, two capital letters), `None` when the OS language is followed (UI-06).
+    pub culture: Option<String>,
+}
+
+impl Default for PortalSettings {
+    /// The legacy defaults of every shown setting, for a view that nothing has been reported to yet and for tests.
+    fn default() -> Self {
+        Self {
+            app_visible: true,
+            app_exit: true,
+            run_startup: 0,
+            theme_mode: ThemeMode::default(),
+            backdrop: Backdrop::default(),
+            background_image: String::new(),
+            background_stretch: Stretch::default(),
+            background_opacity: 100,
+            library_pagination: 30,
+            adaptive_layout: 0,
+            adaptive_margin: 5,
+            library_preview: false,
+            library_preview_hide: false,
+            library_sort_mode: SortMode::default(),
+            library_sort_kind: SortKind::default(),
+            library_location: String::new(),
+            library_move: true,
+            delete_corrupt: false,
+            hint_tray_icon: true,
+            gif_engine: EngineType::MpvPlayerLive,
+            url_engine: EngineType::CefSharpLive,
+            web_engine: EngineType::CefSharpLive,
+            video_engine: EngineType::MpvPlayerLive,
+            youtube_engine: EngineType::CefSharpLive,
+            application_engine: EngineType::AuroraLive,
+            wallpaper_loop: true,
+            wallpaper_shuffle: true,
+            hardware_acceleration: true,
+            input_type: InputType::MouseKeyboard,
+            input_module_type: InputModuleType::RawInput,
+            input_desktop: false,
+            allow_invalid_certificates: false,
+            developer_mode: false,
+            developer_port: 0,
+            webview_smartscreen: false,
+            screen_device: String::new(),
+            display_screen_type: DisplayScreenType::PerDisplay,
+            screen_type: ScreenArea::default(),
+            stretch: Stretch::default(),
+            performance: Box::default(),
+            sound: SoundView::default(),
+            culture: None,
+        }
+    }
 }
 
 impl PortalSettings {
@@ -992,6 +1048,7 @@ impl PortalSettings {
             SettingChange::DisplayScreenType(value) => self.display_screen_type = *value,
             SettingChange::ScreenType(value) => self.screen_type = *value,
             SettingChange::StretchType(value) => self.stretch = *value,
+            SettingChange::Culture(value) => self.culture.clone_from(value),
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -1201,49 +1258,7 @@ mod tests {
     }
 
     fn view() -> PortalSettings {
-        PortalSettings {
-            app_visible: true,
-            app_exit: true,
-            run_startup: 0,
-            theme_mode: ThemeMode::default(),
-            backdrop: Backdrop::default(),
-            background_image: String::new(),
-            background_stretch: Stretch::default(),
-            background_opacity: 100,
-            library_pagination: 30,
-            adaptive_layout: 0,
-            adaptive_margin: 5,
-            library_preview: false,
-            library_preview_hide: false,
-            library_sort_mode: SortMode::default(),
-            library_sort_kind: SortKind::default(),
-            library_location: String::new(),
-            library_move: true,
-            delete_corrupt: false,
-            hint_tray_icon: true,
-            gif_engine: EngineType::MpvPlayerLive,
-            url_engine: EngineType::CefSharpLive,
-            web_engine: EngineType::CefSharpLive,
-            video_engine: EngineType::MpvPlayerLive,
-            youtube_engine: EngineType::CefSharpLive,
-            application_engine: EngineType::AuroraLive,
-            wallpaper_loop: true,
-            wallpaper_shuffle: true,
-            hardware_acceleration: true,
-            input_type: InputType::MouseKeyboard,
-            input_module_type: InputModuleType::RawInput,
-            input_desktop: false,
-            allow_invalid_certificates: false,
-            developer_mode: false,
-            developer_port: 0,
-            webview_smartscreen: false,
-            screen_device: String::new(),
-            display_screen_type: DisplayScreenType::PerDisplay,
-            screen_type: ScreenArea::default(),
-            stretch: Stretch::default(),
-            performance: Box::default(),
-            sound: SoundView::default(),
-        }
+        PortalSettings::default()
     }
 
     fn engine_report() -> EngineReportView {
@@ -1281,8 +1296,23 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_is_at_version_thirteen_since_the_view_carries_the_sound_keys() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 13);
+    fn the_portal_protocol_is_at_version_fourteen_since_the_view_carries_the_culture() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 14);
+    }
+
+    #[test]
+    fn a_culture_change_round_trips_and_changes_only_the_culture_of_the_view() {
+        for culture in [Some("DE".to_owned()), None] {
+            let change = SettingChange::Culture(culture.clone());
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let mut shown = PortalSettings {
+                culture: Some("TR".to_owned()),
+                ..view()
+            };
+            shown.apply(&change);
+            assert_eq!(shown, PortalSettings { culture, ..view() });
+        }
     }
 
     #[test]
@@ -1790,6 +1820,7 @@ mod tests {
             SettingChange::VolumeDesktop(false),
             SettingChange::VolumeSilent(false),
             SettingChange::VolumeSilentSensitivity(0),
+            SettingChange::Culture(None),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");

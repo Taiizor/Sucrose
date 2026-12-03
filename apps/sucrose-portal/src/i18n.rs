@@ -16,8 +16,15 @@ pub fn start_language(stored: Option<&str>, os: Option<String>) -> (Language, So
 
 /// Makes `language` the language of every text and the layout direction of every window (Arabic and Hebrew mirror),
 /// and logs it. `source` says where the choice came from.
+///
+/// The locale of rust-i18n is a process-wide setting, which the parallel tests of this crate would share; a test build
+/// keeps it per thread instead (see [`test_log`]), the rest of the function is the same.
 pub fn apply_language(language: Language, source: Source, cx: &mut App) {
+    cx.set_global(AppliedLanguage(language));
+    #[cfg(not(test))]
     rust_i18n::set_locale(language.locale());
+    #[cfg(test)]
+    test_log::set_locale(language.locale());
     let direction = language.direction();
     match direction {
         Direction::Ltr => LayoutDirection::Ltr,
@@ -28,17 +35,100 @@ pub fn apply_language(language: Language, source: Source, cx: &mut App) {
     tracing::info!(code = language.locale(), direction = ?direction, source = %source, "language applied");
 }
 
+/// The language the Portal shows now, kept as a global so a page built later starts on it.
+struct AppliedLanguage(Language);
+
+impl gpui_kit::Global for AppliedLanguage {}
+
+/// The language applied last; English before the first [`apply_language`].
+pub fn applied_language(cx: &App) -> Language {
+    cx.try_global::<AppliedLanguage>()
+        .map_or(sucrose_core::language::ENGLISH, |applied| applied.0)
+}
+
+/// Whether the Portal has texts for `language`: its locale is among the locales compiled into the binary. A language
+/// without them cannot be applied (the UI would stay on the previous one).
+pub fn language_available(language: Language) -> bool {
+    rust_i18n::available_locales!()
+        .iter()
+        .any(|locale| locale.as_ref() == language.locale())
+}
+
+/// The locale the texts are looked up in now.
+pub fn applied_locale() -> String {
+    #[cfg(test)]
+    if let Some(locale) = test_log::locale() {
+        return locale;
+    }
+    rust_i18n::locale().to_string()
+}
+
+/// The text of `key` in the locale in use.
+fn lookup(key: &str) -> String {
+    #[cfg(test)]
+    if let Some(locale) = test_log::locale() {
+        return rust_i18n::t!(key, locale = locale.as_str()).into_owned();
+    }
+    rust_i18n::t!(key).into_owned()
+}
+
 /// The text of a key in the current locale.
 pub fn tr(key: &str) -> SharedString {
-    SharedString::from(rust_i18n::t!(key).into_owned())
+    let text = lookup(key);
+    #[cfg(test)]
+    test_log::note(key, &text);
+    SharedString::from(text)
 }
 
 /// The text of a key with its `%{name}` placeholders filled from `args` (name, value).
 pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
-    let text = rust_i18n::t!(key);
+    let text = lookup(key);
     let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
     let values: Vec<String> = args.iter().map(|(_, value)| (*value).to_owned()).collect();
-    SharedString::from(rust_i18n::replace_patterns(&text, &names, &values))
+    let filled = rust_i18n::replace_patterns(&text, &names, &values);
+    #[cfg(test)]
+    test_log::note(key, &filled);
+    SharedString::from(filled)
+}
+
+/// What the GPUI tests read: the locale of the thread and a log of every text [`tr`] and [`tr_with`] produced.
+#[cfg(test)]
+pub mod test_log {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LOCALE: RefCell<Option<String>> = const { RefCell::new(None) };
+        static LOG: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+    }
+
+    /// Makes `locale` the locale of this thread only, which `apply_language` does in a test build.
+    pub fn set_locale(locale: &str) {
+        LOCALE.with(|slot| *slot.borrow_mut() = Some(locale.to_owned()));
+    }
+
+    /// The locale of this thread, when a test set one.
+    pub fn locale() -> Option<String> {
+        LOCALE.with(|slot| slot.borrow().clone())
+    }
+
+    /// Starts recording: clears the list and keeps every (key, text) pair produced from now on.
+    pub fn start() {
+        LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The (key, text) pairs produced since [`start`], in order; the log keeps running.
+    pub fn take() -> Vec<(String, String)> {
+        LOG.with(|log| log.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+    }
+
+    /// Records one produced text while the log runs.
+    pub fn note(key: &str, text: &str) {
+        LOG.with(|log| {
+            if let Some(list) = log.borrow_mut().as_mut() {
+                list.push((key.to_owned(), text.to_owned()));
+            }
+        });
+    }
 }
 
 /// The text of a counted message: `key` for any count but one, `<key>One` for exactly one; `%{count}` is filled in.
@@ -122,6 +212,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.OtherAbout.TermsOfService",
     "Portal.OtherAbout.PrivacyPolicy",
     "Portal.OtherAbout.CodeOfConduct",
+    "Portal.GeneralSettingPage.ApplicationLanguage",
+    "Portal.GeneralSettingPage.ApplicationLanguage.Description",
     "Portal.GeneralSettingPage.ApplicationStartup",
     "Portal.GeneralSettingPage.ApplicationStartup.Description",
     "Portal.GeneralSettingPage.ApplicationStartup.Startup.None",
@@ -481,6 +573,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.EngineVolume.VolumeActive",
     "Portal.GeneralSettingPage.EngineVolume.VolumeDesktop",
     "Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity",
+    // The language row.
+    "Portal.GeneralSettingPage.ApplicationLanguage.MachineNote",
 ];
 
 #[cfg(test)]

@@ -44,6 +44,8 @@ pub const FIRST_EVENT_WAIT: Duration = Duration::from_secs(2);
 const SERVICE_ARGUMENT: &str = "--no-portal";
 
 /// What the link tells the UI.
+// One event is in flight at a time, and `Event` is almost all of them: boxing it would only add an allocation per message.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkEvent {
     /// The link is looking for the service, or starting it.

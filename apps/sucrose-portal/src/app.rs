@@ -22,7 +22,7 @@ use crate::{
         tray_hint::{self, TrayHint, should_hint},
     },
     header::{Header, HeaderEvent},
-    i18n::{tr, tr_count_with, tr_with},
+    i18n::{self, tr, tr_count_with, tr_with},
     ipc::{ConnectionState, LinkEvent, ServiceLink, next_state},
     library::{ChangeLocation, Customize, LibraryView, bin_name},
     settings::{
@@ -361,6 +361,29 @@ impl PortalApp {
             .map_or(ThemeMode::System, |settings| settings.theme_mode)
     }
 
+    /// Makes the language that `stored` (the service's `General.Culture`, `None` for the OS language) names the language of
+    /// the Portal, when it is not already. Returns `false` when that language cannot be applied; the one shown stays and
+    /// the select shows it.
+    fn on_language_changed(&mut self, stored: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (language, source) = i18n::start_language(stored, sucrose_platform::current().os_ui_language());
+        let applicable = if language == i18n::applied_language(cx) {
+            true
+        } else if i18n::language_available(language) {
+            i18n::apply_language(language, source, cx);
+            true
+        } else {
+            tracing::warn!(
+                code = language.locale(),
+                "the language has no texts; the previous one stays"
+            );
+            false
+        };
+        let shown = i18n::applied_language(cx);
+        self.general
+            .update(cx, |page, cx| page.show_language(shown, window, cx));
+        applicable
+    }
+
     /// The stored backdrop; None until the service has reported the settings.
     fn backdrop(&self) -> Backdrop {
         self.settings
@@ -452,6 +475,7 @@ impl PortalApp {
         if let LinkEvent::Event(event) = event {
             match event {
                 PortalEvent::Welcome { settings, runtime } => {
+                    let culture = settings.culture.clone();
                     self.library.update(cx, |library, cx| {
                         library.load(&settings, cx);
                         library.set_runtime(runtime.clone(), cx);
@@ -480,6 +504,9 @@ impl PortalApp {
                     });
                     self.settings = Some(settings);
                     self.runtime = Some(runtime);
+                    // The language that started the Portal came from the same stored value, so this applies only
+                    // when it changed since or the Welcome came after the window opened.
+                    self.on_language_changed(culture.as_deref(), window, cx);
                     // The measurement-only switch: the editor opens once, after the first Welcome, without focus when
                     // this window has none.
                     if let Some(folder) = self.measure_editor.take() {
@@ -506,6 +533,12 @@ impl PortalApp {
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.other
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
+                    }
+                    if let SettingChange::Culture(culture) = &change
+                        && !self.on_language_changed(culture.as_deref(), window, cx)
+                    {
+                        // The language is saved but this Portal has no texts for it: it stays on the one it had.
+                        toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
                     }
                     // The switches are not part of the settings view: the editor takes the stored list.
                     if let Some((engine, list)) = saved_list(&change) {

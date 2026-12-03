@@ -336,6 +336,28 @@ pub fn on_choice<T: Clone + PartialEq + 'static, V: 'static>(
     )
 }
 
+/// The height of one option of a select list, and the padding around the list, in pixels.
+const OPTION_HEIGHT: f32 = 32.0;
+const LIST_PADDING: f32 = 8.0;
+
+/// [`select_box`] whose popup shows `visible` options and scrolls beyond them. The list opens with the selected option in
+/// view.
+pub fn select_box_visible<T: Clone + PartialEq + 'static>(
+    select: &ChoiceSelect<T>,
+    disabled: bool,
+    visible: usize,
+) -> AnyElement {
+    div()
+        .w(px(SELECT_WIDTH))
+        .flex_shrink_0()
+        .child(
+            Select::new(select)
+                .disabled(disabled)
+                .menu_max_h(px(visible as f32 * OPTION_HEIGHT + LIST_PADDING)),
+        )
+        .into_any_element()
+}
+
 /// A select in a box of its own width: the select takes the full row width otherwise (docs/GPUI.md).
 pub fn select_box<T: Clone + PartialEq + 'static>(select: &ChoiceSelect<T>, disabled: bool) -> AnyElement {
     div()

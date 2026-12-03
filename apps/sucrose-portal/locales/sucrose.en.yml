@@ -203,3 +203,4 @@
 "Portal.Enum.StorageType.Exabyte": "Exabyte"
 "Portal.Enum.StorageType.Zetabyte": "Zetabyte"
 "Portal.Enum.StorageType.Yottabyte": "Yottabyte"
+"Portal.GeneralSettingPage.ApplicationLanguage.MachineNote": "Newer texts in this language are machine translated and may still be reviewed."

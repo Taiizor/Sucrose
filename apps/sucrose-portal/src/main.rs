@@ -134,8 +134,10 @@ fn main() -> anyhow::Result<ExitCode> {
         .run(move |cx| {
             gpui_kit::init(cx);
             // The language before any window exists, so no text is first drawn in the wrong one and the layout
-            // direction of the OS-derived default of gpui-base never shows. The stored language joins in a later plan.
-            let (language, source) = i18n::start_language(None, sucrose_platform::current().os_ui_language());
+            // direction of the OS-derived default of gpui-base never shows. The stored language is the one the service
+            // reported in the handshake that finished before this point; without it the OS language decides.
+            let stored = early_settings(&early).and_then(|settings| settings.culture.as_deref());
+            let (language, source) = i18n::start_language(stored, sucrose_platform::current().os_ui_language());
             i18n::apply_language(language, source, cx);
             theme::install(cx);
             // The stored mode when the handshake finished before the window opened, so the first frame is not flashed
