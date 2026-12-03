@@ -8,7 +8,7 @@ requires:
   - phase: 05-m4-product-features
     provides: "the Round A foundation of 05-01..05-04 (no code dependency; the plan only follows them in wave order)"
 provides:
-  - "crates/sucrose-http: Client::{new, get_bytes, download_to, for_test, for_test_with_user_agent}, HttpError, ErrorKind, is_valid_user_agent, DEFAULT_USER_AGENT, CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT, MAX_REDIRECTS, Progress; cargo feature test-support"
+  - "crates/sucrose-http: Client::{new, get_bytes, download_to, for_test, for_test_with_user_agent}, HttpError, ErrorKind, is_valid_user_agent, DEFAULT_USER_AGENT, CONNECT_TIMEOUT, READ_TIMEOUT, TOTAL_TIMEOUT, MIN_BYTES_PER_SECOND, MAX_REDIRECTS, Progress; cargo feature test-support"
   - "The prerequisite download (SystemSteps::new(user_agent)) and cargo xtask fetch-engines on the one client; no direct ureq dependency left in apps/sucrose or xtask"
   - "crates/sucrose-http/tests/support/fake_server.rs (FakeServer, Route, Recorded), the client every later round tests against without a network"
   - "tests/policy.rs: the grep, manifest and lock-file policy of SEC-01"
@@ -103,7 +103,7 @@ coverage:
         status: pass
     human_judgment: false
   - id: D6
-    description: "docs/FEATURES.md records both D-40 statements (every Sucrose connection validates TLS through the one client; the AllowInvalidCertificates switch for web wallpaper pages is engine-level and stays) and the proxy assumption"
+    description: "docs/FEATURES.md records both D-40 statements (every Sucrose connection validates TLS through the one client; the AllowInvalidCertificates switch for web wallpaper pages is engine-level and stays) and the proxy note"
     requirement: SEC-01
     verification: []
     human_judgment: true
@@ -128,7 +128,7 @@ status: complete
 
 ## Accomplishments
 
-- `Client` builds one ureq agent with `RootCerts::PlatformVerifier`, `https_only`, connect 15 s, per-read 30 s, a 30 minute total timeout and no automatic redirects. It follows up to 3 redirects itself and checks every hop (an http, ftp or foreign-origin target is `Insecure` before any connection). `get_bytes` counts bytes against the caller's cap (exactly the cap passes, one more is `TooLarge`, with or without Content-Length), returns an empty body as empty bytes and tries a connection failure twice more after 1 s and 3 s. `download_to` streams to `<dest>.part` in 64 KiB reads, checks the cancel flag before the request and before every read, compares Content-Length when the body is not content-encoded, renames on success and removes the part file on every failure.
+- `Client` builds one ureq agent with `RootCerts::PlatformVerifier`, `https_only`, name lookup 15 s, connect 15 s, per-read 30 s and no automatic redirects; the total time is set per request (30 minutes, and for a download the time its cap needs at 64 KiB/s when that is longer; corrected after the review, CO-1 and CO-2). It follows up to 3 redirects itself and checks every hop (an http, ftp or foreign-origin target is `Insecure` before any connection). `get_bytes` counts bytes against the caller's cap (exactly the cap passes, one more is `TooLarge`, with or without Content-Length), returns an empty body as empty bytes and tries a connection failure (a name that does not resolve included, CO-1) twice more after 1 s and 3 s. `download_to` streams to `<dest>.part` in 64 KiB reads, checks the cancel flag before the request and before every read, compares Content-Length when the body is not content-encoded, renames on success and removes the part file on every failure.
 - `HttpError::kind()` gives the callers Unreachable, Tls, Status(code), TooLarge, Cancelled, Insecure and Io (D-37 transport part). The User-Agent is `General.UserAgent` only when `is_valid_user_agent` accepts it, else the legacy default.
 - `SystemSteps::new(user_agent)` wraps the client; the service passes `General.UserAgent`. `cargo xtask fetch-engines` downloads through the client with the pinned size as the cap and still verifies the SHA256.
 - `tests/policy.rs` keeps it that way (see the test list below).
@@ -172,7 +172,7 @@ Command: `cargo test -p sucrose-http --test policy` at `68db1cb1`. Exit non-zero
 
 ## Names later plans rely on
 
-New, kept exactly: `sucrose_http::Client` (`new(Option<&str>)`, `get_bytes(url, cap)`, `download_to(url, dest, cap, &AtomicBool, progress)`, `for_test(base_url)`, `for_test_with_user_agent(base_url, Option<&str>)`), `HttpError`, `ErrorKind`, `is_valid_user_agent`, `DEFAULT_USER_AGENT`, `CONNECT_TIMEOUT`, `READ_TIMEOUT`, `TOTAL_TIMEOUT`, `MAX_REDIRECTS`, `Progress`, feature `test-support`; `SystemSteps::new(user_agent: &str)` (`SystemSteps` is no longer a unit struct); test fixture `FakeServer::start(Vec<(&str, Route)>)`, `url()`, `at(path)`, `requests()`, `Route::{ok, status, redirect, without_length, truncated}`. No existing name was renamed or moved. A crate that wants the fixture server includes it with `#[path = "support/fake_server.rs"] mod fake_server;` from its own tests; `Client::for_test` is only available to a crate that lists `sucrose-http` with `features = ["test-support"]` in `[dev-dependencies]`.
+New, kept exactly: `sucrose_http::Client` (`new(Option<&str>)`, `get_bytes(url, cap)`, `download_to(url, dest, cap, &AtomicBool, progress)`, `for_test(base_url)`, `for_test_with_user_agent(base_url, Option<&str>)`), `HttpError`, `ErrorKind`, `is_valid_user_agent`, `DEFAULT_USER_AGENT`, `CONNECT_TIMEOUT`, `READ_TIMEOUT`, `TOTAL_TIMEOUT`, `MIN_BYTES_PER_SECOND` (added by the review fix CO-2), `MAX_REDIRECTS`, `Progress`, feature `test-support`; `SystemSteps::new(user_agent: &str)` (`SystemSteps` is no longer a unit struct); test fixture `FakeServer::start(Vec<(&str, Route)>)`, `url()`, `at(path)`, `requests()`, `Route::{ok, status, redirect, without_length, truncated}`. No existing name was renamed or moved. A crate that wants the fixture server includes it with `#[path = "support/fake_server.rs"] mod fake_server;` from its own tests; `Client::for_test` is only available to a crate that lists `sucrose-http` with `features = ["test-support"]` in `[dev-dependencies]`.
 
 ## Decisions Made
 
@@ -217,7 +217,7 @@ None.
 
 ## Threat Flags
 
-None. The new surface is the client itself (T-05-06..T-05-10 mitigated as the plan says: PlatformVerifier, no disable_verification, https only with checked redirects, caps and timeouts, test seam limited to 127.0.0.1 and to dev-dependencies, UA pattern check, one new crate family). The system proxy of Windows is not read by ureq (recorded in docs/FEATURES.md).
+None. The new surface is the client itself (T-05-06..T-05-10 mitigated as the plan says: PlatformVerifier, no disable_verification, https only with checked redirects, caps and timeouts, test seam limited to 127.0.0.1 and to dev-dependencies, UA pattern check, one new crate family). The system proxy of Windows is not read: the pinned ureq can read a static one through its cargo feature `win-system-proxy`, which the workspace does not turn on, so today a user behind a proxy sets `HTTPS_PROXY`; the legacy app used the system proxy, and the choice waits for the maintainer (recorded in docs/FEATURES.md; corrected after the review, RP-2).
 
 ## User Setup Required
 
@@ -227,6 +227,39 @@ None - no external service configuration required.
 
 - SEC-01 is built and tested but not marked: 05-18 marks it from this plan's tests and its own re-run (`requirements-completed: []`, as the plan says).
 - Every later HTTP user (store, update check, report upload) depends on `sucrose-http` and can test against `FakeServer`.
+
+## Post-execution review
+
+Independent reviewers read the commits of this plan (`adff09f0..340f673b`) and skeptics confirmed six findings against the code. Five are fixed in full and one in part, one commit each. No public name was renamed; `sucrose_http::MIN_BYTES_PER_SECOND` is new.
+
+- **CO-1** (also reported as MH-1 and RP-1), "An unresolved host is classified ErrorKind::Io, not Unreachable, and is never retried", `f7f3de08`: an io error of the request phase that is neither TLS nor a connection kind now asks one lookup of the host (`std::net::ToSocketAddrs` on a thread, given up after `CONNECT_TIMEOUT`; decided by the pure `classify_request_io`) and is `Unreachable` when the name does not resolve, so `get_bytes` tries it again; the agent also sets `timeout_resolve` to `CONNECT_TIMEOUT`, because ureq's connect budget starts after the lookup.
+- **CO-2** (also reported as MH-3), "The shared agent has a fixed 30 minute total timeout, which the engine fetch did not have before", `d0117f5f`: the total time is no longer set on the agent but on every request: `get_bytes` gets `TOTAL_TIMEOUT`, and `download_to` gets the time its cap needs at `MIN_BYTES_PER_SECOND`, at least `TOTAL_TIMEOUT` (the pure `download_total`).
+- **CO-3**, "The fixture-server tests go through a proxy when a proxy environment variable is set", `6d671db2`: a test client (`Client::for_test`) is built with no proxy, so `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` on the machine cannot send its 127.0.0.1 requests elsewhere; the product client still reads them.
+- **MH-2**, "Artifact must-have fails its literal check: tests/policy.rs does not contain the text disable_verification", `92019c49`: the policy test holds the token as one literal instead of two joined halves, so the plan's `contains` entry matches and the file's own exclusion from the scan is now exercised.
+- **RP-2**, "The proxy note records a parity loss on an unchecked assumption: ureq 3.5.2 can read the Windows system proxy", `3084eb8e`: docs/FEATURES.md, the crate doc and COVERAGE.md now say that the pinned ureq can read a static Windows system proxy through its cargo feature `win-system-proxy`, that the workspace does not turn it on, that the legacy app used the system proxy and that the choice waits for the maintainer; the same statement is corrected under "Threat Flags" above. Cargo.toml and Cargo.lock are unchanged.
+- **RP-3**, "The crate lists that say what exists were not updated for sucrose-http", `94c329d2` (in part): the status paragraph of docs/ARCHITECTURE.md lists `sucrose-http`. The second list, the `exists:` list of the Workspace line in CLAUDE.md, was not edited: see "Left to the maintainer".
+
+### A value the maintainer may change
+
+`sucrose_http::MIN_BYTES_PER_SECOND` = 64 KiB/s (65536 bytes per second, about 0.5 Mbit/s): the slowest average rate a download is given time for (the choice of 05-RESEARCH T6 item 7, "global per call class"). With it the 128 MiB installer cap gets 2048 s (34 minutes, was 30), the largest pinned engine archive (175156160 bytes) 2672 s (44.5 minutes, was 30, which needed 97 kB/s on average) and a 1 GiB cap 16384 s (about 4.5 hours, would have been 30 minutes). A higher rate shortens these; from about 75 kB/s on, the installer cap is at exactly 30 minutes again. `TOTAL_TIMEOUT` (30 minutes) stays the least total of every call.
+
+### What ran for the fixes
+
+- CO-1, before the fix: the new ignored test `live_unresolved_host_is_unreachable` (a name under the reserved `.invalid` domain, which needs no internet) failed in 0.12 s with "kind Io" and os error 11001, so the finding, which the reviewers had only read from the sources, holds on a run. After the fix: "kind Unreachable: the host could not be reached" with the same os error, in 4.6 s (three tries, the waits of 1 s and 3 s). The resolver of this machine does not answer `.invalid` names.
+- CO-3, before the fix: `cargo test -p sucrose-http --test client` with `HTTPS_PROXY=http://127.0.0.1:1` (a closed loopback port; `WSLENV` carries the variable to the Windows test binary): 7 passed, 12 failed, every test that expects an answer of the fixture server got `Unreachable`. After the fix, same variable: 19 passed, 0 failed (5 ignored), `a_closed_port_is_unreachable` among them; the whole crate under the variable: 34 passed, 0 failed.
+- `cargo test -p sucrose-http`: 34 passed, 0 failed, 5 ignored (10 in the library, 19 in tests/client.rs, 5 in tests/policy.rs; 27 before, the 7 new ones are unit tests of the library). `cargo test -p sucrose-http --test client -- --ignored live_`: 5 passed (the three certificate refusals are still `Tls`, the release list still arrives over validated TLS, the unresolved host is `Unreachable`). `cargo test -p xtask`: 179 passed, 0 failed, 1 ignored.
+- `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`: exit 0. `gsd-tools verify artifacts` on 05-05-PLAN.md: 3 of 3 (before MH-2 the file did not hold the text its `contains` entry names).
+- Only read, not run: Linux and macOS. The fixes add no `cfg` arm except one more use of the existing `test-support` one, and no OS code; clippy was run with and without the test targets, so both sides of that `cfg` are warning-free on Windows.
+
+### Limits of the fixes
+
+- The lookup of CO-1 runs only after a request has already failed with an io error that has no class. Behind a proxy that resolves names itself, such an error is then reported `Unreachable` instead of `Io` when the name does not resolve locally.
+- The total time of CO-2 is per request of a redirect chain, as it was before (ureq counts it per call and this crate follows the redirects).
+
+### Left to the maintainer
+
+- RP-2: whether to turn on ureq's `win-system-proxy` feature (root Cargo.toml) or to keep it off as a deliberate change from the legacy app. What the feature reads: a static `ProxyServer` with `ProxyEnable` = 1 from the user's Internet Settings, once per client build, with `ProxyOverride` as the exceptions; no PAC, no WPAD; the value is used as `http://<ProxyServer>`, so a per-protocol value has to be checked before it ships. It would make `winreg` a runtime dependency of the shipped binaries (it is in the lock file already, as a build dependency).
+- RP-3: add `-http` to the `exists:` list of the Workspace line in CLAUDE.md. The fixer did not write it: CLAUDE.md is the project's instruction file, and a change to it needs the maintainer's own word, not a review finding.
 
 ## Self-Check: PASSED
 
