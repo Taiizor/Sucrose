@@ -568,9 +568,11 @@ fn view_of(settings: &Settings) -> PortalSettings {
     }
 }
 
-/// The user agent Sucrose sends for the stored `General.UserAgent` `stored`: the stored value when it matches the pattern
-/// the server checks, else the legacy default (the rule of the shared HTTP client, 05-05). The Internet Agent row shows
-/// this, so it never shows a value Sucrose does not send.
+/// The `User-Agent` of Sucrose's own HTTP requests (the shared client of 05-05: downloads now, the store, update and report
+/// requests of later rounds) for the stored `General.UserAgent` `stored`: the stored value when it matches the pattern
+/// the server checks, else the legacy default. The Internet Agent row shows this. Web wallpapers are given the stored
+/// value as it is (`web_user_agent` in the service, the Web row of docs/FEATURES.md), so for a hand-edited value outside
+/// the pattern the row and the web engines differ.
 fn shown_user_agent(stored: &str) -> String {
     if sucrose_http::is_valid_user_agent(stored) {
         stored.to_owned()

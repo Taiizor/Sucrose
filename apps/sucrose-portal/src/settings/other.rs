@@ -58,9 +58,9 @@ pub fn open_devtools_state(running: &[(String, EngineType)]) -> DevToolsState {
 /// The most characters the Internet Agent field shows (the maximum length of the legacy field, UI-SPEC E2).
 pub const AGENT_MAX_CHARS: usize = 100;
 
-/// What the Internet Agent field shows for `value`, the agent Sucrose sends: a value of at most [`AGENT_MAX_CHARS`]
-/// characters as it is, a longer one cut to its first `AGENT_MAX_CHARS - 1` characters and an ellipsis (counted by
-/// characters, never by bytes). It is a display rule only: what Sucrose sends does not change.
+/// What the Internet Agent field shows for `value`, the `User-Agent` of Sucrose's own HTTP requests: a value of at most
+/// [`AGENT_MAX_CHARS`] characters as it is, a longer one cut to its first `AGENT_MAX_CHARS - 1` characters and an ellipsis
+/// (counted by characters, never by bytes). It is a display rule only: what Sucrose sends does not change.
 pub fn internet_agent_display(value: &str) -> String {
     if value.chars().count() <= AGENT_MAX_CHARS {
         return value.to_owned();
@@ -159,8 +159,8 @@ impl OtherPage {
         }
     }
 
-    /// The service reported every setting (Welcome): the port field shows the stored port and the agent field the agent
-    /// Sucrose sends.
+    /// The service reported every setting (Welcome): the port field shows the stored port and the agent field the
+    /// `User-Agent` of Sucrose's own HTTP requests.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
         self.port.show(settings.developer_port, window, cx);
