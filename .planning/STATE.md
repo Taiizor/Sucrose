@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-16-PLAN.md
-last_updated: "2026-12-04T16:24:54.315Z"
+stopped_at: Completed 05-17-PLAN.md
+last_updated: "2026-12-04T17:17:03.906Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 061610fe87d19ed4c8b0cf17dc7f3e03c31bad22
+state_head: 18cce49a9b4ba25b752b1662439fe2af664f477e
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 186
+  completed_plans: 187
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 17 of 20
+Plan: 18 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -242,6 +242,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P14 | 19 min | 2 tasks | 18 files |
 | Phase 05 P15 | 19 min | 2 tasks | 16 files |
 | Phase 05 P16 | 24 min | 2 tasks | 16 files |
+| Phase 05 P17 | 16 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -547,6 +548,7 @@ Recent decisions affecting current work:
 - [Phase 05]: Machine translations of the Rust-only strings into KO, MS, NB, NL, PL and PT: every key marked for review; Service.Condition names, the Wallpaper group heading and the Appearance and Library headings come from the legacy file of the language; the Portal type-name test names exceptions for MS Url and NL Application (the PT Video exception was removed by the 05-16 review: the texts match)
 - [Phase 05]: Startup and Use labels are quoted exactly as the legacy file of each language draws them (KO in curly quotes); Malay Use is "Guna"
 - [Phase 05]: Polish names the bin as "folderu Kosz" and counts with "liczba: N" so neither the bin name nor the numeral needs declining
+- [Phase 05]: 05-17: sentences naming a Startup option or the Use button quote the legacy label inside quotation marks in RO, RU, SV, TR, UK and ZH; the Portal type-name test got a COMPOUNDS list for row titles that write the type inside a longer word (SV, ZH)
 
 ### Pending Todos
 
@@ -623,6 +625,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T16:24:20.871Z
-Stopped at: Completed 05-16-PLAN.md
+Last session: 2026-12-04T17:16:33.522Z
+Stopped at: Completed 05-17-PLAN.md
 Resume file: None
