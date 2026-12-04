@@ -69,7 +69,7 @@
 "Portal.RestartPrompt.Setting.SmartScreen": "إعداد SmartScreen"
 "Portal.RestartPrompt.Engines.Both": "%{first} و%{second}"
 "Portal.OtherSettingPage.Developer.OpenDevTools": "فتح DevTools"
-"Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "ابدأ تشغيل خلفية Web أو URL أو YouTube أولًا."
+"Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "ابدأ تشغيل خلفية ويب أو URL أو YouTube أولًا."
 "Portal.OtherSettingPage.Developer.OpenDevTools.Note": "لم تعد أدوات المطوّر تُفتح من تلقاء نفسها. استخدم «فتح DevTools» لفحص خلفية قيد التشغيل."
 "Portal.OtherSettingPage.Developer.OpenDevTools.Screen": "الشاشة"
 "Portal.OtherSettingPage.Developer.OpenDevTools.Failed": "تعذّر فتح DevTools."

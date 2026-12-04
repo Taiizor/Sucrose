@@ -113,7 +113,7 @@ ar:
   "Portal.LibraryPage.Preparing": "e19e45e1f7cac1ed94d5f8932005fa5924b1fbc778a8acf10a1ba81313f7ca76"
   "Portal.LibraryPage.TryAgain": "64fdf0330af8190e479ab7e2699bea941a8ff8535a0e99a0eb2dc5f02bf81b5f"
   "Portal.OtherSettingPage.Developer.OpenDevTools": "d0cc9c7660ffb4cf37b1b777876b7cdfa092bf158f08219a136ee837a20c6379"
-  "Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "2efa7522249e75696d8922490ea66984c13d01c6f0a4ec72495776acdd455aa5"
+  "Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "80233e2d0e32e75add9ab0a71b423668281354f7ed5ea22b21a1c088ea3171dc"
   "Portal.OtherSettingPage.Developer.OpenDevTools.Failed": "c2fe7d561e1395c3b4489a25612f80ca250214f19cd8c62ad1f7662666d4d934"
   "Portal.OtherSettingPage.Developer.OpenDevTools.Note": "4c732f399e98ce62e10d160c2aa33c0f57a7e991520f092fd8a13dc64a3abb10"
   "Portal.OtherSettingPage.Developer.OpenDevTools.Screen": "4d362588e46eaddd425816b0743ec55e34fa5b41cdee0d7ba5d17f1eb08113f6"
@@ -1264,7 +1264,7 @@ he:
   "Portal.WallpaperSettingPage.Type.Gif": "76c664ef152e065922fed4727315d065b8fb1aed61015cdaef7bcfea3c58d5ab"
   "Portal.WallpaperSettingPage.Type.Url": "e7a241debad56609ee660a5d2ef258a1aceb7357ff210ac66d7280b3add02a9a"
   "Portal.WallpaperSettingPage.Type.Video": "f42d3cbc3d7fd6aab356dd0be11d213bfed16c699399dee49a58fbc69143d8d4"
-  "Portal.WallpaperSettingPage.Type.Web": "ee3051fc30b7076e6bcd43c830c476dd303778e7e612de6bf732c04e801a8c4c"
+  "Portal.WallpaperSettingPage.Type.Web": "2975104784a401e3880e2215550e9490eda7e67db5fc2b35e1a244acb092ced3"
   "Portal.WallpaperSettingPage.Type.YouTube": "fb7accfff8c6f8ea9b03c91ee5576d0d08080e9ba35918d801aaeb6020dbc88c"
   "Portal.WallpaperSettingPage.WebEngines": "b4a208f23d6cff0c579abff3233d5bbcafbee4ef9e28b4dac54018bf5ef1c5d8"
   "Property.Chip.NotRunning": "405e6160994afad325bc87683d33bc11896afccfaaae413171c865feea290677"
@@ -1341,3 +1341,4 @@ same-as-english:
     - "Portal.WallpaperSettingPage.Type.Web"
   he:
     - "Portal.WallpaperSettingPage.SmartScreen"
+    - "Portal.WallpaperSettingPage.Type.Web"
