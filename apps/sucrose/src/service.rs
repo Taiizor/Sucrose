@@ -324,6 +324,7 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
             &os_wallpaper::Finished {
                 generation,
                 failed: None,
+                not_ready: false,
                 set: Vec::new(),
             },
             saved,
@@ -3789,6 +3790,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             // No renderer starts for a monitor while the library moves: it would open files of the old folder. The
             // snapshot waits for the end of the move.
             if let Some(monitors) = step.apply {
+                // The displays changed and have settled: an apply the shell was not ready for is tried again (DESK-09).
+                os_picture.shell_changed();
                 let applied = fleet.apply_or_defer(
                     monitors,
                     quitting,
@@ -3848,6 +3851,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         }
         // explorer.exe started again: the surfaces have to be replaced, so each monitor gets a new renderer.
         LoopEvent::ShellRestarted => {
+            // The shell is there (again): an apply of the Windows picture it was not ready for is tried again (DESK-09).
+            os_picture.shell_changed();
             if !quitting && fleet.has_jobs() && fleet.library_move.is_none() {
                 let acted = fleet.shell_restarted(&Ctx {
                     supervisor: &supervisor,

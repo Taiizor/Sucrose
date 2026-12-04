@@ -422,26 +422,27 @@ pub enum Applied {
     /// The files that were set, one for each planned monitor in the shell's index order (one in all for the entry that
     /// names every monitor): pictures of ours from now on.
     Set(Vec<PathBuf>),
-    /// No monitor of the shell is a monitor that plays (a display without a device path, or one the shell does not
-    /// list): nothing was saved and nothing was written. That is not a failure. Background Image stays on, and the next
-    /// change of the monitors that play is a new request that tries again.
-    NoMonitor {
+    /// The shell is not ready for this apply: its monitors and their pictures cannot be read (Explorer is not up yet,
+    /// or is going down), or none of the monitors it lists is a monitor that plays (a display without a device path, or
+    /// one the shell does not list). Nothing was saved and nothing was written. That is not a failure: Background Image
+    /// stays on and the request is owed, which [Driver] tries again when the shell starts or the displays change.
+    NotReady {
         /// How many monitors play.
         targets: usize,
-        /// How many monitors the shell lists.
-        monitors: usize,
+        /// How many monitors the shell lists; `None` when they cannot be read.
+        monitors: Option<usize>,
     },
 }
 
 /// Sets the Windows picture from the themes' thumbnails. In this order, and the first step that fails ends it: every
 /// thumbnail is resolved and checked (the file exists, a WebP decodes and its PNG is written to the Cache) with no OS or
-/// settings write; the shell's monitors and their pictures are read, and when none of them is a monitor that plays the
-/// apply ends there as [Applied::NoMonitor], logged once as a warning with the two counts; the picture the user has is
-/// saved through `save` when the rule on [Ours] says so; the slideshow is turned off when asked; then each planned
-/// monitor is set in the shell's index order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read:
-/// nothing is written before the picture it would replace is known. A set that fails ends the apply and the monitors it
-/// had changed until then get the pictures back that they showed before (`put_back`); a slideshow that was turned off
-/// stays off.
+/// settings write; the shell's monitors and their pictures are read, and when they cannot be read, or none of them is a
+/// monitor that plays, the apply ends there as [Applied::NotReady], logged once as a warning with the counts; the
+/// picture the user has is saved through `save` when the rule on [Ours] says so; the slideshow is turned off when
+/// asked; then each planned monitor is set in the shell's index order. A missing thumbnail therefore changes nothing,
+/// and neither does a shell that cannot be read: nothing is written before the picture it would replace is known, and
+/// that is no failure. A set that fails ends the apply and the monitors it had changed until then get the pictures back
+/// that they showed before (`put_back`); a slideshow that was turned off stays off.
 ///
 /// # Errors
 /// The reason the picture could not be set; it never names a path.
@@ -458,7 +459,17 @@ pub fn apply_background(
         let thumbnail = thumbnail_file(&request.ours.library, &target.theme)?;
         files.insert(target.theme.clone(), wallpaper_file(&thumbnail, &request.ours.cache)?);
     }
-    let monitors = ops.monitors()?;
+    let targets = request.targets.len();
+    let monitors = match ops.monitors() {
+        Ok(monitors) => monitors,
+        Err(error) => {
+            tracing::warn!(targets, %error, reason = "the shell cannot be read", "os wallpaper skipped");
+            return Ok(Applied::NotReady {
+                targets,
+                monitors: None,
+            });
+        }
+    };
     let paths: Vec<String> = monitors.iter().map(|monitor| monitor.monitor_path.clone()).collect();
     let planned = plan(&Inputs {
         mode: request.mode,
@@ -467,14 +478,17 @@ pub fn apply_background(
         files: &files,
     });
     if planned.is_empty() {
-        let (targets, monitors) = (request.targets.len(), monitors.len());
+        let monitors = monitors.len();
         tracing::warn!(
             targets,
             monitors,
             reason = "no monitor of the shell is a monitor that plays",
             "os wallpaper skipped"
         );
-        return Ok(Applied::NoMonitor { targets, monitors });
+        return Ok(Applied::NotReady {
+            targets,
+            monitors: Some(monitors),
+        });
     }
     if let Some(current) = picture_to_save(&monitors, &planned, request) {
         save(&current.to_string_lossy())?;
@@ -603,6 +617,13 @@ pub struct Wanted {
     pub cache: PathBuf,
 }
 
+impl Wanted {
+    /// Whether this asks for an apply: Background Image is on and a wallpaper is placed.
+    fn applies(&self) -> bool {
+        self.background && !self.targets.is_empty()
+    }
+}
+
 /// One run of the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -623,12 +644,15 @@ pub struct Job {
 pub struct Ran {
     /// Why the apply failed, if it did.
     pub failed: Option<OsWallpaperError>,
+    /// The shell was not ready for the apply ([Applied::NotReady]): nothing was written and nothing failed.
+    pub not_ready: bool,
     /// The files the apply set: pictures of ours from now on ([Ours]).
     pub set: Vec<PathBuf>,
 }
 
-/// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did, and
-/// the files it set; a restore or a slideshow failure is logged and changes no setting.
+/// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did,
+/// whether the shell was not ready for it, and the files it set; a restore or a slideshow failure is logged and changes
+/// no setting.
 pub fn run_job(
     ops: &mut dyn OsWallpaperOps,
     job: &Job,
@@ -648,8 +672,8 @@ pub fn run_job(
         };
         match apply_background(ops, &request, save) {
             Ok(Applied::Set(set)) => ran.set = set,
-            // Nothing was set and nothing failed: the setting stays as it is.
-            Ok(Applied::NoMonitor { .. }) => {}
+            // Nothing was set and nothing failed: the setting stays as it is and the request is owed.
+            Ok(Applied::NotReady { .. }) => ran.not_ready = true,
             Err(error) => {
                 tracing::warn!(%error, "os wallpaper failed");
                 ran.failed = Some(error);
@@ -671,6 +695,8 @@ pub struct Finished {
     pub generation: u64,
     /// Why the apply failed, if it did.
     pub failed: Option<String>,
+    /// The shell was not ready for the apply ([Ran::not_ready]).
+    pub not_ready: bool,
     /// The files the apply set ([Ran::set]).
     pub set: Vec<PathBuf>,
 }
@@ -691,12 +717,13 @@ pub fn spawn_job(
             tracing::error!("the OS wallpaper worker panicked");
             Ran {
                 failed: job.apply.as_ref().map(|_| OsWallpaperError::new("the worker panicked")),
-                set: Vec::new(),
+                ..Ran::default()
             }
         });
         deliver(Finished {
             generation,
             failed: ran.failed.map(|error| error.to_string()),
+            not_ready: ran.not_ready,
             set: ran.set,
         });
     });
@@ -738,7 +765,27 @@ pub enum Hold {
     Check,
 }
 
-/// What the service remembers between two looks at the OS picture.
+/// What the service remembers between two looks at the OS picture. This comment is the contract of the driver; each of
+/// its statements has a test.
+///
+/// **A look** ([Driver::follow]) compares what is wanted now ([Wanted]) with what the last look saw. When that changed
+/// it hands out one job: an apply while Background Image is on and a wallpaper is placed, a restore when Background
+/// Image went off after it was on, and the slideshow rule while Windows Slideshow is on and a wallpaper is placed. The
+/// same look again hands out nothing, and an OS without the capability is never asked.
+///
+/// **One job at a time.** While a job runs a newer one waits; a still newer one replaces the one that waits, and keeps
+/// its restore unless it applies itself. A result that is not the running job's changes nothing, except that the files
+/// it set are remembered.
+///
+/// **After a job** ([Driver::done]) the driver remembers, by the outcome of the apply:
+/// - *Set*: the files, as pictures of ours ([Ours]), next to the library folders used before the current one.
+/// - *Not ready* ([Applied::NotReady]): that the request is owed. Background Image stays on and the same look hands out
+///   nothing. The next start of the shell or change of the displays ([Driver::shell_changed]) hands the apply out once
+///   more, without the slideshow rule, which ran already: one job for any number of such events before the next look,
+///   none while nothing is owed, and never by a timer. A newer request replaces the owed one.
+/// - *Failed* (a thumbnail, the save, a write): that Background Image is to be turned off ([Next::turn_off]), when the
+///   request still is what is asked, and the request itself, which is not tried again while the same is asked, whether
+///   or not the off value could be stored. Any other request forgets it. No restore follows.
 #[derive(Debug)]
 pub struct Driver {
     /// Whether this OS can set the picture ([sucrose_platform::Capabilities::os_wallpaper]).
@@ -760,6 +807,10 @@ pub struct Driver {
     /// The request whose apply failed, as it was asked (Background Image on): it is not tried again while the same is
     /// asked, whether or not the off value could be stored.
     failed_for: Option<Wanted>,
+    /// The shell was not ready for the apply of the last look: it is owed.
+    owed: bool,
+    /// The shell started or the displays changed since the last job started ([Driver::shell_changed]).
+    nudged: bool,
 }
 
 /// Adds `path` to `list` unless it is empty or there already.
@@ -791,6 +842,8 @@ impl Driver {
             earlier_libraries: Vec::new(),
             set: Vec::new(),
             failed_for: None,
+            owed: false,
+            nudged: false,
         }
     }
 
@@ -804,14 +857,23 @@ impl Driver {
     /// but where that value cannot be stored (no settings file, a file of a newer build, a write error) the settings
     /// keep asking for it, and every new try would fail, toast and ask again without end. A look that asks anything
     /// else (another theme, another monitor, the setting off) forgets the failure, so a real change tries once more.
+    ///
+    /// A request the shell was not ready for is owed: the same look hands out nothing, and the look after the shell
+    /// started or the displays changed ([Driver::shell_changed]) hands its apply out once more.
     pub fn follow(&mut self, wanted: Wanted, saved: &str) -> Option<(u64, Job)> {
         if !self.capable || self.failed_for.as_ref() == Some(&wanted) {
             return None;
         }
         self.failed_for = None;
-        if self.last.as_ref() == Some(&wanted) {
+        let unchanged = self.last.as_ref() == Some(&wanted);
+        // A nudge counts once, and only while no job runs: one that comes while a job runs is kept until that job has
+        // ended, because the job may have read the shell before it.
+        let again = self.running.is_none() && std::mem::take(&mut self.nudged) && self.owed && unchanged;
+        if unchanged && !again {
             return None;
         }
+        // What was owed is tried again now, or a newer request replaces it.
+        self.owed = false;
         if let Some(last) = &self.last
             && !same_path(&last.library, &wanted.library)
         {
@@ -834,7 +896,8 @@ impl Driver {
                 disable_slideshow: wanted.disable_slideshow,
                 saved: saved.to_owned(),
             }),
-            live: wanted.live && placed,
+            // The slideshow rule ran with the job that is tried again.
+            live: wanted.live && placed && !again,
             saved: saved.to_owned(),
             ours,
         };
@@ -859,14 +922,23 @@ impl Driver {
     fn start(&mut self, job: Job) -> (u64, Job) {
         self.generation += 1;
         self.running = Some(self.generation);
+        // The job reads the shell from now on: a start of the shell or a display change before it is spent.
+        self.nudged = false;
         (self.generation, job)
+    }
+
+    /// The shell started (again) or the displays changed: when the shell was not ready for the request of the last
+    /// look, the next look hands its apply out once more ([Driver::follow]). Nothing happens while nothing is owed.
+    pub fn shell_changed(&mut self) {
+        self.nudged = true;
     }
 
     /// A job ended. The files it set are remembered as ours. A failed apply turns Background Image off only when it still
     /// is what was asked: a result that comes after a newer request (a job waiting, or the setting changed meanwhile)
     /// changes nothing (05-08 review N-1). The request that failed is remembered as it was asked, so the same request
-    /// is not tried again ([Driver::follow]). The job that waited starts now, with `saved` as stored now and the files
-    /// that were set until now.
+    /// is not tried again ([Driver::follow]). An apply the shell was not ready for is owed when it still is what is
+    /// asked: nothing is turned off. The job that waited starts now, with `saved` as stored now and the files that were
+    /// set until now.
     pub fn done(&mut self, finished: &Finished, saved: &str) -> Next {
         for file in &finished.set {
             remember(&mut self.set, file);
@@ -880,6 +952,7 @@ impl Driver {
         }
         self.running = None;
         let waiting = self.pending.take();
+        self.owed = finished.not_ready && waiting.is_none() && self.last.as_ref().is_some_and(Wanted::applies);
         let still_asked =
             finished.failed.is_some() && waiting.is_none() && self.last.as_ref().is_some_and(|last| last.background);
         if still_asked && let Some(last) = self.last.as_mut() {
@@ -1639,14 +1712,7 @@ mod tests {
             stored = path.to_owned();
             Ok(())
         });
-        let next = driver.done(
-            &Finished {
-                generation,
-                failed: ran.failed.as_ref().map(ToString::to_string),
-                set: ran.set.clone(),
-            },
-            &stored,
-        );
+        let next = driver.done(&reported(generation, &ran), &stored);
 
         assert!(ran.failed.is_some() && ran.set.is_empty());
         assert!(next.turn_off && next.job.is_none());
@@ -1668,7 +1734,7 @@ mod tests {
         let scratch = Scratch::new("unreadable");
         theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
         // Every monitor in Duplicate and Span, one monitor in Per display: the picture that would be replaced is not
-        // known, so nothing is saved and nothing is written, and the apply fails (it is not "no monitor to set").
+        // known, so nothing is saved and nothing is written. The shell is not ready: that is no failure.
         for mode in [
             DisplayScreenType::SameDuplicate,
             DisplayScreenType::SpanAcross,
@@ -1686,7 +1752,14 @@ mod tests {
                 Ok(())
             });
 
-            assert!(result.is_err(), "{mode:?}");
+            assert_eq!(
+                result,
+                Ok(Applied::NotReady {
+                    targets: 1,
+                    monitors: None
+                }),
+                "{mode:?}"
+            );
             assert_eq!(*log.borrow(), vec!["monitors"], "{mode:?}");
             assert_eq!(saves, 0, "{mode:?}");
         }
@@ -1709,9 +1782,9 @@ mod tests {
 
             assert_eq!(
                 applied,
-                Ok(Applied::NoMonitor {
+                Ok(Applied::NotReady {
                     targets: 1,
-                    monitors: 2
+                    monitors: Some(2)
                 })
             );
             assert_eq!(*log.borrow(), vec!["monitors"]);
@@ -1728,13 +1801,127 @@ mod tests {
         };
         let (generation, job) = driver.follow(wanted(None), "").expect("an apply");
         let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved"));
-        assert_eq!(ran, Ran::default());
-        let next = driver.done(&finished(generation, ran.set), "");
+        assert_eq!(
+            ran,
+            Ran {
+                not_ready: true,
+                ..Ran::default()
+            }
+        );
+        let next = driver.done(&reported(generation, &ran), "");
         assert!(!next.turn_off && next.job.is_none());
         assert!(driver.follow(wanted(None), "").is_none());
         let (_, job) = driver.follow(wanted(Some("m-a")), "").expect("a new apply");
         assert_eq!(run_job(&mut ops, &job, &mut |_| Ok(())).failed, None);
         assert_eq!(*log.borrow(), vec!["monitors", "monitors", "set m-a"]);
+    }
+
+    #[test]
+    fn an_apply_the_shell_was_not_ready_for_is_owed_until_the_shell_starts_or_the_displays_change() {
+        let scratch = Scratch::new("owed");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", Some(image::ImageFormat::Png));
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", r"C:\Pictures\mine.jpg")]);
+        // The service started before the shell: its monitors cannot be read yet.
+        ops.unreadable = true;
+        let mut driver = Driver::new(true);
+        // Windows Slideshow is on too, so a new request also runs the slideshow rule.
+        let wanted = |theme: &str| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(true, true, vec![target(Some("m-a"), theme)])
+        };
+        let run = |driver: &mut Driver, ops: &mut Fake, (generation, job): (u64, Job)| {
+            let ran = run_job(ops, &job, &mut |_| Ok(()));
+            let next = driver.done(&reported(generation, &ran), "");
+            (ran, next)
+        };
+
+        let first = driver.follow(wanted("A"), "").expect("an apply");
+        assert!(first.1.apply.is_some() && first.1.live);
+        let (ran, next) = run(&mut driver, &mut ops, first);
+        // Not ready: nothing failed, Background Image is not turned off, nothing was saved or written.
+        assert!(ran.not_ready && ran.failed.is_none() && ran.set.is_empty());
+        assert!(!next.turn_off && next.job.is_none());
+        assert!(writes(&log).is_empty(), "{:?}", log.borrow());
+        // The same look hands out nothing, however often it comes: no timer and no polling.
+        assert!(driver.follow(wanted("A"), "").is_none());
+        assert!(driver.follow(wanted("A"), "").is_none());
+
+        // The shell starts: the apply is handed out once more, without the slideshow rule, and once only.
+        driver.shell_changed();
+        let again = driver.follow(wanted("A"), "stored").expect("the owed apply");
+        assert!(again.1.apply.is_some() && !again.1.restore && !again.1.live);
+        assert_eq!(again.1.saved, "stored", "with the path as stored now");
+        assert!(driver.follow(wanted("A"), "").is_none(), "one job for one event");
+        // The shell is still not ready: the request is owed again and nothing runs until the next event.
+        let (ran, next) = run(&mut driver, &mut ops, again);
+        assert!(ran.not_ready && !next.turn_off && next.job.is_none());
+        assert!(driver.follow(wanted("A"), "").is_none());
+
+        // Two events before one look are one job. This time the shell answers: the picture is set.
+        driver.shell_changed();
+        driver.shell_changed();
+        let again = driver.follow(wanted("A"), "").expect("the owed apply");
+        assert!(driver.follow(wanted("A"), "").is_none());
+        ops.unreadable = false;
+        let (ran, next) = run(&mut driver, &mut ops, again);
+        assert!(!ran.not_ready && ran.failed.is_none());
+        assert_eq!(ran.set, [scratch.library().join("A").join("thumb.png")]);
+        assert!(!next.turn_off && next.job.is_none());
+        assert_eq!(writes(&log), vec!["set m-a"]);
+        // Nothing is owed any more: an event hands out nothing, and it is spent.
+        driver.shell_changed();
+        assert!(driver.follow(wanted("A"), "").is_none(), "nothing is owed");
+        ops.unreadable = true;
+        let other = driver.follow(wanted("B"), "").expect("another theme is a new request");
+        assert!(other.1.live, "a new request runs the slideshow rule");
+        let (ran, _) = run(&mut driver, &mut ops, other);
+        assert!(ran.not_ready);
+        assert!(
+            driver.follow(wanted("B"), "").is_none(),
+            "an event from before the job is not used for it"
+        );
+
+        // An event that arrives while a job runs is kept: when that job ends not ready, the apply runs once more.
+        driver.shell_changed();
+        let running = driver.follow(wanted("B"), "").expect("the owed apply");
+        driver.shell_changed();
+        assert!(driver.follow(wanted("B"), "").is_none(), "the job runs");
+        let (ran, next) = run(&mut driver, &mut ops, running);
+        assert!(ran.not_ready && next.job.is_none());
+        let once_more = driver
+            .follow(wanted("B"), "")
+            .expect("the event came while the job ran");
+        let (ran, _) = run(&mut driver, &mut ops, once_more);
+        assert!(ran.not_ready);
+        assert!(driver.follow(wanted("B"), "").is_none());
+
+        // A write that fails after the shell was read stays the failure of the plan: Background Image goes off.
+        ops.unreadable = false;
+        ops.refused_sets = vec![ops.sets];
+        let newer = driver
+            .follow(wanted("A"), "")
+            .expect("a newer request replaces the owed one");
+        let (ran, next) = run(&mut driver, &mut ops, newer);
+        assert!(ran.failed.is_some() && !ran.not_ready);
+        assert!(next.turn_off);
+
+        // A not-ready result that comes after a newer request is not owed: the newer job starts, and once it has
+        // ended an event hands out nothing.
+        let mut driver = Driver::new(true);
+        let (first, _) = driver.follow(wanted("A"), "").expect("an apply");
+        assert!(driver.follow(wanted("B"), "").is_none(), "waits");
+        let late = Finished {
+            not_ready: true,
+            ..finished(first, Vec::new())
+        };
+        let (second, job) = driver.done(&late, "").job.expect("the waiting job");
+        assert_eq!(job.apply.expect("an apply").targets, wanted("B").targets);
+        assert!(driver.done(&finished(second, Vec::new()), "").job.is_none());
+        driver.shell_changed();
+        assert!(driver.follow(wanted("B"), "").is_none());
     }
 
     #[test]
@@ -2030,7 +2217,18 @@ mod tests {
         Finished {
             generation,
             failed: None,
+            not_ready: false,
             set,
+        }
+    }
+
+    /// What the worker reports of the job `generation` that ran as `ran`.
+    fn reported(generation: u64, ran: &Ran) -> Finished {
+        Finished {
+            generation,
+            failed: ran.failed.as_ref().map(ToString::to_string),
+            not_ready: ran.not_ready,
+            set: ran.set.clone(),
         }
     }
 
@@ -2107,19 +2305,7 @@ mod tests {
             .follow(asking(true, false, placed.clone()), "")
             .expect("an apply");
         assert!(job.apply.is_some() && !job.restore && !job.live);
-        assert_eq!(
-            driver
-                .done(
-                    &Finished {
-                        generation: first,
-                        failed: None,
-                        set: Vec::new(),
-                    },
-                    ""
-                )
-                .job,
-            None
-        );
+        assert_eq!(driver.done(&finished(first, Vec::new()), "").job, None);
         // The same look again does nothing.
         assert!(driver.follow(asking(true, false, placed.clone()), "").is_none());
         // Off after on: the saved picture is put back.
@@ -2143,14 +2329,7 @@ mod tests {
             "replaces the waiting one"
         );
 
-        let next = driver.done(
-            &Finished {
-                generation: first,
-                failed: None,
-                set: Vec::new(),
-            },
-            "saved",
-        );
+        let next = driver.done(&finished(first, Vec::new()), "saved");
 
         let (second, job) = next.job.expect("the waiting job starts");
         assert_eq!(job.apply.expect("an apply").targets, three);
@@ -2178,14 +2357,7 @@ mod tests {
         );
 
         let (_, job) = driver
-            .done(
-                &Finished {
-                    generation: first,
-                    failed: None,
-                    set: Vec::new(),
-                },
-                "kept",
-            )
+            .done(&finished(first, Vec::new()), "kept")
             .job
             .expect("the waiting job");
 
@@ -2197,9 +2369,8 @@ mod tests {
     fn a_failed_apply_turns_the_setting_off_only_when_nothing_newer_was_asked_and_never_restores() {
         let placed = vec![target(Some("m-a"), "A")];
         let failed = |generation| Finished {
-            generation,
             failed: Some("no thumbnail".to_owned()),
-            set: Vec::new(),
+            ..finished(generation, Vec::new())
         };
         // Nothing newer: the setting goes off, and the next look at the stored off value starts no restore.
         let mut driver = Driver::new(true);
@@ -2236,9 +2407,8 @@ mod tests {
     fn a_failed_apply_is_not_tried_again_while_the_same_is_asked() {
         let placed = vec![target(Some("m-a"), "A")];
         let failed = |generation| Finished {
-            generation,
             failed: Some("no thumbnail".to_owned()),
-            set: Vec::new(),
+            ..finished(generation, Vec::new())
         };
         // The settings cannot be saved (no settings file): the failure cannot turn Background Image off, so the service
         // keeps asking for the same after every event.
