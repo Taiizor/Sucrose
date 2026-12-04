@@ -815,7 +815,8 @@ pub enum Hold {
 /// go from some to none (the tray Close, a rule that closed every wallpaper, the service closing: the legacy engine
 /// puts the picture back at every stop); and the slideshow rule while Windows Slideshow is on and a wallpaper is
 /// placed. A wallpaper that is placed again is applied again. The same look again hands out nothing, an OS without
-/// the capability is never asked, and with Background Image and Windows Slideshow off no look hands out anything.
+/// the capability is never asked, and while Background Image and Windows Slideshow have both been off since the
+/// service started no look hands out anything.
 ///
 /// **One job at a time.** While a job runs a newer one waits; a still newer one replaces the one that waits, and keeps
 /// its restore unless it applies itself. A result that is not the running job's changes nothing, except that the files
