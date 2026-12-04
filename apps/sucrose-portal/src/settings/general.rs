@@ -18,7 +18,7 @@ use sucrose_core::{
     settings::{Backdrop, Stretch, ThemeMode},
 };
 use sucrose_ipc::portal::{
-    MoveOutcome, MoveRefusal, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode,
+    MoveOutcome, MoveRefusal, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode, StartupRefusal,
 };
 
 use super::row::{
@@ -254,8 +254,8 @@ pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
     .collect()
 }
 
-/// The options of Startup at Application Launch. Priority and Scheduler stay visible but cannot be chosen: they come
-/// with Phase 5 (D-08, TRAY-04).
+/// The options of Startup at Application Launch. Priority stays visible but cannot be chosen until its own plan
+/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35).
 pub fn startup_options() -> Vec<Choice<StartupMode>> {
     const LATER: &str = "Portal.GeneralSettingPage.ApplicationStartup.LaterTip";
     [
@@ -277,7 +277,7 @@ pub fn startup_options() -> Vec<Choice<StartupMode>> {
         (
             StartupMode::Scheduler,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler",
-            true,
+            false,
         ),
     ]
     .into_iter()
@@ -290,25 +290,47 @@ pub fn startup_options() -> Vec<Choice<StartupMode>> {
     .collect()
 }
 
+/// The key of the name of a startup mode.
+fn startup_title_key(mode: StartupMode) -> &'static str {
+    match mode {
+        StartupMode::None => "Portal.GeneralSettingPage.ApplicationStartup.Startup.None",
+        StartupMode::Normal => "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal",
+        StartupMode::Priority => "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority",
+        StartupMode::Scheduler => "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler",
+    }
+}
+
+/// The toast for a request the service did not carry out: what went wrong, and the mode startup stays on.
+pub fn startup_refusal_text(refusal: StartupRefusal, stored: StartupMode) -> SharedString {
+    let key = match refusal {
+        StartupRefusal::UacRefused => "Portal.GeneralSettingPage.ApplicationStartup.UacRefused",
+        StartupRefusal::SchedulerFailed => "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed",
+        StartupRefusal::EntryNotKept => "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept",
+    };
+    let name = tr(startup_title_key(stored));
+    tr_with(key, &[("mode", &name)])
+}
+
 /// The notes under the Startup row for what the service reported: why a stored mode does nothing, that an entry is
 /// missing or was turned off in Task Manager, and that the C# app also starts. Empty when there is nothing to say.
 pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabled: bool) -> String {
     let mut notes: Vec<SharedString> = Vec::new();
     match mode {
-        StartupMode::Priority | StartupMode::Scheduler => {
-            let name = tr(if mode == StartupMode::Priority {
-                "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority"
-            } else {
-                "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler"
-            });
+        StartupMode::Priority => {
+            let name = tr(startup_title_key(mode));
             notes.push(tr_with(
                 "Portal.GeneralSettingPage.ApplicationStartup.NotYet",
                 &[("mode", &name)],
             ));
         }
-        StartupMode::Normal if !entry_present => notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry")),
-        StartupMode::Normal if disabled => notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs")),
-        StartupMode::Normal | StartupMode::None => {}
+        // Normal (the Run value) and Scheduler (the task) are entries of Sucrose's own: the same two notes.
+        StartupMode::Normal | StartupMode::Scheduler if !entry_present => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        }
+        StartupMode::Normal | StartupMode::Scheduler if disabled => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
+        }
+        StartupMode::Normal | StartupMode::Scheduler | StartupMode::None => {}
     }
     if legacy {
         notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry"));
@@ -753,10 +775,13 @@ impl GeneralPage {
     /// The service answered with how Sucrose starts with the OS: the select shows the stored mode, and a request that
     /// did not end in the mode it asked for says so.
     pub fn on_startup(&mut self, info: &StartupInfo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(asked) = self.pending_startup.take()
-            && asked != info.mode
-        {
-            toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
+        if let Some(asked) = self.pending_startup.take() {
+            if let Some(refusal) = info.refusal {
+                // The service says why; the select returns to the stored mode below.
+                toast::show_error(startup_refusal_text(refusal, info.mode), window, cx);
+            } else if asked != info.mode {
+                toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
+            }
         }
         self.startup_info = Some(*info);
         show_choice(&self.startup, &info.mode, window, cx);
@@ -1217,13 +1242,14 @@ mod tests {
 
     use sucrose_core::settings::Backdrop;
 
-    use sucrose_ipc::portal::{MoveOutcome, MoveRefusal, StartupMode};
+    use sucrose_ipc::portal::{MoveOutcome, MoveRefusal, StartupMode, StartupRefusal};
 
     use super::{
         BackdropReason, LocationProblem, MoveEffect, Picked, backdrop_options, image_choice, move_effect,
-        precheck_destination, reason_text, startup_description, startup_note, startup_options, truncate_path,
+        precheck_destination, reason_text, startup_description, startup_note, startup_options, startup_refusal_text,
+        truncate_path,
     };
-    use crate::background::BackgroundError;
+    use crate::{background::BackgroundError, i18n::tr};
 
     fn disabled(options: &[super::BackdropOption]) -> Vec<Backdrop> {
         options.iter().filter(|o| o.reason.is_some()).map(|o| o.value).collect()
@@ -1425,11 +1451,51 @@ mod tests {
     const BOTH_APPS: &str = "The classic Sucrose app is also set to start at sign-in. Both apps will start together.";
 
     #[test]
-    fn settings_startup_a_stored_scheduler_with_the_c_entry_gets_both_notes() {
+    fn settings_startup_a_stored_scheduler_with_no_task_and_the_c_entry_gets_both_notes() {
         let note = startup_note(StartupMode::Scheduler, false, true, false);
 
-        assert!(note.contains(&format!("Scheduler{NOT_YET}")), "{note}");
+        assert!(note.contains("isn't set to start at sign-in"), "{note}");
+        assert!(
+            !note.contains("isn't available yet"),
+            "Scheduler is available now: {note}"
+        );
         assert!(note.contains(BOTH_APPS), "{note}");
+    }
+
+    #[test]
+    fn startup_note_scheduler_disabled_by_os() {
+        let note = startup_note(StartupMode::Scheduler, true, false, true);
+
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
+        assert!(note.contains("Task Manager"), "{note}");
+    }
+
+    #[test]
+    fn startup_note_scheduler_without_its_task_notes_no_entry() {
+        let note = startup_note(StartupMode::Scheduler, false, false, false);
+
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+    }
+
+    #[test]
+    fn startup_note_scheduler_with_its_task_has_no_note() {
+        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false), "");
+    }
+
+    #[test]
+    fn settings_startup_every_refusal_has_its_text_with_the_stored_mode_named() {
+        assert_eq!(
+            &*startup_refusal_text(StartupRefusal::SchedulerFailed, StartupMode::Normal),
+            "The startup task couldn't be created, so startup stays Normal. Try again, or choose Normal."
+        );
+        assert_eq!(
+            &*startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Scheduler),
+            "Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays Scheduler."
+        );
+        assert_eq!(
+            &*startup_refusal_text(StartupRefusal::UacRefused, StartupMode::None),
+            "Priority startup needs administrator permission, so startup stays None. Choose Priority again and allow the Windows prompt to turn it on."
+        );
     }
 
     #[test]
@@ -1504,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_startup_options_disable_priority_and_scheduler_with_the_later_tip() {
+    fn settings_startup_options_disable_priority_only_with_the_later_tip() {
         let options = startup_options();
         let titles: Vec<&str> = options.iter().map(|option| &*option.title).collect();
         assert_eq!(titles, ["None", "Normal", "Priority", "Scheduler"]);
@@ -1519,15 +1585,7 @@ mod tests {
             ]
         );
         let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
-        assert_eq!(
-            reasons,
-            [
-                None,
-                None,
-                Some("Available in a later version"),
-                Some("Available in a later version")
-            ]
-        );
+        assert_eq!(reasons, [None, None, Some("Available in a later version"), None]);
     }
 }
 
