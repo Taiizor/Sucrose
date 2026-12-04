@@ -6,7 +6,7 @@
 
 use sucrose_config::model::Settings;
 use sucrose_core::{
-    language::{Language, Source},
+    language::{Direction, Language, Source},
     settings::RuleCondition,
 };
 
@@ -29,6 +29,12 @@ pub fn locale() -> &'static str {
     {
         APPLIED.with(std::cell::Cell::get)
     }
+}
+
+/// The direction the language applied now is written in: right to left for Arabic and Hebrew (D-23). English before the
+/// first [`apply`].
+pub fn direction() -> Direction {
+    Language::from_code(locale()).map_or(Direction::Ltr, |language| language.direction())
 }
 
 /// The language the stored `General.Culture` and the OS UI language lead to, and where it came from (a stored code outside
@@ -124,6 +130,8 @@ mod tests {
         "Launcher.ClosedText",
         "Launcher.WallCloseAll",
         "Launcher.WallReloadAll",
+        "Launcher.WallCustomizeText",
+        "Launcher.CustomizeMonitor",
         "Service.Tooltip.Playing",
         "Service.Tooltip.NoWallpaper",
         "Service.Tooltip.Failed",
@@ -161,6 +169,31 @@ mod tests {
         assert_ne!(tr("Launcher.OpenText"), english("Launcher.OpenText"));
         apply(ENGLISH, Source::Default);
         assert_eq!(tr("Launcher.OpenText"), "Open Sucrose");
+    }
+
+    #[test]
+    fn the_direction_follows_the_applied_language_and_only_arabic_and_hebrew_are_right_to_left() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                apply(ENGLISH, Source::Default);
+            }
+        }
+        let _restore = Restore;
+        assert_eq!(direction(), Direction::Ltr, "English before a language is applied");
+        for language in ALL {
+            apply(language, Source::Settings);
+            let rtl = matches!(language.locale(), "ar" | "he");
+            assert_eq!(direction().is_rtl(), rtl, "{}", language.locale());
+        }
+    }
+
+    #[test]
+    fn the_monitor_entry_of_the_customize_submenu_fills_its_number_and_title() {
+        assert_eq!(
+            tr_with("Launcher.CustomizeMonitor", &[("number", "2"), ("title", "Rain")]),
+            "Monitor 2: Rain"
+        );
     }
 
     #[test]

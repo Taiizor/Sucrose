@@ -58,6 +58,9 @@ pub enum TrayAction {
     CloseWallpapers,
     /// Reload Wallpaper, or Reload All Wallpapers likewise (D-33).
     ReloadWallpapers,
+    /// Customize Wallpaper for the monitor whose renderer holds this slot: the direct item while one theme runs, one entry of
+    /// the monitor submenu while several do (D-33). The slot is the service's number of the monitor's renderer.
+    Customize(u32),
     /// Open Wallpaper: start the selected theme while no wallpaper runs.
     OpenWallpaper,
     /// Settings: the Portal at the General page.
@@ -82,17 +85,29 @@ pub enum TrayEntry {
     },
     /// A separator line.
     Separator,
+    /// An item that opens a submenu of `items`. Only items and separators are drawn inside it; a submenu inside a submenu
+    /// is not supported and makes the menu fail to build.
+    Submenu {
+        /// The label.
+        text: String,
+        /// Whether the submenu can be opened.
+        enabled: bool,
+        /// The entries of the submenu.
+        items: Vec<TrayEntry>,
+    },
 }
 
 impl TrayEntry {
-    /// Whether `old` and `new` have the same structure: the same sequence of separators and actions. Only the texts and
-    /// the enabled flags may differ then, and the menu changes in place; any other difference fills the menu again.
+    /// Whether `old` and `new` have the same structure: the same sequence of separators, actions and submenus, each
+    /// submenu with the same structure inside. Only the texts and the enabled flags may differ then, and the menu changes in
+    /// place; any other difference fills the menu again.
     #[must_use]
     pub fn same_structure(old: &[Self], new: &[Self]) -> bool {
         old.len() == new.len()
             && old.iter().zip(new).all(|pair| match pair {
                 (Self::Separator, Self::Separator) => true,
                 (Self::Item { action: a, .. }, Self::Item { action: b, .. }) => a == b,
+                (Self::Submenu { items: a, .. }, Self::Submenu { items: b, .. }) => Self::same_structure(a, b),
                 _ => false,
             })
     }
@@ -776,5 +791,56 @@ mod tests {
         assert!(!super::TrayEntry::same_structure(&old, &fewer));
         assert!(!super::TrayEntry::same_structure(&old, &swapped));
         assert!(!super::TrayEntry::same_structure(&old, &separator_moved));
+    }
+
+    fn submenu(items: Vec<super::TrayEntry>) -> super::TrayEntry {
+        super::TrayEntry::Submenu {
+            text: "Customize Wallpaper".to_owned(),
+            enabled: true,
+            items,
+        }
+    }
+
+    #[test]
+    fn a_submenu_keeps_its_structure_while_its_items_only_change_text_or_flag() {
+        use super::TrayAction::{Customize, Exit};
+        let old = [
+            submenu(vec![
+                item(Customize(0), "Monitor 1: a", true),
+                item(Customize(1), "Monitor 2: b", true),
+            ]),
+            item(Exit, "Exit", true),
+        ];
+        let relabelled = [
+            super::TrayEntry::Submenu {
+                text: "Customize Wallpaper (Paused)".to_owned(),
+                enabled: false,
+                items: vec![
+                    item(Customize(0), "Monitor 1: c", false),
+                    item(Customize(1), "Monitor 2: d", false),
+                ],
+            },
+            item(Exit, "Exit", true),
+        ];
+        assert!(super::TrayEntry::same_structure(&old, &relabelled));
+    }
+
+    #[test]
+    fn a_submenu_with_other_actions_or_a_plain_item_in_its_place_has_another_structure() {
+        use super::TrayAction::{Customize, Exit};
+        let old = [
+            submenu(vec![item(Customize(0), "a", true), item(Customize(1), "b", true)]),
+            item(Exit, "x", true),
+        ];
+        let other_slot = [
+            submenu(vec![item(Customize(0), "a", true), item(Customize(2), "b", true)]),
+            item(Exit, "x", true),
+        ];
+        let fewer = [submenu(vec![item(Customize(0), "a", true)]), item(Exit, "x", true)];
+        let direct = [item(Customize(0), "a", true), item(Exit, "x", true)];
+        let empty = [submenu(Vec::new()), item(Exit, "x", true)];
+        for other in [&other_slot[..], &fewer[..], &direct[..], &empty[..]] {
+            assert!(!super::TrayEntry::same_structure(&old, other), "{other:?}");
+        }
     }
 }

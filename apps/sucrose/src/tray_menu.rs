@@ -2,11 +2,13 @@
 //! enabled, and what choosing one means. The platform draws the entries (`Tray::apply`); the service runs the commands. Nothing
 //! here touches the OS, so every rule of the UI-SPEC "Tray menu" table is tested without a process.
 
+use std::collections::BTreeSet;
+
 use sucrose_ipc::portal::PortalPage;
 pub use sucrose_ipc::portal::RuleState;
 use sucrose_platform::{TrayAction, TrayEntry};
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 
 /// The address Report Issue opens: the legacy Report box's "Report an Issue" target, the same one the Portal's Help uses.
 pub const REPORT_ISSUE_URL: &str = "https://github.com/Taiizor/Sucrose/issues/new/choose";
@@ -17,6 +19,16 @@ pub const REPORT_ISSUE_URL: &str = "https://github.com/Taiizor/Sucrose/issues/ne
 pub struct RunningWallpaper {
     /// The device name of the monitor, as the fleet knows it.
     pub monitor_id: String,
+    /// The slot of the monitor's renderer: what `TrayAction::Customize` names.
+    pub slot: u32,
+    /// The number the monitor shows (the one the Portal's Display Preferences and the editor's live badge use).
+    pub number: u8,
+    /// The folder of the theme that plays there: two monitors with one folder run one theme.
+    pub theme: String,
+    /// The theme's title.
+    pub title: String,
+    /// Whether the theme has a property set on the engine that plays it (the Customize rule of the legacy tray).
+    pub customizable: bool,
 }
 
 /// What the menu is built from.
@@ -59,6 +71,9 @@ pub enum TrayCommand {
     Reload(Vec<String>),
     /// Open the wallpaper again: the stored placement after a tray Close, otherwise the selected theme.
     OpenWallpaper,
+    /// Open the properties editor for the theme of this monitor; `None` when the item is not in the menu any more (a click
+    /// that was on its way) or its theme cannot be customized now.
+    Customize(Option<String>),
     /// Open this address in the default browser (always an https address built into the binary).
     OpenUrl(&'static str),
     /// The exit item.
@@ -75,8 +90,9 @@ fn suffixed(text: &str, state_key: &str) -> String {
 }
 
 /// The menu for `state`, in the order of the UI-SPEC table: Open Sucrose; Close and Reload while a wallpaper runs (every
-/// monitor, D-33) or Open Wallpaper while none runs and a theme can start; Settings and Report Issue; the exit item.
-/// Customize, Change Wallpaper and Check for Updates come with their own rounds.
+/// monitor, D-33) and Customize Wallpaper while a running theme has properties, or Open Wallpaper while none runs and a
+/// theme can start; Settings and Report Issue; the exit item. Change Wallpaper and Check for Updates come with their own
+/// rounds.
 pub fn build(state: &TrayState) -> Vec<TrayEntry> {
     let running = !state.running.is_empty();
     let mut entries = vec![item(TrayAction::Open, tr("Launcher.OpenText"), !state.portal_running)];
@@ -107,6 +123,7 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
         };
         entries.push(item(TrayAction::CloseWallpapers, close, !paused));
         entries.push(item(TrayAction::ReloadWallpapers, reload, !paused));
+        entries.extend(customize_entry(&state.running, paused));
     } else if state.startable_selected {
         // A rule closed the wallpaper: the item says so and cannot be chosen until the rule lets go.
         let closed = state.rule == RuleState::Closed;
@@ -134,13 +151,87 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
     entries
 }
 
-/// The action of every item of `entries` in menu order (separators left out): what the log lines name.
+/// How many characters of a theme title the Customize submenu shows, the ellipsis included.
+const TITLE_CHARS: usize = 32;
+
+/// `title` as one line of the Customize submenu: control characters become spaces, a title longer than
+/// [`TITLE_CHARS`] is cut by characters and ends with an ellipsis, and an `&` is doubled so the menu draws it instead of
+/// taking it for a mnemonic.
+fn shown_title(title: &str) -> String {
+    let one_line: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let one_line = one_line.trim();
+    let cut: String = if one_line.chars().count() > TITLE_CHARS {
+        one_line.chars().take(TITLE_CHARS - 1).chain(['…']).collect()
+    } else {
+        one_line.to_owned()
+    };
+    cut.replace('&', "&&")
+}
+
+/// Customize Wallpaper: absent while no running theme has properties; a direct item while one theme runs (it opens the
+/// editor for it); a submenu with one entry per monitor, "Monitor 1: Rain", while several themes run, the entry of a theme
+/// without properties disabled (D-33). A pausing rule disables it and adds the suffix.
+fn customize_entry(running: &[RunningWallpaper], paused: bool) -> Option<TrayEntry> {
+    if !running.iter().any(|wallpaper| wallpaper.customizable) {
+        return None;
+    }
+    let label = tr("Launcher.WallCustomizeText");
+    let label = if paused {
+        suffixed(&label, "Launcher.PausedText")
+    } else {
+        label
+    };
+    let themes: BTreeSet<&str> = running.iter().map(|wallpaper| wallpaper.theme.as_str()).collect();
+    if themes.len() == 1 {
+        let first = running.iter().find(|wallpaper| wallpaper.customizable)?;
+        return Some(item(TrayAction::Customize(first.slot), label, !paused));
+    }
+    let mut monitors: Vec<&RunningWallpaper> = running.iter().collect();
+    monitors.sort_by_key(|wallpaper| wallpaper.number);
+    let items = monitors
+        .into_iter()
+        .map(|wallpaper| {
+            let text = tr_with(
+                "Launcher.CustomizeMonitor",
+                &[
+                    ("number", &wallpaper.number.to_string()),
+                    ("title", &shown_title(&wallpaper.title)),
+                ],
+            );
+            item(
+                TrayAction::Customize(wallpaper.slot),
+                text,
+                wallpaper.customizable && !paused,
+            )
+        })
+        .collect();
+    Some(TrayEntry::Submenu {
+        text: label,
+        enabled: !paused,
+        items,
+    })
+}
+
+/// The monitor a Customize item of `slot` stands for in `state`: the one whose renderer has that slot, when its theme can
+/// be customized and no rule pauses the wallpaper (the item is disabled then). `None` for a slot the menu does not have.
+pub fn customize_target(state: &TrayState, slot: u32) -> Option<String> {
+    state
+        .running
+        .iter()
+        .find(|wallpaper| wallpaper.slot == slot && wallpaper.customizable)
+        .filter(|_| state.rule != RuleState::Paused)
+        .map(|wallpaper| wallpaper.monitor_id.clone())
+}
+
+/// The action of every item of `entries` in menu order, the items of a submenu at the submenu's place (separators left
+/// out): what the log lines name.
 pub fn actions(entries: &[TrayEntry]) -> Vec<TrayAction> {
     entries
         .iter()
-        .filter_map(|entry| match entry {
-            TrayEntry::Item { action, .. } => Some(*action),
-            TrayEntry::Separator => None,
+        .flat_map(|entry| match entry {
+            TrayEntry::Item { action, .. } => vec![*action],
+            TrayEntry::Separator => Vec::new(),
+            TrayEntry::Submenu { items, .. } => actions(items),
         })
         .collect()
 }
@@ -171,6 +262,7 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
         TrayAction::CloseWallpapers => TrayCommand::Close(monitors()),
         TrayAction::ReloadWallpapers => TrayCommand::Reload(monitors()),
         TrayAction::OpenWallpaper => TrayCommand::OpenWallpaper,
+        TrayAction::Customize(slot) => TrayCommand::Customize(customize_target(state, slot)),
         TrayAction::ReportIssue => TrayCommand::OpenUrl(REPORT_ISSUE_URL),
         TrayAction::Exit => TrayCommand::Exit,
     }
@@ -183,13 +275,55 @@ mod tests {
     use super::*;
     use crate::i18n;
 
+    /// One wallpaper per monitor, each with a theme of its own that has no properties.
     fn on(monitors: &[&str]) -> Vec<RunningWallpaper> {
         monitors
             .iter()
-            .map(|monitor| RunningWallpaper {
+            .enumerate()
+            .map(|(index, monitor)| RunningWallpaper {
                 monitor_id: (*monitor).to_owned(),
+                slot: u32::try_from(index).expect("a few monitors"),
+                number: u8::try_from(index + 1).expect("a few monitors"),
+                theme: format!("theme-{monitor}"),
+                title: format!("Title {monitor}"),
+                customizable: false,
             })
             .collect()
+    }
+
+    /// `running`, each of its wallpapers given the theme folder, title and Customize flag of `themes`, in order.
+    fn playing(running: Vec<RunningWallpaper>, themes: &[(&str, &str, bool)]) -> Vec<RunningWallpaper> {
+        running
+            .into_iter()
+            .zip(themes)
+            .map(|(wallpaper, (folder, title, customizable))| RunningWallpaper {
+                theme: (*folder).to_owned(),
+                title: (*title).to_owned(),
+                customizable: *customizable,
+                ..wallpaper
+            })
+            .collect()
+    }
+
+    /// The Customize entry of `menu`: an item or a submenu, whichever the menu has.
+    fn customize_of(menu: &[TrayEntry]) -> Option<&TrayEntry> {
+        menu.iter().find(|entry| {
+            matches!(
+                entry,
+                TrayEntry::Item {
+                    action: TrayAction::Customize(_),
+                    ..
+                } | TrayEntry::Submenu { .. }
+            )
+        })
+    }
+
+    /// The action, text and enabled flag of each item of a Customize submenu.
+    fn submenu_rows(entry: &TrayEntry) -> Vec<(TrayAction, String, bool)> {
+        let TrayEntry::Submenu { items, .. } = entry else {
+            panic!("not a submenu: {entry:?}");
+        };
+        shape(items).into_iter().flatten().collect()
     }
 
     fn state() -> TrayState {
@@ -208,7 +342,7 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 TrayEntry::Item { action, text, enabled } => Some((*action, text.clone(), *enabled)),
-                TrayEntry::Separator => None,
+                TrayEntry::Separator | TrayEntry::Submenu { .. } => None,
             })
             .collect()
     }
@@ -489,6 +623,260 @@ mod tests {
             route(TrayAction::CloseWallpapers, &state()),
             TrayCommand::Close(Vec::new())
         );
+    }
+
+    #[test]
+    fn customize_is_absent_while_no_running_theme_has_properties() {
+        let none = build(&TrayState {
+            running: on(&["a", "b"]),
+            ..state()
+        });
+
+        assert!(customize_of(&none).is_none());
+        assert!(
+            actions(&none)
+                .iter()
+                .all(|action| !matches!(action, TrayAction::Customize(_)))
+        );
+    }
+
+    #[test]
+    fn one_running_theme_with_properties_gives_a_direct_customize_item_between_reload_and_the_separator() {
+        let menu = build(&TrayState {
+            running: playing(on(&["a"]), &[("rain", "Rain", true)]),
+            ..state()
+        });
+
+        assert_eq!(
+            shape(&menu),
+            vec![
+                Some((TrayAction::Open, "Open Sucrose".to_owned(), true)),
+                None,
+                Some((TrayAction::CloseWallpapers, "Close Wallpaper".to_owned(), true)),
+                Some((TrayAction::ReloadWallpapers, "Reload Wallpaper".to_owned(), true)),
+                Some((TrayAction::Customize(0), "Customize Wallpaper".to_owned(), true)),
+                None,
+                Some((TrayAction::Settings, "Settings".to_owned(), true)),
+                Some((TrayAction::ReportIssue, "Report Issue".to_owned(), true)),
+                None,
+                Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_monitors_that_play_one_theme_are_one_theme_and_give_the_direct_item() {
+        let menu = build(&TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", "Rain", true), ("rain", "Rain", true)]),
+            ..state()
+        });
+
+        assert!(matches!(
+            customize_of(&menu),
+            Some(TrayEntry::Item {
+                action: TrayAction::Customize(0),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn several_running_themes_give_a_submenu_with_one_monitor_entry_each() {
+        let menu = build(&TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", "Rain", true), ("snow", "Snow", true)]),
+            ..state()
+        });
+
+        let entry = customize_of(&menu).expect("Customize is in the menu");
+        assert!(matches!(
+            entry,
+            TrayEntry::Submenu { text, enabled: true, .. } if text == "Customize Wallpaper"
+        ));
+        assert_eq!(
+            submenu_rows(entry),
+            vec![
+                (TrayAction::Customize(0), "Monitor 1: Rain".to_owned(), true),
+                (TrayAction::Customize(1), "Monitor 2: Snow".to_owned(), true),
+            ]
+        );
+        assert_eq!(
+            actions(&menu),
+            vec![
+                TrayAction::Open,
+                TrayAction::CloseWallpapers,
+                TrayAction::ReloadWallpapers,
+                TrayAction::Customize(0),
+                TrayAction::Customize(1),
+                TrayAction::Settings,
+                TrayAction::ReportIssue,
+                TrayAction::Exit
+            ],
+            "the log names every entry of the submenu"
+        );
+    }
+
+    #[test]
+    fn the_submenu_entries_follow_the_monitor_numbers_and_name_the_number_the_monitor_shows() {
+        let mut running = playing(on(&["a", "b"]), &[("rain", "Rain", true), ("snow", "Snow", true)]);
+        // DISPLAY9 is listed first by the service but shows 9; DISPLAY1 shows 1.
+        running[0].number = 9;
+        running[1].number = 1;
+        let menu = build(&TrayState { running, ..state() });
+
+        let rows = submenu_rows(customize_of(&menu).expect("Customize is in the menu"));
+        assert_eq!(rows[0].1, "Monitor 1: Snow");
+        assert_eq!(rows[1].1, "Monitor 9: Rain");
+    }
+
+    #[test]
+    fn the_entry_of_a_theme_without_properties_is_disabled_and_the_others_stay_enabled() {
+        let menu = build(&TrayState {
+            running: playing(
+                on(&["a", "b", "c"]),
+                &[("rain", "Rain", true), ("web", "Web", false), ("snow", "Snow", true)],
+            ),
+            ..state()
+        });
+
+        let rows = submenu_rows(customize_of(&menu).expect("Customize is in the menu"));
+        assert_eq!(
+            rows.iter().map(|(_, _, enabled)| *enabled).collect::<Vec<_>>(),
+            [true, false, true]
+        );
+    }
+
+    #[test]
+    fn with_several_themes_none_of_them_customizable_there_is_no_customize_item() {
+        let menu = build(&TrayState {
+            running: playing(on(&["a", "b"]), &[("web", "Web", false), ("page", "Page", false)]),
+            ..state()
+        });
+
+        assert!(customize_of(&menu).is_none());
+    }
+
+    #[test]
+    fn a_title_is_cut_at_32_characters_by_characters_with_an_ellipsis_and_stays_one_line() {
+        let long = "Ü".repeat(40);
+        let exact = "x".repeat(32);
+
+        let cut = shown_title(&long);
+        assert_eq!(cut.chars().count(), 32);
+        assert!(cut.ends_with('…') && cut.starts_with("ÜÜÜ"));
+        assert_eq!(shown_title(&exact), exact, "32 characters fit");
+        assert_eq!(shown_title(&format!("{exact}y")).chars().count(), 32, "33 do not");
+        assert_eq!(shown_title("Line\none\ttab"), "Line one tab");
+        assert_eq!(
+            shown_title("Rock & Roll"),
+            "Rock && Roll",
+            "an ampersand is drawn, not a mnemonic"
+        );
+        // In the menu: the entry shows the cut title.
+        let menu = build(&TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", &long, true), ("snow", "Snow", true)]),
+            ..state()
+        });
+        let rows = submenu_rows(customize_of(&menu).expect("Customize is in the menu"));
+        assert_eq!(rows[0].1, format!("Monitor 1: {cut}"));
+    }
+
+    #[test]
+    fn a_pausing_rule_keeps_customize_visible_disabled_with_the_paused_suffix() {
+        let direct = build(&TrayState {
+            running: playing(on(&["a"]), &[("rain", "Rain", true)]),
+            rule: RuleState::Paused,
+            ..state()
+        });
+        let several = build(&TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", "Rain", true), ("snow", "Snow", true)]),
+            rule: RuleState::Paused,
+            ..state()
+        });
+
+        assert!(texts(&direct).contains(&"Customize Wallpaper (Paused)".to_owned()));
+        assert!(!enabled(&direct, TrayAction::Customize(0)));
+        assert!(matches!(
+            customize_of(&several),
+            Some(TrayEntry::Submenu { text, enabled: false, .. }) if text == "Customize Wallpaper (Paused)"
+        ));
+        let rows = submenu_rows(customize_of(&several).expect("Customize is in the menu"));
+        assert!(rows.iter().all(|(_, _, enabled)| !enabled));
+    }
+
+    #[test]
+    fn a_theme_that_starts_or_stops_changes_the_structure_and_a_pause_only_relabels() {
+        let none = build(&TrayState {
+            running: on(&["a"]),
+            ..state()
+        });
+        let one = TrayState {
+            running: playing(on(&["a"]), &[("rain", "Rain", true)]),
+            ..state()
+        };
+        let paused = TrayState {
+            rule: RuleState::Paused,
+            ..one.clone()
+        };
+        let two = TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", "Rain", true), ("snow", "Snow", true)]),
+            ..state()
+        };
+
+        assert_eq!(changes(&none, &build(&one)), MenuChange::Rebuild);
+        assert_eq!(changes(&build(&one), &build(&paused)), MenuChange::Relabel);
+        assert_eq!(
+            changes(&build(&one), &build(&two)),
+            MenuChange::Rebuild,
+            "a direct item becomes a submenu"
+        );
+        assert_eq!(changes(&build(&two), &build(&two)), MenuChange::Same);
+    }
+
+    #[test]
+    fn customize_routes_to_the_monitor_of_its_slot_and_to_nothing_for_a_slot_that_is_gone_or_cannot_be_customized() {
+        let running = playing(
+            on(&["\\\\.\\DISPLAY1", "\\\\.\\DISPLAY9"]),
+            &[("rain", "Rain", true), ("web", "Web", false)],
+        );
+        let two = TrayState { running, ..state() };
+
+        assert_eq!(
+            route(TrayAction::Customize(0), &two),
+            TrayCommand::Customize(Some("\\\\.\\DISPLAY1".to_owned()))
+        );
+        assert_eq!(customize_target(&two, 1), None, "a theme without properties");
+        assert_eq!(customize_target(&two, 7), None, "no such slot");
+        let paused = TrayState {
+            rule: RuleState::Paused,
+            ..two
+        };
+        assert_eq!(route(TrayAction::Customize(0), &paused), TrayCommand::Customize(None));
+    }
+
+    #[test]
+    fn the_customize_texts_follow_the_language() {
+        let _english = English;
+        let running = TrayState {
+            running: playing(on(&["a", "b"]), &[("rain", "Rain", true), ("snow", "Snow", true)]),
+            ..state()
+        };
+        let before = build(&running);
+
+        i18n::apply(
+            Language::from_code("TR").expect("Turkish is one of the 25"),
+            Source::Settings,
+        );
+        let after = build(&running);
+
+        assert_eq!(changes(&before, &after), MenuChange::Relabel);
+        let (TrayEntry::Submenu { text: old, .. }, TrayEntry::Submenu { text: new, .. }) = (
+            customize_of(&before).expect("Customize"),
+            customize_of(&after).expect("Customize"),
+        ) else {
+            panic!("both menus have the submenu");
+        };
+        assert_eq!(old, "Customize Wallpaper");
+        assert_ne!(old, new);
     }
 
     #[test]

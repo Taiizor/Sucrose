@@ -341,6 +341,16 @@ pub fn display_number(device_name: &str, position: usize) -> u8 {
     u8::try_from(number).unwrap_or(u8::MAX)
 }
 
+/// The connected `monitors` in the order the Portal lists them: from left to right, then top to bottom, then by device name,
+/// one entry per stable id. A monitor's position here is the fallback of its number ([`display_number`]).
+pub fn ordered_monitors(monitors: &[MonitorInfo]) -> Vec<&MonitorInfo> {
+    let mut ordered: Vec<&MonitorInfo> = monitors.iter().collect();
+    ordered.sort_by(|a, b| (a.rect.left, a.rect.top, &a.id).cmp(&(b.rect.left, b.rect.top, &b.id)));
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    ordered.retain(|monitor| seen.insert(monitor.stable_id()));
+    ordered
+}
+
 /// What every monitor shows, for the Portal (D-02, D-07, D-08): the connected `monitors` from left to right (then
 /// top to bottom, then by device name, so the enumeration order of the OS changes nothing), each with the theme
 /// `targets` place on it and whether a renderer plays there (`playing` maps a device name to its engine); then the
@@ -351,10 +361,8 @@ pub fn display_views(
     assignments: &[DisplayAssignment],
     playing: &BTreeMap<String, EngineType>,
 ) -> Vec<DisplayView> {
-    let mut ordered: Vec<&MonitorInfo> = monitors.iter().collect();
-    ordered.sort_by(|a, b| (a.rect.left, a.rect.top, &a.id).cmp(&(b.rect.left, b.rect.top, &b.id)));
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    ordered.retain(|monitor| seen.insert(monitor.stable_id()));
+    let ordered = ordered_monitors(monitors);
+    let mut seen: BTreeSet<&str> = ordered.iter().map(|monitor| monitor.stable_id()).collect();
     let mut views: Vec<DisplayView> = ordered
         .iter()
         .enumerate()

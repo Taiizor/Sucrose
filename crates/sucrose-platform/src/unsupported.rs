@@ -198,6 +198,9 @@ impl Tray {
     pub fn set_tooltip(&self, _tooltip: &str) {}
 
     /// Does nothing on this OS.
+    pub fn set_rtl(&self, _rtl: bool) {}
+
+    /// Does nothing on this OS.
     pub fn apply(&mut self, _entries: &[TrayEntry]) -> Result<(), PlatformError> {
         Ok(())
     }

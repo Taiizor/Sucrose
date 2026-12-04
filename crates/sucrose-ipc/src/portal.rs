@@ -372,6 +372,13 @@ pub enum PortalEvent {
         /// The network adapter that is measured, empty when the machine has none.
         network_selected: String,
     },
+    /// Open the properties editor for the theme that plays on a monitor: Customize Wallpaper of the tray. The Portal looks
+    /// the theme up in its own runtime view; a monitor it does not know, or one without a theme, gets the "no settings"
+    /// notice. The event carries no path. Appended after [`PortalEvent::Adapters`].
+    OpenEditor {
+        /// The device name of the monitor, as the service names it (`\\.\DISPLAY1`).
+        monitor_id: String,
+    },
 }
 
 /// The most adapter names one [`PortalEvent::Adapters`] carries per list; a machine has a handful.
@@ -1597,6 +1604,9 @@ mod tests {
                 network: Vec::new(),
                 graphic_selected: String::new(),
                 network_selected: String::new(),
+            },
+            PortalEvent::OpenEditor {
+                monitor_id: String::new(),
             },
         ];
         for (expected, event) in events.iter().enumerate() {

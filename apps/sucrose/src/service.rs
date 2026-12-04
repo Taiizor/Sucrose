@@ -1669,17 +1669,35 @@ impl TrayMemo {
 /// A renderer that restarts (Reload, an engine change, a Use that restarts) keeps counting, so the menu keeps Close and
 /// Reload through the restart: for the user the wallpaper runs, and a menu that offered Open Wallpaper for that moment
 /// would change its items twice per restart for nothing.
+///
+/// Each entry also carries what Customize Wallpaper needs: the renderer's slot, the number the monitor shows, and the
+/// theme's folder and title with whether it has a property set. All of it is read from the jobs the service holds; no file
+/// is read here, because this runs after every loop event.
 fn running_wallpapers(fleet: &Fleet, running: &[u8]) -> Vec<RunningWallpaper> {
+    let ordered = placement::ordered_monitors(&fleet.monitors);
     fleet
         .monitors
         .iter()
-        .filter(|monitor| {
-            fleet.slots.slot_of(&monitor.id).is_some_and(|slot| {
-                running.contains(&slot) && (!fleet.rule_closed.is_closed(slot) || fleet.rule_closed.coming_back(slot))
+        .filter_map(|monitor| {
+            let slot = fleet.slots.slot_of(&monitor.id)?;
+            let plays =
+                running.contains(&slot) && (!fleet.rule_closed.is_closed(slot) || fleet.rule_closed.coming_back(slot));
+            plays.then(|| {
+                let theme = fleet.theme_of_monitor(&monitor.id);
+                let job = fleet.jobs.get(&theme);
+                let position = ordered
+                    .iter()
+                    .position(|other| other.id == monitor.id)
+                    .map_or(1, |index| index + 1);
+                RunningWallpaper {
+                    monitor_id: monitor.id.clone(),
+                    slot: u32::from(slot),
+                    number: placement::display_number(&monitor.id, position),
+                    title: job.map_or_else(|| theme.clone(), |job| job.title.clone()),
+                    customizable: job.is_some_and(|job| job.properties_kind.is_some()),
+                    theme,
+                }
             })
-        })
-        .map(|monitor| RunningWallpaper {
-            monitor_id: monitor.id.clone(),
         })
         .collect()
 }
@@ -1725,6 +1743,7 @@ fn create_tray(
         items = ?tray_menu::actions(entries),
         "tray menu built"
     );
+    show_direction(&tray);
     Ok(tray)
 }
 
@@ -1768,6 +1787,14 @@ fn refresh_tray(tray: Option<&mut Tray>, memo: &mut TrayMemo, state: &TrayState)
         }
         Err(error) => tracing::warn!(%error, "cannot update the tray menu"),
     }
+}
+
+/// Mirrors the tray menu for a right-to-left language of the service and puts it back for any other (D-23). Runs when the tray is
+/// built and after every language change.
+fn show_direction(tray: &Tray) {
+    let rtl = i18n::direction().is_rtl();
+    tray.set_rtl(rtl);
+    tracing::info!(rtl, "tray direction");
 }
 
 /// The Portal executable that sits next to this one.
@@ -2300,6 +2327,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 last_engines = None;
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
+                                // What a tray click asked of the Portal that was started for it follows the Welcome.
+                                portals.deliver_held(Instant::now());
                             }
                             PortalAdmission::AlreadyOpen { existing_pid } => {
                                 tracing::info!(pid, existing_pid, "a second portal was told the first one is open");
@@ -2369,6 +2398,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 }
                                                 if let Some(tray) = &tray {
                                                     show_tray(tray, &status, fleet.rule());
+                                                    show_direction(tray);
                                                 }
                                             }
                                             // The wallpaper of that type restarts on the new engine, and the report
@@ -3033,6 +3063,32 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     }
                                     // Whatever the start found: the tray asks about the themes again.
                                     tray_memo.invalidate();
+                                }
+                                TrayCommand::Customize(None) => {
+                                    tracing::debug!("Customize chosen for a monitor the menu no longer offers, ignored");
+                                }
+                                TrayCommand::Customize(Some(monitor_id)) => {
+                                    tracing::info!(%monitor_id, "tray customize");
+                                    let event = PortalEvent::OpenEditor { monitor_id };
+                                    if portals.registered_pid().is_some() {
+                                        portals.send(event);
+                                    } else {
+                                        // The Portal is started for it, or is starting already: the event is sent right
+                                        // after its Welcome.
+                                        portals.hold(event, Instant::now());
+                                        if !spawn_pending(portal_spawned, Instant::now()) {
+                                            match open_portal(None) {
+                                                Ok(()) => portal_spawned = Some(Instant::now()),
+                                                Err(error) => {
+                                                    tracing::error!(%error, "cannot open the Portal from the tray");
+                                                    portals.drop_held();
+                                                    if let Some(tray) = &tray {
+                                                        tray.set_tooltip(&open_failed_tooltip());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 // Open and the exit item are handled by their own arms above.
                                 TrayCommand::Open | TrayCommand::Exit => {}
@@ -9932,6 +9988,68 @@ mod tests {
             "a renderer the service closed (a rule, a library move) is left out"
         );
         assert!(running_ids(&fleet, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_running_wallpaper_carries_what_customize_needs_from_the_job_of_its_theme() {
+        let (mut fleet, _renderers, _logs, _host, dir) = per_display_fleet(
+            &[(D1, "main"), (D9, "other")],
+            &both_monitors(),
+            "tray-running-customize",
+        );
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+        let main = fleet.jobs.get_mut("main").expect("the job of main");
+        main.title = "Main title".to_owned();
+        main.properties_kind = Some(properties::PropertiesKind::MpvPlayer);
+        fleet.jobs.get_mut("other").expect("the job of other").title = "Other title".to_owned();
+
+        let running = running_wallpapers(&fleet, &slots);
+
+        assert_eq!(running.len(), 2);
+        let first = &running[0];
+        assert_eq!(
+            (
+                first.monitor_id.as_str(),
+                first.slot,
+                first.number,
+                first.theme.as_str()
+            ),
+            (D1, u32::from(slots[0]), 1, "main")
+        );
+        assert_eq!(first.title, "Main title");
+        assert!(first.customizable, "the job has a property set on its engine");
+        let second = &running[1];
+        assert_eq!(
+            (
+                second.monitor_id.as_str(),
+                second.slot,
+                second.number,
+                second.theme.as_str()
+            ),
+            (D9, u32::from(slots[1]), 9, "other"),
+            "the number is the one the monitor shows, DISPLAY9 is 9"
+        );
+        assert_eq!(second.title, "Other title");
+        assert!(!second.customizable, "no property set for that theme");
+        // Two themes, one customizable: the submenu lists both monitors and disables the second.
+        let menu = tray_menu::build(&TrayState {
+            running,
+            rule: RuleState::None,
+            portal_running: false,
+            startable_selected: false,
+            app_exit: true,
+        });
+        assert_eq!(
+            tray_menu::actions(&menu)
+                .into_iter()
+                .filter(|action| matches!(action, TrayAction::Customize(_)))
+                .count(),
+            2
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

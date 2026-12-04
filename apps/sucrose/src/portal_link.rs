@@ -166,6 +166,8 @@ pub fn accept_portal(registered: Option<u32>, closing: bool, version: u16) -> Po
 #[derive(Debug, Default)]
 pub struct PortalRegistry {
     registered: Option<PortalLink>,
+    /// An event for a Portal that was started for it and has not registered yet, with the moment it was held.
+    held: Option<(PortalEvent, Instant)>,
 }
 
 impl PortalRegistry {
@@ -229,6 +231,28 @@ impl PortalRegistry {
             link.close();
             self.registered = None;
         }
+    }
+
+    /// Keeps `event` for the Portal that was started at `now` and has not registered yet, in place of an earlier one: it is
+    /// sent right after that Portal's Welcome ([`PortalRegistry::deliver_held`]), which is the first thing the Portal reads.
+    pub fn hold(&mut self, event: PortalEvent, now: Instant) {
+        self.held = Some((event, now));
+    }
+
+    /// Sends the held event, if any, to the Portal that just registered. An event held longer than a Portal is expected to
+    /// take to start ([`spawn_pending`]) belongs to a start that failed and is dropped, so a Portal that opens much later
+    /// does not act on a click of the past.
+    pub fn deliver_held(&mut self, now: Instant) {
+        if let Some((event, held_at)) = self.held.take()
+            && spawn_pending(Some(held_at), now)
+        {
+            self.send(event);
+        }
+    }
+
+    /// Forgets a held event: the Portal that was started for it could not be started.
+    pub fn drop_held(&mut self) {
+        self.held = None;
     }
 
     /// Forgets the Portal of `connection` once it has gone. `true` when it was the registered one.
@@ -519,6 +543,63 @@ mod tests {
         registry.send(PortalEvent::Close);
 
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn open_editor(monitor: &str) -> PortalEvent {
+        PortalEvent::OpenEditor {
+            monitor_id: monitor.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_event_held_for_a_starting_portal_is_sent_right_after_its_welcome() {
+        let (link, written) = recording_link(1, 100);
+        let mut registry = PortalRegistry::default();
+        let started = Instant::now();
+        registry.hold(open_editor("first"), started);
+        registry.hold(open_editor("second"), started);
+
+        assert_eq!(
+            registry.admit(link, PORTAL_PROTOCOL_VERSION, false, welcome),
+            PortalAdmission::Register
+        );
+        registry.deliver_held(started + Duration::from_secs(2));
+
+        assert_eq!(
+            wait_for(&written, 2),
+            [welcome(), open_editor("second")],
+            "the Welcome first, then the latest held event, once"
+        );
+        registry.deliver_held(started + Duration::from_secs(3));
+        registry.send(PortalEvent::Close);
+        assert_eq!(
+            wait_for(&written, 3),
+            [welcome(), open_editor("second"), PortalEvent::Close],
+            "nothing is held any more"
+        );
+    }
+
+    #[test]
+    fn an_event_held_for_a_portal_that_never_started_is_not_sent_to_a_later_one() {
+        let (link, written) = recording_link(1, 100);
+        let mut registry = PortalRegistry::default();
+        let started = Instant::now();
+        registry.hold(open_editor("old"), started);
+        registry.admit(link, PORTAL_PROTOCOL_VERSION, false, welcome);
+
+        registry.deliver_held(started + Duration::from_secs(10));
+        registry.send(PortalEvent::Close);
+
+        assert_eq!(wait_for(&written, 2), [welcome(), PortalEvent::Close]);
+
+        let (next, next_written) = recording_link(2, 200);
+        let mut registry = PortalRegistry::default();
+        registry.hold(open_editor("dropped"), started);
+        registry.drop_held();
+        registry.admit(next, PORTAL_PROTOCOL_VERSION, false, welcome);
+        registry.deliver_held(started);
+        registry.send(PortalEvent::Close);
+        assert_eq!(wait_for(&next_written, 2), [welcome(), PortalEvent::Close]);
     }
 
     #[test]

@@ -704,6 +704,17 @@ impl PortalApp {
                     // Windows restores a minimized window as part of activating it.
                     window.activate_window();
                 }
+                PortalEvent::OpenEditor { monitor_id } => {
+                    // Customize Wallpaper of the tray: the same editor the card and Display Preferences open. The theme comes
+                    // from this Portal's own view of what the monitors show; nothing the event carries is a path.
+                    if let Some(folder) = theme_on(self.runtime.as_ref(), &monitor_id) {
+                        tracing::info!("the tray asked for the properties editor");
+                        self.open_editor(&folder, window, cx);
+                    } else {
+                        tracing::info!("the tray asked for the properties editor of a monitor that shows no theme");
+                        toast::show_error(tr("Property.Empty.Body"), window, cx);
+                    }
+                }
                 PortalEvent::Close => {
                     tracing::info!("the service is stopping, closing the Portal");
                     cx.quit();
@@ -836,6 +847,18 @@ impl Render for PortalApp {
     }
 }
 
+/// The folder of the theme the monitor `monitor` shows, read from the service's last runtime state: `monitor` is the
+/// monitor's device name or its stable id. `None` when the state is not known yet, the monitor is not one of its displays,
+/// or no theme is assigned to it.
+fn theme_on(runtime: Option<&RuntimeState>, monitor: &str) -> Option<String> {
+    runtime?
+        .displays
+        .iter()
+        .find(|display| display.device_name == monitor || display.monitor_id == monitor)?
+        .theme
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
@@ -845,7 +868,7 @@ mod tests {
     use sucrose_ipc::portal::{PortalEvent, PortalPage, PortalSettings, RuleState, RuntimeState};
     use sucrose_platform::PlatformError;
 
-    use super::{PortalApp, dwm_result_text};
+    use super::{PortalApp, dwm_result_text, theme_on};
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
         i18n,
@@ -953,6 +976,53 @@ mod tests {
             gear.right() <= tab.left(),
             "after the Welcome the Library tab {tab:?} is right of the gear {gear:?}"
         );
+    }
+
+    fn view(device: &str, theme: Option<&str>) -> sucrose_ipc::portal::DisplayView {
+        sucrose_ipc::portal::DisplayView {
+            monitor_id: format!("stable-{device}"),
+            device_name: device.to_owned(),
+            number: 1,
+            rect: [0; 4],
+            primary: false,
+            connected: true,
+            theme: theme.map(str::to_owned),
+            running: theme.is_some(),
+            engine: None,
+        }
+    }
+
+    #[test]
+    fn the_tray_names_a_monitor_and_the_portal_finds_its_theme_from_its_own_view() {
+        let runtime = RuntimeState {
+            selected: None,
+            running: true,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: true,
+            running_engines: Vec::new(),
+            displays: vec![view("\\\\.\\DISPLAY1", Some("rain")), view("\\\\.\\DISPLAY9", None)],
+        };
+
+        assert_eq!(theme_on(Some(&runtime), "\\\\.\\DISPLAY1").as_deref(), Some("rain"));
+        assert_eq!(
+            theme_on(Some(&runtime), "stable-\\\\.\\DISPLAY1").as_deref(),
+            Some("rain"),
+            "the stable id names the monitor too"
+        );
+        assert_eq!(
+            theme_on(Some(&runtime), "\\\\.\\DISPLAY9"),
+            None,
+            "a monitor without a theme"
+        );
+        assert_eq!(
+            theme_on(Some(&runtime), "\\\\.\\DISPLAY7"),
+            None,
+            "a monitor the state does not know"
+        );
+        assert_eq!(theme_on(Some(&runtime), ""), None);
+        assert_eq!(theme_on(None, "\\\\.\\DISPLAY1"), None, "no state yet");
     }
 
     #[gpui_kit::test]
