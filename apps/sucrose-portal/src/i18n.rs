@@ -902,6 +902,27 @@ mod tests {
     }
 
     #[test]
+    fn rtl_a_latin_word_that_ends_in_plus_or_hash_is_followed_by_a_latin_word() {
+        // A sentence of a right-to-left language is one right-to-left run. There the "++" of "C++" before an Arabic or
+        // Hebrew word takes the sentence direction (UAX #9, rules W6 and N2) and is drawn on the far side of the "C"
+        // ("++Microsoft Visual C"); between "C" and a Latin word ("C++ Redistributable") it stays with them (rule N1). The
+        // locale files carry no bidirectional control, so the wording keeps that order.
+        for locale in ["ar", "he"] {
+            for key in keys(NEW) {
+                let text = rust_i18n::t!(key, locale = locale).into_owned();
+                let chars: Vec<char> = text.chars().collect();
+                for (index, sign) in chars.iter().enumerate().skip(1) {
+                    if !matches!(sign, '+' | '#') || !chars[index - 1].is_ascii_alphabetic() {
+                        continue;
+                    }
+                    let next = chars[index..].iter().find(|c| !matches!(c, '+' | '#' | ' '));
+                    assert!(next.is_some_and(char::is_ascii_alphanumeric), "{locale} {key}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rtl_a_value_outside_a_sentence_is_cleaned_and_isolated_the_same_way() {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
