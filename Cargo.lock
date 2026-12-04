@@ -7129,6 +7129,7 @@ version = "26.11.22+1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "image",
  "rust-i18n",
  "serde_json",
  "sucrose-config",

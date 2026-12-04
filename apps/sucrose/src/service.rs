@@ -66,6 +66,7 @@ use crate::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
         tray_action,
     },
+    os_wallpaper::{self, Driver as OsPicture, Hold, PlanTarget, Wanted as OsPictureWanted},
     placement::{self, Placement, PlacementAction, SPAN_TARGET, Target},
     portal_link::{
         PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, portal_args, runtime_state,
@@ -146,6 +147,25 @@ enum Event {
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
+    /// The OS-wallpaper worker finished a job (DESK-09).
+    OsPicture(os_wallpaper::Finished),
+    /// The OS-wallpaper worker saves the picture the user had before it changes anything (DESK-09): the setting is
+    /// written on the main thread, and the worker waits for the answer.
+    OsPictureSave {
+        /// The user's own picture, as the OS reported it.
+        path: String,
+        /// Where the answer goes.
+        reply: Sender<Result<(), String>>,
+    },
+    /// The worker that checks Windows Slideshow turned on with the OS finished (DESK-09).
+    OsSlideshow {
+        /// The Portal connection that asked.
+        connection: u64,
+        /// The change that waited for the answer.
+        change: SettingChange,
+        /// Whether the slideshow could be turned off.
+        result: Result<(), String>,
+    },
     /// The worker that copies a file into a filedropdown's folder finished.
     PropertyFile {
         /// The theme's library folder.
@@ -235,6 +255,131 @@ impl library_ops::Trash for OsBin {
     fn move_to_trash(&self, path: &std::path::Path) -> Result<(), String> {
         sucrose_platform::move_to_trash(path).map_err(|error| error.to_string())
     }
+}
+
+/// The sentence a Windows Slideshow change that could not be carried out is answered with.
+const SLIDESHOW_REFUSED: &str = "The Windows slideshow could not be turned off.";
+
+/// What the Windows picture and the slideshow rule are asked for now: the settings and the wallpapers placed on each monitor
+/// (nothing while the user has the wallpaper closed from the tray, which leaves the Windows picture as it is, as the legacy
+/// Close does).
+fn os_picture_wanted(settings: &Settings, fleet: &Fleet, library: PathBuf, cache: PathBuf) -> OsPictureWanted {
+    let targets = if fleet.closed_by_user {
+        Vec::new()
+    } else {
+        fleet
+            .targets
+            .iter()
+            .map(|(id, theme)| PlanTarget {
+                device_path: fleet
+                    .connected
+                    .iter()
+                    .find(|monitor| monitor.id == *id)
+                    .and_then(|monitor| monitor.device_path.clone()),
+                theme: theme.clone(),
+            })
+            .collect()
+    };
+    OsPictureWanted {
+        background: settings.engine.background_image,
+        disable_slideshow: settings.engine.disable_slideshow,
+        live: settings.engine.disable_slideshow_live,
+        mode: fleet.placement.mode,
+        targets,
+        library,
+        cache,
+    }
+}
+
+/// Starts a job of the OS-wallpaper driver on its worker. When the thread cannot start the job is dropped and the driver is
+/// told it ended, so the next request is not held back.
+fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::Job, saved: &str, notifier: &Notifier) {
+    let done = notifier.clone();
+    let saver = notifier.clone();
+    let started = os_wallpaper::spawn_job(
+        generation,
+        job,
+        move |finished| {
+            done.send(Event::OsPicture(finished));
+        },
+        move |path| {
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            if !saver.send(Event::OsPictureSave {
+                path: path.to_owned(),
+                reply,
+            }) {
+                return Err(os_wallpaper::OsWallpaperError::new("the service is closing"));
+            }
+            match answer.recv_timeout(Duration::from_secs(10)) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(reason)) => Err(os_wallpaper::OsWallpaperError::new(reason)),
+                Err(_) => Err(os_wallpaper::OsWallpaperError::new(
+                    "the picture could not be saved in time",
+                )),
+            }
+        },
+    );
+    if !started {
+        let _ = driver.done(
+            &os_wallpaper::Finished {
+                generation,
+                failed: None,
+            },
+            saved,
+        );
+    }
+}
+
+/// Looks at what the Windows picture and the slideshow rule are asked for and starts the worker when that changed
+/// (DESK-09). Nothing runs while the service closes.
+fn follow_os_picture(
+    driver: &mut OsPicture,
+    host: &mut SettingsHost,
+    fleet: &Fleet,
+    legacy_root: Option<&Path>,
+    notifier: &Notifier,
+    quitting: bool,
+) {
+    if quitting {
+        return;
+    }
+    let (Some(root), Some(cache)) = (legacy_root, sucrose_core::paths::cache_dir()) else {
+        return;
+    };
+    let settings = host.settings();
+    let wanted = os_picture_wanted(settings, fleet, settings.library_location(root), cache);
+    let saved = settings.engine.background_image_path.clone();
+    if let Some((generation, job)) = driver.follow(wanted, &saved) {
+        start_os_picture(driver, generation, job, &saved, notifier);
+    }
+}
+
+/// Windows Slideshow turned on while a wallpaper is applied is checked with the OS first, on a worker; the change waits for
+/// the answer (UI-SPEC E2). Every other request, and a change the worker approved, goes on as it is.
+fn os_slideshow_gate(
+    request: PortalRequest,
+    connection: u64,
+    driver: &mut OsPicture,
+    (fleet, notifier): (&Fleet, &Notifier),
+) -> Option<PortalRequest> {
+    let PortalRequest::Change(change) = &request else {
+        return Some(request);
+    };
+    let applied = fleet.has_jobs() && !fleet.closed_by_user && !fleet.targets.is_empty();
+    if driver.hold_toggle(change, applied) == Hold::Pass {
+        return Some(request);
+    }
+    let waiting = change.clone();
+    let answer = notifier.clone();
+    let started = os_wallpaper::spawn_toggle(move |result| {
+        answer.send(Event::OsSlideshow {
+            connection,
+            change: waiting,
+            result: result.map_err(|error| error.to_string()),
+        });
+    });
+    // Without a thread the change goes on unchecked: the slideshow rule still turns the slideshow off at the next wallpaper.
+    if started { None } else { Some(request) }
 }
 
 /// Starts the `library-ops` thread for one maintenance run (T-03-50): copying and moving never run on the main thread.
@@ -2259,6 +2404,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The keep-awake thread exists only while Stay Awake is on and the OS can keep the system awake (D-008, D-002):
     // otherwise nothing is created, and the module says so once.
     let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
+    // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
+    // is active; an OS without the capability is never asked.
+    let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
@@ -2573,7 +2721,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             if let Some(answer) = quitting_answer(&request) {
                                 portals.send(answer);
                             }
-                        } else {
+                        } else if let Some(request) = os_slideshow_gate(
+                            request,
+                            connection,
+                            &mut os_picture,
+                            (&fleet, &notifier),
+                        ) {
                             match request {
                                 PortalRequest::Change(change) => {
                                     // One request at a time on this thread: the last change wins, and the Portal
@@ -3096,6 +3249,45 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                         arm_properties_timer(&props, &timers, &mut props_timer_armed);
                     }
+                    Event::OsPicture(finished) => {
+                        let saved = host.settings().engine.background_image_path.clone();
+                        let next = os_picture.done(&finished, &saved);
+                        if next.turn_off {
+                            // The apply failed and nothing newer was asked: Background Image goes off and the Portal says so.
+                            for event in os_wallpaper::background_failed(&mut host) {
+                                portals.send(event);
+                            }
+                        }
+                        if let Some((generation, job)) = next.job {
+                            start_os_picture(&mut os_picture, generation, job, &saved, &notifier);
+                        }
+                    }
+                    Event::OsPictureSave { path, reply } => {
+                        // The worker waits for this before it writes anything to the OS.
+                        let saved = host.update(|settings| settings.engine.background_image_path = path);
+                        let _ = reply.send(saved);
+                    }
+                    Event::OsSlideshow {
+                        connection,
+                        change,
+                        result,
+                    } => match result {
+                        Ok(()) => {
+                            // The slideshow is off (or was not on): the change goes through the usual path, once.
+                            os_picture.approve_toggle();
+                            notifier.send(Event::Portal {
+                                connection,
+                                request: PortalRequest::Change(change),
+                            });
+                        }
+                        Err(_) => {
+                            tracing::warn!("Windows Slideshow stays off: the slideshow could not be turned off");
+                            portals.send(PortalEvent::Rejected {
+                                change,
+                                reason: SLIDESHOW_REFUSED.to_owned(),
+                            });
+                        }
+                    },
                     Event::PropertyFile { folder, key, result } => {
                         finish_file_add(
                             (&folder, &key),
@@ -3706,6 +3898,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
         refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
+        // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
+        // event (DESK-09).
+        follow_os_picture(&mut os_picture, &mut host, &fleet, legacy_root.as_deref(), &notifier, quitting);
         flow
     });
     drop(tray);

@@ -702,6 +702,11 @@ impl PortalApp {
                         toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
                     }
                 }
+                PortalEvent::BackgroundImageFailed => {
+                    // The service turned Background Image off (its Changed came first, so the switch already shows off) and
+                    // the user hears why.
+                    toast::show_error(tr("Portal.WallpaperSettingPage.BackgroundImage.Failed"), window, cx);
+                }
                 PortalEvent::Rejected { reason, change } => {
                     tracing::warn!(%reason, "the service did not apply a setting");
                     // A refused placement change is the Display Preferences dialog's: its radios show the broadcast mode again.
@@ -1316,6 +1321,123 @@ mod tests {
         window.run_until_parked();
         assert!(shown(window).known() && shown(window).hidden());
         assert_eq!(toasts(window), 2);
+    }
+
+    /// The Windows Slideshow and Background Image rows of the Wallpaper page (DESK-09).
+    mod wallpaper_rows {
+        use sucrose_ipc::portal::SettingChange;
+
+        use super::*;
+
+        /// How many toast texts of `key` the localization log holds.
+        fn texts_of(key: &str, texts: &[(String, String)]) -> usize {
+            texts.iter().filter(|(shown, _)| shown == key).count()
+        }
+
+        /// The requests the Portal sent for the settings, in order.
+        fn changes(requests: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<SettingChange> {
+            requests
+                .try_iter()
+                .filter_map(|request| match request {
+                    PortalRequest::Change(change) => Some(change),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// A Windows Slideshow change the service refused (UI-SPEC E2: the slideshow could not be turned off): the switch
+        /// shows the stored value, which is off, and exactly one toast, the `Portal.Setting.SaveFailed` one, tells the
+        /// user. Where this OS cannot set the desktop picture the switch sends nothing.
+        #[gpui_kit::test]
+        fn windows_slideshow_rejected_reverts_with_toast(cx: &mut TestAppContext) {
+            let (app, window, events, requests) =
+                portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+            let shown = |window: &mut VisualTestContext| {
+                app.read_with(window, |app, cx| app.wallpaper.read(cx).windows_slideshow())
+            };
+            assert!(!shown(window), "the stored value is off");
+
+            // The user turns the switch on.
+            app.read_with(window, |app, cx| app.wallpaper.read(cx).request_windows_slideshow(true));
+            window.run_until_parked();
+            let sent = changes(&requests);
+            if cfg!(windows) {
+                assert_eq!(sent, vec![SettingChange::DisableSlideshowLive(true)]);
+            } else {
+                assert!(
+                    sent.is_empty(),
+                    "an OS that cannot set the picture sends nothing: {sent:?}"
+                );
+            }
+            assert!(
+                !shown(window),
+                "the switch shows the stored value until the service answers"
+            );
+
+            // The service could not turn the slideshow off and refuses the change.
+            i18n::test_log::start();
+            events
+                .try_send(LinkEvent::Event(PortalEvent::Rejected {
+                    change: SettingChange::DisableSlideshowLive(true),
+                    reason: "The Windows slideshow could not be turned off.".to_owned(),
+                }))
+                .expect("the channel takes the event");
+            window.run_until_parked();
+
+            assert!(!shown(window), "the switch is off again");
+            assert_eq!(toasts(window), 1, "exactly one toast says the change was not saved");
+            assert_eq!(texts_of("Portal.Setting.SaveFailed", &i18n::test_log::take()), 1);
+        }
+
+        /// A Background Image apply that failed in the service (DESK-09): the service stores the setting as off and tells the
+        /// Portal, first the new value and then the failure. The switch shows off and one toast, the
+        /// `Portal.WallpaperSettingPage.BackgroundImage.Failed` one, says why; the generic save-failed toast is not used.
+        #[gpui_kit::test]
+        fn background_image_failure_reverts_with_toast(cx: &mut TestAppContext) {
+            let (app, window, events, requests) =
+                portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+            let shown = |window: &mut VisualTestContext| {
+                app.read_with(window, |app, cx| app.wallpaper.read(cx).background_image())
+            };
+            assert!(!shown(window));
+
+            app.read_with(window, |app, cx| app.wallpaper.read(cx).request_background_image(true));
+            window.run_until_parked();
+            let sent = changes(&requests);
+            if cfg!(windows) {
+                assert_eq!(sent, vec![SettingChange::WallpaperBackgroundImage(true)]);
+            } else {
+                assert!(sent.is_empty(), "{sent:?}");
+            }
+
+            // The service accepts the value; the switch is on.
+            events
+                .try_send(LinkEvent::Event(PortalEvent::Changed(
+                    SettingChange::WallpaperBackgroundImage(true),
+                )))
+                .expect("the channel takes the event");
+            window.run_until_parked();
+            assert!(shown(window), "the broadcast value is shown");
+            assert_eq!(toasts(window), 0);
+
+            // The apply failed: the service sends the stored off value, then the failure.
+            i18n::test_log::start();
+            for event in [
+                PortalEvent::Changed(SettingChange::WallpaperBackgroundImage(false)),
+                PortalEvent::BackgroundImageFailed,
+            ] {
+                events
+                    .try_send(LinkEvent::Event(event))
+                    .expect("the channel takes the event");
+            }
+            window.run_until_parked();
+
+            assert!(!shown(window), "the switch shows off");
+            assert_eq!(toasts(window), 1, "exactly one toast");
+            let log = i18n::test_log::take();
+            assert_eq!(texts_of("Portal.WallpaperSettingPage.BackgroundImage.Failed", &log), 1);
+            assert_eq!(texts_of("Portal.Setting.SaveFailed", &log), 0);
+        }
     }
 
     /// A theme folder named as real libraries name them: random characters that say nothing to the user.

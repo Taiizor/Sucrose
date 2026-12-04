@@ -513,6 +513,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Setting.SaveFailed",
     "Portal.WallpaperSettingPage.NotSupported",
     "Portal.WallpaperSettingPage.DesktopIcons.Hint",
+    "Portal.WallpaperSettingPage.BackgroundImage.Failed",
     "Portal.SettingsPage.GroupBehavior",
     "Portal.SettingsPage.GroupAppearance",
     "Portal.SettingsPage.GroupLibrary",

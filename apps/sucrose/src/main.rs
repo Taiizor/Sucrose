@@ -19,6 +19,7 @@ mod keep_awake;
 mod library_ops;
 mod lifecycle;
 mod modules;
+mod os_wallpaper;
 mod placement;
 mod portal_link;
 mod render;

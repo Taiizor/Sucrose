@@ -153,6 +153,7 @@
 "Portal.Setting.SaveFailed": "Your setting couldn't be saved. Try again."
 "Portal.WallpaperSettingPage.NotSupported": "Not available on %{os}."
 "Portal.WallpaperSettingPage.DesktopIcons.Hint": "The icons come back when you turn this off and when you uninstall Sucrose."
+"Portal.WallpaperSettingPage.BackgroundImage.Failed": "The Windows wallpaper couldn't be changed. The setting was turned off."
 "Portal.SettingsPage.GroupBehavior": "Appearance & Behavior"
 "Portal.SettingsPage.GroupAppearance": "Appearance"
 "Portal.SettingsPage.GroupLibrary": "Library"

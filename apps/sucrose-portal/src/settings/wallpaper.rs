@@ -653,6 +653,8 @@ pub struct WallpaperPage {
     icons_supported: bool,
     /// Whether this OS can keep the system awake (`Capabilities::keep_awake`).
     awake_supported: bool,
+    /// Whether this OS can set the desktop picture and turn its slideshow off (`Capabilities::os_wallpaper`).
+    os_wallpaper_supported: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -710,6 +712,7 @@ impl WallpaperPage {
             icons: DesktopIcons::default(),
             icons_supported: capabilities.desktop_icons,
             awake_supported: capabilities.keep_awake,
+            os_wallpaper_supported: capabilities.os_wallpaper,
             _subscriptions: subscriptions,
         }
     }
@@ -937,6 +940,40 @@ impl WallpaperPage {
         control_state(self.settings.is_some(), self.connected)
     }
 
+    /// Asks the service to turn Windows Slideshow (the legacy `DisableSlideshowLive`) on or off. The switch shows the
+    /// broadcast value, so a refused change shows it off again.
+    pub fn request_windows_slideshow(&self, on: bool) {
+        if self.os_wallpaper_supported {
+            self.send(SettingChange::DisableSlideshowLive(on));
+        }
+    }
+
+    /// Asks the service to turn Background Image on or off.
+    pub fn request_background_image(&self, on: bool) {
+        if self.os_wallpaper_supported {
+            self.send(SettingChange::WallpaperBackgroundImage(on));
+        }
+    }
+
+    /// Asks the service to store the Disable Windows slideshow checkbox of Background Image (its own key).
+    pub fn request_disable_slideshow(&self, on: bool) {
+        if self.os_wallpaper_supported {
+            self.send(SettingChange::DisableSlideshow(on));
+        }
+    }
+
+    /// What the Windows Slideshow switch shows now, for the tests of the event routing.
+    #[cfg(test)]
+    pub fn windows_slideshow(&self) -> bool {
+        self.settings.as_ref().is_some_and(|s| s.disable_slideshow_live)
+    }
+
+    /// What the Background Image switch shows now, for the tests of the event routing.
+    #[cfg(test)]
+    pub fn background_image(&self) -> bool {
+        self.settings.as_ref().is_some_and(|s| s.wallpaper_background_image)
+    }
+
     /// A switch that shows `checked` and sends the change of `flag`.
     fn switch(&self, flag: Flag, checked: bool, cx: &mut Context<Self>) -> Switch {
         let (id, title, _) = flag.keys();
@@ -1001,6 +1038,11 @@ impl WallpaperPage {
         for flag in Flag::ALL {
             let (_, title, description) = flag.keys();
             let on = settings.as_ref().is_some_and(|s| flag.value(s));
+            // Windows Slideshow and Background Image sit between Shuffle Mode and Hardware Acceleration (DESK-09).
+            if flag == Flag::HardwareAcceleration {
+                rows.push(self.windows_slideshow_row(state, cx));
+                rows.push(self.background_image_row(state, cx));
+            }
             rows.push(
                 SettingRow::new(tr(title), Some(tr(description)))
                     .control(self.switch(flag, on, cx), 40.)
@@ -1025,6 +1067,67 @@ impl WallpaperPage {
                     this.link.send(DesktopIcons::request(*value));
                 }
             }))
+    }
+
+    /// The Windows Slideshow row: a switch that saves at once. Where this OS cannot set the desktop picture the switch is
+    /// off and the row says so.
+    fn windows_slideshow_row(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.as_ref().is_some_and(|s| s.disable_slideshow_live);
+        let title = "Portal.WallpaperSettingPage.DisableSlideshowLive";
+        let switch = Switch::new("wallpaper-windows-slideshow")
+            .checked(on && self.os_wallpaper_supported)
+            .disabled(state.disabled() || !self.os_wallpaper_supported)
+            .accessibility_label(label_text(title))
+            .on_click(cx.listener(|this, value: &bool, _, _| this.request_windows_slideshow(*value)));
+        let mut row = SettingRow::new(
+            tr(title),
+            Some(tr("Portal.WallpaperSettingPage.DisableSlideshowLive.Description")),
+        )
+        .control(switch, 40.)
+        .state(state);
+        if !self.os_wallpaper_supported {
+            row = row.status(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(not_supported_text()),
+            );
+        }
+        row.build(cx)
+    }
+
+    /// The Background Image row: a switch that saves at once, with the Disable Windows slideshow checkbox in its footer
+    /// (a key of its own). Where this OS cannot set the desktop picture both are off and the row says so.
+    fn background_image_row(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
+        let settings = self.settings.as_ref();
+        let on = settings.is_some_and(|s| s.wallpaper_background_image);
+        let title = "Portal.WallpaperSettingPage.BackgroundImage";
+        let switch = Switch::new("wallpaper-background-image")
+            .checked(on && self.os_wallpaper_supported)
+            .disabled(state.disabled() || !self.os_wallpaper_supported)
+            .accessibility_label(label_text(title))
+            .on_click(cx.listener(|this, value: &bool, _, _| this.request_background_image(*value)));
+        let checkbox = Checkbox::new("wallpaper-background-disable-slideshow")
+            .label(tr("Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow"))
+            .checked(settings.is_some_and(|s| s.disable_slideshow) && self.os_wallpaper_supported)
+            .disabled(state.disabled() || !self.os_wallpaper_supported)
+            .on_click(cx.listener(|this, value: &bool, _, _| this.request_disable_slideshow(*value)));
+        let mut row = SettingRow::new(
+            tr(title),
+            Some(tr("Portal.WallpaperSettingPage.BackgroundImage.Description")),
+        )
+        .control(switch, 40.)
+        .footer(checkbox)
+        .state(state);
+        if !self.os_wallpaper_supported {
+            row = row.status(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(not_supported_text()),
+            );
+        }
+        row.build(cx)
     }
 
     /// The Stay Awake row: a switch that saves at once. Where this OS cannot keep the system awake the switch is off and
