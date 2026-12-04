@@ -319,6 +319,36 @@ fn a_launcher_that_passes_on_the_foreground_gets_the_open_portal_focused() {
 }
 
 #[test]
+fn the_connecting_end_of_the_pipe_names_the_service_process() {
+    if !service_runs("the_connecting_end_of_the_pipe_names_the_service_process") {
+        return;
+    }
+    // Before the Portal asks for Priority startup it hands the service the right to take the foreground, and it reads
+    // the service's process id from its own end of the connection for that. This test is the connecting end, as the
+    // Portal is, and the service is another process, so an end that named itself or the wrong side would show here.
+    // Nothing is sent: the connection is only asked who is at its other end.
+    let service = TestService::start("peer-pid", &json!({}));
+    let connection = service.connect().expect("the service accepts a connection");
+
+    let peer = connection.peer_pid();
+
+    assert_ne!(service.pid(), std::process::id(), "the service is a process of its own");
+    assert_ne!(
+        peer,
+        Some(std::process::id()),
+        "the connecting end is not told its own id"
+    );
+    // `None` is the answer of an OS that cannot say; Windows can.
+    if cfg!(windows) || peer.is_some() {
+        assert_eq!(
+            peer,
+            Some(service.pid()),
+            "the connecting end is told the id of the service process"
+        );
+    }
+}
+
+#[test]
 fn a_portal_that_left_makes_room_for_the_next() {
     if !service_runs("a_portal_that_left_makes_room_for_the_next") {
         return;

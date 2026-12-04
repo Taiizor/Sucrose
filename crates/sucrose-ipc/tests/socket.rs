@@ -61,7 +61,9 @@ fn hello_and_close_round_trip_over_a_real_socket() {
 #[test]
 fn each_end_names_the_process_of_the_other() {
     // Both ends live in this process, so each reports this process: the Portal reads the service's id this way to hand
-    // the service the foreground right (the Priority prompt).
+    // the service the foreground right (the Priority prompt). With one process this shows that an id is reported at
+    // both ends, not whose it is; `the_connecting_end_of_the_pipe_names_the_service_process` in
+    // apps/sucrose/tests/portal.rs asks a service in a process of its own.
     let name = unique_name();
     let listener = Listener::bind(&name, None).expect("bind");
     let server = thread::spawn(move || {
