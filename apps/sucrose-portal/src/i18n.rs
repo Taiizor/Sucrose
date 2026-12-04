@@ -1147,10 +1147,9 @@ mod tests {
         // names, so each language names the type the way its row title does. Named exceptions: Arabic writes the Web type
         // as "ويب" in all of its Rust-only texts (05-14); the legacy Malay row reads "Pemain Urll" (a typo of the legacy
         // file), so the Malay type is the word "URL"; the legacy Dutch row is the one word "Toepassingsmotor", whose first
-        // part "Toepassing" is the Dutch type word; the legacy Portuguese row says "Vídeo" with the accent, which the
-        // lowercase comparison below sees as another word than "video", and the Portuguese type word is "Vídeo" (05-16).
+        // part "Toepassing" is the Dutch type word (05-16).
         const TYPES: [&str; 6] = ["Gif", "Url", "Web", "Video", "YouTube", "Application"];
-        const EXCEPTIONS: &[(&str, &str)] = &[("ar", "Web"), ("ms", "Url"), ("nl", "Application"), ("pt", "Video")];
+        const EXCEPTIONS: &[(&str, &str)] = &[("ar", "Web"), ("ms", "Url"), ("nl", "Application")];
         for locale in locales_with_rust_only_texts() {
             let text = |key: &str| rust_i18n::t!(key, locale = locale).to_lowercase();
             for kind in TYPES.into_iter().filter(|kind| !EXCEPTIONS.contains(&(locale, *kind))) {
