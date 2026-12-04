@@ -191,12 +191,12 @@ impl PortalApp {
             this.set_mode(Mode::Settings(SettingsTab::General), window, cx);
         });
         let customize_events = cx.subscribe_in(&library, window, |this, _, event: &Customize, window, cx| {
-            this.open_editor(&event.0, window, cx);
+            this.open_editor(&event.0, false, window, cx);
         });
         let scan_events = cx.subscribe_in(&library, window, |this, _, _: &ScanFinished, window, cx| {
             // A library that cannot be read ends its scan too: the editor then shows the folder name.
             if let Some(folder) = this.pending_editor.take() {
-                this.open_editor(&folder, window, cx);
+                this.open_editor(&folder, true, window, cx);
             }
         });
         let header_events = cx.subscribe_in(&header, window, |this, _, event: &HeaderEvent, window, cx| {
@@ -285,14 +285,15 @@ impl PortalApp {
     }
 
     /// Opens the properties editor for `folder` (or shows the folder in the open one) next to the taskbar of the monitor
-    /// that holds this window.
-    pub fn open_editor(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// that holds this window. With `raise` the editor comes to the front whichever window is the active one: a choice in
+    /// the tray menu; otherwise only when this window is.
+    pub fn open_editor(&mut self, folder: &str, raise: bool, window: &mut Window, cx: &mut Context<Self>) {
         let title = self
             .library
             .read(cx)
             .title_of(folder)
             .unwrap_or_else(|| folder.to_owned());
-        editor::open_editor(folder, &title, &self.link, window, cx);
+        editor::open_editor(folder, &title, &self.link, raise, window, cx);
     }
 
     /// Customize Wallpaper of the tray for the monitor `monitor`: the same editor the card and Display Preferences open.
@@ -305,7 +306,7 @@ impl PortalApp {
         if let Some(folder) = theme_on(self.runtime.as_ref(), monitor) {
             if self.library.read(cx).scanned() {
                 tracing::info!("the tray asked for the properties editor");
-                self.open_editor(&folder, window, cx);
+                self.open_editor(&folder, true, window, cx);
             } else {
                 tracing::info!("the tray asked for the properties editor, it opens when the library is scanned");
                 self.pending_editor = Some(folder);
@@ -561,7 +562,9 @@ impl PortalApp {
                     // this window has none.
                     if let Some(folder) = self.measure_editor.take() {
                         tracing::info!("editor opened (measurement switch)");
-                        cx.defer_in(window, move |this, window, cx| this.open_editor(&folder, window, cx));
+                        cx.defer_in(window, move |this, window, cx| {
+                            this.open_editor(&folder, false, window, cx)
+                        });
                     }
                     self.apply_theme(window, cx);
                     self.apply_backdrop(window, cx);
@@ -914,6 +917,7 @@ mod tests {
         close::HIDDEN_BEFORE_CLOSE,
         i18n,
         ipc::{LinkEvent, ServiceLink},
+        library::Customize,
         theme,
     };
 
@@ -1299,6 +1303,110 @@ mod tests {
 
         assert_eq!(editor_shows(window), Some((FOLDER.to_owned(), FOLDER.to_owned())));
         assert_eq!(opened(&requests), [FOLDER]);
+    }
+
+    const D9: &str = "\\\\.\\DISPLAY9";
+
+    /// The window the test platform has as the active one.
+    fn active_window(window: &mut VisualTestContext) -> Option<gpui_kit::AnyWindowHandle> {
+        window.update(|_, cx| cx.active_window())
+    }
+
+    /// The editor window, which is open.
+    fn editor_window(window: &mut VisualTestContext) -> gpui_kit::AnyWindowHandle {
+        window
+            .update(|_, cx| editor::open_now(cx))
+            .expect("the editor is open")
+            .0
+    }
+
+    /// Makes the Portal window the active one and takes that away again, as another application does that comes to the
+    /// front: afterwards no window of the Portal is active.
+    fn lose_the_foreground(window: &mut VisualTestContext) {
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        window.deactivate_window();
+        assert!(!window.update(|window, _| window.is_window_active()));
+        assert_eq!(active_window(window), None);
+    }
+
+    /// A choice in the tray menu is the user's own action, made while the menu's window (the service's) is the active
+    /// one and the Portal's is not: the editor comes to the front all the same, when it opens and when it is open already
+    /// behind other windows.
+    #[gpui_kit::test]
+    fn a_tray_customize_brings_the_editor_forward_while_the_portal_window_is_not_active(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain")), view(D9, Some("snow"))]),
+        ];
+        let (_app, window, events, _requests) = portal_started_with(early, cx);
+        lose_the_foreground(window);
+
+        events
+            .try_send(tray_customize(D1))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+
+        let editor = editor_window(window);
+        assert_eq!(
+            active_window(window),
+            Some(editor),
+            "the new editor is the active window"
+        );
+
+        lose_the_foreground(window);
+        events
+            .try_send(tray_customize(D9))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert_eq!(editor_shows(window).map(|(folder, _)| folder).as_deref(), Some("snow"));
+        assert_eq!(
+            active_window(window),
+            Some(editor),
+            "the editor that was open already came forward"
+        );
+    }
+
+    /// The editor a held tray Customize opens once the library is scanned comes forward as well.
+    #[gpui_kit::test]
+    fn a_tray_customize_that_waited_for_the_library_scan_brings_the_editor_forward(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, _requests) = portal_started_with(early, cx);
+
+        assert_eq!(active_window(window), Some(editor_window(window)));
+    }
+
+    /// Customize on a card keeps its rule: the editor takes the keyboard only when the Portal's window has it, so a Portal
+    /// started without focus opens, and shows again, an editor that stays behind.
+    #[gpui_kit::test]
+    fn a_card_customize_leaves_the_editor_behind_while_the_portal_window_is_not_active(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", Vec::new())];
+        let (app, window, _events, _requests) = portal_started_with(early, cx);
+        let library = app.read_with(window, |app, _| app.library.clone());
+        let customize = |folder: &str, window: &mut VisualTestContext| {
+            library.update(window, |_, cx| cx.emit(Customize(folder.to_owned())));
+            window.run_until_parked();
+        };
+
+        customize("rain", window);
+
+        let editor = editor_window(window);
+        assert_eq!(active_window(window), None, "a new editor stays behind");
+        customize("snow", window);
+        assert_eq!(editor_shows(window).map(|(folder, _)| folder).as_deref(), Some("snow"));
+        assert_eq!(active_window(window), None, "the open editor stays behind");
+
+        // With the keyboard in the Portal's window the open editor comes forward, as before.
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        customize("rain", window);
+        assert_eq!(active_window(window), Some(editor));
     }
 
     #[gpui_kit::test]

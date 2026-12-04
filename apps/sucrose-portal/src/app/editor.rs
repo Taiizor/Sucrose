@@ -947,11 +947,14 @@ pub fn forward(event: &PortalEvent, cx: &mut App) {
         .ok();
 }
 
-/// Opens the editor window for \`folder\`, or, when it is open, shows \`folder\` in it and brings it to the front. The new
-/// window goes to the corner next to the taskbar of the monitor that holds \`portal\`, the Portal's own window, and takes the
-/// keyboard only when the Portal has it (a Portal started without focus opens an editor without focus too).
-pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Window, cx: &mut App) {
-    let focus = portal.is_window_active();
+/// Opens the editor window for `folder`, or, when it is open, shows `folder` in it. The new window goes to the corner
+/// next to the taskbar of the monitor that holds `portal`, the Portal's own window.
+///
+/// The editor comes to the front and takes the keyboard when the Portal's window has it (a Portal started without focus
+/// opens an editor without focus too), and always with `raise`: the user chose it outside the Portal, in the tray
+/// menu, whose own window is the active one at that moment. Coming to the front restores a minimized editor.
+pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, raise: bool, portal: &Window, cx: &mut App) {
+    let focus = raise || portal.is_window_active();
     if let Some(EditorSlot(Some((handle, view)))) = cx.try_global::<EditorSlot>() {
         let (handle, view) = (*handle, view.upgrade());
         if let Some(view) = view {
@@ -1010,6 +1013,11 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, portal: &Windo
         }
     };
     track(handle, view.downgrade(), cx);
+    if raise {
+        // `focus` only chooses how the OS shows the new window; over the windows of another application it comes to the
+        // front when it is activated.
+        handle.update(cx, |_, window, _| window.activate_window()).ok();
+    }
     let Some((_, placed)) = placed else {
         tracing::info!("editor placed by the OS: the monitors are not known");
         return;

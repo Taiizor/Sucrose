@@ -1281,7 +1281,7 @@ impl DisplayPreferences {
                                     .on_click(move |_, window, cx| {
                                         // The dialog stays open: the editor is a window of its own.
                                         if let Some((folder, title)) = &customize {
-                                            editor::open_editor(folder, title, &customize_link, window, cx);
+                                            editor::open_editor(folder, title, &customize_link, false, window, cx);
                                         }
                                     }),
                             ),
