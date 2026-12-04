@@ -1306,17 +1306,20 @@ mod tests {
     #[test]
     fn every_generated_language_is_a_sound_subset_of_english() {
         let root = workspace_root();
-        let english = entries(&root, &PORTAL, "EN").unwrap();
-        for language in language::ALL {
-            let texts = entries(&root, &PORTAL, language.code()).unwrap();
-            assert!(texts.len() <= english.len(), "{}", language.code());
-            let found = check_language(&english, &texts);
-            assert!(found.is_empty(), "{}: {found:?}", language.code());
-            assert!(
-                texts.values().all(|text| !text.trim().is_empty()),
-                "{}",
-                language.code()
-            );
+        for target in TARGETS {
+            let english = entries(&root, target, "EN").unwrap();
+            for language in language::ALL {
+                let texts = entries(&root, target, language.code()).unwrap();
+                assert!(texts.len() <= english.len(), "{} {}", target.name, language.code());
+                let found = check_language(&english, &texts);
+                assert!(found.is_empty(), "{} {}: {found:?}", target.name, language.code());
+                assert!(
+                    texts.values().all(|text| !text.trim().is_empty()),
+                    "{} {}",
+                    target.name,
+                    language.code()
+                );
+            }
         }
     }
 
@@ -1329,13 +1332,23 @@ mod tests {
         }
     }
 
+    /// The generated files of every target, the Portal's and the service's, are the ones the task writes now: a file that
+    /// was edited by hand, or not generated again after its source changed, fails here and so in `cargo test` and CI.
     #[test]
     fn the_committed_legacy_files_are_the_generated_ones() {
         let root = workspace_root();
-        for language in language::ALL {
-            let (yaml, _) = generate(&root, &PORTAL, language.code()).unwrap();
-            let committed = fs::read_to_string(legacy_path(&root, &PORTAL, language.code())).unwrap();
-            assert_eq!(committed.replace("\r\n", "\n"), yaml, "{}", language.code());
+        for target in TARGETS {
+            for language in language::ALL {
+                let (yaml, _) = generate(&root, target, language.code()).unwrap();
+                let committed = fs::read_to_string(legacy_path(&root, target, language.code())).unwrap();
+                assert_eq!(
+                    committed.replace("\r\n", "\n"),
+                    yaml,
+                    "the {} target, {}: run cargo xtask localize",
+                    target.name,
+                    language.code()
+                );
+            }
         }
     }
 
