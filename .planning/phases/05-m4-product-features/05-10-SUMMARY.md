@@ -28,7 +28,7 @@ tech-stack:
   patterns:
     - "A confirmation dialog whose Enter is the dialog's own Confirm action: the on_ok handler activates the focused button and keeps in every other case, so an unaimed Enter never confirms"
     - "A select that rests while its request is open (pending flag), is put back on the stored value when the connection ends, and sends no read meanwhile"
-    - "Dialog focus moves to a button in the frame after the dialog is drawn (on_next_frame); GPUI tests drive it with draw plus simulate_next_frame"
+    - "Dialog focus moves to a button in the frame after the dialog is drawn (on_next_frame); GPUI tests drive it with draw plus simulate_next_frame. Focusing the handle right after open_dialog, the recipe of docs/GPUI.md, gives the same start in the view tests (post-execution review, MH-4)"
 
 key-files:
   created:
@@ -46,6 +46,8 @@ key-files:
     - xtask/src/localize.rs
     - docs/FEATURES.md
     - .planning/phases/05-m4-product-features/05-UI-SPEC.md
+    - docs/GPUI.md  # post-execution review
+    - apps/sucrose/tests/portal.rs  # post-execution review
 
 key-decisions:
   - "The Priority note is the Info alert in the row footer (UI-SPEC), not a sentence in the description: startup_note returns no sentence for a present Priority, priority_note_shown decides the alert"
@@ -65,9 +67,12 @@ coverage:
       - kind: automated_ui
         ref: "apps/sucrose-portal/src/settings/general.rs#priority_dialog_keyboard"
         status: pass
+      - kind: automated_ui
+        ref: "apps/sucrose-portal/src/settings/general.rs#priority_dialog_buttons_by_click"
+        status: pass
     human_judgment: false
   - id: D2
-    description: "UacRefused and EntryNotKept answers show their toast and put the select back on the stored mode"
+    description: "UacRefused and EntryNotKept answers show their toast and put the select back on the stored mode; a prompt refused on a request that leaves Priority has a toast of its own (post-execution review, RP-1)"
     requirement: TRAY-04
     verification:
       - kind: automated_ui
@@ -75,6 +80,12 @@ coverage:
         status: pass
       - kind: automated_ui
         ref: "apps/sucrose-portal/src/settings/general.rs#priority_entry_not_kept_reverts_with_its_toast"
+        status: pass
+      - kind: unit
+        ref: "apps/sucrose-portal/src/settings/general.rs#settings_startup_a_refused_prompt_has_the_text_of_the_direction_asked_for"
+        status: pass
+      - kind: automated_ui
+        ref: "apps/sucrose-portal/src/settings/general.rs#priority_left_refused_keeps_priority_with_the_toast_of_leaving"
         status: pass
     human_judgment: false
   - id: D3
@@ -106,6 +117,12 @@ coverage:
     verification:
       - kind: unit
         ref: "crates/sucrose-ipc/tests/socket.rs#each_end_names_the_process_of_the_other"
+        status: pass
+      - kind: integration
+        ref: "apps/sucrose/tests/portal.rs#the_connecting_end_of_the_pipe_names_the_service_process"
+        status: pass
+      - kind: automated_ui
+        ref: "apps/sucrose-portal/src/settings/general.rs#priority_needs_the_confirmation"
         status: pass
     human_judgment: true
     rationale: "Windows may still show the prompt as a flashing taskbar button; this needs the maintainer's real prompt at the 05-18 checkpoint. No step of 05-18-PLAN asks where the prompt appeared (S4 and S3 ask for the toast, the select and the note under the row), so the orchestrator of the review carries that question to the checkpoint (post-execution review, MH-3)"
@@ -178,7 +195,7 @@ See key-decisions. No new D-id: D-36 and D-053 apply.
 - **Issue:** `allow_set_foreground(pid)` needs the service's process id; neither `Welcome` nor the link carried it.
 - **Fix:** `Connection::peer_pid` (interprocess `peer_creds`, no protocol change), kept by the supervisor in an atomic that `ServiceLink::grant_service_foreground` reads; a test-only grant counter proves the grant comes with the confirmed request and not before.
 - **Files modified:** crates/sucrose-ipc/src/lib.rs, crates/sucrose-ipc/tests/socket.rs, apps/sucrose-portal/src/ipc.rs
-- **Verification:** `each_end_names_the_process_of_the_other` (passes on Windows; on other OSes the assertion is skipped, not compiled here), `priority_needs_the_confirmation`.
+- **Verification:** `each_end_names_the_process_of_the_other` (passes on Windows; on other OSes the assertion is skipped, not compiled here; both ends are the test process, so it shows that an id is reported, not whose), `the_connecting_end_of_the_pipe_names_the_service_process` (post-execution review, CO-2: a started service, whose id the connecting end reports), `priority_needs_the_confirmation` (the grant comes with the confirmed request and not before).
 - **Committed in:** cd46cca8
 
 **2. [Rule 1 - Bug] Enter in the dialog never reached the focused button**
@@ -215,12 +232,13 @@ See key-decisions. No new D-id: D-36 and D-053 apply.
 
 Ran: `cargo test -p sucrose-portal priority_` (12 passed), `general` (58), `i18n` (20); `cargo test -p xtask localize` (29); `cargo xtask localize --check` (current); `cargo test -p sucrose-ipc each_end_names_the_process_of_the_other`; the priority_ binary looped 70 times with 0 failures; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace --no-fail-fast`: 2971 passed, 0 failed, 77 suites (2960 before). No process of mine is left running.
 
-Not run: no Linux or macOS build (the `peer_creds` Pid is an i32 there; the conversion is a `try_from` under two allows); no real service, no real UAC prompt, no HKLM or Userinit write (machine safety); no capture of the dialog or the footer alert. The FEATURES sentences about 05-09's CO-5 and MH-5 were written from the 05-09 SUMMARY, not from the code.
+Not run: no Linux or macOS build (the `peer_creds` Pid is an i32 there; the conversion is a `try_from` under two allows); no real service, no real UAC prompt, no HKLM or Userinit write (machine safety); no capture of the dialog or the footer alert. The FEATURES sentences about 05-09's CO-5 and MH-5 were written from the 05-09 SUMMARY, not from the code; the MH-5 sentence was since checked against the code and scoped to a change of mode (post-execution review, MH-2).
 
 ## Names later plans rely on
 
 - New: `dialogs::priority::PriorityDialog::open(window, cx, on_confirm, on_keep)`; `general::priority_note_shown(mode, entry_present, priority_startup)`; `GeneralPage::{choose_startup, confirm_priority, show_stored_startup, stored_startup, startup_rests}` (private); `ServiceLink::grant_service_foreground`; `sucrose_ipc::Connection::peer_pid`; keys `ApplicationStartup.{PriorityConfirmTitle, PriorityConfirmBody, PriorityConfirm, PriorityNote}` and `Warning.Close` in `sucrose.en.yml` and `REPLACED_KEYS`.
-- Changed: `GeneralPage::set_connected(connected, window, cx)` (was `(connected, cx)`); `startup_note` returns no sentence for a present Priority and the NoEntry sentence for a stored Priority without its token.
+- Changed: `GeneralPage::set_connected(connected, window, cx)` (was `(connected, cx)`); `startup_note` returns no sentence for a present Priority and the NoEntry sentence for a stored Priority without its token; `startup_refusal_text(refusal, asked, stored)` (was `(refusal, stored)`; post-execution review, RP-1).
+- Added by the post-execution review: the key `ApplicationStartup.UacRefusedLeave` (`sucrose.en.yml`, `REQUIRED_KEYS`); the test marks `priority-keep` and `priority-confirm` on the dialog's buttons.
 - Kept: `startup_options(scheduler_startup, priority_startup)`, `startup_note(mode, entry_present, legacy, disabled, scheduler_startup, priority_startup)`, `GeneralPage::new(link, window_backdrop, scheduler_startup, priority_startup, background, window, cx)`, `startup_answer_toast`, `send_startup`, `on_startup`.
 - Removed: keys `ApplicationStartup.LaterTip` and `ApplicationStartup.NotYet`.
 
@@ -243,6 +261,37 @@ None - no external service configuration required.
 - What 05-18 holds for this plan, as planned: S4 (the Windows permission window refused), S3 (allowed) and S5 (None, allowed) are the real-machine run of Priority through the maintainer's own UAC prompt. S4 asks that the error toast appears and the select returns to Normal, S3 that the select stays on Priority and the note appears under the row, S5 names no expectation. Where the Windows permission window appears is asked in no step, and neither is the look of the confirmation. This summary first said that S3 includes whether the prompt comes to the front after the foreground grant and whether the dialog and the footer alert look right; that was wrong (post-execution review, MH-3).
 - For the checkpoint, carried there by the orchestrator of the review (05-18-PLAN.md is not edited by this plan): at S4, the first real prompt of the run, and at S3, whether the Windows permission window opened in front of the Portal or stayed a flashing taskbar button. The answer goes into the 05-18 SUMMARY and into the Priority sentence of the FEATURES startup row, which until then says that the effect of the foreground grant is unverified.
 - 05-14..05-17 bring back the translations of the Keep button.
+
+## Post-execution review
+
+Run on 2026-12-04 by the orchestrator's reviewers. All seven findings were re-checked against the code at HEAD, the plan, 05-18-PLAN.md and the legacy sources (`src/`, read-only), found true and fixed, one commit each, in this order. For MH-4 the half about the focus recipe was settled by a run, and it went the other way than the finding's title: the recipe of docs/GPUI.md works.
+
+- **RP-1: A refused prompt while leaving Priority shows the toast that tells the user to choose Priority again** (`fa6cdb9d`). `startup_refusal_text(refusal, asked, stored)` takes the mode asked for: a refused prompt on a request for None, Normal or Scheduler was the removal of Priority's entry and gets the new key `ApplicationStartup.UacRefusedLeave` ("Turning off Priority startup needs administrator permission, so startup stays {mode}. Choose the startup mode again and allow the Windows prompt."), also when that entry was left next to another stored mode; a request for Priority keeps the UI-SPEC text. The key is in `sucrose.en.yml` and `REQUIRED_KEYS`, with a row in the 05-UI-SPEC copy table and a clause in the FEATURES startup row; no translation was written. The wording is new copy: it is to be confirmed by the maintainer at the 05-18 checkpoint.
+- **CO-1: No test runs the dialog's two button click handlers; the prohibition is test-proven for the Enter path only** (`74902ac6`). The two footer buttons carry the test marks `priority-keep` and `priority-confirm` (`debug_selector` on the `Button` itself, nothing changes in a release build), and the view test `priority_dialog_buttons_by_click` presses Keep Current Startup, the backdrop beside the dialog and Turn On Priority Startup with the pointer of the GPUI test window: the first two send nothing, hand over no foreground right, close the dialog and put the select back; the third sends the one `SetStartup(Priority)`.
+- **CO-2: each_end_names_the_process_of_the_other cannot tell the peer's process id from the caller's own** (`6ef1c5e8`). `the_connecting_end_of_the_pipe_names_the_service_process` in `apps/sucrose/tests/portal.rs` starts a service on its scratch folder, connects as the Portal does and asserts that `peer_pid` is the id of the service process and not the test's own; it sends no request. The comment of the in-process test says what that test shows.
+- **MH-4: docs/GPUI.md still gives the dialog-focus recipe this plan found not to work for its dialog; the new lesson is recorded only in the SUMMARY** (`d706d909`). docs/GPUI.md no longer says that `on_ok` is not needed with a custom footer: Enter is the dialog's own `Confirm` and never reaches a footer button, so a dialog whose buttons must act on Enter sets `on_ok` as `priority.rs` does. The focus recipe stays and names both forms that were run; the entry on view tests gets the `on_next_frame` recipe and the pointer recipe. The comments in `priority.rs` and in the test helper no longer give the reason that was not proven (the code is unchanged).
+- **MH-2: FEATURES startup row says a stored Priority "reads as present" when Userinit cannot be read; the read that feeds the Portal row treats it as absent** (`f58c532c`). The row scopes the rule to a change of mode (a request that leaves a stored Priority counts the token as there, and `remove_all_startup_entries` tries once) and says that the read behind the Portal's row counts an unreadable value as absent, so the row then shows the NoEntry note, not the Info alert. No code changed: what the row should show for "cannot tell" is the maintainer's to decide.
+- **RP-4: FEATURES does not record that the legacy "Administrator Rights Warning" dialog is replaced and that the confirmation is new** (`6bcdc73a`). The row records as changed behavior that the C# Portal asked nothing before the elevation and answered a failed or refused one with the modal message box, that the Rust Portal asks first and answers with a toast, and that `Warning.Title` and `Warning.Message` are no longer shown.
+- **MH-3: The foreground grant's check is deferred to the 05-18 checkpoint, but 05-18-PLAN.md has no step that asks for or records it** (`96ea936e`). The D5 rationale, the threat flag and "Next Phase Readiness" of this summary say what S4, S3 and S5 ask as planned and that the orchestrator of the review carries the question where the Windows permission window appears to the checkpoint; 05-18-PLAN.md is not edited by this plan.
+
+Other statements of this summary corrected in place with it: the D1, D2 and D5 proofs name the tests the review added, the dialog-focus line under patterns-established, the verification line of deviation 1, the sentence on the MH-5 text under "Not run", the names under "Names later plans rely on", and the two files only the review touched in key-files.
+
+What the run for MH-4 showed (`cargo test -p sucrose-portal priority_`, GPUI test platform, no window on the desktop; `priority.rs` and the test helper were restored after each run):
+- `window.focus(&handle, cx)` right after `open_dialog`, the recipe of docs/GPUI.md, in place of the `on_next_frame` block: 14 of 14 pass, also with the two frame calls taken out of the test helper.
+- No focus call at all: 6 fail at their first "tab enter" (no request), so the tests do tell where the focus started.
+- The `on_next_frame` block as committed, with the two frame calls taken out of the helper: the same 6 fail; with one round of them instead of two, 14 pass.
+- `on_ok` taken out: the same 6 fail, because Tab and then Enter on Turn On Priority Startup closes the dialog and sends nothing.
+The committed code keeps `on_next_frame`, which works; nothing was compared on a real window.
+
+Seen on the way, outside this plan and not changed: the restart prompt (`dialogs/restart.rs`, Phase 4) focuses Restart now and sets no `on_ok`. A throwaway view test (removed again) pressed Enter on the open prompt: the dialog closed and no `RestartWallpapers` was sent, so Enter there acts as Later. It is left to the maintainer.
+
+Left to the maintainer, nothing of it decided here: the wording of `UacRefusedLeave` (05-18 checkpoint); where the Windows permission window appears after the foreground grant (carried to the 05-18 checkpoint by the orchestrator); what the Portal's row should show when the Userinit value cannot be read (MH-2); Enter on the restart prompt.
+
+What ran for the review (Windows toolchain, this machine; logs under `target/vlog/fix10-*.log`):
+- `cargo fmt --all` (no change, `--check` exit 0), `cargo clippy --workspace --all-targets -- -D warnings` (exit 0), `cargo test -p sucrose-portal` (547 passed, 544 before the review), `cargo test -p sucrose-ipc` (88, 1 and 10 passed), `cargo test -p xtask` (180 passed, 1 ignored), `cargo xtask localize --check` (current), `cargo test -p sucrose --test portal the_connecting_end_of_the_pipe_names_the_service_process` (1 passed, and 10 of 10 in a loop); 0 failed everywhere. No ignored test was run, and the full suites of `apps/sucrose` were left to the orchestrator's workspace gate.
+- Mutation checks, the source restored after each: with the two click handlers of `priority.rs` swapped, with `close_dialog` taken out of either, and with `on_close` taken out, `priority_dialog_buttons_by_click` fails; with `Connection::peer_pid` answering the caller's own id, the cross-process test fails while the in-process test still passes.
+- Machine safety: no elevation prompt was raised, `run_elevated` and `sucrose.exe --elevated` were never started, no `SetStartup` of any mode was sent to a real service, no ignored test was run, nothing was written to HKLM, the Run value, the task or the C# entries, nothing was clicked or captured on the desktop, and no Sucrose process is left running.
+- Not compiled here (no Linux or macOS toolchain): the cross-process test returns early on those systems (`service_runs`), and `debug_selector` on the two buttons is the call the Portal already uses elsewhere.
 
 ## Self-Check: PASSED
 
