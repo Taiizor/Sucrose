@@ -101,7 +101,7 @@ coverage:
     requirement: TRAY-02
     verification: []
     human_judgment: true
-    rationale: "No input is synthesized on the maintainer's desktop and the menu opens on a right click; the routing and the held-event delivery are unit tested, but no item was clicked and no menu was opened. The mirroring is assumption A4, checked in 05-18 T2"
+    rationale: "No input is synthesized on the maintainer's desktop and the menu opens on a right click, so no item was clicked and no menu was opened. Tested instead: the routing, the service's hold-or-send decision (customize_from_tray, added by the post-execution review), the held-event delivery, and the Portal's handling of the event, also when it arrives with the Welcome (gpui tests of app.rs, added by the review). The mirroring is assumption A4. 05-18 as planned holds this: T2 judges the mirroring of the Arabic menu only, and T1 (recorded, marks no requirement) chooses one row of the submenu while the Portal is open. The direct item, the Hebrew menu and a Customize chosen while the Portal is closed are in no step of 05-18; the orchestrator of the review carries the last one to the checkpoint"
 
 duration: 19 min
 completed: 2026-12-04
@@ -137,7 +137,7 @@ The code of task 2 (Tray::set_rtl, i18n::direction, the "tray direction" log) is
 ## What ran and what was only read
 
 Ran, all passing: `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings` (Windows target only); `cargo test -p sucrose --bin sucrose` (758 passed, 2 ignored); `cargo test -p sucrose-platform` (210 unit tests passed); `cargo test -p sucrose-ipc`; `cargo test -p sucrose-portal` (509 passed); `cargo test -p xtask` (179 passed); `cargo test -p sucrose --test foundation` (5 passed). The tracer's scratch run (the plan's verify with the `--set` keys below) passed: `wallpaper placed ... theme="tone-video"` and the last `tray menu built` line holds `Customize(0)`; a second run with Culture AR logged `tray direction rtl=true`. No Rust Sucrose process was left running (checked with tasklist).
-Not run: the Linux and macOS builds (only the Windows toolchain exists here; the new code outside `os_windows` is platform-neutral and `Tray::set_rtl` has a stub in unsupported.rs, but that was not compiled); any click on a menu item; opening the native menu in Arabic or Hebrew (05-18 T2); the editor opening from a real tray click (05-18).
+Not run: the Linux and macOS builds (only the Windows toolchain exists here; the new code outside `os_windows` is platform-neutral and `Tray::set_rtl` has a stub in unsupported.rs, but that was not compiled); any click on a menu item; opening the native menu in Arabic or Hebrew (05-18 T2 opens the Arabic one; the Hebrew one is in no step); the editor opening from a real tray click (05-18 T1 chooses one submenu row with the Portal open; see Next Phase Readiness for what no step holds).
 
 ## Files Created/Modified
 
@@ -190,7 +190,8 @@ Not yet reviewed.
 
 ## Next Phase Readiness
 
-- 05-18 T2 judges the native menu in Arabic and Hebrew and a click on Customize (direct and from the submenu) and records the result in docs/FEATURES.md and docs/GPUI.md.
+- What 05-18 holds for this plan, as planned: T2 asks only whether the tray menu is mirrored and right-aligned in Arabic (no click, no Hebrew); T1, which is recorded and marks no requirement, chooses one row of the Customize submenu while the Portal is open (the editor may still be open from L1). The direct item (one theme), the Hebrew menu and a Customize chosen while the Portal is closed are judged in no step. This summary first said that T2 judges both languages and a click on the direct item and on the submenu; that was wrong (post-execution review, MH-4).
+- For the checkpoint, carried there by the orchestrator of the review (05-18-PLAN.md is not edited by this plan): with the Portal closed, choose Customize Wallpaper from the tray and expect the Portal and the editor, headed by the theme's title, on a theme whose folder name differs from its title; whether the editor comes to the front on a tray choice while another window is active; and, with T2, whether the Arabic text of the menu reads in order (docs/GPUI.md limit 4). The results go into docs/FEATURES.md and docs/GPUI.md.
 - TRAY-02 stays partial (Round E completes it); UI-06 completes in 05-18.
 
 ## Self-Check: PASSED

@@ -1715,6 +1715,30 @@ fn editor_monitor(fleet: &Fleet, monitor_id: String) -> String {
     placement::target_monitor(&fleet.connected, "").map_or(monitor_id, |monitor| monitor.id.clone())
 }
 
+/// A tray Customize for the wallpaper on `monitor_id`: the Portal is asked for the properties editor of the theme that
+/// monitor shows ([`editor_monitor`] names the monitor). A registered Portal gets the event now. Without one the event
+/// is held and sent right after the Welcome of the Portal that starts ([`PortalRegistry::deliver_held`]), and the answer
+/// says whether the caller has to start that Portal: `false` while one the service started at `portal_spawned` is still
+/// expected to register.
+fn customize_from_tray(
+    portals: &mut PortalRegistry,
+    fleet: &Fleet,
+    monitor_id: String,
+    portal_spawned: Option<Instant>,
+    now: Instant,
+) -> bool {
+    // The Portal knows monitors, not the one surface of a Span.
+    let monitor_id = editor_monitor(fleet, monitor_id);
+    tracing::info!(%monitor_id, "tray customize");
+    let event = PortalEvent::OpenEditor { monitor_id };
+    if portals.registered_pid().is_some() {
+        portals.send(event);
+        return false;
+    }
+    portals.hold(event, now);
+    !spawn_pending(portal_spawned, now)
+}
+
 /// What the tray menu is built from, read from the state the service holds now.
 fn tray_state(
     host: &SettingsHost,
@@ -3081,25 +3105,17 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     tracing::debug!("Customize chosen for a monitor the menu no longer offers, ignored");
                                 }
                                 TrayCommand::Customize(Some(monitor_id)) => {
-                                    // The Portal knows monitors, not the one surface of a Span.
-                                    let monitor_id = editor_monitor(&fleet, monitor_id);
-                                    tracing::info!(%monitor_id, "tray customize");
-                                    let event = PortalEvent::OpenEditor { monitor_id };
-                                    if portals.registered_pid().is_some() {
-                                        portals.send(event);
-                                    } else {
-                                        // The Portal is started for it, or is starting already: the event is sent right
-                                        // after its Welcome.
-                                        portals.hold(event, Instant::now());
-                                        if !spawn_pending(portal_spawned, Instant::now()) {
-                                            match open_portal(None) {
-                                                Ok(()) => portal_spawned = Some(Instant::now()),
-                                                Err(error) => {
-                                                    tracing::error!(%error, "cannot open the Portal from the tray");
-                                                    portals.drop_held();
-                                                    if let Some(tray) = &tray {
-                                                        tray.set_tooltip(&open_failed_tooltip());
-                                                    }
+                                    // An open Portal has the event now. Without one it is held for the Portal that is
+                                    // started here, unless one is starting already.
+                                    if customize_from_tray(&mut portals, &fleet, monitor_id, portal_spawned, Instant::now())
+                                    {
+                                        match open_portal(None) {
+                                            Ok(()) => portal_spawned = Some(Instant::now()),
+                                            Err(error) => {
+                                                tracing::error!(%error, "cannot open the Portal from the tray");
+                                                portals.drop_held();
+                                                if let Some(tray) = &tray {
+                                                    tray.set_tooltip(&open_failed_tooltip());
                                                 }
                                             }
                                         }
@@ -13600,8 +13616,8 @@ mod tests {
         );
     }
 
-    /// A registry with one Portal whose events are recorded; the first recorded event is its Welcome stand-in.
-    fn registry_with_a_portal() -> (PortalRegistry, Arc<Mutex<Vec<PortalEvent>>>) {
+    /// The connection of a Portal whose events are recorded instead of written to a pipe.
+    fn recorded_portal() -> (PortalLink, Arc<Mutex<Vec<PortalEvent>>>) {
         let written = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&written);
         let link = PortalLink::start("test-portal-writer".to_owned(), 1, 1, move |event| {
@@ -13609,12 +13625,128 @@ mod tests {
             true
         })
         .expect("the writer thread starts");
-        let mut registry = PortalRegistry::default();
+        (link, written)
+    }
+
+    /// Registers `link` as the service does when a Portal connects; the event it is welcomed with stands in for the
+    /// Welcome.
+    fn admit_recorded(registry: &mut PortalRegistry, link: PortalLink) {
         let admission = registry.admit(link, sucrose_ipc::portal::PORTAL_PROTOCOL_VERSION, false, || {
             PortalEvent::Focus { page: None }
         });
         assert_eq!(admission, PortalAdmission::Register);
+    }
+
+    /// A registry with one Portal whose events are recorded; the first recorded event is its Welcome stand-in.
+    fn registry_with_a_portal() -> (PortalRegistry, Arc<Mutex<Vec<PortalEvent>>>) {
+        let (link, written) = recorded_portal();
+        let mut registry = PortalRegistry::default();
+        admit_recorded(&mut registry, link);
         (registry, written)
+    }
+
+    /// The first `count` events written to a recorded Portal and whatever came after them: it waits for `count` and then
+    /// a moment longer, in which an event that must not exist would show up.
+    fn written_to(written: &Mutex<Vec<PortalEvent>>, count: usize) -> Vec<PortalEvent> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while written.lock().unwrap_or_else(PoisonError::into_inner).len() < count {
+            assert!(Instant::now() < deadline, "the events were not written");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(100));
+        written.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn open_editor(monitor: &str) -> PortalEvent {
+        PortalEvent::OpenEditor {
+            monitor_id: monitor.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_tray_customize_goes_to_the_open_portal_at_once_and_asks_for_no_second_portal() {
+        let (mut fleet, _renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-customize-open-portal");
+        span_of_main(&mut fleet);
+        let (mut portals, written) = registry_with_a_portal();
+        let now = Instant::now();
+
+        // The item of a Span stands for the span surface, the item of a monitor for that monitor.
+        assert!(!customize_from_tray(
+            &mut portals,
+            &fleet,
+            SPAN_TARGET.to_owned(),
+            None,
+            now
+        ));
+        assert!(!customize_from_tray(&mut portals, &fleet, D9.to_owned(), None, now));
+        // Nothing was held for a later Portal.
+        portals.deliver_held(now);
+
+        assert_eq!(
+            written_to(&written, 3),
+            [PortalEvent::Focus { page: None }, open_editor(D1), open_editor(D9)],
+            "each choice reaches the Portal once, the span named by its primary monitor"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tray_customize_without_a_portal_asks_for_one_and_its_event_follows_the_welcome() {
+        let (fleet, _renderers, _logs) = recording_fleet(&both_monitors());
+        let mut portals = PortalRegistry::default();
+        let clicked = Instant::now();
+
+        assert!(
+            customize_from_tray(&mut portals, &fleet, D1.to_owned(), None, clicked),
+            "no Portal is open and none is starting: the caller starts one"
+        );
+        // The caller started it at `clicked`. A second choice a second later replaces the first and starts nothing.
+        assert!(
+            !customize_from_tray(
+                &mut portals,
+                &fleet,
+                D9.to_owned(),
+                Some(clicked),
+                clicked + Duration::from_secs(1)
+            ),
+            "a Portal that is starting is not started a second time"
+        );
+
+        let (link, written) = recorded_portal();
+        admit_recorded(&mut portals, link);
+        portals.deliver_held(clicked + Duration::from_secs(2));
+
+        assert_eq!(
+            written_to(&written, 2),
+            [PortalEvent::Focus { page: None }, open_editor(D9)],
+            "the Welcome first, then the latest choice, once"
+        );
+    }
+
+    #[test]
+    fn a_tray_customize_starts_a_portal_again_when_the_one_started_before_never_came() {
+        let (fleet, _renderers, _logs) = recording_fleet(&both_monitors());
+        let mut portals = PortalRegistry::default();
+        let started = Instant::now();
+        assert!(customize_from_tray(&mut portals, &fleet, D1.to_owned(), None, started));
+
+        // Past the window in which a started Portal is expected to register (10 s).
+        let later = started + Duration::from_secs(11);
+        assert!(
+            customize_from_tray(&mut portals, &fleet, D9.to_owned(), Some(started), later),
+            "the Portal of the first choice never registered: the next choice starts one"
+        );
+
+        let (link, written) = recorded_portal();
+        admit_recorded(&mut portals, link);
+        portals.deliver_held(later + Duration::from_secs(1));
+
+        assert_eq!(
+            written_to(&written, 2),
+            [PortalEvent::Focus { page: None }, open_editor(D9)],
+            "the Portal that comes gets the choice it was started for, not the old one"
+        );
     }
 
     fn runtime(selected: &str, rule: RuleState) -> RuntimeState {
