@@ -109,7 +109,11 @@ pub struct SettingRowSpec {
     pub note: &'static str,
 }
 
-/// The last round whose rows must exist in the Portal. Round E sets it to `RoundE`, and UI-04 is complete then.
+/// The last round all of whose rows must exist in the Portal. A plan that adds a row of a later round registers it in its
+/// page's `KEYS` in table order and moves nothing else: a registered row of any round passes the tests, a row that is not
+/// ported or not in the table fails. The plan that lands the last row of a round moves `CURRENT_ROUND` to that round (and
+/// the pin in `setting_rows_only_the_rounds_up_to_the_current_one_are_required` with it); Round E's last row moves it to
+/// `RoundE`, and UI-04 is complete then.
 pub const CURRENT_ROUND: Owner = Owner::RoundA;
 
 const fn row(page: Page, key: &'static str, owner: Owner, note: &'static str) -> SettingRowSpec {
@@ -832,6 +836,30 @@ mod tests {
             .collect()
     }
 
+    /// The keys `page` is expected to register when it registers `keys`, in the table order: the rows built by
+    /// `CURRENT_ROUND` and the rows of a later round that the page already shows (a round adds its rows one plan at a time).
+    fn expected(page: Page, keys: &[&str]) -> Vec<&'static str> {
+        SETTING_ROWS
+            .iter()
+            .filter(|spec| spec.page == page && (spec.owner.is_built(CURRENT_ROUND) || keys.contains(&spec.key)))
+            .map(|spec| spec.key)
+            .collect()
+    }
+
+    /// The keys of `keys` that `page` may not register: a key the table does not list for the page, or a row that is not
+    /// ported. A row of any round may be registered.
+    fn not_allowed(page: Page, keys: &[&str]) -> Vec<String> {
+        let mut refused = Vec::new();
+        for key in keys {
+            match SETTING_ROWS.iter().find(|spec| spec.page == page && spec.key == *key) {
+                Some(spec) if spec.owner != Owner::NotPorted => {}
+                Some(_) => refused.push(format!("{key} (not ported)")),
+                None => refused.push((*key).to_owned()),
+            }
+        }
+        refused
+    }
+
     #[test]
     fn setting_rows_up_to_the_current_round_have_rows() {
         let mut missing = Vec::new();
@@ -851,14 +879,7 @@ mod tests {
     fn setting_rows_a_page_registers_no_key_the_table_does_not_list() {
         let mut unknown = Vec::new();
         for page in Page::ALL {
-            for key in registered(page).unwrap_or_default() {
-                let listed = SETTING_ROWS.iter().find(|spec| spec.page == page && spec.key == *key);
-                match listed {
-                    Some(spec) if spec.owner.is_built(CURRENT_ROUND) => {}
-                    Some(spec) => unknown.push(format!("{key} (owned by {:?}, not shown yet)", spec.owner)),
-                    None => unknown.push((*key).to_owned()),
-                }
-            }
+            unknown.extend(not_allowed(page, registered(page).unwrap_or_default()));
         }
         assert!(
             unknown.is_empty(),
@@ -869,13 +890,57 @@ mod tests {
     #[test]
     fn setting_rows_a_page_registers_its_keys_in_the_table_order() {
         for page in Page::ALL {
-            let shown = registered(page).unwrap_or_default().to_vec();
+            let shown = registered(page).unwrap_or_default();
             assert_eq!(
                 shown,
-                built(page),
+                expected(page, shown),
                 "{page:?}: the order of the page differs from the table"
             );
         }
+    }
+
+    /// The keys of `page` with `key` added at its place in the table order.
+    fn with_key(page: Page, key: &'static str) -> Vec<&'static str> {
+        let mut keys = registered(page).unwrap_or_default().to_vec();
+        keys.push(key);
+        keys.sort_by_key(|known| SETTING_ROWS.iter().position(|spec| spec.key == *known));
+        keys
+    }
+
+    #[test]
+    fn setting_rows_a_later_round_registers_its_rows_one_plan_at_a_time() {
+        // A row of a round after the current one, on a page that has a tab (Store Refresh of Round B while Round A is
+        // current). From Round E on every row is required and there is no such row.
+        let Some(later) = SETTING_ROWS.iter().find(|spec| {
+            spec.page.tab().is_some() && spec.owner.round().is_some() && !spec.owner.is_built(CURRENT_ROUND)
+        }) else {
+            return;
+        };
+        // Registered in the table order, it passes while CURRENT_ROUND stays where it is.
+        let added = with_key(later.page, later.key);
+        assert!(not_allowed(later.page, &added).is_empty(), "{added:?}");
+        assert_eq!(expected(later.page, &added), added);
+        // Registered out of the table order, it fails.
+        let mut misplaced: Vec<_> = added.iter().copied().filter(|key| *key != later.key).collect();
+        let at = if added.first() == Some(&later.key) {
+            misplaced.len()
+        } else {
+            0
+        };
+        misplaced.insert(at, later.key);
+        assert_ne!(expected(later.page, &misplaced), misplaced, "{misplaced:?}");
+
+        // A row that is not ported, or a key the table does not list, still fails.
+        let not_ported = SETTING_ROWS
+            .iter()
+            .find(|spec| spec.page.tab().is_some() && spec.owner == Owner::NotPorted)
+            .expect("a page with a tab lists a row that is not ported");
+        let refused = not_allowed(not_ported.page, &with_key(not_ported.page, not_ported.key));
+        assert_eq!(refused, [format!("{} (not ported)", not_ported.key)]);
+        assert_eq!(
+            not_allowed(Page::General, &["Portal.GeneralSettingPage.NotInTheTable"]),
+            ["Portal.GeneralSettingPage.NotInTheTable"]
+        );
     }
 
     #[test]
@@ -930,18 +995,12 @@ mod tests {
     #[test]
     fn setting_rows_a_page_without_built_rows_is_not_shown() {
         for page in Page::ALL {
-            let has_rows = !built(page).is_empty();
+            let has_rows = !expected(page, registered(page).unwrap_or_default()).is_empty();
             assert_eq!(
                 page.tab().is_some() && has_rows,
                 page.tab().is_some(),
                 "{page:?}: a tab with no row to show"
             );
-            if !has_rows {
-                assert!(
-                    registered(page).unwrap_or_default().is_empty(),
-                    "{page:?} registers rows that are not built"
-                );
-            }
         }
         assert_eq!(Page::System.tab(), None, "the System page has no tab in Round A");
         assert!(built(Page::System).is_empty());
@@ -962,7 +1021,11 @@ mod tests {
         for round in [Owner::RoundA, Owner::RoundE] {
             assert!(!Owner::NotPorted.is_built(round));
         }
-        assert_eq!(CURRENT_ROUND, Owner::RoundA, "Round E moves this to RoundE");
+        assert_eq!(
+            CURRENT_ROUND,
+            Owner::RoundA,
+            "the plan that lands a round's last row moves CURRENT_ROUND and this pin to that round; Round E completes UI-04"
+        );
     }
 
     #[test]
