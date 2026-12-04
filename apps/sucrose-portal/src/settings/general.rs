@@ -2024,7 +2024,7 @@ mod tests {
     fn settings_startup_options_without_a_task_scheduler_say_why_scheduler_cannot_be_chosen() {
         let options = startup_options(false, true);
         let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
-        let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
+        let unavailable = format!("Not available on {}.", super::os_display(std::env::consts::OS));
         assert_eq!(
             reasons,
             [None, None, None, Some(unavailable.as_str())],
@@ -2036,7 +2036,7 @@ mod tests {
 
     #[test]
     fn settings_startup_options_without_priority_startup_say_why_priority_cannot_be_chosen() {
-        let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
+        let unavailable = format!("Not available on {}.", super::os_display(std::env::consts::OS));
 
         let options = startup_options(true, false);
         let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
