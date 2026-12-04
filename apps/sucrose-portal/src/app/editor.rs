@@ -1838,7 +1838,8 @@ mod tests {
             2,
             "the upload and the download unit select each get their options again: {built:?}"
         );
-        // The new keys of the Rust-only texts have no German text yet (they fall back to English), the legacy ones do.
+        // German has texts of its own for the legacy keys and, since 05-14, for the Rust-only keys; a list of byte units or
+        // names can read the same in both languages, so several lists must differ, not all.
         let translated = german.iter().zip(&english).filter(|(new, old)| new != old).count();
         assert!(
             translated >= 3,
@@ -2002,8 +2003,9 @@ mod tests {
             "the pagination bar still says {:?}",
             en(jump)
         );
-        // The banner, the status bar and the quote ask again at the draw: the texts of the Rust-only keys are the English
-        // fallback in German, so what proves the switch is that the key is asked for in the new locale at all.
+        // The banner, the status bar and the quote ask again at the draw. The Rust-only Portal.Connection.Lost has a German
+        // text of its own since 05-14, but the legacy German file keeps Portal.Copyright and Portal.Release in English, so
+        // what proves the switch is that each key is asked for in the new locale at all.
         for key in ["Portal.Connection.Lost", "Portal.Copyright", "Portal.Release"] {
             assert!(
                 drawn(key).contains(&de(key).as_str()),

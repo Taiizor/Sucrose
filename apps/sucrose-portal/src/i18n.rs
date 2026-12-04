@@ -1072,6 +1072,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
+        // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
+        // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
+        // is looked up on disk and the text in the binary, so a binary built before the file was added fails here.
+        let key = "Portal.Connection.Lost";
+        let english = english(key);
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        for language in sucrose_core::language::ALL {
+            let locale = language.locale();
+            let own = locale != "en" && folder.join(format!("sucrose.{locale}.yml")).is_file();
+            let found = rust_i18n::t!(key, locale = locale).into_owned();
+            if own {
+                assert!(!found.is_empty() && found != english, "{locale}: {found}");
+            } else {
+                assert_eq!(found, english, "{locale}");
+            }
+        }
+    }
+
+    #[test]
     fn tr_count_picks_the_singular_text_for_one() {
         let one = tr_count_with("Portal.LibraryPage.CorruptMoved", 1, &[("bin", "Recycle Bin")]);
         assert_eq!(&*one, "1 corrupt theme was moved to the Recycle Bin.");
