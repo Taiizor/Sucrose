@@ -348,6 +348,43 @@ fn named(monitor: &OsWallpaper) -> Option<&str> {
     (!monitor.monitor_path.is_empty()).then_some(monitor.monitor_path.as_str())
 }
 
+/// Undoes the sets of an apply that failed part-way: every monitor that shows another picture now than in `before` gets
+/// the picture it showed then. The shell is read again to know which monitors changed (the OS can refuse the position
+/// after it took the picture), so a set that was refused outright causes no further write: a set fills the position
+/// and ends a slideshow even when the picture is the same. Best effort: a monitor that showed no picture keeps what it
+/// got, and what cannot be read or put back is logged.
+fn put_back(ops: &mut dyn OsWallpaperOps, before: &[OsWallpaper]) {
+    let now = match ops.monitors() {
+        Ok(now) => now,
+        Err(error) => {
+            tracing::warn!(%error, "os wallpaper rollback failed");
+            return;
+        }
+    };
+    let (mut restored, mut refused, mut left) = (0_usize, 0_usize, 0_usize);
+    for monitor in before {
+        let changed = now
+            .iter()
+            .find(|shown| shown.monitor_path == monitor.monitor_path)
+            .is_some_and(|shown| !same_path(&shown.file, &monitor.file));
+        if !changed {
+            continue;
+        }
+        if monitor.file.as_os_str().is_empty() {
+            left += 1;
+            continue;
+        }
+        match ops.set_wallpaper(named(monitor), &monitor.file) {
+            Ok(()) => restored += 1,
+            Err(error) => {
+                refused += 1;
+                tracing::warn!(%error, "os wallpaper rollback failed");
+            }
+        }
+    }
+    tracing::warn!(restored, refused, left, "os wallpaper rolled back");
+}
+
 /// The picture to store before `planned` is written, by the rule on [Ours]: none while a monitor shows a picture of
 /// ours; else the first picture, in the shell's index order, of the monitors `planned` changes (of every monitor for the
 /// entry that names them all), unless it is the path stored already.
@@ -379,8 +416,10 @@ fn picture_to_save<'a>(
 /// settings write; the shell's monitors and their pictures are read; the picture the user has is saved through `save`
 /// when the rule on [Ours] says so; the slideshow is turned off when asked; then each planned monitor is set in the
 /// shell's index order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read:
-/// nothing is written before the picture it would replace is known. Returns the files that were set, one for each
-/// planned monitor (one in all for the entry that names every monitor): pictures of ours from now on.
+/// nothing is written before the picture it would replace is known. A set that fails ends the apply and the monitors it
+/// had changed until then get the pictures back that they showed before (`put_back`); a slideshow that was turned off
+/// stays off. Returns the files that were set, one for each planned monitor (one in all for the entry that names every
+/// monitor): pictures of ours from now on.
 ///
 /// # Errors
 /// The reason the picture could not be set; it never names a path.
@@ -416,7 +455,10 @@ pub fn apply_background(
         ops.disable_slideshow()?;
     }
     for (index, (monitor, file)) in planned.iter().enumerate() {
-        ops.set_wallpaper(monitor.as_deref(), file)?;
+        if let Err(error) = ops.set_wallpaper(monitor.as_deref(), file) {
+            put_back(ops, &monitors);
+            return Err(error);
+        }
         match monitor {
             Some(_) => tracing::info!(monitor = index, "os wallpaper set"),
             None => tracing::info!(monitor = "all", "os wallpaper set"),
@@ -797,7 +839,8 @@ impl Driver {
         let still_asked =
             finished.failed.is_some() && waiting.is_none() && self.last.as_ref().is_some_and(|last| last.background);
         if still_asked && let Some(last) = self.last.as_mut() {
-            // The setting goes off and nothing is put back: the failure must not rewrite the picture it left alone.
+            // The setting goes off and no restore follows: an apply that failed before its first write left the pictures
+            // alone, and one that failed later put back what it had changed (apply_background).
             last.background = false;
         } else if let Some(reason) = &finished.failed {
             tracing::info!(%reason, "a failed apply of an older request was ignored");
@@ -893,9 +936,16 @@ mod tests {
         monitors: Vec<OsWallpaper>,
         /// The shell cannot be read.
         unreadable: bool,
+        /// The shell cannot be read any more after so many reads.
+        unreadable_after: Option<usize>,
+        reads: usize,
         slideshow: Option<bool>,
         disable: Result<bool, OsWallpaperError>,
-        fail_set_at: Option<usize>,
+        /// The set calls (counted from 0) the OS refuses.
+        refused_sets: Vec<usize>,
+        /// Whether a refused set changed the picture all the same, as when the position is refused after the picture
+        /// was taken.
+        refused_changes: bool,
         sets: usize,
     }
 
@@ -911,9 +961,12 @@ mod tests {
                     })
                     .collect(),
                 unreadable: false,
+                unreadable_after: None,
+                reads: 0,
                 slideshow: Some(false),
                 disable: Ok(true),
-                fail_set_at: None,
+                refused_sets: Vec::new(),
+                refused_changes: true,
                 sets: 0,
             }
         }
@@ -927,7 +980,8 @@ mod tests {
     impl OsWallpaperOps for Fake {
         fn monitors(&mut self) -> Result<Vec<OsWallpaper>, OsWallpaperError> {
             self.log.borrow_mut().push("monitors".to_owned());
-            if self.unreadable {
+            self.reads += 1;
+            if self.unreadable || self.unreadable_after.is_some_and(|reads| self.reads > reads) {
                 return Err(OsWallpaperError::new("the shell cannot be read"));
             }
             Ok(self.monitors.clone())
@@ -947,12 +1001,15 @@ mod tests {
             let index = self.sets;
             self.sets += 1;
             self.log.borrow_mut().push(format!("set {}", monitor.unwrap_or("all")));
-            for shown in &mut self.monitors {
-                if monitor.is_none_or(|path| shown.monitor_path == path) {
-                    shown.file = file.to_path_buf();
+            let refused = self.refused_sets.contains(&index);
+            if !refused || self.refused_changes {
+                for shown in &mut self.monitors {
+                    if monitor.is_none_or(|path| shown.monitor_path == path) {
+                        shown.file = file.to_path_buf();
+                    }
                 }
             }
-            if self.fail_set_at == Some(index) {
+            if refused {
                 return Err(OsWallpaperError::new("the OS refused the picture"));
             }
             Ok(())
@@ -1449,6 +1506,115 @@ mod tests {
     }
 
     #[test]
+    fn a_set_that_fails_puts_back_the_pictures_the_apply_had_changed() {
+        let scratch = Scratch::new("rollback");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", Some(image::ImageFormat::Png));
+        let before = [
+            ("m-b", r"C:\Pictures\second.jpg"),
+            ("m-a", r"C:\Pictures\first.jpg"),
+            ("m-c", r"C:\Pictures\third.jpg"),
+        ];
+        let pictures = before.map(|(_, file)| PathBuf::from(file));
+        let two = request(
+            &scratch,
+            DisplayScreenType::PerDisplay,
+            vec![target(Some("m-a"), "A"), target(Some("m-b"), "B")],
+        );
+        // The second set is refused after it changed the picture (the position after the picture): both monitors get
+        // their pictures back, in the shell's order, and the monitor that was not planned is never written.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &before);
+        ops.refused_sets = vec![1];
+        assert!(apply_background(&mut ops, &two, &mut |_| Ok(())).is_err());
+        assert_eq!(
+            *log.borrow(),
+            vec!["monitors", "set m-b", "set m-a", "monitors", "set m-b", "set m-a"]
+        );
+        assert_eq!(ops.pictures(), pictures);
+        // A put-back the OS refuses too is tried for every monitor, and the answer stays the failure of the apply.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &before);
+        ops.refused_sets = vec![1, 2, 3];
+        assert!(apply_background(&mut ops, &two, &mut |_| Ok(())).is_err());
+        assert_eq!(writes(&log), vec!["set m-b", "set m-a", "set m-b", "set m-a"]);
+        // The first set is refused outright: nothing changed, so nothing is written again.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &before);
+        ops.refused_sets = vec![0];
+        ops.refused_changes = false;
+        assert!(apply_background(&mut ops, &two, &mut |_| Ok(())).is_err());
+        assert_eq!(*log.borrow(), vec!["monitors", "set m-b", "monitors"]);
+        assert_eq!(ops.pictures(), pictures);
+        // The entry for every monitor: each monitor gets its own picture back, and one that showed none keeps what it got.
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let all = request(
+            &scratch,
+            DisplayScreenType::SameDuplicate,
+            vec![target(Some("m-a"), "A")],
+        );
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", r"C:\Pictures\first.jpg"), ("m-b", "")]);
+        ops.refused_sets = vec![0];
+        assert!(apply_background(&mut ops, &all, &mut |_| Ok(())).is_err());
+        assert_eq!(*log.borrow(), vec!["monitors", "set all", "monitors", "set m-a"]);
+        assert_eq!(ops.pictures(), [PathBuf::from(r"C:\Pictures\first.jpg"), thumbnail]);
+        // A shell that cannot be read after the failure: nothing more is written.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &before);
+        ops.refused_sets = vec![0];
+        ops.unreadable_after = Some(1);
+        assert!(apply_background(&mut ops, &two, &mut |_| Ok(())).is_err());
+        assert_eq!(*log.borrow(), vec!["monitors", "set m-b", "monitors"]);
+    }
+
+    #[test]
+    fn an_apply_that_fails_after_its_first_set_turns_the_setting_off_with_the_pictures_put_back() {
+        let scratch = Scratch::new("rollback-driver");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", Some(image::ImageFormat::Png));
+        let before = [("m-a", r"C:\Pictures\first.jpg"), ("m-b", r"C:\Pictures\second.jpg")];
+        let log = new_log();
+        let mut ops = Fake::new(&log, &before);
+        ops.refused_sets = vec![1];
+        let mut driver = Driver::new(true);
+        let wanted = Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(true, false, vec![target(Some("m-a"), "A"), target(Some("m-b"), "B")])
+        };
+        let mut stored = String::new();
+
+        let (generation, job) = driver.follow(wanted.clone(), "").expect("an apply");
+        let ran = run_job(&mut ops, &job, &mut |path| {
+            stored = path.to_owned();
+            Ok(())
+        });
+        let next = driver.done(
+            &Finished {
+                generation,
+                failed: ran.failed.as_ref().map(ToString::to_string),
+                set: ran.set.clone(),
+            },
+            &stored,
+        );
+
+        assert!(ran.failed.is_some() && ran.set.is_empty());
+        assert!(next.turn_off && next.job.is_none());
+        assert_eq!(ops.pictures(), before.map(|(_, file)| PathBuf::from(file)));
+        assert_eq!(
+            stored, r"C:\Pictures\first.jpg",
+            "the picture was saved before the first set"
+        );
+        // The stored value follows as off: no restore starts, and none is needed.
+        let off = Wanted {
+            background: false,
+            ..wanted
+        };
+        assert!(driver.follow(off, &stored).is_none());
+    }
+
+    #[test]
     fn a_shell_that_cannot_be_read_changes_nothing() {
         let scratch = Scratch::new("unreadable");
         theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
@@ -1558,7 +1724,7 @@ mod tests {
         // Every monitor is tried, and the first refusal is the answer.
         let log = new_log();
         let mut ops = Fake::new(&log, &[("m-a", &thumbnail), ("m-b", &thumbnail)]);
-        ops.fail_set_at = Some(0);
+        ops.refused_sets = vec![0];
         assert!(restore_background(&mut ops, &saved, &rule).is_err());
         assert_eq!(*log.borrow(), vec!["monitors", "set m-a", "set m-b"]);
         // A shell that cannot be read: nothing is written.
