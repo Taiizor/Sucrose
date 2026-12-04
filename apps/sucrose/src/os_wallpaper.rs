@@ -757,6 +757,9 @@ pub struct Driver {
     earlier_libraries: Vec<PathBuf>,
     /// The files the applies of this run set ([Ours::set]).
     set: Vec<PathBuf>,
+    /// The request whose apply failed, as it was asked (Background Image on): it is not tried again while the same is
+    /// asked, whether or not the off value could be stored.
+    failed_for: Option<Wanted>,
 }
 
 /// Adds `path` to `list` unless it is empty or there already.
@@ -787,6 +790,7 @@ impl Driver {
             approved: false,
             earlier_libraries: Vec::new(),
             set: Vec::new(),
+            failed_for: None,
         }
     }
 
@@ -795,8 +799,17 @@ impl Driver {
     /// waits, and a newer one replaces it). Background Image going off after it was on asks for a restore, which puts the
     /// saved picture back where a picture of ours is on show ([Ours]). A library folder that is not the one of the last
     /// look is remembered as an earlier one, so its thumbnails stay ours after a move.
+    ///
+    /// A request whose apply failed is not tried again while the same is asked: the failure turns Background Image off,
+    /// but where that value cannot be stored (no settings file, a file of a newer build, a write error) the settings
+    /// keep asking for it, and every new try would fail, toast and ask again without end. A look that asks anything
+    /// else (another theme, another monitor, the setting off) forgets the failure, so a real change tries once more.
     pub fn follow(&mut self, wanted: Wanted, saved: &str) -> Option<(u64, Job)> {
-        if !self.capable || self.last.as_ref() == Some(&wanted) {
+        if !self.capable || self.failed_for.as_ref() == Some(&wanted) {
+            return None;
+        }
+        self.failed_for = None;
+        if self.last.as_ref() == Some(&wanted) {
             return None;
         }
         if let Some(last) = &self.last
@@ -851,7 +864,8 @@ impl Driver {
 
     /// A job ended. The files it set are remembered as ours. A failed apply turns Background Image off only when it still
     /// is what was asked: a result that comes after a newer request (a job waiting, or the setting changed meanwhile)
-    /// changes nothing (05-08 review N-1). The job that waited starts now, with `saved` as stored now and the files
+    /// changes nothing (05-08 review N-1). The request that failed is remembered as it was asked, so the same request
+    /// is not tried again ([Driver::follow]). The job that waited starts now, with `saved` as stored now and the files
     /// that were set until now.
     pub fn done(&mut self, finished: &Finished, saved: &str) -> Next {
         for file in &finished.set {
@@ -871,6 +885,7 @@ impl Driver {
         if still_asked && let Some(last) = self.last.as_mut() {
             // The setting goes off and no restore follows: an apply that failed before its first write left the pictures
             // alone, and one that failed later put back what it had changed (apply_background).
+            self.failed_for = Some(last.clone());
             last.background = false;
         } else if let Some(reason) = &finished.failed {
             tracing::info!(%reason, "a failed apply of an older request was ignored");
@@ -2215,6 +2230,66 @@ mod tests {
         let (generation, _) = driver.follow(asking(true, false, placed), "").expect("an apply");
         let next = driver.done(&failed(generation + 7), "");
         assert!(!next.turn_off && next.job.is_none());
+    }
+
+    #[test]
+    fn a_failed_apply_is_not_tried_again_while_the_same_is_asked() {
+        let placed = vec![target(Some("m-a"), "A")];
+        let failed = |generation| Finished {
+            generation,
+            failed: Some("no thumbnail".to_owned()),
+            set: Vec::new(),
+        };
+        // The settings cannot be saved (no settings file): the failure cannot turn Background Image off, so the service
+        // keeps asking for the same after every event.
+        let mut settings = sucrose_config::model::Settings::default();
+        settings.engine.background_image = true;
+        let mut host = SettingsHost::unsaved(settings);
+        let asked = |host: &SettingsHost, targets: &[PlanTarget]| {
+            asking(host.settings().engine.background_image, false, targets.to_vec())
+        };
+        let mut driver = Driver::new(true);
+        let (generation, _) = driver.follow(asked(&host, &placed), "").expect("an apply");
+        assert!(driver.done(&failed(generation), "").turn_off);
+        let events = background_failed(&mut host);
+        assert_eq!(events.len(), 2, "the Portal is told once");
+        assert!(
+            host.settings().engine.background_image,
+            "the off value could not be stored"
+        );
+        for look in ["the look after the failure", "the next event", "a third look"] {
+            assert!(driver.follow(asked(&host, &placed), "").is_none(), "{look}");
+        }
+        // A real change tries once more: another theme on the monitor.
+        let other = vec![target(Some("m-a"), "B")];
+        let (generation, job) = driver
+            .follow(asked(&host, &other), "")
+            .expect("another theme is a new request");
+        assert_eq!(job.apply.expect("an apply").targets, other);
+        // That one fails too and is not tried again either; the first request is new again (the theme changed back).
+        assert!(driver.done(&failed(generation), "").turn_off);
+        assert!(driver.follow(asked(&host, &other), "").is_none());
+        assert!(driver.follow(asked(&host, &placed), "").is_some());
+
+        // The off value was stored: the look at it starts no restore, and off then on again tries once more.
+        let mut driver = Driver::new(true);
+        let (generation, _) = driver
+            .follow(asking(true, false, placed.clone()), "")
+            .expect("an apply");
+        assert!(driver.done(&failed(generation), "").turn_off);
+        assert!(driver.follow(asking(true, false, placed.clone()), "").is_none());
+        assert!(
+            driver.follow(asking(false, false, placed.clone()), "kept").is_none(),
+            "no restore"
+        );
+        assert!(
+            driver.follow(asking(false, false, placed.clone()), "kept").is_none(),
+            "the same look"
+        );
+        let (_, job) = driver
+            .follow(asking(true, false, placed), "kept")
+            .expect("turned on again");
+        assert!(job.apply.is_some() && !job.restore);
     }
 
     #[test]
