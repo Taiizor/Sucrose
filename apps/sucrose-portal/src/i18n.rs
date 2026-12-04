@@ -1071,6 +1071,43 @@ mod tests {
         );
     }
 
+    /// `text` without the Arabic and Hebrew vowel marks: the legacy files carry them, the machine translations leave them
+    /// out, so a translation is compared with a legacy text without them.
+    fn without_marks(text: &str) -> String {
+        text.chars()
+            .filter(|c| {
+                !matches!(
+                    *c,
+                    '\u{0591}'..='\u{05C7}' | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}'
+                )
+            })
+            .collect()
+    }
+
+    /// The locales that have Rust-only texts of their own (a `sucrose.<xx>.yml`), English included.
+    fn locales_with_rust_only_texts() -> Vec<&'static str> {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        sucrose_core::language::ALL
+            .iter()
+            .map(|language| language.locale())
+            .filter(|locale| folder.join(format!("sucrose.{locale}.yml")).is_file())
+            .collect()
+    }
+
+    #[test]
+    fn the_wallpaper_group_heading_is_the_label_of_the_wallpaper_tab() {
+        // The Wallpaper settings page sits under the tab Portal.MainWindow.MenuWallpaper (legacy) and opens with the group
+        // Portal.SettingsPage.GroupWallpaper (Rust-only): one English word, so one word in each language.
+        for locale in locales_with_rust_only_texts() {
+            let text = |key: &str| without_marks(&rust_i18n::t!(key, locale = locale));
+            assert_eq!(
+                text("Portal.SettingsPage.GroupWallpaper"),
+                text("Portal.MainWindow.MenuWallpaper"),
+                "{locale}"
+            );
+        }
+    }
+
     #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
