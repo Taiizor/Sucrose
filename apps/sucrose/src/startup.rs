@@ -346,6 +346,30 @@ fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs) -> Result<App
     })
 }
 
+/// Removes every start entry of Sucrose's own that exists, one result per mode, for the Round E installer's migration
+/// (D-05) and its uninstaller (D-10): the Run value and its Task Manager flag, the task `\Sucrose\Sucrose.Service`, and
+/// Sucrose's token in the Userinit value. Only the last asks the user (a UAC prompt), so it is only removed when the
+/// token is there; a token that cannot be read is tried, as the removal of an absent token writes nothing. The C# entries
+/// are never touched. A call can wait for that prompt: it belongs on a worker, never on a loop.
+#[allow(
+    dead_code,
+    reason = "called by the Round E installer migration (D-05) and uninstaller (D-10)"
+)]
+pub fn remove_all_startup_entries(os: &dyn StartupOs, exe: &Path) -> Vec<(StartupMode, Result<(), PlatformError>)> {
+    OWNED_MODES
+        .iter()
+        .map(|mode| {
+            let there = os.exists(*mode, exe).unwrap_or(true);
+            let result = if needs_removal(*mode, there) {
+                os.disable(*mode)
+            } else {
+                Ok(())
+            };
+            (*mode, result)
+        })
+        .collect()
+}
+
 /// Normal or Scheduler: the chosen mode's entry first; the setting follows on the loop.
 fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs) -> Result<Applied, StartupChange> {
     let failed = if mode == StartupMode::Scheduler {
@@ -619,6 +643,7 @@ mod tests {
 
     const NORMAL: StartupMode = StartupMode::Normal;
     const SCHEDULER: StartupMode = StartupMode::Scheduler;
+    const PRIORITY: StartupMode = StartupMode::Priority;
 
     /// An OS that remembers what it was asked and can be told to fail, per mode.
     #[derive(Default)]
@@ -637,6 +662,10 @@ mod tests {
         unreadable: Vec<StartupMode>,
         /// The modes whose entry starts another path: it exists, and `state` says absent.
         elsewhere: Vec<StartupMode>,
+        /// The modes whose elevation prompt the user refuses: their `enable` and `disable` change nothing and fail.
+        uac_refused: Vec<StartupMode>,
+        /// The modes whose write the OS did not keep: `enable` fails and the original value is back.
+        not_kept: Vec<StartupMode>,
         calls: RefCell<Vec<(&'static str, StartupMode)>>,
     }
 
@@ -668,6 +697,12 @@ mod tests {
     impl StartupOs for FakeOs {
         fn enable(&self, mode: StartupMode, _: &Path) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push(("enable", mode));
+            if self.uac_refused.contains(&mode) {
+                return Err(ElevateError::UacRefused.into());
+            }
+            if self.not_kept.contains(&mode) {
+                return Err(ElevateError::NotKept.into());
+            }
             if self.fail_enable.contains(&mode) {
                 if let Some(present) = self.present_after_failed_enable {
                     self.set(mode, present);
@@ -682,6 +717,9 @@ mod tests {
 
         fn disable(&self, mode: StartupMode) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push(("disable", mode));
+            if self.uac_refused.contains(&mode) {
+                return Err(ElevateError::UacRefused.into());
+            }
             if self.fail_disable.contains(&mode) {
                 if let Some(present) = self.present_after_failed_disable {
                     self.set(mode, present);
@@ -925,6 +963,206 @@ mod tests {
         );
 
         assert_eq!(stored(&host), 0);
+    }
+
+    #[test]
+    fn priority_from_normal_adds_the_token_then_removes_the_run_value() {
+        let scratch = Scratch::new("priority-from-normal");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs::with(&[NORMAL]);
+
+        assert_eq!(set_startup(PRIORITY, exe(), &os, &mut host), StartupChange::Enabled);
+
+        assert_eq!(stored(&host), 2);
+        assert_eq!(
+            os.calls(),
+            [("enable", PRIORITY), ("disable", NORMAL), ("disable", SCHEDULER)],
+            "the token first, the others after, and no prompt for a token that is not there"
+        );
+        assert!(os.has(PRIORITY) && !os.has(NORMAL), "exactly one entry, the chosen one");
+    }
+
+    #[test]
+    fn priority_refused_keeps_the_run_value_and_run_startup() {
+        let scratch = Scratch::new("priority-refused");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL])
+        };
+
+        let change = set_startup(PRIORITY, exe(), &os, &mut host);
+
+        assert_eq!(change, StartupChange::UacRefused);
+        assert_eq!(startup_refusal_of(change), Some(StartupRefusal::UacRefused));
+        assert_eq!(stored(&host), 1, "RunStartup stays");
+        assert!(os.has(NORMAL), "the Run value stays");
+        assert_eq!(os.calls(), [("enable", PRIORITY)], "nothing else is written or removed");
+    }
+
+    #[test]
+    fn leaving_priority_refused_takes_the_task_back() {
+        let scratch = Scratch::new("leaving-priority-refused");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[PRIORITY])
+        };
+
+        let change = set_startup(SCHEDULER, exe(), &os, &mut host);
+
+        assert_eq!(change, StartupChange::UacRefused);
+        assert_eq!(stored(&host), 2, "RunStartup stays");
+        assert!(os.has(PRIORITY), "the token stays");
+        assert!(!os.has(SCHEDULER), "the task written first is taken back");
+        assert_eq!(
+            os.calls(),
+            [
+                ("enable", SCHEDULER),
+                ("disable", NORMAL),
+                ("disable", PRIORITY),
+                ("disable", SCHEDULER)
+            ],
+            "the task, the cheap removal, the refused prompt, then the task goes again"
+        );
+    }
+
+    #[test]
+    fn priority_to_none_removes_the_token() {
+        let scratch = Scratch::new("priority-to-none");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs::with(&[PRIORITY]);
+
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+
+        assert_eq!(stored(&host), 0);
+        assert!(!os.has(PRIORITY));
+        assert_eq!(
+            os.calls(),
+            [("disable", NORMAL), ("disable", SCHEDULER), ("disable", PRIORITY)]
+        );
+    }
+
+    #[test]
+    fn priority_to_none_refused_changes_nothing() {
+        let scratch = Scratch::new("priority-to-none-refused");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[PRIORITY])
+        };
+
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::UacRefused
+        );
+
+        assert_eq!(stored(&host), 2);
+        assert!(os.has(PRIORITY));
+    }
+
+    #[test]
+    fn priority_without_a_token_never_asks_for_a_prompt_on_other_changes() {
+        let scratch = Scratch::new("no-token-no-prompt");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL])
+        };
+
+        assert_eq!(set_startup(SCHEDULER, exe(), &os, &mut host), StartupChange::Scheduled);
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+
+        assert!(
+            os.calls().iter().all(|call| *call != ("disable", PRIORITY)),
+            "{:?}",
+            os.calls()
+        );
+    }
+
+    #[test]
+    fn priority_chosen_again_with_its_token_there_asks_nothing() {
+        let scratch = Scratch::new("priority-again");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[PRIORITY])
+        };
+
+        assert_eq!(set_startup(PRIORITY, exe(), &os, &mut host), StartupChange::Enabled);
+
+        assert_eq!(stored(&host), 2);
+        assert!(os.calls().iter().all(|call| call.0 != "enable"), "{:?}", os.calls());
+    }
+
+    #[test]
+    fn priority_read_back_mismatch_is_entry_not_kept() {
+        let scratch = Scratch::new("priority-not-kept");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs {
+            not_kept: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL])
+        };
+
+        let change = set_startup(PRIORITY, exe(), &os, &mut host);
+
+        assert_eq!(change, StartupChange::EntryNotKept);
+        assert_eq!(startup_refusal_of(change), Some(StartupRefusal::EntryNotKept));
+        assert_eq!(stored(&host), 1, "RunStartup stays");
+        assert!(os.has(NORMAL));
+        assert_eq!(
+            os.calls(),
+            [("enable", PRIORITY)],
+            "the value was written back by the elevated step"
+        );
+    }
+
+    #[test]
+    fn remove_all_startup_entries_asks_for_uac_only_when_the_token_is_present() {
+        // No token: the Run value and the task go without a prompt.
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL, SCHEDULER])
+        };
+
+        let results = remove_all_startup_entries(&os, exe());
+
+        assert!(results.iter().all(|(_, result)| result.is_ok()), "{results:?}");
+        assert_eq!(results.len(), 3, "one result per mode of Sucrose's own");
+        assert!(!os.has(NORMAL) && !os.has(SCHEDULER));
+        assert_eq!(os.calls(), [("disable", NORMAL), ("disable", SCHEDULER)], "no prompt");
+
+        // With the token: its removal is asked for, once.
+        let os = FakeOs::with(&[NORMAL, PRIORITY]);
+        let results = remove_all_startup_entries(&os, exe());
+        assert!(results.iter().all(|(_, result)| result.is_ok()), "{results:?}");
+        assert!(!os.has(PRIORITY) && !os.has(NORMAL));
+        assert_eq!(
+            os.calls().iter().filter(|call| **call == ("disable", PRIORITY)).count(),
+            1
+        );
+
+        // A refused prompt is that mode's own error and does not stop the others.
+        let os = FakeOs {
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL, PRIORITY])
+        };
+        let results = remove_all_startup_entries(&os, exe());
+        assert!(!os.has(NORMAL), "the Run value went");
+        assert!(os.has(PRIORITY), "the token stays");
+        assert!(
+            results
+                .iter()
+                .any(|(mode, result)| *mode == PRIORITY
+                    && *result == Err(PlatformError::Elevate(ElevateError::UacRefused))),
+            "{results:?}"
+        );
     }
 
     #[test]
