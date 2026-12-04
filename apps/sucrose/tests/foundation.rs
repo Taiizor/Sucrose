@@ -91,8 +91,13 @@ fn a_culture_change_relabels_the_tray_within_a_second() {
     if !service_runs("a_culture_change_relabels_the_tray_within_a_second") {
         return;
     }
-    // The tray is shown, as tests/portal.rs does for its tray tests.
-    let service = TestService::start("culture-tray", &json!({ "General": { "AppVisible": true } }));
+    // The tray is shown, as tests/portal.rs does for its tray tests. English is stored, so the service starts in English
+    // whatever the OS language is: on a German machine it would start in German otherwise, and the change below would
+    // change nothing.
+    let service = TestService::start(
+        "culture-tray",
+        &json!({ "General": { "AppVisible": true, "Culture": "EN" } }),
+    );
     let (mut portal, first) = PortalClient::hello(&service, None);
     assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
 
@@ -102,9 +107,11 @@ fn a_culture_change_relabels_the_tray_within_a_second() {
         portal.next_event(),
         Some(PortalEvent::Changed(SettingChange::Culture(Some("DE".to_owned()))))
     );
+    // Only the change can write this line (the start wrote `code="en" source=settings`), so the relabel that follows it
+    // is the one the change caused.
     let (applied, updated) = two_lines_in_order(
         &service,
-        "service language applied code=\"de\"",
+        "service language applied code=\"de\" source=settings",
         "tray menu updated locale=\"de\"",
     )
     .expect("the service log holds the language line and then the relabel line");

@@ -3564,6 +3564,9 @@ fn a_memory_rule_pauses_the_wallpaper() {
     let service = TestService::start(
         "memory-rule",
         &json!({
+            // The service words its tray texts in the stored language, else in the OS language: English is stored, so
+            // the rule line reads "Paused: Memory Usage" on a machine of any language.
+            "General": { "Culture": "EN" },
             "Engine": { "Gif": "XavierLive" },
             "Backgroundog": {
                 "PerformanceCounter": true,
