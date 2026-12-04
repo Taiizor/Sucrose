@@ -457,8 +457,14 @@ fn may_exit(done: bool, moving: bool, startup_running: bool) -> bool {
 }
 
 /// Whether a startup request on its worker still holds the exit: it does until it ends or the exit gave up waiting for
-/// it ([`STARTUP_EXIT_WAIT_MS`]). Giving up can leave an entry written without its setting (the elevated step of
-/// Priority finished after the service left); the user chooses the mode again to repair it.
+/// it ([`STARTUP_EXIT_WAIT_MS`]), whatever its mode (a prompt left open, a Task Scheduler call that hangs, a
+/// take-back). Giving up lets the service exit while the worker still runs: the worker ends with the process, its
+/// take-back never runs, and start entries can stay that the setting does not name. Leaving Priority is the certain
+/// case: the new Run value or task is written before the prompt that removes the token, so both stay and RunStartup
+/// stays 2. Entering Priority, a token the elevated step writes after the service left stays next to the old entry.
+/// Nothing here looks for or removes such entries (a service with another data folder must not delete an entry another
+/// install relies on); the next mode chosen in the Portal settles them, as every request removes the other modes'
+/// entries (`docs/FEATURES.md`, the startup row).
 fn startup_holds_exit(running: bool, gave_up: bool) -> bool {
     running && !gave_up
 }
@@ -3387,7 +3393,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }
             Flow::Continue
         }
-        // A closing service waited long enough for a startup request (an elevation prompt that stays open): it exits now.
+        // A closing service waited long enough for a startup request of any mode (an elevation prompt that stays open,
+        // a Task Scheduler call that hangs, a take-back): it exits now and the worker ends with the process. What that
+        // can leave behind is listed at `startup_holds_exit`: the new entry next to the Priority token when the prompt
+        // that removes the token was still open, or a token written after the exit. Nothing is reconciled here; the
+        // next mode chosen in the Portal settles it.
         LoopEvent::Timer(STARTUP_EXIT_TIMER) => {
             timers.kill(STARTUP_EXIT_TIMER);
             startup_exit_armed = false;
