@@ -1,0 +1,157 @@
+---
+phase: 05-m4-product-features
+plan: 19
+subsystem: lock-screen-spike
+tags: [desk-10, d-16, lock-screen, credential-provider, logonui, xaml-hook, spike, windows-bindgen]
+requires:
+  - phase: 05-m4-product-features
+    provides: "Round A checkpoint 05-18 (no code dependency; the spike is an isolated crate outside the workspace)"
+provides:
+  - "exp/LockScreen/Sucrose.LockScreenSpike: a separate Cargo project (own empty [workspace], +crt-static) with the dummy ICredentialProvider DLL, the XAML hook worker, spike.exe and the gen-xaml generator"
+  - "S0 ready: spike.exe s0 <png> (Windows.System.UserProfile.LockScreen.SetImageFileAsync, no admin) after printing the current picture"
+  - "S1 ready: sucrose_lockscreen_spike.dll (spike CLSID, no tile, worker from SetUsageScenario only inside LogonUI.exe and only while the dead-man config is armed) and the installer verbs install, arm, uninstall, clean-legacy and status"
+  - "cargo xtask lockscreen-spike package: target/lockscreen-spike/package with the DLL, spike.exe, the runbook, a test picture and SHA256SUMS.txt"
+  - "05-19-LOCKSCREEN-RUNBOOK.md: VM setup, S0, S1 and S1-host steps, legacy cleanup, recovery (Hyper-V revert, dead-man, restore point, offline hive from WinRE)"
+affects: [05-20, gsd-verify-work, desk-10-round-f]
+plan_head_before: d314baa82ae30e0498c7919159fd2a686f12094f
+plan_head_after: d6efb865f8d331207572ac7d3c7fe6873fe05b70
+key-files:
+  created:
+    - exp/LockScreen/Sucrose.LockScreenSpike/Cargo.toml
+    - exp/LockScreen/Sucrose.LockScreenSpike/Cargo.lock
+    - exp/LockScreen/Sucrose.LockScreenSpike/.cargo/config.toml
+    - exp/LockScreen/Sucrose.LockScreenSpike/.gitignore
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/lib.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/config.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/paths.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/registry.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/hook.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/xaml.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/bin/spike.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/src/bin/gen-xaml.rs
+    - exp/LockScreen/Sucrose.LockScreenSpike/tests/dll_load.rs
+    - xtask/src/lockscreen_spike.rs
+    - .planning/phases/05-m4-product-features/05-19-LOCKSCREEN-RUNBOOK.md
+  modified:
+    - xtask/src/main.rs
+key-decisions:
+  - "No DECISIONS entry in this plan (the plan assigns none; D-054 is taken, D-055 is 05-20's)"
+  - "The XAML bindings are generated into the spike (src/xaml.rs, 340 KB, committed) because the windows crate 0.62 has no Windows.UI.Xaml namespace; only the Window, UIElement, FrameworkElement, Image, WriteableBitmap and VisualTreeHelper family is emitted and every other type is referenced from the windows crate"
+  - "The worker never starts from DllMain; DllCanUnloadNow is always S_FALSE so the hook procedure's code stays mapped"
+requirements-completed: []
+duration: not measured end to end (one context compaction in the middle)
+completed: 2026-12-04
+status: complete
+actuals:
+  tokens: 113000   # chars/4 over the files written: about 28000 hand-written (Rust, runbook, xtask) plus about 85000 generated (src/xaml.rs); Cargo.lock and Cargo.toml add under 2000
+  tasks: 2
+  commits: 3
+---
+
+# Phase 05 Plan 19: Lock screen spike Summary
+
+**The DESK-10 spike is built, tested in-process and packaged but not run on any lock screen: a dummy credential provider DLL with a dead-man config and a crash-proof XAML hook (synthetic 960x540 frames at 30 fps onto `LockLogonImage` and `SwapLockLogonImage`), `spike.exe` with S0 and the guarded installer, generated Windows.UI.Xaml bindings, `cargo xtask lockscreen-spike package` and the recovery runbook. DESK-10 stays open until Round F.**
+
+## What was run and what was only read
+
+Run on this machine (build, in-process test, package, read-only status only):
+
+- `cargo fmt --all` (no diff), `cargo clippy --workspace --all-targets -- -D warnings` (exit 0) and `cargo clippy --all-targets --features gen-xaml -- -D warnings` in the spike (exit 0).
+- `cargo test --manifest-path exp/LockScreen/Sucrose.LockScreenSpike/Cargo.toml`: 31 library tests, 4 `spike.exe` tests, 1 DLL load test, 0 failed. `cargo test -p xtask lockscreen`: 2 passed.
+- `cargo xtask lockscreen-spike package` (release, `--locked`, static CRT): the package folder holds the DLL, `spike.exe`, the runbook, `test-lockscreen.png` and `SHA256SUMS.txt`. Neither binary imports a vcruntime, msvcp or api-ms-win-crt DLL (imports: kernel32, advapi32, combase, ntdll, oleaut32, shell32, the WinRT and synch api-sets, plus user32 for the DLL).
+- `spike.exe status` (read-only) from the package. Output, redacted of nothing sensitive (it holds no user-profile path): spike CLSID `{5C5047F6-977C-449E-9D72-B73D5EB9B72F}` absent (CLSID key, provider list key, no InprocServer32); legacy `{7C4B13B8-439D-4F18-A7F0-18DCEE32A001}` CLSID key and provider list key present, InprocServer32 points to the old `src\Sucrose\Package\net11.0-windows\x64\Native\Sucrose.LockScreen.Core.dll` which is MISSING, so `clean-legacy` would judge it stale; config absent (the DLL is disarmed); no log; no lock screen picture reported (Windows spotlight or none set).
+
+Only read or only compiled, never executed here:
+
+- Not run, by the machine-safety rules: `spike.exe install`, `uninstall`, `arm`, `s0`, `clean-legacy`; `DllRegisterServer` and `DllUnregisterServer`; any HKLM write; any lock, sign-out or LogonUI contact.
+- The XAML and Win32 half of `hook.rs` (the worker thread, `EnumWindows`, the `WH_GETMESSAGE` procedure, `Window::Current`, the swap and restore through the generated bindings, the `WriteableBitmap` pixel write) compiles and passes clippy but has never run. It can only run inside `LogonUI.exe`; its first real run is 05-20. The generated vtable layouts and IIDs come from the OS metadata and are unproven until then.
+- `cargo xtask ci` and `cargo test --workspace` were not run (the CEF dist is not fetched on this checkout); only their fmt and clippy steps were run, plus the spike's and xtask's tests above. The spike is outside the workspace and Windows-only, so the Linux and macOS workspace builds are unaffected (the only workspace change is the `lockscreen-spike` subcommand in xtask).
+
+## Accomplishments
+
+- Task 1 (tracer): the crate, the dummy provider (0 fields, 0 credentials, `NO_DEFAULT`, no auto-logon), the four DLL exports each wrapped in `catch_unwind`, the host check (`LogonUI.exe` only), the dead-man config (`valid_until` at most 2 h ahead, 30 min written by the installer), the registry module (refuses a DLL outside `%ProgramFiles%`, deletes exactly two keys), `spike.exe` (elevation gate exit 5, ACL through `icacls`, reparse-point checks, `reg export` backup before the legacy cleanup), the in-process DLL load test and the package step.
+- Task 2: the frame generator, the depth-first element search (depth limit 60), the fail-safe `Session` (disarmed config, second start ignored, error restores newest first and stops for good), the 30 s give-up rule, the fps meter, the worker and hook procedure, the generated XAML bindings, `gen-xaml`, and a test that `SetUsageScenario` outside LogonUI starts no worker. The runbook's expected log lines were aligned with what the hook writes.
+
+## Task commits
+
+| Task | Commit | Content |
+|---|---|---|
+| 1 | 8237df2f | feat: the spike crate, its installer and the package step |
+| 2 RED | 72b0b8dc | test: failing tests for the frame generator, tree search and fail-safe |
+| 2 GREEN | d6efb865 | feat: the XAML hook, generated XAML bindings, fail-safe and gen-xaml |
+
+RED evidence (`cargo test --lib` on the stubs, recorded before the GREEN commit): `test result: FAILED. 15 passed; 15 failed` with every hook test panicking on `not implemented: ...` (a new session, the frame generator, the tree search, should_give_up, a new meter). GREEN: 31 library tests pass. The orchestrator's `tdd_mode` is off; Task 2 carries `tdd="true"`, so the cycle was followed by hand.
+
+## Names later plans rely on
+
+- Spike CLSID `{5C5047F6-977C-449E-9D72-B73D5EB9B72F}`, name "Sucrose Lock Screen Spike"; DLL file `sucrose_lockscreen_spike.dll`.
+- Data folder `%ProgramData%\Sucrose\LockScreenSpike` (`config.json`, `Logs\spike.log`); install folder `%ProgramFiles%\Sucrose\LockScreenSpike`. Neither was created here.
+- Config JSON `{enabled, valid_until}` (Unix seconds); window 1800 s, maximum accepted 7200 s ahead.
+- `spike.exe` verbs: `status`, `s0 <png>`, `install`, `arm`, `uninstall [--purge]`, `clean-legacy`.
+- Package: `cargo xtask lockscreen-spike package` writes `target/lockscreen-spike/package`.
+- Hook: window class `LogonUI Logon Window`, XAML names `LockLogonImage` and `SwapLockLogonImage`, registered message `SucroseLockScreenSpikeTick`, frame 960x540 BGRA at 30 per second; `hook::start_worker`, `hook::worker_started`.
+- Log lines (see the runbook, section 4, step 6): `SetUsageScenario: decision=Armed in_logonui=true`, `hook: installed on thread ...`, `hook: swapped LockLogonImage`, `hook: ... fps (target 30)`, `hook: restored ...`, `hook: error ...`, `hook: no lock screen image found within 30 s`.
+- The generator: `cargo run --features gen-xaml --bin gen-xaml` (optional `windows-bindgen =0.65.0`) rewrites `src/xaml.rs` with a provenance header.
+- Attribution and modification notice for the ported Windhawk mod (GPL-3.0, D-19) sit in `lib.rs`, `hook.rs` and `spike.rs`.
+
+## Deviations from Plan
+
+### Auto-fixed Issues
+
+**1. [Rule 3 - Blocking] The package step used a 0-byte test picture**
+- **Found during:** Task 1 (package)
+- **Issue:** the committed `Thumbnail.jpg` fixtures are 0 bytes, so the PNG conversion failed ("Not enough bytes").
+- **Fix:** `THUMBNAIL` in `xtask/src/lockscreen_spike.rs` now converts `.images/Template.jpg` to `test-lockscreen.png`.
+- **Files modified:** xtask/src/lockscreen_spike.rs
+- **Commit:** 8237df2f
+
+**2. [Rule 3 - Blocking] The XAML bindings needed a per-namespace reference list**
+- **Found during:** Task 2 (gen-xaml)
+- **Issue:** `--reference windows,skip-root,Windows` made bindgen believe the `windows` crate has Windows.UI.Xaml types (1424 compile errors), and a `--no-deps` run referenced `windows_numerics`, `windows_future` and `windows_collections`, which the spike does not depend on.
+- **Fix:** `gen-xaml` references every other Windows.* namespace and the needed Windows.Foundation types one by one (skipping `EventRegistrationToken` and `HResult`, which bindgen cannot resolve) and filters to the XAML family; the spike's `windows` features gained the namespaces the generated code names (`Foundation_Collections`, `Foundation_Numerics`, `Media`, `Media_Casting`, `Media_PlayTo`, `ApplicationModel`, `ApplicationModel_DataTransfer`, `UI`, `UI_Core`, `UI_Composition`, `UI_Input`). 867 members whose types fall outside the filter are skipped; none of the members the hook calls is among them.
+- **Files modified:** exp/LockScreen/Sucrose.LockScreenSpike/src/bin/gen-xaml.rs, Cargo.toml, src/xaml.rs
+- **Commit:** d6efb865
+
+**3. [Rule 1 - Bug] Compile errors on the first Task 1 build**
+- **Found during:** Task 1
+- **Issue:** the first build had no lock file for `--locked`, `BOOL` was imported from the wrong module, `StorageFile` needs `Storage_Streams`, and `IAsyncOperation::get` does not exist in windows-future 0.3.2.
+- **Fix:** generated the lock file once, imported `windows::core::BOOL`, added the feature and used `.join()`.
+- **Files modified:** exp/LockScreen/Sucrose.LockScreenSpike/Cargo.toml, src/lib.rs, src/bin/spike.rs
+- **Commit:** 8237df2f
+
+**4. [Rule 1 - Bug] Clippy findings in the hook**
+- **Found during:** Task 2
+- **Issue:** `chunks_exact_mut` with a constant size, a collapsible `if`, a manual `is_multiple_of` and one unsafe block without a SAFETY comment.
+- **Fix:** `as_chunks_mut::<4>`, a let-chain, `is_multiple_of` and the missing comment.
+- **Files modified:** exp/LockScreen/Sucrose.LockScreenSpike/src/hook.rs
+- **Commit:** d6efb865
+
+The runbook's awkward "Revert nothing yet" step was reworded in the same commit.
+
+## Known Stubs
+
+None. The `src/xaml.rs` bindings skip members by design (listed in its header), and the hook code that cannot run outside LogonUI is unproven, not stubbed.
+
+## Threat Flags
+
+None beyond the plan's `<threat_model>`: the new surfaces (HKLM provider registration, `%ProgramData%` and `%ProgramFiles%` folders, a hook in LogonUI) are all named there and are only created by `spike.exe install`, which was not run.
+
+## Package hashes (SHA-256, from the final `SHA256SUMS.txt`)
+
+- `sucrose_lockscreen_spike.dll` f676e2d2ae9ccfdd7ca5af8534f7b1f1374b09bcdd6b8001844760338baa67ec
+- `spike.exe` f4f2cf07d7aa68a68beea7e870de8af295bd4327a59520dc644c7cabedf54f40
+- `05-19-LOCKSCREEN-RUNBOOK.md` 8b38f71f1a7c3a98f4807b04cd1f1f22d03851b033557370f6b6cdaece3ecc8b
+- `test-lockscreen.png` e4786d92279d0083098a424835e8c2af5e2af5939315f4d45bc5b20fb557f9eb
+
+These change with every rebuild; 05-20 should regenerate the package and compare against the `SHA256SUMS.txt` inside it.
+
+## Notes for 05-20
+
+- The first S1 run is the first time the XAML half of the hook executes. If `Window::Current()` returns nothing in LogonUI or the swap fails, the hook logs `hook: error ...` and restores; that is a finding for Round F, not a bug of this plan.
+- `status` shows the legacy provider registration as stale; the runbook's clean-legacy step handles it with a `reg export` backup first.
+
+## Self-Check: PASSED
+
+- Files found: the spike's `Cargo.toml`, `src/hook.rs`, `src/xaml.rs` (tracked: `git ls-files --error-unmatch` succeeds), `src/bin/spike.rs`, `src/bin/gen-xaml.rs`, `xtask/src/lockscreen_spike.rs`, the runbook (also in the package folder).
+- Commits found as ancestors of HEAD: 8237df2f, 72b0b8dc, d6efb865.
+- Acceptance greps: `reg load HKLM` is in the runbook, the runbook names the spike CLSID, `LockLogonImage` is in `hook.rs`, the full legacy CLSID text is absent from `lib.rs` (count 0), every changed text file is `i/lf`.
