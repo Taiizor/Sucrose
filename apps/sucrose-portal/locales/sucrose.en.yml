@@ -136,6 +136,8 @@
 "Portal.GeneralSettingPage.ApplicationStartup.LaterTip": "Available in a later version"
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Task Manager turned off the Sucrose startup entry, so Sucrose won't start at sign-in. Turn it on in Task Manager's Startup apps, or choose None and then Normal."
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on."
+"Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "The Sucrose startup task is turned off, so Sucrose won't start at sign-in. Choose Scheduler again to turn it on."
+"Portal.GeneralSettingPage.ApplicationStartup.NoTask": "The Sucrose startup task is missing, so Sucrose won't start at sign-in. Choose Scheduler again to create it."
 "Portal.GeneralSettingPage.ApplicationStartup.UacRefused": "Priority startup needs administrator permission, so startup stays %{mode}. Choose Priority again and allow the Windows prompt to turn it on."
 "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed": "The startup task couldn't be created, so startup stays %{mode}. Try again, or choose Normal."
 "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept": "Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays %{mode}."

@@ -496,6 +496,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.ApplicationStartup.LaterTip",
     "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs",
     "Portal.GeneralSettingPage.ApplicationStartup.NoEntry",
+    "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled",
+    "Portal.GeneralSettingPage.ApplicationStartup.NoTask",
     "Portal.GeneralSettingPage.ApplicationStartup.UacRefused",
     "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed",
     "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept",

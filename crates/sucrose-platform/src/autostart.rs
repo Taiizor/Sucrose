@@ -334,7 +334,8 @@ pub fn disable_scheduler_task(name: &str) -> Result<(), PlatformError> {
 }
 
 /// The state of the scheduled task `name` for `exe`: present when it exists and starts `exe`, disabled by the OS when
-/// Task Manager or the Task Scheduler turned it off. [`AutostartState::legacy_entry`] is false.
+/// the task is turned off in the Task Scheduler (Task Manager's Startup apps list the Run value, never a task).
+/// [`AutostartState::legacy_entry`] is false.
 pub fn scheduler_task_state(name: &str, exe: &Path) -> AutostartState {
     crate::current().scheduler_task_state(name, exe)
 }

@@ -313,8 +313,11 @@ pub fn startup_refusal_text(refusal: StartupRefusal, stored: StartupMode) -> Sha
     tr_with(key, &[("mode", &name)])
 }
 
-/// The notes under the Startup row for what the service reported: why a stored mode does nothing, that an entry is
-/// missing or was turned off in Task Manager, and that the C# app also starts. Empty when there is nothing to say.
+/// The notes under the Startup row for what the service reported: why a stored mode does nothing, that the entry of
+/// the stored mode is missing or turned off, and that the C# app also starts. Empty when there is nothing to say.
+/// The Run value of Normal and the task of Scheduler have texts of their own, because the way back differs: Task
+/// Manager's Startup apps turn the Run value off and on and never list the task, which is turned off in the Task
+/// Scheduler and written again (and so turned on) by choosing Scheduler.
 pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabled: bool) -> String {
     let mut notes: Vec<SharedString> = Vec::new();
     match mode {
@@ -325,12 +328,17 @@ pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabl
                 &[("mode", &name)],
             ));
         }
-        // Normal (the Run value) and Scheduler (the task) are entries of Sucrose's own: the same two notes.
-        StartupMode::Normal | StartupMode::Scheduler if !entry_present => {
+        StartupMode::Normal if !entry_present => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         }
-        StartupMode::Normal | StartupMode::Scheduler if disabled => {
+        StartupMode::Normal if disabled => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
+        }
+        StartupMode::Scheduler if !entry_present => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
+        }
+        StartupMode::Scheduler if disabled => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
         }
         StartupMode::Normal | StartupMode::Scheduler | StartupMode::None => {}
     }
@@ -1455,32 +1463,44 @@ mod tests {
     const NOT_YET: &str =
         " startup isn't available yet, so Sucrose won't start at sign-in. Choose Normal to turn it on.";
     const BOTH_APPS: &str = "The classic Sucrose app is also set to start at sign-in. Both apps will start together.";
+    const NO_TASK: &str =
+        "The Sucrose startup task is missing, so Sucrose won't start at sign-in. Choose Scheduler again to create it.";
 
     #[test]
     fn settings_startup_a_stored_scheduler_with_no_task_and_the_c_entry_gets_both_notes() {
         let note = startup_note(StartupMode::Scheduler, false, true, false);
 
-        assert!(note.contains("isn't set to start at sign-in"), "{note}");
+        assert_eq!(note, format!("{NO_TASK} {BOTH_APPS}"));
         assert!(
             !note.contains("isn't available yet"),
             "Scheduler is available now: {note}"
         );
-        assert!(note.contains(BOTH_APPS), "{note}");
     }
 
     #[test]
     fn startup_note_scheduler_disabled_by_os() {
         let note = startup_note(StartupMode::Scheduler, true, false, true);
 
-        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
-        assert!(note.contains("Task Manager"), "{note}");
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
+        assert_eq!(
+            note,
+            "The Sucrose startup task is turned off, so Sucrose won't start at sign-in. Choose Scheduler again to turn it on."
+        );
+        // Task Manager's Startup apps list the Run value of Normal, never the task: the note must not send the user there.
+        assert!(!note.contains("Task Manager"), "{note}");
+        assert!(!note.contains("Normal"), "the way back is Scheduler itself: {note}");
     }
 
     #[test]
     fn startup_note_scheduler_without_its_task_notes_no_entry() {
         let note = startup_note(StartupMode::Scheduler, false, false, false);
 
-        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
+        assert_eq!(note, NO_TASK);
+        assert!(
+            !note.contains("Choose Normal"),
+            "the stored mode is Scheduler, so the note does not send the user to Normal: {note}"
+        );
     }
 
     #[test]
@@ -1515,6 +1535,7 @@ mod tests {
     fn settings_startup_an_entry_task_manager_turned_off_says_so() {
         let note = startup_note(StartupMode::Normal, true, false, true);
 
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
         assert!(note.contains("Task Manager"), "{note}");
         assert!(!note.contains(BOTH_APPS), "{note}");
     }
