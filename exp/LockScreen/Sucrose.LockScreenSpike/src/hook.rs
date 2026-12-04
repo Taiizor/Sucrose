@@ -260,29 +260,27 @@ impl FpsReport {
     }
 }
 
-/// Counts frames and reports once, after [`FPS_WINDOW_MS`].
-#[derive(Debug)]
+/// Counts frames and reports once, [`FPS_WINDOW_MS`] after the first frame it counted. Frames are written only once
+/// an image was swapped, so the time the search took before the first swap does not dilute the rate.
+#[derive(Debug, Default)]
 pub struct FpsMeter {
-    start_ms: u64,
+    start_ms: Option<u64>,
     frames: u64,
     reported: bool,
 }
 
 impl FpsMeter {
-    /// A meter that started at `start_ms`.
+    /// A meter that starts with the first frame it counts.
     #[must_use]
-    pub fn new(start_ms: u64) -> Self {
-        Self {
-            start_ms,
-            frames: 0,
-            reported: false,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Counts one frame at `now_ms`; returns the report when the window has just passed.
     pub fn tick(&mut self, now_ms: u64) -> Option<FpsReport> {
+        let start_ms = *self.start_ms.get_or_insert(now_ms);
         self.frames += 1;
-        let elapsed = now_ms.saturating_sub(self.start_ms);
+        let elapsed = now_ms.saturating_sub(start_ms);
         if self.reported || elapsed < FPS_WINDOW_MS {
             return None;
         }
@@ -688,7 +686,7 @@ fn tick(slot: &mut Option<Ui>, stop: bool) -> windows::core::Result<()> {
             bitmap,
             source,
             pixels,
-            meter: FpsMeter::new(0),
+            meter: FpsMeter::new(),
             started,
             ticks: 0,
         });
@@ -1402,7 +1400,7 @@ mod tests {
 
     #[test]
     fn the_fps_meter_reports_once_after_five_seconds() {
-        let mut meter = FpsMeter::new(1_000);
+        let mut meter = FpsMeter::new();
         for step in 0..100u64 {
             assert_eq!(
                 meter.tick(1_000 + step * 33),
@@ -1415,5 +1413,28 @@ mod tests {
         assert_eq!(report.millis, 5_000);
         assert_eq!(meter.tick(6_033), None, "reported once only");
         assert!((report.per_second() - 20.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_fps_meter_measures_from_the_first_swapped_frame_not_from_the_first_tick() {
+        // The images were found 3 s after the hook's first tick; frames follow at 30 per second from there.
+        let mut meter = FpsMeter::new();
+        let reports: Vec<(u64, FpsReport)> = (0..400u64)
+            .filter_map(|frame| {
+                let now = 3_000 + frame * 1000 / FRAME_RATE;
+                meter.tick(now).map(|report| (now, report))
+            })
+            .collect();
+        assert_eq!(reports.len(), 1, "one report only");
+        let (at, report) = reports[0];
+        assert!(at >= 8_000, "five seconds of frames come first: {at}");
+        let fps = report.per_second();
+        assert!((29.0..=31.0).contains(&fps), "a true 30 fps reads as {fps}");
+
+        // A first frame after more than five seconds of searching is no report of its own (it was 0.2 fps).
+        let mut late = FpsMeter::new();
+        assert_eq!(late.tick(5_100), None);
+        assert_eq!(late.tick(10_099), None);
+        assert!(late.tick(10_100).is_some());
     }
 }
