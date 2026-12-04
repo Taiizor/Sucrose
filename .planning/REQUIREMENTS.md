@@ -51,10 +51,10 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **DESK-05**: User can choose a stretch mode (None, Fill, Uniform, UniformToFill), mapped per engine as in `engines.md` §3 (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
-- [ ] **DESK-08**: User can toggle hiding the desktop icons (Win ✅ · mac ? · Linux ?)
+- [x] **DESK-08**: User can toggle hiding the desktop icons (Win ✅ · mac ? · Linux ?)
 - [ ] **DESK-09**: User can set the OS wallpaper from a theme thumbnail and disable the OS slideshow (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [ ] **DESK-10**: User can set a Video or GIF theme as the live lock and sign-in screen wallpaper with fit mode, mute and sync with the desktop (`lock-screen.md`; mechanism decided first, D-026) (Win ✅ · mac ? · Linux ?)
-- [ ] **DESK-11**: User can keep the computer awake while a wallpaper runs, avoiding UAC where possible (Win ✅ · mac ✅ · Linux ✅)
+- [x] **DESK-11**: User can keep the computer awake while a wallpaper runs, avoiding UAC where possible (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-12**: Sucrose can request the high-performance GPU (registry `UserGpuPreferences`) (Win ✅ · mac ❌ · Linux ❌)
 
 ### Playback and sound
@@ -141,7 +141,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **TRAY-01**: A tray icon with Quit is available while a wallpaper runs
 - [ ] **TRAY-02**: The full tray menu offers open, close/reload/change/customize wallpaper, settings, report, updates and exit, with a grayscale icon while paused (Win ✅ · mac ✅ · Linux ⚠️ GNOME needs AppIndicator)
 - [x] **TRAY-03**: Sucrose can start with the OS (normal startup) (Win ✅ · mac ✅ LaunchAgent · Linux ✅ XDG autostart)
-- [ ] **TRAY-04**: User can choose the priority and scheduled-task startup modes (Win ✅ · mac ? · Linux ?)
+- [x] **TRAY-04**: User can choose the priority and scheduled-task startup modes (Win ✅ · mac ? · Linux ?)
 - [x] **TRAY-05**: Exiting closes all Sucrose apps (Win ✅ · mac ✅ · Linux ✅)
 
 ### Services and integration
@@ -168,7 +168,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Security
 
-- [ ] **SEC-01**: TLS certificate validation stays on for every connection, with SSL2/SSL3 disabled (D-017)
+- [x] **SEC-01**: TLS certificate validation stays on for every connection, with SSL2/SSL3 disabled (D-017)
 - [x] **SEC-02**: Local file serving for web wallpapers rejects paths outside the theme folder (D-017)
 
 ### Measurements
@@ -254,10 +254,10 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-05 | Phase 4 | Complete |
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
-| DESK-08 | Phase 5 | Pending |
+| DESK-08 | Phase 5 | Complete |
 | DESK-09 | Phase 5 | Pending |
 | DESK-10 | Phase 5 | Pending |
-| DESK-11 | Phase 5 | Pending |
+| DESK-11 | Phase 5 | Complete |
 | DESK-12 | Phase 2 | Complete |
 | PLAY-01 | Phase 4 | Complete |
 | PLAY-02 | Phase 4 | Complete |
@@ -317,7 +317,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | TRAY-01 | Phase 2 | Complete |
 | TRAY-02 | Phase 5 | Pending |
 | TRAY-03 | Phase 3 | Complete |
-| TRAY-04 | Phase 5 | Pending |
+| TRAY-04 | Phase 5 | Complete |
 | TRAY-05 | Phase 3 | Complete |
 | SVC-01 | Phase 5 | Pending |
 | SVC-02 | Phase 5 | Pending |
@@ -335,7 +335,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | FMT-06 | Phase 3 | Complete |
 | FMT-07 | Phase 4 | Complete |
 | FMT-08 | Phase 2 | Complete |
-| SEC-01 | Phase 5 | Pending |
+| SEC-01 | Phase 5 | Complete |
 | SEC-02 | Phase 4 | Complete |
 | MEAS-01 | Phase 2 | Complete |
 | MEAS-02 | Phase 8 | Pending |
