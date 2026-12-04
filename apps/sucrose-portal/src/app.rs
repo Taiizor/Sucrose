@@ -562,6 +562,10 @@ impl PortalApp {
                         self.general.update(cx, |page, cx| page.on_opened(cx));
                     }
                     self.wallpaper.update(cx, |page, cx| page.set_runtime(&runtime, cx));
+                    // The Portal was opened on the Wallpaper page: it reads the desktop icons now that it can ask.
+                    if self.mode == Mode::Settings(SettingsTab::Wallpaper) {
+                        self.wallpaper.read(cx).on_opened(cx);
+                    }
                     self.display
                         .update(cx, |display, cx| display.load(&settings, &runtime, cx));
                     self.other.update(cx, |page, cx| {
@@ -686,6 +690,16 @@ impl PortalApp {
                     // Whatever kept the wallpaper from changing, the user hears it; the old selection stays.
                     if !matches!(outcome, UseOutcome::Applied) {
                         toast::show_error(tr("Portal.LibraryCard.UseFailed"), window, cx);
+                    }
+                }
+                PortalEvent::DesktopIcons { visible, failed } => {
+                    // The Hide desktop icons checkbox shows the state the service read; a change that did not happen is
+                    // also told to the user.
+                    let tell = self
+                        .wallpaper
+                        .update(cx, |page, cx| page.on_desktop_icons(visible, failed, cx));
+                    if tell {
+                        toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
                     }
                 }
                 PortalEvent::Rejected { reason, change } => {

@@ -206,6 +206,47 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
     );
 }
 
+/// The state of the desktop icons is reported to a Portal and never changed by a read or by a service start (DESK-08). This
+/// test only reads: it never sends a change, so the icons of the machine it runs on keep the state they had.
+#[test]
+fn desktop_icons_state_is_reported_without_a_change() {
+    const NAME: &str = "desktop_icons_state_is_reported_without_a_change";
+    if !service_runs(NAME) {
+        return;
+    }
+    let platform = sucrose_platform::current();
+    let service = TestService::start("desktop-icons-read", &json!({}));
+    let (mut portal, first) = PortalClient::hello(&service, None);
+    assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+    let before = platform.desktop_icons_visible();
+
+    for _ in 0..2 {
+        portal.request(&PortalRequest::GetDesktopIcons);
+        let answer = loop {
+            match portal.next_event() {
+                Some(PortalEvent::DesktopIcons { visible, failed }) => break (visible, failed),
+                Some(_) => {}
+                None => panic!("no DesktopIcons answer to GetDesktopIcons"),
+            }
+        };
+        assert_eq!(
+            answer,
+            (before, false),
+            "the answer is the state of the desktop, read, with no failure"
+        );
+    }
+    assert_eq!(
+        platform.desktop_icons_visible(),
+        before,
+        "asking changed nothing on the desktop"
+    );
+    let log = service_log(&service);
+    assert!(
+        !log.contains("desktop icons set") && !log.contains("desktop icons not changed"),
+        "a service that was only asked never tried to change the icons: {log}"
+    );
+}
+
 #[test]
 fn the_time_of_a_log_line_is_read_in_microseconds() {
     assert_eq!(

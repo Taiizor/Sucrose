@@ -4,6 +4,7 @@ mod app;
 mod audio_session;
 mod autostart;
 mod awake;
+mod desktop_icons;
 mod display;
 mod elevate;
 mod event_loop;
@@ -103,6 +104,7 @@ impl Platform for Current {
             audio_session_volume: true,
             other_audio_detection: true,
             performance_signals: true,
+            desktop_icons: true,
             keep_awake: true,
         }
     }
@@ -205,6 +207,14 @@ impl Platform for Current {
 
     fn other_audio_playing(&self, own_root: u32) -> Result<bool, PlatformError> {
         audio_session::other_audio_playing(own_root)
+    }
+
+    fn desktop_icons_visible(&self) -> Option<bool> {
+        desktop_icons::visible()
+    }
+
+    fn set_desktop_icons_visible(&self, visible: bool) -> Result<bool, PlatformError> {
+        desktop_icons::set_visible(visible)
     }
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {

@@ -287,6 +287,10 @@ pub struct Capabilities {
     /// [`Platform::screen_saver_running`], [`LoopSignals`]): the lock, sleep, user switch, log out and screen saver
     /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
     pub performance_signals: bool,
+    /// The desktop icons can be hidden and shown ([`Platform::set_desktop_icons_visible`]) and their state read
+    /// ([`Platform::desktop_icons_visible`]): the Hide desktop icons row (DESK-08). Windows only today; where this is `false`
+    /// the row is shown turned off with the reason ("Not available on" and the OS name, D-002).
+    pub desktop_icons: bool,
     /// The system can be kept awake while a wallpaper plays ([`Platform::set_thread_awake`]): the Stay Awake row (DESK-11).
     /// Windows only until Phases 6 and 7 add their own call; where this is `false` the row is shown turned off with the
     /// reason, never faked (D-002).
@@ -792,6 +796,24 @@ pub trait Platform: Send + Sync {
     fn userinit_exists(&self, exe: &Path) -> Result<bool, PlatformError> {
         let _ = exe;
         Ok(false)
+    }
+
+    /// Whether the desktop icons are shown now (read from the shell, no change), or `None` where the OS has no such state
+    /// ([`Capabilities::desktop_icons`] is false) or the shell cannot be read.
+    fn desktop_icons_visible(&self) -> Option<bool> {
+        None
+    }
+
+    /// Shows (`true`) or hides (`false`) the desktop icons and returns the state read back afterwards. The window that
+    /// takes the command is looked up on every call, nothing is sent when the desktop already is in the asked state, and
+    /// the icons are never stored as a setting (DESK-08).
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Capabilities::desktop_icons`] is false; [`PlatformError::Failed`] when the
+    /// shell has no icon window now or did not take the command.
+    fn set_desktop_icons_visible(&self, visible: bool) -> Result<bool, PlatformError> {
+        let _ = visible;
+        Err(PlatformError::Unsupported("hiding the desktop icons"))
     }
 
     /// Asks the OS, for the calling thread, to keep the system and the display awake (`true`) or withdraws that request

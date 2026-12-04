@@ -152,6 +152,7 @@
 "Portal.PersonalSettingPage.Delete.DeleteHint": "Note: Themes are moved to the %{bin}, so you can restore them."
 "Portal.Setting.SaveFailed": "Your setting couldn't be saved. Try again."
 "Portal.WallpaperSettingPage.NotSupported": "Not available on %{os}"
+"Portal.WallpaperSettingPage.DesktopIcons.Hint": "The icons come back when you turn this off and when you uninstall Sucrose."
 "Portal.SettingsPage.GroupBehavior": "Appearance & Behavior"
 "Portal.SettingsPage.GroupAppearance": "Appearance"
 "Portal.SettingsPage.GroupLibrary": "Library"

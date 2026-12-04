@@ -208,6 +208,12 @@ pub enum PortalRequest {
     /// Ask for the graphics and network adapters of the machine and the ones that are measured (the Performance page's
     /// adapter lists). The answer is [`PortalEvent::Adapters`]. Appended after [`PortalRequest::EditorClosed`].
     GetAdapters,
+    /// Ask whether the desktop icons are shown now (the Wallpaper page's Hide desktop icons row, DESK-08). The answer is
+    /// [`PortalEvent::DesktopIcons`]; nothing is changed. Appended after [`PortalRequest::GetAdapters`].
+    GetDesktopIcons,
+    /// Show (`true`) or hide (`false`) the desktop icons. The state is the OS's and is never stored; the answer is
+    /// [`PortalEvent::DesktopIcons`] with the state read back. Appended after [`PortalRequest::GetDesktopIcons`].
+    SetDesktopIcons(bool),
 }
 
 impl PortalRequest {
@@ -239,6 +245,8 @@ impl PortalRequest {
             Self::DeletePropertyFile { .. } => "DeletePropertyFile",
             Self::EditorClosed => "EditorClosed",
             Self::GetAdapters => "GetAdapters",
+            Self::GetDesktopIcons => "GetDesktopIcons",
+            Self::SetDesktopIcons(..) => "SetDesktopIcons",
         }
     }
 }
@@ -378,6 +386,15 @@ pub enum PortalEvent {
     OpenEditor {
         /// The device name of the monitor, as the service names it (`\\.\DISPLAY1`).
         monitor_id: String,
+    },
+    /// The answer to [`PortalRequest::GetDesktopIcons`] and [`PortalRequest::SetDesktopIcons`] (DESK-08): the state of the
+    /// desktop icons as the service read it from the OS just now. Appended after [`PortalEvent::OpenEditor`].
+    DesktopIcons {
+        /// Whether the icons are shown; `None` where the OS has no such state or it cannot be read.
+        visible: Option<bool>,
+        /// Whether the change that was asked for could not be carried out: the Portal then shows `visible` as it is and
+        /// tells the user the setting was not saved.
+        failed: bool,
     },
 }
 
@@ -1367,6 +1384,19 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_icon_messages_round_trip() {
+        for request in [PortalRequest::GetDesktopIcons, PortalRequest::SetDesktopIcons(false)] {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        for visible in [Some(true), Some(false), None] {
+            let event = PortalEvent::DesktopIcons { visible, failed: true };
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
     fn every_sound_change_round_trips_and_changes_only_the_sound_view() {
         let mut shown = view();
         for change in [
@@ -1565,6 +1595,8 @@ mod tests {
             },
             PortalRequest::EditorClosed,
             PortalRequest::GetAdapters,
+            PortalRequest::GetDesktopIcons,
+            PortalRequest::SetDesktopIcons(true),
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1652,6 +1684,10 @@ mod tests {
             },
             PortalEvent::OpenEditor {
                 monitor_id: String::new(),
+            },
+            PortalEvent::DesktopIcons {
+                visible: None,
+                failed: false,
             },
         ];
         for (expected, event) in events.iter().enumerate() {

@@ -171,6 +171,38 @@ impl EngineRow {
     }
 }
 
+/// What the Hide desktop icons checkbox knows: whether the desktop shows its icons, as the service last read it from the OS
+/// (DESK-08). The state is the desktop's and is never stored, so the checkbox is drawn from this and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DesktopIcons {
+    /// `None` until the service answered, and where the OS has no such state or it cannot be read.
+    visible: Option<bool>,
+}
+
+impl DesktopIcons {
+    /// Takes the service's answer to a read or a change. Returns whether the user must hear that their change was not
+    /// carried out: the checkbox then shows the state the desktop is really in, which `visible` is.
+    pub fn answer(&mut self, visible: Option<bool>, failed: bool) -> bool {
+        self.visible = visible;
+        failed
+    }
+
+    /// Whether the checkbox is ticked: the icons are hidden. An unknown state shows it unticked.
+    pub fn hidden(self) -> bool {
+        self.visible == Some(false)
+    }
+
+    /// Whether the checkbox can be used: only a state that was read can be turned over.
+    pub fn known(self) -> bool {
+        self.visible.is_some()
+    }
+
+    /// The request that sets the icons hidden (`hide`) or shown.
+    pub fn request(hide: bool) -> PortalRequest {
+        PortalRequest::SetDesktopIcons(!hide)
+    }
+}
+
 /// The switch rows of the Wallpaper group, in the order they are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
@@ -615,6 +647,10 @@ pub struct WallpaperPage {
     screen_layout: ChoiceSelect<ScreenArea>,
     /// The Stretch Mode select.
     stretch: ChoiceSelect<Stretch>,
+    /// The state of the desktop icons, as the service last read it.
+    icons: DesktopIcons,
+    /// Whether this OS can hide the desktop icons (`Capabilities::desktop_icons`).
+    icons_supported: bool,
     /// Whether this OS can keep the system awake (`Capabilities::keep_awake`).
     awake_supported: bool,
     _subscriptions: Vec<Subscription>,
@@ -671,6 +707,8 @@ impl WallpaperPage {
             input_module,
             screen_layout,
             stretch,
+            icons: DesktopIcons::default(),
+            icons_supported: capabilities.desktop_icons,
             awake_supported: capabilities.keep_awake,
             _subscriptions: subscriptions,
         }
@@ -797,9 +835,21 @@ impl WallpaperPage {
         cx.notify();
     }
 
-    /// The page was opened: look at the engines again, so an engine installed meanwhile shows as installed.
+    /// The service answered the question about the desktop icons or a change of them. Returns whether the Portal must tell
+    /// the user the change was not carried out (the checkbox shows the real state).
+    pub fn on_desktop_icons(&mut self, visible: Option<bool>, failed: bool, cx: &mut Context<Self>) -> bool {
+        let tell = self.icons.answer(visible, failed);
+        cx.notify();
+        tell
+    }
+
+    /// The page was opened: look at the engines again, so an engine installed meanwhile shows as installed, and read the
+    /// state of the desktop icons, which the user can change outside Sucrose.
     pub fn on_opened(&self, cx: &App) {
         if self.state() == ControlState::Enabled {
+            if self.icons_supported {
+                self.link.send(PortalRequest::GetDesktopIcons);
+            }
             self.link.send(PortalRequest::DetectEngines);
             for editor in self.editors() {
                 editor.read(cx).request();
@@ -913,6 +963,17 @@ impl WallpaperPage {
                 .disabled(state.disabled())
                 .on_click(cx.listener(|this, value: &bool, _, _| this.send(SettingChange::InputDesktop(*value)))),
         )
+        .footer(self.desktop_icons_checkbox(state, cx))
+        .footer(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(if self.icons_supported {
+                    tr("Portal.WallpaperSettingPage.DesktopIcons.Hint")
+                } else {
+                    not_supported_text()
+                }),
+        )
         .state(state)
         .build(cx);
         let screen_layout = SettingRow::new(
@@ -942,6 +1003,22 @@ impl WallpaperPage {
             );
         }
         super::group(tr("Portal.SettingsPage.GroupWallpaper"), rows)
+    }
+
+    /// The Hide desktop icons checkbox: ticked while the desktop hides its icons, as the service read it. A click asks the
+    /// service to hide or show them at once; the box changes only when the answer comes, so a change that failed shows
+    /// the real state again.
+    fn desktop_icons_checkbox(&self, state: ControlState, cx: &mut Context<Self>) -> Checkbox {
+        let usable = self.icons_supported && self.icons.known();
+        Checkbox::new("wallpaper-desktop-icons")
+            .label(tr("Portal.WallpaperSettingPage.InputMode.DesktopIcon"))
+            .checked(self.icons.hidden())
+            .disabled(state.disabled() || !usable)
+            .on_click(cx.listener(|this, value: &bool, _, _| {
+                if this.state() == ControlState::Enabled {
+                    this.link.send(DesktopIcons::request(*value));
+                }
+            }))
     }
 
     /// The Stay Awake row: a switch that saves at once. Where this OS cannot keep the system awake the switch is off and
@@ -1225,15 +1302,17 @@ impl Render for WallpaperPage {
 #[cfg(test)]
 mod tests {
     use sucrose_core::{settings::EngineType, theme::WallpaperType};
-    use sucrose_ipc::portal::{EngineReportView, EngineState, EngineStateView, OfferedView, SettingChange};
+    use sucrose_ipc::portal::{
+        EngineReportView, EngineState, EngineStateView, OfferedView, PortalRequest, SettingChange,
+    };
 
     use sucrose_core::settings::{InputModuleType, InputType, ScreenArea, Stretch};
     use sucrose_ipc::portal::PortalSettings;
 
     use super::{
-        EngineRow, Flag, RestartSetting, StatusLine, alert_text, engine_choices, hint_text, input_module_choices,
-        input_type_choices, needs_refresh, refreshes_own_switches, restart_trigger, row_alert, row_install_action,
-        screen_layout_choices, should_prompt, status_line, stretch_choices,
+        DesktopIcons, EngineRow, Flag, RestartSetting, StatusLine, alert_text, engine_choices, hint_text,
+        input_module_choices, input_type_choices, needs_refresh, refreshes_own_switches, restart_trigger, row_alert,
+        row_install_action, screen_layout_choices, should_prompt, status_line, stretch_choices,
     };
     use sucrose_ipc::portal::{FallbackView, HintView};
 
@@ -1434,6 +1513,42 @@ mod tests {
             Flag::HardwareAcceleration.change(false),
             SettingChange::HardwareAcceleration(false)
         );
+    }
+
+    #[test]
+    fn desktop_icons_failure_reverts_with_toast() {
+        let mut icons = DesktopIcons::default();
+        assert!(!icons.known(), "nothing is known before the service answers");
+        assert!(!icons.hidden());
+
+        // The page opens and reads the desktop: icons shown, so the box is not ticked.
+        assert!(!icons.answer(Some(true), false));
+        assert!(icons.known() && !icons.hidden());
+
+        // The user ticks it: the box waits for the answer (it is drawn from the state), and a success shows hidden.
+        assert!(!icons.answer(Some(false), false));
+        assert!(icons.hidden());
+
+        // The next change fails: the answer carries the state the desktop is really in, and the user is told.
+        assert!(
+            icons.answer(Some(false), true),
+            "a failed change is reported with a toast"
+        );
+        assert!(
+            icons.hidden(),
+            "the box shows the real state, not the one that was asked for"
+        );
+
+        // A desktop whose state cannot be read leaves the box unticked and unusable.
+        assert!(!icons.answer(None, false));
+        assert!(!icons.known() && !icons.hidden());
+    }
+
+    #[test]
+    fn desktop_icons_a_click_asks_for_the_opposite_visibility() {
+        // Ticking the box hides the icons: visible becomes false.
+        assert_eq!(DesktopIcons::request(true), PortalRequest::SetDesktopIcons(false));
+        assert_eq!(DesktopIcons::request(false), PortalRequest::SetDesktopIcons(true));
     }
 
     #[test]

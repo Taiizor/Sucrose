@@ -443,6 +443,42 @@ fn refresh_keep_awake(module: &mut Option<KeepAwake>, host: &SettingsHost, fleet
     keep_awake::follow(module, stay_awake, fleet.playing.len(), fleet.rule_state());
 }
 
+/// The answer to a [`PortalRequest::GetDesktopIcons`] (`wanted` is `None`: the state is only read) or a
+/// [`PortalRequest::SetDesktopIcons`] (`wanted` is the state asked for). Where the OS has no such state the answer says
+/// so (`visible: None`); a change that could not be carried out answers the state read again with `failed` set, and
+/// the Portal shows that state (DESK-08).
+fn desktop_icons_answer(platform: &dyn sucrose_platform::Platform, wanted: Option<bool>) -> PortalEvent {
+    let live = || {
+        platform
+            .capabilities()
+            .desktop_icons
+            .then(|| platform.desktop_icons_visible())
+            .flatten()
+    };
+    let Some(visible) = wanted else {
+        return PortalEvent::DesktopIcons {
+            visible: live(),
+            failed: false,
+        };
+    };
+    match platform.set_desktop_icons_visible(visible) {
+        Ok(now) => {
+            tracing::info!(visible = now, "desktop icons set");
+            PortalEvent::DesktopIcons {
+                visible: Some(now),
+                failed: now != visible,
+            }
+        }
+        Err(error) => {
+            tracing::warn!(reason = %error, "desktop icons not changed");
+            PortalEvent::DesktopIcons {
+                visible: live(),
+                failed: true,
+            }
+        }
+    }
+}
+
 /// Whether the service acts on a Portal request once it is closing (WR-02): only the startup read, which changes nothing.
 /// Nothing that starts, moves or changes anything is acted on after the renderers were told to close.
 fn acts_while_quitting(request: &PortalRequest) -> bool {
@@ -2839,6 +2875,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     for event in adapters_events(&mut host, platform.as_ref(), &network_adapters) {
                                         portals.send(event);
                                     }
+                                }
+                                // The state of the desktop icons is the OS's, never stored (DESK-08): the answer carries
+                                // the state read just now, after the change when there was one.
+                                PortalRequest::GetDesktopIcons => {
+                                    portals.send(desktop_icons_answer(platform.as_ref(), None));
+                                }
+                                PortalRequest::SetDesktopIcons(visible) => {
+                                    portals.send(desktop_icons_answer(platform.as_ref(), Some(visible)));
                                 }
                                 PortalRequest::GetArguments { engine } => {
                                     // The rules and the storage format of the switches are this service's (D-17): the
@@ -14177,5 +14221,134 @@ mod tests {
     fn a_move_that_ends_while_quitting_starts_no_renderer() {
         assert!(!resume_after_move(true));
         assert!(resume_after_move(false));
+    }
+
+    /// A platform with a desktop whose icons the test controls: it counts the commands it was given, and it can refuse
+    /// them or have no icons at all. Nothing here reaches the real desktop.
+    struct IconsFake {
+        capable: bool,
+        visible: std::sync::Mutex<Option<bool>>,
+        refuses: bool,
+        sets: std::sync::Mutex<Vec<bool>>,
+    }
+
+    impl IconsFake {
+        fn new(capable: bool, visible: Option<bool>, refuses: bool) -> Self {
+            Self {
+                capable,
+                visible: std::sync::Mutex::new(visible),
+                refuses,
+                sets: std::sync::Mutex::default(),
+            }
+        }
+    }
+
+    impl sucrose_platform::Platform for IconsFake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities {
+                desktop_icons: self.capable,
+                ..sucrose_platform::Capabilities::default()
+            }
+        }
+
+        fn desktop_icons_visible(&self) -> Option<bool> {
+            *self.visible.lock().expect("the fake's lock")
+        }
+
+        fn set_desktop_icons_visible(&self, visible: bool) -> Result<bool, PlatformError> {
+            self.sets.lock().expect("the fake's lock").push(visible);
+            if self.refuses {
+                return Err(PlatformError::Failed {
+                    context: "desktop icons",
+                    message: "the shell has no desktop icon window now".to_owned(),
+                });
+            }
+            *self.visible.lock().expect("the fake's lock") = Some(visible);
+            Ok(visible)
+        }
+    }
+
+    #[test]
+    fn a_read_of_the_desktop_icons_reports_the_state_and_changes_nothing() {
+        let fake = IconsFake::new(true, Some(false), false);
+
+        let answer = desktop_icons_answer(&fake, None);
+
+        assert_eq!(
+            answer,
+            PortalEvent::DesktopIcons {
+                visible: Some(false),
+                failed: false
+            }
+        );
+        assert!(
+            fake.sets.lock().expect("the fake's lock").is_empty(),
+            "a read sends no command"
+        );
+    }
+
+    #[test]
+    fn a_desktop_without_the_capability_reports_no_state_and_changes_nothing() {
+        let fake = IconsFake::new(false, Some(true), false);
+
+        assert_eq!(
+            desktop_icons_answer(&fake, None),
+            PortalEvent::DesktopIcons {
+                visible: None,
+                failed: false
+            }
+        );
+        // A change is refused by the platform and answered with no state and failed.
+        let fake = IconsFake::new(false, None, true);
+        assert_eq!(
+            desktop_icons_answer(&fake, Some(false)),
+            PortalEvent::DesktopIcons {
+                visible: None,
+                failed: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_desktop_icons_answers_the_state_read_back() {
+        let fake = IconsFake::new(true, Some(true), false);
+
+        let hidden = desktop_icons_answer(&fake, Some(false));
+        let shown = desktop_icons_answer(&fake, Some(true));
+
+        assert_eq!(
+            hidden,
+            PortalEvent::DesktopIcons {
+                visible: Some(false),
+                failed: false
+            }
+        );
+        assert_eq!(
+            shown,
+            PortalEvent::DesktopIcons {
+                visible: Some(true),
+                failed: false
+            }
+        );
+        assert_eq!(*fake.sets.lock().expect("the fake's lock"), vec![false, true]);
+    }
+
+    #[test]
+    fn a_change_of_the_desktop_icons_that_fails_answers_the_live_state_and_failed() {
+        let fake = IconsFake::new(true, Some(true), true);
+
+        let answer = desktop_icons_answer(&fake, Some(false));
+
+        assert_eq!(
+            answer,
+            PortalEvent::DesktopIcons {
+                visible: Some(true),
+                failed: true
+            }
+        );
     }
 }

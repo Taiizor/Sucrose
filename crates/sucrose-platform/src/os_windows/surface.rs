@@ -47,7 +47,7 @@ use windows::{
     core::{BOOL, HRESULT, PCWSTR, w},
 };
 
-use super::{event_loop::wait_pumping, foreground::keyboard_focus_within, os_error, press};
+use super::{desktop_icons::DefViewSite, event_loop::wait_pumping, foreground::keyboard_focus_within, os_error, press};
 use crate::{
     Placement, PlatformError, RectPx,
     geometry::{PlacementVerdict, placement_verdict},
@@ -315,6 +315,40 @@ impl Shell {
 
     fn has_wallpaper_workerw(&self) -> bool {
         self.workerw_in_progman.is_some() || self.classic_workerw().is_some()
+    }
+}
+
+/// The shell's windows as the Hide desktop icons toggle needs them: the tree as plain data and the handles it was read
+/// from, captured together so a site of the tree names one window (DESK-08).
+pub(super) struct IconWindows {
+    /// The window tree, for [`super::desktop_icons::find_defview`].
+    pub(super) snapshot: ShellSnapshot,
+    /// `SHELLDLL_DefView` inside Progman.
+    defview_in_progman: Option<HWND>,
+    /// Top-level windows other than Progman that hold a `SHELLDLL_DefView`, in the order of the snapshot.
+    holders: Vec<HWND>,
+}
+
+impl IconWindows {
+    /// Reads the shell's windows now; nothing is kept between two captures, so a restarted explorer is seen.
+    pub(super) fn capture() -> Self {
+        let shell = Shell::capture();
+        Self {
+            snapshot: shell.snapshot(),
+            defview_in_progman: shell.defview_in_progman,
+            holders: shell.defview_holders,
+        }
+    }
+
+    /// The `SHELLDLL_DefView` window at `site`, if it is still there.
+    pub(super) fn defview(&self, site: DefViewSite) -> Option<HWND> {
+        match site {
+            DefViewSite::Progman => self.defview_in_progman,
+            DefViewSite::TopLevel(index) => self
+                .holders
+                .get(index)
+                .and_then(|holder| find_child(Some(*holder), None, w!("SHELLDLL_DefView"))),
+        }
     }
 }
 
