@@ -538,7 +538,7 @@ pub const SETTING_ROWS: &[SettingRowSpec] = &[
         Page::Wallpaper,
         "Portal.WallpaperSettingPage.CrashMode",
         Owner::NotPorted,
-        "Crash Mode: the shell restart recovery is always on and event driven (Phase 4 D-11), the legacy switch is ignored.",
+        "Crash Mode: the shell restart recovery is always on and event driven (Phase 2 D-11), the legacy switch is ignored.",
     ),
     row(
         Page::Wallpaper,
@@ -978,6 +978,13 @@ mod tests {
             let spec = SETTING_ROWS.iter().find(|spec| spec.key == key).expect("listed");
             assert!(spec.note.contains("Rust addition"), "{key}: {}", spec.note);
         }
+        // The decision a reason names is the one that made it: the always-on shell restart recovery is Phase 2 D-11
+        // (Phase 4 D-11 is the engine fallback).
+        let crash = SETTING_ROWS
+            .iter()
+            .find(|spec| spec.key == "Portal.WallpaperSettingPage.CrashMode")
+            .expect("listed");
+        assert!(crash.note.contains("Phase 2 D-11"), "{}", crash.note);
     }
 
     /// The text of a page's module without its tests and without its `KEYS` list.
