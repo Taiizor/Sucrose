@@ -12,7 +12,7 @@ use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SettingRow, choice_select, control_state,
-    footer_line, label_text, on_choice, select_box, show_choice,
+    footer_line, label_text, named, on_choice, select_box, show_choice,
 };
 use crate::{
     i18n::{tr, tr_with},
@@ -285,18 +285,23 @@ impl Render for PersonalPage {
         .build(cx);
 
         let preview_on = flag(|s| s.library_preview);
+        // The switch stands for the Library Preview row of the legacy page.
+        let library_preview = label_text("Portal.PersonalSettingPage.Preview.LibraryPreview");
         let preview = SettingRow::new(
             tr("Portal.PersonalSettingPage.Preview"),
             Some(tr("Portal.PersonalSettingPage.Preview.Description")),
         )
         .control(
-            self.switch(
-                "library-preview",
-                preview_on,
-                disabled,
-                label_text("Portal.PersonalSettingPage.Preview.LibraryPreview"),
-                SettingChange::LibraryPreview,
-                cx,
+            named(
+                &library_preview,
+                self.switch(
+                    "library-preview",
+                    preview_on,
+                    disabled,
+                    library_preview.clone(),
+                    SettingChange::LibraryPreview,
+                    cx,
+                ),
             ),
             40.,
         )

@@ -24,7 +24,7 @@ use sucrose_ipc::portal::{
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, not_supported_text, on_choice, select_box,
+    choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, select_box,
     select_box_visible, set_choices, show_choice, slider_percent,
 };
 use crate::{
@@ -1083,20 +1083,25 @@ impl GeneralPage {
         cx.notify();
     }
 
-    /// A switch-less checkbox that shows `checked` and sends the change `make` builds from the new value.
+    /// A switch-less checkbox that shows `checked` and sends the change `make` builds from the new value. Its label names a
+    /// row of the settings completeness table.
     fn checkbox(
         &self,
         id: &'static str,
         checked: bool,
         label: SharedString,
+        disabled: bool,
         make: fn(bool) -> SettingChange,
         cx: &mut Context<Self>,
-    ) -> Checkbox {
-        Checkbox::new(id)
-            .label(label)
-            .checked(checked)
-            .disabled(self.state().disabled())
-            .on_click(cx.listener(move |this, value: &bool, _, _| this.send(make(*value))))
+    ) -> AnyElement {
+        named(
+            &label,
+            Checkbox::new(id)
+                .label(label.clone())
+                .checked(checked)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, value: &bool, _, _| this.send(make(*value)))),
+        )
     }
 }
 
@@ -1190,6 +1195,7 @@ impl Render for GeneralPage {
             "app-exit",
             settings.as_ref().is_some_and(|s| s.app_exit),
             tr("Portal.GeneralSettingPage.NotifyIcon.NotifyExit"),
+            disabled,
             SettingChange::AppExit,
             cx,
         ))
@@ -1207,13 +1213,17 @@ impl Render for GeneralPage {
             .w_full()
             .gap_2()
             .items_center()
-            .child(
-                Button::new("background-select")
-                    .primary()
-                    .label(tr("Portal.GeneralSettingPage.WindowBackdrop.BackgroundImage.Select"))
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose_image(window, cx))),
-            )
+            .child({
+                let select = tr("Portal.GeneralSettingPage.WindowBackdrop.BackgroundImage.Select");
+                named(
+                    &select,
+                    Button::new("background-select")
+                        .primary()
+                        .label(select.clone())
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose_image(window, cx))),
+                )
+            })
             .child(
                 Button::new("background-remove")
                     .label(tr("Portal.GeneralSettingPage.WindowBackdrop.BackgroundImage.Remove"))
@@ -1306,16 +1316,14 @@ impl Render for GeneralPage {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose_location(window, cx))),
             ),
         )
-        .footer(
-            self.checkbox(
-                "library-move",
-                settings.as_ref().is_some_and(|s| s.library_move),
-                tr("Portal.GeneralSettingPage.PrivateLibrary.LibraryMove"),
-                SettingChange::LibraryMove,
-                cx,
-            )
-            .disabled(disabled || changing),
-        );
+        .footer(self.checkbox(
+            "library-move",
+            settings.as_ref().is_some_and(|s| s.library_move),
+            tr("Portal.GeneralSettingPage.PrivateLibrary.LibraryMove"),
+            disabled || changing,
+            SettingChange::LibraryMove,
+            cx,
+        ));
         let library_row = if changing {
             library_row.footer(
                 div()
@@ -1363,6 +1371,7 @@ impl Render for GeneralPage {
             "volume-desktop",
             settings.as_ref().is_some_and(|s| s.sound.desktop),
             tr("Portal.GeneralSettingPage.EngineVolume.VolumeDesktop"),
+            disabled,
             SettingChange::VolumeDesktop,
             cx,
         ))
@@ -1370,6 +1379,7 @@ impl Render for GeneralPage {
             "volume-silent",
             settings.as_ref().is_some_and(|s| s.sound.silent),
             tr("Portal.GeneralSettingPage.EngineVolume.VolumeActive"),
+            disabled,
             SettingChange::VolumeSilent,
             cx,
         ))

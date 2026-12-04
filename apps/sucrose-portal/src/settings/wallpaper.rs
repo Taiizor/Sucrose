@@ -23,7 +23,7 @@ use sucrose_ipc::portal::{
 use super::arguments::{ArgumentsEditor, saved_list};
 use super::row::{
     Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, control_state, footer_line,
-    label_text, not_supported_text, on_choice, select_box, set_choices, show_choice,
+    label_text, named, not_supported_text, on_choice, select_box, set_choices, show_choice,
 };
 use crate::{
     dialogs::{
@@ -990,6 +990,7 @@ impl WallpaperPage {
     fn wallpaper_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
         let settings = self.settings.clone();
+        let input_desktop = tr("Portal.WallpaperSettingPage.InputMode.InputDesktop");
         let interaction = SettingRow::new(
             tr("Portal.WallpaperSettingPage.InputMode"),
             Some(tr("Portal.WallpaperSettingPage.InputMode.Description")),
@@ -999,13 +1000,14 @@ impl WallpaperPage {
             label_text("Portal.WallpaperSettingPage.InputMode.InputModule"),
             select_box(&self.input_module, state.disabled()),
         ))
-        .footer(
+        .footer(named(
+            &input_desktop,
             Checkbox::new("wallpaper-input-desktop")
-                .label(tr("Portal.WallpaperSettingPage.InputMode.InputDesktop"))
+                .label(input_desktop.clone())
                 .checked(settings.as_ref().is_some_and(|s| s.input_desktop))
                 .disabled(state.disabled())
                 .on_click(cx.listener(|this, value: &bool, _, _| this.send(SettingChange::InputDesktop(*value)))),
-        )
+        ))
         .footer(self.desktop_icons_checkbox(state, cx))
         .footer(
             div()
@@ -1056,17 +1058,21 @@ impl WallpaperPage {
     /// The Hide desktop icons checkbox: ticked while the desktop hides its icons, as the service read it. A click asks the
     /// service to hide or show them at once; the box changes only when the answer comes, so a change that failed shows
     /// the real state again.
-    fn desktop_icons_checkbox(&self, state: ControlState, cx: &mut Context<Self>) -> Checkbox {
+    fn desktop_icons_checkbox(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
         let usable = self.icons_supported && self.icons.known();
-        Checkbox::new("wallpaper-desktop-icons")
-            .label(tr("Portal.WallpaperSettingPage.InputMode.DesktopIcon"))
-            .checked(self.icons.hidden())
-            .disabled(state.disabled() || !usable)
-            .on_click(cx.listener(|this, value: &bool, _, _| {
-                if this.state() == ControlState::Enabled {
-                    this.link.send(DesktopIcons::request(*value));
-                }
-            }))
+        let label = tr("Portal.WallpaperSettingPage.InputMode.DesktopIcon");
+        named(
+            &label,
+            Checkbox::new("wallpaper-desktop-icons")
+                .label(label.clone())
+                .checked(self.icons.hidden())
+                .disabled(state.disabled() || !usable)
+                .on_click(cx.listener(|this, value: &bool, _, _| {
+                    if this.state() == ControlState::Enabled {
+                        this.link.send(DesktopIcons::request(*value));
+                    }
+                })),
+        )
     }
 
     /// The Windows Slideshow row: a switch that saves at once. Where this OS cannot set the desktop picture the switch is
@@ -1107,11 +1113,15 @@ impl WallpaperPage {
             .disabled(state.disabled() || !self.os_wallpaper_supported)
             .accessibility_label(label_text(title))
             .on_click(cx.listener(|this, value: &bool, _, _| this.request_background_image(*value)));
-        let checkbox = Checkbox::new("wallpaper-background-disable-slideshow")
-            .label(tr("Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow"))
-            .checked(settings.is_some_and(|s| s.disable_slideshow) && self.os_wallpaper_supported)
-            .disabled(state.disabled() || !self.os_wallpaper_supported)
-            .on_click(cx.listener(|this, value: &bool, _, _| this.request_disable_slideshow(*value)));
+        let label = tr("Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow");
+        let checkbox = named(
+            &label,
+            Checkbox::new("wallpaper-background-disable-slideshow")
+                .label(label.clone())
+                .checked(settings.is_some_and(|s| s.disable_slideshow) && self.os_wallpaper_supported)
+                .disabled(state.disabled() || !self.os_wallpaper_supported)
+                .on_click(cx.listener(|this, value: &bool, _, _| this.request_disable_slideshow(*value))),
+        );
         let mut row = SettingRow::new(
             tr(title),
             Some(tr("Portal.WallpaperSettingPage.BackgroundImage.Description")),

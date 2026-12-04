@@ -1,8 +1,12 @@
 //! The settings completeness table (UI-04, 05-RESEARCH T2): one entry per row of `docs/legacy/portal.md` section 4, in the
-//! legacy order, naming the round of phase 5 that owns the row. A test compares the table with what each page really
-//! registers (its `KEYS`), so a row that a round promised and a page does not show fails a build, and so does a row a
-//! page shows that the table does not know. The table lists the rows of later rounds too and they are not shown (UI-SPEC
-//! "Delivery slices": no disabled placeholders); `CURRENT_ROUND` is the last round whose rows must exist.
+//! legacy order, naming the round of phase 5 that owns the row. Each page lists the keys of the rows it shows in its `KEYS`,
+//! and tests hold the three together. A test per page draws the page in a test window and reads the keys of the rows it
+//! lays out, in order (a row's title and a footer line's label by themselves, a footer checkbox or a switch that stands for
+//! a row through `row::named`); they must be the page's `KEYS` and its rows in the table, in the table order. `KEYS` must
+//! hold every row the table promises up to `CURRENT_ROUND` and nothing the table does not list or does not port. So a row
+//! that a round promised and a page does not draw fails a test, and so does a row a page draws that the table or its `KEYS`
+//! does not list, or rows in another order. The table lists the rows of later rounds too and they are not shown (UI-SPEC
+//! "Delivery slices": no disabled placeholders); `CURRENT_ROUND` is the last round all of whose rows must exist.
 
 use super::SettingsTab;
 
@@ -798,22 +802,93 @@ pub const SETTING_ROWS: &[SettingRowSpec] = &[
     ),
 ];
 
+/// The keys a page registers (its `KEYS`), `None` for a page that has no tab in this phase.
+pub fn registered(page: Page) -> Option<&'static [&'static str]> {
+    match page {
+        Page::General => Some(super::general::KEYS),
+        Page::Personal => Some(super::personal::KEYS),
+        Page::Performance => Some(super::performance::KEYS),
+        Page::Wallpaper => Some(super::wallpaper::KEYS),
+        Page::Other => Some(super::other::KEYS),
+        Page::System | Page::Donate => None,
+    }
+}
+
+/// The keys `page` is expected to register when it registers `keys`, in the table order: the rows built by
+/// `CURRENT_ROUND` and the rows of a later round that the page already shows (a round adds its rows one plan at a time).
+pub fn expected(page: Page, keys: &[&str]) -> Vec<&'static str> {
+    SETTING_ROWS
+        .iter()
+        .filter(|spec| spec.page == page && (spec.owner.is_built(CURRENT_ROUND) || keys.contains(&spec.key)))
+        .map(|spec| spec.key)
+        .collect()
+}
+
+/// The keys of the rows a page drew in the frame whose localization log is `log`, in the order the page laid them out:
+/// each text noted under `row::SHOWN_NOTE` (a row's title, a footer line's label, a `row::named` control) read back to
+/// the localization key that gave it in the same frame.
+///
+/// # Panics
+///
+/// When no key, or more than one key, gave a drawn text.
+pub fn drawn(log: &[(String, String)]) -> Vec<&str> {
+    log.iter()
+        .filter(|(note, _)| note == super::row::SHOWN_NOTE)
+        .map(|(_, text)| {
+            let mut keys: Vec<&str> = log
+                .iter()
+                // A localization key has a dot; the notes of the row helpers have none.
+                .filter(|(key, shown)| shown == text && key.contains('.'))
+                .map(|(key, _)| key.as_str())
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            match keys.as_slice() {
+                [key] => *key,
+                [] => panic!("no localization key gave the drawn text {text:?}"),
+                several => panic!("the drawn text {text:?} is the text of several keys: {several:?}"),
+            }
+        })
+        .collect()
+}
+
+/// Asserts that the rows `page` drew in the frame of `log` are its rows in the table, in the table order, and its `KEYS`.
+///
+/// # Panics
+///
+/// When they are not.
+pub fn assert_drawn(page: Page, log: &[(String, String)]) {
+    let drawn = drawn(log);
+    assert_eq!(
+        drawn,
+        expected(page, &drawn),
+        "{page:?}: the rows the page draws, in order, against the table"
+    );
+    assert_eq!(
+        drawn,
+        registered(page).unwrap_or_default(),
+        "{page:?}: the rows the page draws, in order, against its KEYS"
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CURRENT_ROUND, Owner, Page, SETTING_ROWS};
-    use crate::settings::{general, other, performance, personal, wallpaper};
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, Window};
+    use sucrose_ipc::portal::PortalSettings;
 
-    /// The keys a page registers, `None` for a page that has no tab in this phase.
-    fn registered(page: Page) -> Option<&'static [&'static str]> {
-        match page {
-            Page::General => Some(general::KEYS),
-            Page::Personal => Some(personal::KEYS),
-            Page::Performance => Some(performance::KEYS),
-            Page::Wallpaper => Some(wallpaper::KEYS),
-            Page::Other => Some(other::KEYS),
-            Page::System | Page::Donate => None,
-        }
-    }
+    use super::{CURRENT_ROUND, Owner, Page, SETTING_ROWS, assert_drawn, expected, registered};
+    use crate::{
+        background::BackgroundImage,
+        i18n::test_log,
+        ipc::ServiceLink,
+        settings::{
+            general::GeneralPage,
+            other::OtherPage,
+            performance::PerformancePage,
+            personal::PersonalPage,
+            wallpaper::{self, WallpaperPage},
+        },
+    };
 
     /// The source text of the page's module.
     fn source(page: Page) -> Option<&'static str> {
@@ -832,16 +907,6 @@ mod tests {
         SETTING_ROWS
             .iter()
             .filter(|spec| spec.page == page && spec.owner.is_built(CURRENT_ROUND))
-            .map(|spec| spec.key)
-            .collect()
-    }
-
-    /// The keys `page` is expected to register when it registers `keys`, in the table order: the rows built by
-    /// `CURRENT_ROUND` and the rows of a later round that the page already shows (a round adds its rows one plan at a time).
-    fn expected(page: Page, keys: &[&str]) -> Vec<&'static str> {
-        SETTING_ROWS
-            .iter()
-            .filter(|spec| spec.page == page && (spec.owner.is_built(CURRENT_ROUND) || keys.contains(&spec.key)))
             .map(|spec| spec.key)
             .collect()
     }
@@ -1101,5 +1166,86 @@ mod tests {
             missing.is_empty(),
             "keys of the table without English text: {missing:?}"
         );
+    }
+
+    /// The localization log of one frame of a page that the service reported the default settings to on a connected link,
+    /// drawn in a test window. Every row the page shows is laid out in it: a row still loading draws no footer.
+    fn frame_of<V: Render>(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(ServiceLink, &mut Window, &mut Context<V>) -> V + 'static,
+        ready: impl FnOnce(&mut V, &PortalSettings, &mut Window, &mut Context<V>),
+    ) -> Vec<(String, String)> {
+        cx.update(gpui_kit::init);
+        let (link, _queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| build(link, window, cx));
+        page.update_in(window, |page, window, cx| {
+            ready(page, &PortalSettings::default(), window, cx);
+        });
+        window.run_until_parked();
+        // Only the frame drawn now is read.
+        test_log::start();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        test_log::take()
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_general_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        // The Round A rows of the page are drawn whatever the OS offers: Priority and Scheduler are options of the
+        // Startup select, not rows of their own.
+        let log = frame_of(
+            cx,
+            |link, window, cx| {
+                let background = cx.new(|cx| BackgroundImage::new(window, cx));
+                GeneralPage::new(link, true, true, true, background, window, cx)
+            },
+            |page, settings, window, cx| {
+                page.set_connected(true, window, cx);
+                page.load(settings, window, cx);
+            },
+        );
+        assert_drawn(Page::General, &log);
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_personal_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        let log = frame_of(cx, PersonalPage::new, |page, settings, window, cx| {
+            page.set_connected(true, cx);
+            page.load(settings, window, cx);
+        });
+        assert_drawn(Page::Personal, &log);
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_performance_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        // The adapter lists are empty: their selects are disabled and their footer lines are drawn all the same.
+        let log = frame_of(cx, PerformancePage::new, |page, settings, window, cx| {
+            page.set_connected(true, cx);
+            page.load(settings, window, cx);
+        });
+        assert_drawn(Page::Performance, &log);
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_wallpaper_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        // Hide desktop icons, Stay Awake, Windows Slideshow, Background Image and Disable Windows slideshow are drawn
+        // whatever the OS offers: where it lacks the capability the row says so and its control is off. The page only
+        // reads the capabilities of this OS; nothing is written.
+        let log = frame_of(cx, WallpaperPage::new, |page, settings, window, cx| {
+            page.set_connected(true, cx);
+            page.load(settings, window, cx);
+        });
+        assert_drawn(Page::Wallpaper, &log);
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_other_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        // No web wallpaper runs, so the Screen select of Open DevTools (not a row of the table) is not drawn.
+        let log = frame_of(cx, OtherPage::new, |page, settings, window, cx| {
+            page.set_connected(true, cx);
+            page.load(settings, window, cx);
+        });
+        assert_drawn(Page::Other, &log);
     }
 }

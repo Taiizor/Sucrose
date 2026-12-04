@@ -170,7 +170,7 @@ impl SettingRow {
                     .text_sm()
                     .font_semibold()
                     .debug_selector(|| "setting-title".to_owned())
-                    .child(self.title),
+                    .child(named(&self.title, self.title.clone())),
             );
         if let Some(description) = self.description {
             // A description wraps.
@@ -243,6 +243,8 @@ struct FooterLine {
 
 impl RenderOnce for FooterLine {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        #[cfg(test)]
+        crate::i18n::test_log::note(SHOWN_NOTE, &self.label);
         let mut label = div()
             .min_w_0()
             .text_start()
@@ -269,6 +271,47 @@ impl RenderOnce for FooterLine {
                     .child(self.label),
             )
             .child(div().flex_none().child(self.control))
+    }
+}
+
+/// What a test build notes in the localization log (`i18n::test_log`) for each text of a row of the settings completeness
+/// table (`rows::SETTING_ROWS`) when the page lays it out: a row's title, a footer line's label and a [`named`] control, so a
+/// test reads the rows of a page in the order the page shows them.
+#[cfg(test)]
+pub const SHOWN_NOTE: &str = "setting-shown";
+
+/// `element`, a control whose own text `text` names a row of the settings completeness table (`rows::SETTING_ROWS`): a
+/// footer checkbox, or a switch that stands for a row of the legacy page. A test build notes `text` when the page lays the
+/// control out; a row's title and a footer line's label are noted without it. Outside the tests it is the element itself.
+#[cfg(not(test))]
+pub fn named(_: &SharedString, element: impl IntoElement) -> AnyElement {
+    element.into_any_element()
+}
+
+/// `element`, a control whose own text `text` names a row of the settings completeness table; noted when it is laid out.
+#[cfg(test)]
+pub fn named(text: &SharedString, element: impl IntoElement) -> AnyElement {
+    Named {
+        text: text.clone(),
+        element: element.into_any_element(),
+    }
+    .into_any_element()
+}
+
+/// What [`named`] puts around its element in a test build: it notes the text when the page lays it out, in the order of the
+/// page, and is laid out as the element it holds.
+#[cfg(test)]
+#[derive(IntoElement)]
+struct Named {
+    text: SharedString,
+    element: AnyElement,
+}
+
+#[cfg(test)]
+impl RenderOnce for Named {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        crate::i18n::test_log::note(SHOWN_NOTE, &self.text);
+        self.element
     }
 }
 
