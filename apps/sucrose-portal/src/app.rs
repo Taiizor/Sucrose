@@ -1072,6 +1072,20 @@ mod tests {
 
     const D1: &str = "\\\\.\\DISPLAY1";
 
+    /// In Span the service tells the Portal that every connected monitor shows the one theme, and its tray names one of
+    /// those monitors: the span surface itself ("span:all") is no display of the Portal and has no properties (T-05-14).
+    #[test]
+    fn a_span_theme_is_found_through_a_connected_monitor_and_not_through_the_span_surface() {
+        let LinkEvent::Event(PortalEvent::Welcome { runtime, .. }) =
+            welcome("", vec![view(D1, Some("main")), view(D9, Some("main"))])
+        else {
+            unreachable!("welcome builds a Welcome");
+        };
+
+        assert_eq!(theme_on(Some(&runtime), D1).as_deref(), Some("main"));
+        assert_eq!(theme_on(Some(&runtime), "span:all"), None);
+    }
+
     /// The Welcome of a service whose library is at `location` and whose monitors show `displays`. The stored language is
     /// English, so the run does not depend on the OS language of the machine.
     fn welcome(location: &str, displays: Vec<DisplayView>) -> LinkEvent {

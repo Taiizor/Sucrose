@@ -1702,6 +1702,19 @@ fn running_wallpapers(fleet: &Fleet, running: &[u8]) -> Vec<RunningWallpaper> {
         .collect()
 }
 
+/// The monitor a tray Customize names to the Portal for `monitor_id`, the monitor of the renderer the item stands for.
+/// The Portal looks the theme up among the displays it was told about, which are the connected monitors. A Span is one
+/// renderer on a surface that is no monitor ([`SPAN_TARGET`]), and the Portal sees every connected monitor playing its
+/// theme ([`placement::spread_span`]): the span is named by one of them, the primary, else the lowest device name. Any
+/// other id is a monitor's device name and stays, and so does the span id while no monitor is connected (the Portal then
+/// answers with its "no settings" toast).
+fn editor_monitor(fleet: &Fleet, monitor_id: String) -> String {
+    if monitor_id != SPAN_TARGET {
+        return monitor_id;
+    }
+    placement::target_monitor(&fleet.connected, "").map_or(monitor_id, |monitor| monitor.id.clone())
+}
+
 /// What the tray menu is built from, read from the state the service holds now.
 fn tray_state(
     host: &SettingsHost,
@@ -3068,6 +3081,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     tracing::debug!("Customize chosen for a monitor the menu no longer offers, ignored");
                                 }
                                 TrayCommand::Customize(Some(monitor_id)) => {
+                                    // The Portal knows monitors, not the one surface of a Span.
+                                    let monitor_id = editor_monitor(&fleet, monitor_id);
                                     tracing::info!(%monitor_id, "tray customize");
                                     let event = PortalEvent::OpenEditor { monitor_id };
                                     if portals.registered_pid().is_some() {
@@ -10104,6 +10119,51 @@ mod tests {
             "one renderer covers both monitors"
         );
         assert_eq!(close_label(&fleet, &[slot]), "Close Wallpaper");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tray_customize_in_span_names_a_connected_monitor_on_which_the_portal_shows_the_span_theme() {
+        let (mut fleet, _renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "tray-customize-span");
+        let slot = span_of_main(&mut fleet);
+        fleet.jobs.get_mut("main").expect("the job of main").properties_kind =
+            Some(properties::PropertiesKind::MpvPlayer);
+        let state = TrayState {
+            running: running_wallpapers(&fleet, &[slot]),
+            rule: RuleState::None,
+            portal_running: false,
+            startable_selected: false,
+            app_exit: true,
+        };
+
+        // The item stands for the one renderer of the span, whose surface is no monitor.
+        assert_eq!(
+            tray_menu::route(TrayAction::Customize(u32::from(slot)), &state),
+            TrayCommand::Customize(Some(SPAN_TARGET.to_owned()))
+        );
+
+        let named = editor_monitor(&fleet, SPAN_TARGET.to_owned());
+
+        assert_eq!(named, D1, "the primary monitor stands for the span");
+        let shown = fleet.displays(&[slot]);
+        assert!(
+            shown
+                .iter()
+                .any(|display| display.device_name == named && display.theme.as_deref() == Some("main")),
+            "the Portal is told that the named monitor shows the span theme: {shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|display| display.device_name != SPAN_TARGET && display.monitor_id != SPAN_TARGET),
+            "the span surface is no display of the Portal: {shown:?}"
+        );
+        // A monitor's own device name stays as it is (Per display, Duplicate).
+        assert_eq!(editor_monitor(&fleet, D9.to_owned()), D9);
+        // With no monitor connected nothing can stand for the span: the id is kept and nothing panics.
+        fleet.connected.clear();
+        assert_eq!(editor_monitor(&fleet, SPAN_TARGET.to_owned()), SPAN_TARGET);
         let _ = std::fs::remove_dir_all(dir);
     }
 
