@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-14-PLAN.md
-last_updated: "2026-12-04T14:10:23.333Z"
+stopped_at: Completed 05-15-PLAN.md
+last_updated: "2026-12-04T15:17:38.985Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 84365403d5bb3ca3c96125ce07f89d27dcaced66
+state_head: 394767d2d1fc39999febd756f4fffcb3e696f5ca
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 184
+  completed_plans: 185
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 15 of 20
+Plan: 16 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -240,6 +240,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P12 | 60min | 2 tasks | 17 files |
 | Phase 05 P13 | 17 min | 2 tasks | 38 files |
 | Phase 05 P14 | 19 min | 2 tasks | 18 files |
+| Phase 05 P15 | 19 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -540,6 +541,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-13: SETTING_ROWS keys are the legacy localization keys of a row's own text; the table and each page's KEYS are cfg(test); the Internet Agent row shows the User-Agent of Sucrose's own HTTP requests (stored value if it matches the server pattern, else the legacy default; web wallpapers get the stored value as it is), cut to 100 characters for display
 - [Phase 05]: 05-14: machine translations for AR, HE, CS, DA, DE, EL use the legacy glossary; names and words that stay English are listed under same-as-english in the review lists
 - [Phase 05]: 05-14: a locale file that is added or edited rebuilds the Portal and the service (both build.rs print `cargo::rerun-if-changed=locales`, 05-14 review RP-1); no touch of main.rs is needed
+- [Phase 05]: 05-15: machine translations for ES, FR, HI, ID, IT, JA use the legacy glossary; a monitor is named with each language's legacy word for screen or display, and Japanese quotes legacy option labels in corner brackets
+- [Phase 05]: 05-15: two tray condition names differ from a wrong legacy Performance title (FR Full Screen accent typo, JA Graphic Italian text) and are named exceptions in the xtask test
 
 ### Pending Todos
 
@@ -616,6 +619,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T14:09:45.371Z
-Stopped at: Completed 05-14-PLAN.md
+Last session: 2026-12-04T15:17:05.395Z
+Stopped at: Completed 05-15-PLAN.md
 Resume file: None
