@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-13-PLAN.md
-last_updated: "2026-12-04T13:00:35.496Z"
+stopped_at: Completed 05-14-PLAN.md
+last_updated: "2026-12-04T14:10:23.333Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 016f8f0864f31f701244766cbd56e2c08458ddfe
+state_head: 84365403d5bb3ca3c96125ce07f89d27dcaced66
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 183
+  completed_plans: 184
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 14 of 20
+Plan: 15 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -239,6 +239,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P11 | 85min | 2 tasks | 19 files |
 | Phase 05 P12 | 60min | 2 tasks | 17 files |
 | Phase 05 P13 | 17 min | 2 tasks | 38 files |
+| Phase 05 P14 | 19 min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -537,6 +538,8 @@ Recent decisions affecting current work:
 - [Phase 05]: Every OS picture and slideshow write goes through the OsWallpaperOps trait with a recording fake; no test or scratch run writes the real desktop picture (05-12)
 - [Phase 05]: A failed Background Image apply turns the setting off and puts the saved picture back where a Sucrose picture is still on show; while the setting is on, a wallpaper that stops (tray Close, a rule that closes every wallpaper, the exit) puts the saved picture back, as the legacy Kill.Stop does (05-12)
 - [Phase 05]: 05-13: SETTING_ROWS keys are the legacy localization keys of a row's own text; the table and each page's KEYS are cfg(test); the Internet Agent row shows the agent Sucrose sends (stored value if it matches the server pattern, else the legacy default), cut to 100 characters for display
+- [Phase 05]: 05-14: machine translations for AR, HE, CS, DA, DE, EL use the legacy glossary; names and words that stay English are listed under same-as-english in the review lists
+- [Phase 05]: 05-14: a locale file that is only added does not make cargo rebuild the Portal (no build.rs); touch apps/sucrose-portal/src/main.rs before a build or test that must see it
 
 ### Pending Todos
 
@@ -613,6 +616,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T13:00:06.965Z
-Stopped at: Completed 05-13-PLAN.md
+Last session: 2026-12-04T14:09:45.371Z
+Stopped at: Completed 05-14-PLAN.md
 Resume file: None
