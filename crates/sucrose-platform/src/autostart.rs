@@ -334,6 +334,13 @@ pub fn scheduler_task_state(name: &str, exe: &Path) -> AutostartState {
     crate::current().scheduler_task_state(name, exe)
 }
 
+/// Whether the scheduled task `name` exists, whatever executable it starts: `Ok(false)` for a missing task or folder
+/// and where the OS has no Task Scheduler, an error when the Task Scheduler cannot be asked. [`scheduler_task_state`]
+/// counts a task it cannot read as absent; this is the read for "is the task gone".
+pub fn scheduler_task_exists(name: &str) -> Result<bool, PlatformError> {
+    crate::current().scheduler_task_exists(name)
+}
+
 /// Whether the C# app has a start entry (the Run value "Sucrose" or its scheduled task) on Windows; false elsewhere.
 /// Read-only, and it may start a short-lived process, so the caller runs it off the UI thread and only when asked.
 pub fn legacy_entry() -> bool {

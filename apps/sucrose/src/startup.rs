@@ -24,8 +24,12 @@ pub trait StartupOs {
     fn enable(&self, mode: StartupMode, exe: &Path) -> Result<(), PlatformError>;
     /// Removes Sucrose's own entry of `mode`; a missing entry is success.
     fn disable(&self, mode: StartupMode) -> Result<(), PlatformError>;
-    /// What the OS says about Sucrose's own entry of `mode` for `exe`.
+    /// What the OS says about Sucrose's own entry of `mode` for `exe`. An entry that cannot be read counts as absent.
     fn state(&self, mode: StartupMode, exe: &Path) -> AutostartState;
+    /// Whether an entry of `mode` of Sucrose's own exists at all, or an error when the OS cannot say. This is the read
+    /// for "was it there" and "is it gone": [`StartupOs::state`] cannot tell an entry it cannot read, or one that starts
+    /// another path, from a missing one.
+    fn exists(&self, mode: StartupMode, exe: &Path) -> Result<bool, PlatformError>;
 }
 
 /// The start entries of this OS.
@@ -53,6 +57,16 @@ impl StartupOs for SystemStartup {
             StartupMode::Normal => sucrose_platform::autostart_state(exe),
             StartupMode::Scheduler => sucrose_platform::scheduler_task_state(SCHEDULER_TASK, exe),
             StartupMode::None | StartupMode::Priority => AutostartState::default(),
+        }
+    }
+
+    fn exists(&self, mode: StartupMode, exe: &Path) -> Result<bool, PlatformError> {
+        match mode {
+            // The Run value keeps its Phase 3 read: there when it starts `exe`, and an unreadable key counts as absent.
+            StartupMode::Normal => Ok(sucrose_platform::autostart_state(exe).entry_present),
+            // A task of that name, whatever it starts; `Ok(false)` where there is no Task Scheduler.
+            StartupMode::Scheduler => sucrose_platform::scheduler_task_exists(SCHEDULER_TASK),
+            StartupMode::None | StartupMode::Priority => Ok(false),
         }
     }
 }
@@ -100,10 +114,20 @@ fn run_startup_of(mode: StartupMode) -> u8 {
     }
 }
 
-/// Whether the entry is where the request wanted it after an OS call that reported an error: such a call can fail
-/// half-way, so the state the OS reports decides, not the error.
-fn settled_by_state(wanted_present: bool, after: &AutostartState) -> bool {
-    after.entry_present == wanted_present
+/// Whether Sucrose's own entry of `mode` is there: what a request asks before it changes anything and after a removal
+/// that reported an error (such a call can fail half-way, so what the OS says decides, not the error). When the OS
+/// cannot say, `stored` decides: the stored mode's own entry is expected to be there, so "cannot tell" never counts as
+/// "gone" for the entry the user relies on; an entry of another mode was never asked for, so the request goes on as it
+/// did before that kind of entry existed.
+fn present(os: &dyn StartupOs, mode: StartupMode, exe: &Path, stored: StartupMode) -> bool {
+    match os.exists(mode, exe) {
+        Ok(found) => found,
+        Err(error) => {
+            let assumed = mode == stored;
+            tracing::warn!(%error, ?mode, assumed, "the startup entry cannot be read, the stored mode says whether it counts as there");
+            assumed
+        }
+    }
 }
 
 /// Puts back the entries a request removed and that existed before it (best effort: the caller already failed).
@@ -119,26 +143,27 @@ fn restore(os: &dyn StartupOs, exe: &Path, removed: &[StartupMode]) {
 /// and only then saves the setting; every failure on the way takes back what the request did, so the entries and the
 /// setting never disagree.
 pub fn set_startup(mode: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
+    let stored = StartupMode::from_run_startup(host.settings().general.run_startup);
     match mode {
         StartupMode::Priority => {
             tracing::info!(?mode, "startup mode is not available yet, nothing changed");
             StartupChange::Refused
         }
-        StartupMode::None => remove_all(exe, os, host),
-        StartupMode::Normal | StartupMode::Scheduler => choose(mode, exe, os, host),
+        StartupMode::None => remove_all(stored, exe, os, host),
+        StartupMode::Normal | StartupMode::Scheduler => choose(mode, stored, exe, os, host),
     }
 }
 
 /// None: every entry of Sucrose's own goes, then the setting is 0.
-fn remove_all(exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
+fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
     let before: Vec<(StartupMode, bool)> = OWNED_MODES
         .iter()
-        .map(|owned| (*owned, os.state(*owned, exe).entry_present))
+        .map(|owned| (*owned, present(os, *owned, exe, stored)))
         .collect();
     let mut removed: Vec<StartupMode> = Vec::new();
     for (owned, was_present) in &before {
         if let Err(error) = os.disable(*owned) {
-            if !settled_by_state(false, &os.state(*owned, exe)) {
+            if present(os, *owned, exe, stored) {
                 tracing::warn!(%error, mode = ?owned, "the startup entry could not be removed");
                 restore(os, exe, &removed);
                 return StartupChange::Failed;
@@ -159,22 +184,29 @@ fn remove_all(exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> Startu
 }
 
 /// Normal or Scheduler: the chosen mode's entry first.
-fn choose(mode: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
+fn choose(
+    mode: StartupMode,
+    stored: StartupMode,
+    exe: &Path,
+    os: &dyn StartupOs,
+    host: &mut SettingsHost,
+) -> StartupChange {
     let failed = if mode == StartupMode::Scheduler {
         StartupChange::SchedulerFailed
     } else {
         StartupChange::Failed
     };
-    let was_present = os.state(mode, exe).entry_present;
+    let was_present = present(os, mode, exe, stored);
     let others: Vec<(StartupMode, bool)> = OWNED_MODES
         .iter()
         .filter(|owned| **owned != mode)
-        .map(|owned| (*owned, os.state(*owned, exe).entry_present))
+        .map(|owned| (*owned, present(os, *owned, exe, stored)))
         .collect();
 
-    // 1. The new entry, written again when it is already there (create or update, never a second one).
+    // 1. The new entry, written again when it is already there (create or update, never a second one). A write can
+    // fail half-way, so after an error the state the OS reports decides; an entry that cannot be read is not there.
     if let Err(error) = os.enable(mode, exe) {
-        if !settled_by_state(true, &os.state(mode, exe)) {
+        if !os.state(mode, exe).entry_present {
             tracing::warn!(%error, ?mode, "the startup entry could not be written");
             return failed;
         }
@@ -200,7 +232,7 @@ fn choose(mode: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut Settings
     let mut removed: Vec<StartupMode> = Vec::new();
     for (other, other_was_present) in &others {
         if let Err(error) = os.disable(*other) {
-            if !settled_by_state(false, &os.state(*other, exe)) {
+            if present(os, *other, exe, stored) {
                 tracing::warn!(%error, mode = ?other, "the previous startup entry could not be removed");
                 restore(os, exe, &removed);
                 take_back(os);
@@ -288,6 +320,10 @@ mod tests {
         present_after_failed_disable: Option<bool>,
         /// The modes whose write succeeds and is then not there when the OS is asked.
         lose_on_enable: Vec<StartupMode>,
+        /// The modes whose entry the OS cannot read: `exists` is an error and `state` says absent.
+        unreadable: Vec<StartupMode>,
+        /// The modes whose entry starts another path: it exists, and `state` says absent.
+        elsewhere: Vec<StartupMode>,
         calls: RefCell<Vec<(&'static str, StartupMode)>>,
     }
 
@@ -344,11 +380,21 @@ mod tests {
         }
 
         fn state(&self, mode: StartupMode, _: &Path) -> AutostartState {
+            if self.unreadable.contains(&mode) {
+                return AutostartState::default();
+            }
             AutostartState {
-                entry_present: self.has(mode),
+                entry_present: self.has(mode) && !self.elsewhere.contains(&mode),
                 disabled_by_os: self.disabled.contains(&mode),
                 legacy_entry: false,
             }
+        }
+
+        fn exists(&self, mode: StartupMode, _: &Path) -> Result<bool, PlatformError> {
+            if self.unreadable.contains(&mode) {
+                return Err(PlatformError::Unsupported("test: the entry cannot be read"));
+            }
+            Ok(self.has(mode))
         }
     }
 
@@ -366,6 +412,13 @@ mod tests {
 
     fn unsaved_host() -> SettingsHost {
         SettingsHost::unsaved(sucrose_config::model::Settings::default())
+    }
+
+    /// A host that stores `run_startup` and cannot save anything.
+    fn unsaved_host_with(run_startup: u8) -> SettingsHost {
+        let mut settings = sucrose_config::model::Settings::default();
+        settings.general.run_startup = run_startup;
+        SettingsHost::unsaved(settings)
     }
 
     fn stored(host: &SettingsHost) -> u8 {
@@ -653,6 +706,129 @@ mod tests {
         );
 
         assert_eq!(stored(&host), 1);
+    }
+
+    #[test]
+    fn a_task_that_can_be_neither_removed_nor_read_keeps_scheduler_stored() {
+        let scratch = Scratch::new("task-unreadable-none");
+        let mut host = saved_host(&scratch, 3);
+        let os = FakeOs {
+            fail_disable: vec![SCHEDULER],
+            unreadable: vec![SCHEDULER],
+            ..FakeOs::with(&[SCHEDULER])
+        };
+
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Failed,
+            "a task that cannot be read is not a task that is gone"
+        );
+
+        assert_eq!(stored(&host), 3);
+        assert!(os.has(SCHEDULER));
+    }
+
+    #[test]
+    fn normal_after_a_task_that_can_be_neither_removed_nor_read_takes_the_run_value_back() {
+        let scratch = Scratch::new("task-unreadable-normal");
+        let mut host = saved_host(&scratch, 3);
+        let os = FakeOs {
+            fail_disable: vec![SCHEDULER],
+            unreadable: vec![SCHEDULER],
+            ..FakeOs::with(&[SCHEDULER])
+        };
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::Failed);
+
+        assert_eq!(stored(&host), 3);
+        assert_eq!(
+            os.calls(),
+            [("enable", NORMAL), ("disable", SCHEDULER), ("disable", NORMAL)]
+        );
+        assert!(
+            os.has(SCHEDULER) && !os.has(NORMAL),
+            "the stored mode's entry is the only one"
+        );
+    }
+
+    #[test]
+    fn a_task_that_starts_another_path_and_cannot_be_removed_keeps_scheduler_stored() {
+        let scratch = Scratch::new("task-elsewhere");
+        let mut host = saved_host(&scratch, 3);
+        let os = FakeOs {
+            fail_disable: vec![SCHEDULER],
+            elsewhere: vec![SCHEDULER],
+            ..FakeOs::with(&[SCHEDULER])
+        };
+
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Failed,
+            "the task is still there, whatever it starts"
+        );
+        assert_eq!(stored(&host), 3);
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::Failed);
+        assert_eq!(stored(&host), 3);
+        assert!(!os.has(NORMAL), "the new Run value is taken back");
+    }
+
+    #[test]
+    fn a_removal_the_os_cannot_do_with_no_entry_there_is_no_failure() {
+        // What an OS without a Task Scheduler would look like if its removal reported an error: nothing is there.
+        let scratch = Scratch::new("removal-unsupported");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs {
+            fail_disable: vec![SCHEDULER],
+            ..FakeOs::with(&[NORMAL])
+        };
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::Enabled);
+        assert_eq!(stored(&host), 1);
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+        assert_eq!(stored(&host), 0);
+        assert!(!os.has(NORMAL));
+    }
+
+    #[test]
+    fn a_task_scheduler_that_cannot_be_asked_leaves_normal_and_none_working_while_scheduler_is_not_stored() {
+        let scratch = Scratch::new("scheduler-unreachable");
+        let mut host = saved_host(&scratch, 0);
+        let os = FakeOs {
+            fail_disable: vec![SCHEDULER],
+            unreadable: vec![SCHEDULER],
+            ..FakeOs::default()
+        };
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::Enabled);
+        assert_eq!(stored(&host), 1);
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+        assert_eq!(stored(&host), 0);
+    }
+
+    #[test]
+    fn a_stored_task_that_cannot_be_read_is_not_taken_back() {
+        // The task was there before the request and cannot be read: the request fails at the read-back, and what it
+        // takes back is only what it created.
+        let mut host = unsaved_host_with(3);
+        let os = FakeOs {
+            unreadable: vec![SCHEDULER],
+            ..FakeOs::with(&[SCHEDULER])
+        };
+
+        assert_eq!(
+            set_startup(SCHEDULER, exe(), &os, &mut host),
+            StartupChange::EntryNotKept
+        );
+
+        assert_eq!(os.calls(), [("enable", SCHEDULER)], "nothing is removed");
+        assert!(os.has(SCHEDULER), "the entry that was there before the request stays");
     }
 
     #[test]

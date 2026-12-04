@@ -115,6 +115,8 @@ fn scheduler_startup_is_unsupported_where_there_is_no_task_scheduler() {
         platform.scheduler_task_state(SCHEDULER_TASK, &exe),
         sucrose_platform::AutostartState::default()
     );
+    // No Task Scheduler, so no task: the answer is "not there", not "cannot tell".
+    assert_eq!(platform.scheduler_task_exists(SCHEDULER_TASK).ok(), Some(false));
 }
 
 #[cfg(windows)]
@@ -123,7 +125,7 @@ mod real {
 
     use sucrose_platform::{
         autostart::{LEGACY_SCHEDULER_TASK, SCHEDULER_TASK, SCHEDULER_TASK_DESCRIPTION},
-        disable_scheduler_task, enable_scheduler_task, scheduler_task_state,
+        disable_scheduler_task, enable_scheduler_task, scheduler_task_exists, scheduler_task_state,
     };
 
     fn schtasks() -> PathBuf {
@@ -171,6 +173,11 @@ mod real {
             !scheduler_task_state(&name, &exe).entry_present,
             "no task before the test"
         );
+        assert_eq!(
+            scheduler_task_exists(&name).ok(),
+            Some(false),
+            "a missing task is not there, and that is no error"
+        );
         enable_scheduler_task(&name, &exe).expect("the task is registered");
         let state = scheduler_task_state(&name, &exe);
         assert!(state.entry_present, "{state:?}");
@@ -178,6 +185,11 @@ mod real {
         assert!(
             !scheduler_task_state(&name, std::path::Path::new(r"C:\Elsewhere\sucrose.exe")).entry_present,
             "a task that starts another executable is not Sucrose's entry"
+        );
+        assert_eq!(
+            scheduler_task_exists(&name).ok(),
+            Some(true),
+            "the task exists, whatever it starts"
         );
 
         // The task has the legacy shape and the hardening of T-05-15.
@@ -231,6 +243,7 @@ mod real {
 
         disable_scheduler_task(&name).expect("the task is removed");
         assert!(!scheduler_task_state(&name, &exe).entry_present, "the task is gone");
+        assert_eq!(scheduler_task_exists(&name).ok(), Some(false), "and reads as gone");
         disable_scheduler_task(&name).expect("removing a missing task is success");
 
         assert_eq!(

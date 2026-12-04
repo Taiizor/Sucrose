@@ -44,7 +44,7 @@ pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{
     AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
-    enable_scheduler_task, legacy_entry, scheduler_task_state,
+    enable_scheduler_task, legacy_entry, scheduler_task_exists, scheduler_task_state,
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
@@ -602,6 +602,15 @@ pub trait Platform: Send + Sync {
     fn scheduler_task_state(&self, name: &str, exe: &Path) -> AutostartState {
         let _ = (name, exe);
         AutostartState::default()
+    }
+
+    /// Whether a scheduled task named `name` exists, whatever it starts. `Ok(false)` when the task or its folder is
+    /// missing, and where there is no Task Scheduler (no task can be there); an error when the Task Scheduler cannot be
+    /// asked. [`Platform::scheduler_task_state`] reports a task it cannot read as absent, so a caller that has to know
+    /// whether a task is gone asks here.
+    fn scheduler_task_exists(&self, name: &str) -> Result<bool, PlatformError> {
+        let _ = name;
+        Ok(false)
     }
 
     /// Asks the OS to give the Direct3D devices of the executable `exe` the GPU `preference` names (the per-app

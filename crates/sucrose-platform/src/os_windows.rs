@@ -117,6 +117,10 @@ impl Platform for Current {
         scheduler::state(name, exe)
     }
 
+    fn scheduler_task_exists(&self, name: &str) -> Result<bool, PlatformError> {
+        scheduler::exists(name)
+    }
+
     fn monitors(&self) -> Vec<MonitorInfo> {
         display::monitors()
     }

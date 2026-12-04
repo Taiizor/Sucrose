@@ -242,8 +242,24 @@ pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
     }
 }
 
+/// Whether a task named `name` exists, whatever it starts: a missing task or folder is `Ok(false)`, and anything the
+/// Task Scheduler cannot answer is an error, never "absent".
+pub(super) fn exists(name: &str) -> Result<bool, PlatformError> {
+    let (folder_path, leaf) = scheduler_task_parts(name)?;
+    let session = Session::open()?;
+    let Some(folder) = session.folder(folder_path)? else {
+        return Ok(false);
+    };
+    // SAFETY: `folder` is a live interface and the name is an owned BSTR that outlives the call.
+    match unsafe { folder.GetTask(&BSTR::from(leaf)) } {
+        Ok(_) => Ok(true),
+        Err(error) if is_missing(error.code()) => Ok(false),
+        Err(error) => Err(os_error("reading the startup task", &error)),
+    }
+}
+
 /// What the Task Scheduler says about the task `name` for `exe`: present when its first action starts `exe`, disabled
-/// when the task is not enabled. Anything unreadable counts as absent.
+/// when the task is not enabled. Anything unreadable counts as absent; [`exists`] is the read that can say "cannot tell".
 pub(super) fn state(name: &str, exe: &Path) -> AutostartState {
     match read_state(name, exe) {
         Ok(state) => state,
