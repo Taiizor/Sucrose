@@ -237,7 +237,9 @@ None - no external service configuration required.
 
 ## Threat Flags
 
-None beyond the plan's register (T-05-17 to T-05-21): the elevated command line is the closed verb set, the elevated process takes no path, and a bad elevated command line writes nothing and no log.
+One beyond the plan's register (T-05-17 to T-05-21), found by the post-execution review (SE-1) and not mitigated: the elevated helper is the whole `sucrose.exe` image, and its imports outside Windows' KnownDLLs set (the VC++ runtime, `dwmapi.dll`, `d3d11.dll`, `mfplat.dll` and others) are looked for in the per-user, user-writable install folder before System32. A library planted there runs elevated at the next accepted prompt, before `main` and so before the closed verb set (T-05-17) is read; the D-14 signature covers the executable only, so the remedy T-05-21 names does not close it. Today, without a trusted signature, it adds nothing over replacing `sucrose.exe` itself, which is the risk T-05-21 accepts. It was read from the import table of the built binary; no library was planted. Recorded in D-053 (the SE-1 correction of 2026-12-04); the hardening is D-054 (Proposed), to be settled before the Round E signing and before any further elevated verb.
+
+Otherwise as planned: the elevated command line is the closed verb set, the elevated process takes no path, and a bad elevated command line writes nothing and no log.
 
 ## Known Stubs
 
