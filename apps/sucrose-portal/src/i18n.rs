@@ -1472,6 +1472,18 @@ mod tests {
     }
 
     #[test]
+    fn the_dev_tools_hint_names_the_web_type_with_the_label_of_the_type() {
+        // The Open DevTools hint names the wallpaper types it works for, and the Wallpaper page names the Web type with
+        // Portal.WallpaperSettingPage.Type.Web, so one language names the type one way (05-14 TA-4, 05-17 Swedish "Webb").
+        for locale in locales_with_rust_only_texts() {
+            let text = |key: &str| without_marks(&rust_i18n::t!(key, locale = locale)).to_lowercase();
+            let hint = text("Portal.OtherSettingPage.Developer.OpenDevTools.Disabled");
+            let web = text("Portal.WallpaperSettingPage.Type.Web");
+            assert!(hint.contains(&web), "{locale}: {hint:?} does not name {web:?}");
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file

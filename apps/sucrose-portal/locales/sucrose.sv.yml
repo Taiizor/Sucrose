@@ -71,7 +71,7 @@
 "Portal.RestartPrompt.Setting.SmartScreen": "SmartScreen-inställningen"
 "Portal.RestartPrompt.Engines.Both": "%{first} och %{second}"
 "Portal.OtherSettingPage.Developer.OpenDevTools": "Öppna DevTools"
-"Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "Starta först en Web-, URL- eller YouTube-bakgrund."
+"Portal.OtherSettingPage.Developer.OpenDevTools.Disabled": "Starta först en Webb-, URL- eller YouTube-bakgrund."
 "Portal.OtherSettingPage.Developer.OpenDevTools.Note": "Utvecklarverktyg öppnas inte längre av sig själva. Använd ”Öppna DevTools” för att inspektera en bakgrund som körs."
 "Portal.OtherSettingPage.Developer.OpenDevTools.Screen": "Skärm"
 "Portal.OtherSettingPage.Developer.OpenDevTools.Failed": "DevTools kunde inte öppnas."
