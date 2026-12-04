@@ -397,6 +397,10 @@ impl Render for OtherPage {
     }
 }
 
+/// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
+#[cfg(test)]
+pub const KEYS: &[&str] = &[];
+
 #[cfg(test)]
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, WebViewLive};

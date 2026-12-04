@@ -6,6 +6,8 @@ pub mod other;
 pub mod performance;
 pub mod personal;
 pub mod row;
+#[cfg(test)]
+pub mod rows;
 pub mod wallpaper;
 
 use gpui_kit::component::{StyledExt as _, v_flex};
