@@ -216,12 +216,13 @@ pub fn move_effect(outcome: &MoveOutcome) -> MoveEffect {
 /// The error toast for `info`, the service's answer about startup, `None` when there is nothing to say. `asked` is the
 /// mode of the request the answer belongs to; an answer that belongs to no request of this page (a refresh, the answer
 /// to another Portal) is `None` and never shows a toast. A refusal has its own text, which names the stored mode, also
-/// when the mode asked for is the stored one; without a refusal an answer in another mode than the one asked for means
-/// the setting was not saved.
+/// when the mode asked for is the stored one, and which follows the mode asked for where the way on differs
+/// ([`startup_refusal_text`]); without a refusal an answer in another mode than the one asked for means the setting was
+/// not saved.
 pub fn startup_answer_toast(asked: Option<StartupMode>, info: &StartupInfo) -> Option<SharedString> {
     let asked = asked?;
     match info.refusal {
-        Some(refusal) => Some(startup_refusal_text(refusal, info.mode)),
+        Some(refusal) => Some(startup_refusal_text(refusal, asked, info.mode)),
         None if asked != info.mode => Some(tr("Portal.Setting.SaveFailed")),
         None => None,
     }
@@ -319,9 +320,16 @@ fn startup_title_key(mode: StartupMode) -> &'static str {
     }
 }
 
-/// The toast for a request the service did not carry out: what went wrong, and the mode startup stays on.
-pub fn startup_refusal_text(refusal: StartupRefusal, stored: StartupMode) -> SharedString {
+/// The toast for a request for `asked` that the service did not carry out: what went wrong, and the mode startup stays
+/// on (`stored`). A refused Windows permission prompt has two texts, because the service asks for one in two cases: a
+/// request for Priority asks to add its entry, and a request for any other mode asks to remove that entry when it is
+/// there (the stored Priority, or an entry left next to another stored mode). "Choose Priority again" is the way on
+/// only for the first.
+pub fn startup_refusal_text(refusal: StartupRefusal, asked: StartupMode, stored: StartupMode) -> SharedString {
     let key = match refusal {
+        StartupRefusal::UacRefused if asked != StartupMode::Priority => {
+            "Portal.GeneralSettingPage.ApplicationStartup.UacRefusedLeave"
+        }
         StartupRefusal::UacRefused => "Portal.GeneralSettingPage.ApplicationStartup.UacRefused",
         StartupRefusal::SchedulerFailed => "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed",
         StartupRefusal::EntryNotKept => "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept",
@@ -1816,13 +1824,18 @@ mod tests {
             toast,
             Some(startup_refusal_text(
                 StartupRefusal::SchedulerFailed,
+                StartupMode::Scheduler,
                 StartupMode::Scheduler
             ))
         );
         let info = startup_answer(StartupMode::Normal, Some(StartupRefusal::EntryNotKept));
         assert_eq!(
             startup_answer_toast(Some(StartupMode::Normal), &info),
-            Some(startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Normal))
+            Some(startup_refusal_text(
+                StartupRefusal::EntryNotKept,
+                StartupMode::Normal,
+                StartupMode::Normal
+            ))
         );
     }
 
@@ -1872,17 +1885,68 @@ mod tests {
     #[test]
     fn settings_startup_every_refusal_has_its_text_with_the_stored_mode_named() {
         assert_eq!(
-            &*startup_refusal_text(StartupRefusal::SchedulerFailed, StartupMode::Normal),
+            &*startup_refusal_text(
+                StartupRefusal::SchedulerFailed,
+                StartupMode::Scheduler,
+                StartupMode::Normal
+            ),
             "The startup task couldn't be created, so startup stays Normal. Try again, or choose Normal."
         );
         assert_eq!(
-            &*startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Scheduler),
+            &*startup_refusal_text(
+                StartupRefusal::EntryNotKept,
+                StartupMode::Normal,
+                StartupMode::Scheduler
+            ),
             "Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays Scheduler."
         );
         assert_eq!(
-            &*startup_refusal_text(StartupRefusal::UacRefused, StartupMode::None),
+            &*startup_refusal_text(StartupRefusal::UacRefused, StartupMode::Priority, StartupMode::None),
             "Priority startup needs administrator permission, so startup stays None. Choose Priority again and allow the Windows prompt to turn it on."
         );
+    }
+
+    #[test]
+    fn settings_startup_a_refused_prompt_has_the_text_of_the_direction_asked_for() {
+        const ENTER: &str = "Priority startup needs administrator permission, so startup stays Normal. Choose Priority again and allow the Windows prompt to turn it on.";
+        const LEAVE: &str = "Turning off Priority startup needs administrator permission, so startup stays Priority. Choose the startup mode again and allow the Windows prompt.";
+        let refused = |stored| startup_answer(stored, Some(StartupRefusal::UacRefused));
+
+        // Entering Priority: the refused prompt was the one that turns it on (UI-SPEC "UAC refused").
+        assert_eq!(
+            startup_answer_toast(Some(StartupMode::Priority), &refused(StartupMode::Normal)).as_deref(),
+            Some(ENTER)
+        );
+
+        // Leaving Priority: the refused prompt was the removal of its entry, and Priority is still on. Choosing
+        // Priority again asks nothing and changes nothing, so the toast must not say so.
+        for asked in [StartupMode::None, StartupMode::Normal, StartupMode::Scheduler] {
+            let toast = startup_answer_toast(Some(asked), &refused(StartupMode::Priority)).expect("a refusal is said");
+            assert_eq!(&*toast, LEAVE, "{asked:?}");
+            assert!(!toast.contains("Choose Priority again"), "{asked:?}: {toast}");
+        }
+
+        // An entry of Priority left next to another stored mode takes the same prompt: the mode asked for decides the
+        // text, and the stored mode is only named in it.
+        let toast = startup_answer_toast(Some(StartupMode::Scheduler), &refused(StartupMode::Normal));
+        assert_eq!(
+            toast.as_deref(),
+            Some(
+                "Turning off Priority startup needs administrator permission, so startup stays Normal. Choose the startup mode again and allow the Windows prompt."
+            )
+        );
+        let toast = startup_answer_toast(Some(StartupMode::None), &refused(StartupMode::Scheduler)).expect("said");
+        assert!(toast.starts_with("Turning off Priority startup"), "{toast}");
+        assert!(toast.contains("so startup stays Scheduler."), "{toast}");
+
+        // The texts without a prompt do not depend on the mode asked for.
+        for refusal in [StartupRefusal::SchedulerFailed, StartupRefusal::EntryNotKept] {
+            assert_eq!(
+                startup_refusal_text(refusal, StartupMode::Priority, StartupMode::Normal),
+                startup_refusal_text(refusal, StartupMode::None, StartupMode::Normal),
+                "{refusal:?}"
+            );
+        }
     }
 
     #[test]
@@ -2555,8 +2619,46 @@ mod sound_tests {
             "the select can be used again"
         );
         assert_eq!(
-            &*super::startup_refusal_text(StartupRefusal::UacRefused, StartupMode::Normal),
+            &*super::startup_refusal_text(StartupRefusal::UacRefused, StartupMode::Priority, StartupMode::Normal),
             "Priority startup needs administrator permission, so startup stays Normal. Choose Priority again and allow the Windows prompt to turn it on."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn priority_left_refused_keeps_priority_with_the_toast_of_leaving(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Priority);
+
+        // Leaving Priority asks nothing in the Portal: the request goes out at once, and the select waits.
+        let select = page.read_with(window, |page, _| page.startup.clone());
+        select.update_in(window, |state, window, cx| {
+            state.set_selected_value(&StartupMode::None, window, cx);
+            cx.emit(SelectEvent::Confirm(Some(StartupMode::None)));
+        });
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::None)]);
+        assert!(!dialog_open(window), "only choosing Priority asks");
+        assert!(page.read_with(window, |page, _| page.startup_rests()));
+
+        // The user refused the Windows prompt that removes Priority's entry: Priority stays, and it is said once.
+        let answer = startup_answer(StartupMode::Priority, Some(StartupRefusal::UacRefused));
+        // What the page says for this answer, read before the page takes the request it waits for.
+        let said = page.read_with(window, |page, _| {
+            super::startup_answer_toast(page.pending_startup, &answer)
+        });
+        page.update_in(window, |page, window, cx| page.on_startup(&answer, window, cx));
+        window.run_until_parked();
+        assert_eq!(shown(&page, window), Some(StartupMode::Priority));
+        assert_eq!(toasts(window), 1, "the refusal is said once");
+        assert!(
+            !page.read_with(window, |page, _| page.startup_rests()),
+            "the select can be used again"
+        );
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "Turning off Priority startup needs administrator permission, so startup stays Priority. Choose the startup mode again and allow the Windows prompt."
+            ),
+            "the toast is the one of leaving Priority, which does not say to choose Priority again"
         );
     }
 
@@ -2580,7 +2682,11 @@ mod sound_tests {
         assert_eq!(shown(&page, window), Some(StartupMode::Scheduler));
         assert_eq!(toasts(window), 1);
         assert_eq!(
-            &*super::startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Scheduler),
+            &*super::startup_refusal_text(
+                StartupRefusal::EntryNotKept,
+                StartupMode::Priority,
+                StartupMode::Scheduler
+            ),
             "Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays Scheduler."
         );
     }

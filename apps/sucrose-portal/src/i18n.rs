@@ -502,6 +502,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled",
     "Portal.GeneralSettingPage.ApplicationStartup.NoTask",
     "Portal.GeneralSettingPage.ApplicationStartup.UacRefused",
+    "Portal.GeneralSettingPage.ApplicationStartup.UacRefusedLeave",
     "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed",
     "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept",
     "Portal.GeneralSettingPage.WindowBackdrop.RequiresWin11",
