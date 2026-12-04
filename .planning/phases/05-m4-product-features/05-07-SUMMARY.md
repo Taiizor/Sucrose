@@ -40,12 +40,16 @@ key-files:
     - apps/sucrose/src/i18n.rs
     - apps/sucrose/locales/service.en.yml
     - apps/sucrose-portal/src/app.rs
+    - apps/sucrose-portal/src/app/editor.rs
+    - apps/sucrose-portal/src/library/mod.rs
+    - apps/sucrose-portal/src/dialogs/display.rs
     - crates/sucrose-ipc/src/portal.rs
     - crates/sucrose-platform/src/lib.rs
     - crates/sucrose-platform/src/os_windows/tray.rs
     - crates/sucrose-platform/src/unsupported.rs
     - docs/FEATURES.md
     - docs/GPUI.md
+    - docs/ARCHITECTURE.md
 
 key-decisions:
   - "One theme means one distinct theme folder: two monitors with the same theme (Duplicate, or Per display with one theme) get the direct item, several different themes get the submenu with one entry per monitor"
@@ -53,7 +57,7 @@ key-decisions:
   - "Customizable comes from Job.properties_kind of the monitor's theme, so the menu state reads no file after an event (D-012)"
 
 patterns-established:
-  - "OpenEditor carries only the monitor's device name; the Portal looks the theme up in its own runtime view (T-05-14)"
+  - "OpenEditor carries only the monitor's device name, in Span the primary connected monitor's instead of the span surface's id (post-execution review, CO-1); the Portal looks the theme up in its own runtime view (T-05-14)"
 
 requirements-completed: []
 
@@ -82,7 +86,7 @@ coverage:
     requirement: TRAY-02
     verification:
       - kind: unit
-        ref: "cargo test -p sucrose-ipc (portal_event_variants_keep_their_wire_index), cargo test -p sucrose portal_link (an_event_held_for_a_starting_portal_is_sent_right_after_its_welcome, an_event_held_for_a_portal_that_never_started_is_not_sent_to_a_later_one), cargo test -p sucrose-portal (the_tray_names_a_monitor_and_the_portal_finds_its_theme_from_its_own_view)"
+        ref: "cargo test -p sucrose-ipc (portal_event_variants_keep_their_wire_index), cargo test -p sucrose portal_link (an_event_held_for_a_starting_portal_is_sent_right_after_its_welcome, an_event_held_for_a_portal_that_never_started_is_not_sent_to_a_later_one), cargo test -p sucrose-portal (the_tray_names_a_monitor_and_the_portal_finds_its_theme_from_its_own_view); added by the post-execution review: cargo test -p sucrose-portal app::tests (the a_tray_customize_* tests run the Portal's handling of the event, also when it arrives with the Welcome; a_span_theme_is_found_through_a_connected_monitor_and_not_through_the_span_surface), cargo test -p sucrose tray_customize (the service's send-or-hold decision and the monitor it names in Span)"
         status: pass
     human_judgment: false
   - id: D4
@@ -169,7 +173,7 @@ See key-decisions. The two that differ from a literal reading of the plan are un
 ## Issues Encountered
 
 - A Customize chosen while the Portal is starting is held in `PortalRegistry` (the plan's "offer the event" cannot reach a Portal that has not registered, because `send` only addresses the registered one); the held event is dropped after the 10 s spawn window so a Portal that opens much later does not act on an old click.
-- The editor opens without keyboard focus when the Portal window is not active (`open_editor` takes focus only from an active Portal window, as for a card click); whether the editor comes to the front after a tray click while the Portal is in the background is for the 05-18 checkpoint to judge.
+- As executed, the editor opened without keyboard focus when the Portal window was not active (`open_editor` took focus only from an active Portal window, as for a card click), so a tray choice, made while the tray's own window is the active one, never brought it forward. The post-execution review changed that (CO-4): a tray choice activates the editor, and the card and Display Preferences keep the old rule. That it comes to the front on the desktop is for the 05-18 checkpoint to show.
 - Titles with `&` are doubled for the menu (muda's mnemonic escape) and control characters become spaces.
 
 ## Known Stubs
@@ -178,15 +182,32 @@ None. The service text `Launcher.CustomizeMonitor` reads in English in every lan
 
 ## Threat Flags
 
-None beyond T-05-14: the event carries a monitor device name from the service's own state and the Portal resolves the theme from its own view; an unknown monitor shows a toast.
+None beyond T-05-14: the event carries a monitor device name from the service's own state and the Portal resolves the theme from its own view; an unknown monitor shows a toast. As executed two things were not so, both fixed by the post-execution review: in Span the event carried the id of the span surface, which is no monitor of the Portal (CO-1), and the toast for an unknown monitor ended a Portal that got the event with its Welcome (CO-2).
 
 ## Names later plans rely on
 
-No name was renamed or moved. Added: `TrayAction::Customize(u32)`, `TrayEntry::Submenu { text, enabled, items }`, `TrayCommand::Customize(Option<String>)`, `tray_menu::customize_target`, `RunningWallpaper` now has `slot`, `number`, `theme`, `title`, `customizable` besides `monitor_id` (05-06's constructor sites in tests were updated), `Tray::set_rtl`, `PortalEvent::OpenEditor`, `PortalRegistry::{hold, deliver_held, drop_held}`, `i18n::direction`, `placement::ordered_monitors`. `tray_menu::actions` now lists the items of a submenu at the submenu's place. `TrayMemo::invalidate` needed no new call: the Customize state reads only the jobs the service holds.
+No name was renamed or moved. Added: `TrayAction::Customize(u32)`, `TrayEntry::Submenu { text, enabled, items }`, `TrayCommand::Customize(Option<String>)`, `tray_menu::customize_target`, `RunningWallpaper` now has `slot`, `number`, `theme`, `title`, `customizable` besides `monitor_id` (05-06's constructor sites in tests were updated), `Tray::set_rtl`, `PortalEvent::OpenEditor`, `PortalRegistry::{hold, deliver_held, drop_held}`, `i18n::direction`, `placement::ordered_monitors`. `tray_menu::actions` now lists the items of a submenu at the submenu's place. `TrayMemo::invalidate` needed no new call: the Customize state reads only the jobs the service holds. Changed by the post-execution review: `editor::open_editor(folder, title, link, raise, portal, cx)` and `PortalApp::open_editor(folder, raise, window, cx)` take `raise` (true only for a choice made outside the Portal, the tray). Added by it: `library::ScanFinished` (emitted by `LibraryView` when a scan ends, read or not), `LibraryView::scanned`, `PortalApp::on_tray_customize`, and in service.rs `editor_monitor` and `customize_from_tray`.
 
 ## Post-execution review
 
-Not yet reviewed.
+The review of this plan found eight things to fix. Each is one commit after the plan's own; the two about limit 4 of docs/GPUI.md are in one commit, because they are about the same paragraph.
+
+- **CO-2: OpenEditor that arrives with the Welcome is handled inside PortalApp::new, before the Root exists: the no-theme branch panics (ROOT_MISSING) and the Portal dies at start** (`af2c6296`). The OpenEditor arm runs through `cx.defer_in`, so no part of it runs inside the constructor: a tray Customize that arrives with the Welcome for a monitor without a theme gives the "no settings" toast instead of ending the Portal, and one for a monitor with a theme opens the editor. The adjacent case was real too and is closed in the same commit: an engine report (`PortalEvent::Engines`) that arrives with the Welcome raised its fallback toast before the Root existed and panicked the same way (a test at the plan's HEAD showed both panics), so that toast is deferred as well.
+- **CO-3: On a cold start from the tray the editor shows the theme's folder name instead of its title** (`5451996f`). A tray Customize that arrives before the first library scan has ended is kept (`PortalApp.pending_editor`) and the editor opens when the scan ends (`library::ScanFinished`), headed by the theme's title; a library that cannot be read ends its scan too, and the editor then opens with the folder name.
+- **CO-4: With the Portal already running, a tray Customize never activates the editor; an editor that is already open is not brought to the front or restored** (`3dd0b34d`). `editor::open_editor` and `PortalApp::open_editor` take `raise`: a tray choice activates the editor, a new one and one that is already open, whichever window is active, also when the choice waited for the library scan; a card's Customize, Display Preferences and the measurement switch pass `false` and keep the rule that the editor takes the keyboard only from an active Portal window.
+- **RP-3: The legacy rule "Customize is disabled while Property runs" is dropped without a record, and from the tray an open editor is not brought forward although FEATURES says it is** (`492631b7`). The tray row of docs/FEATURES.md records as changed behavior that Customize stays enabled while the editor is open (the legacy tray disabled it) and that a tray choice brings the editor forward; the properties editor row of FEATURES and docs/ARCHITECTURE.md name the tray among the editor's entry points.
+- **CO-1: Tray Customize never opens the editor in Span mode: the service sends the pseudo monitor id "span:all", which the Portal cannot resolve** (`def25dd6`). The service resolves the id before it crosses to the Portal (`editor_monitor`): for the span surface it names the primary connected monitor, else the one with the lowest device name, on which the Portal shows the span theme; with no monitor connected the id is kept and the Portal answers with its toast; Close and Reload keep `SPAN_TARGET`.
+- **RP-4: docs/GPUI.md limit 4 states as fact that the backwards-text limit does not apply to the tray menu; nobody has looked at an Arabic or Hebrew tray menu** (`8beba18d`). Limit 4 says that the item text is drawn by Windows (muda adds plain string items and does not owner-draw them) and is expected in reading order, marked as read in the sources of muda and tray-icon and not seen, and that the question is put to the maintainer at the 05-18 checkpoint.
+- **RP-5: docs/GPUI.md limit 4 names the wrong crate and flags for the call that opens the tray menu** (`8beba18d`). Limit 4 names the call that opens the menu: `show_tray_menu` of tray-icon 0.26.1 (`src/platform_impl/windows/mod.rs`), `TrackPopupMenu` with `TPM_BOTTOMALIGN | TPM_LEFTALIGN` from the procedure of the tray icon's own window; a menu that stays left-aligned is a limitation of that call, and muda's `show_context_menu` is not used by Sucrose.
+- **MH-4: Truth 2 has no proof and none is planned: the SUMMARY points at a 05-18 step that does not check it** (`ee928a6d`). The service's part of the Customize arm is the function `customize_from_tray` with three service tests (an open Portal gets the event at once, without one the event is held and one start is asked for, a Portal that never came is started again), the Portal's part is run by the gpui tests of CO-2, CO-3 and CO-4, and the D5 rationale, "What ran and what was only read" and "Next Phase Readiness" of this summary now say what 05-18 really holds.
+
+Other statements of this summary corrected in place with it: the D3 proof names the tests the review added, the focus note under "Issues Encountered", the device name under "Threat Flags" and in patterns-established (it was the span surface's id in Span until CO-1), the names under "Names later plans rely on", and the four files only the review touched in key-files.
+
+Established by code and unit test only: that the editor comes to the front on a tray choice (CO-4, RP-3). The tests run on GPUI's test platform, which records which window was activated; the Windows calls behind the activation (the pinned gpui-pre-windows restores a minimized window and asks for the foreground) were not run, no tray item was clicked and nothing was captured. No foreground grant from the service to the Portal was added (the review names `sucrose_platform::allow_set_foreground` before the event is sent as an optional hardening): the activation relies on what GPUI's own `activate` does, as the tray's Settings choice for an open Portal (`PortalEvent::Focus`) already does. The maintainer sees it at the 05-18 checkpoint.
+
+For the 05-18 checkpoint, carried there by the orchestrator of the review (this plan does not edit 05-18-PLAN.md): Customize Wallpaper from the tray with the Portal closed (expect the Portal and the editor headed by the theme's title, on a theme whose folder name differs from its title); whether the editor comes to the front on a tray choice while another window is active and when it was minimized; with T2, whether the Arabic text of the tray menu reads in order (docs/GPUI.md limit 4). Not asked anywhere and still open: the Hebrew menu, the direct item, and Customize in Span on the desktop (CO-1 is proven by tests on a fleet and on the Portal's lookup, not by a run).
+
+What ran after the fixes, all passing: `cargo fmt --all` (no file changed); `cargo clippy --workspace --all-targets -- -D warnings` (Windows target only); `cargo test -p sucrose` (762 unit tests passed and 2 ignored; the integration suites: engines 3 passed and 26 ignored, foundation 5 passed, manifest 1 passed, portal 41 passed and 40 ignored); `cargo test -p sucrose-portal` (519 passed); `cargo test -p sucrose-platform` (210 unit tests passed and 2 ignored; the integration suites: autostart 18 passed and 3 ignored, display 1 ignored, dpi 1 passed, layout 15 passed, trust 4 passed); `cargo test -p sucrose-ipc` (87 unit tests passed; its two integration suites passed, 1 and 9 tests). Run against the code before each fix, the new gpui tests failed as the findings say: the Customize for an unknown monitor and the engine report that arrive with the Welcome panicked (CO-2), the editor of a Customize that arrives with the Welcome or right after a late one was headed by the folder name (CO-3), and no window was active after a tray Customize with an inactive Portal window (CO-4). Not run: the Linux and macOS builds; the apps themselves (no Sucrose process was started outside the test suites, and none was left running).
 
 ## Next Phase Readiness
 
