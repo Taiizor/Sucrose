@@ -20,8 +20,9 @@ const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 /// What the service wants to hear when the user acts on the icon.
 type Callback = Arc<dyn Fn(TrayAction) + Send + Sync>;
 
-/// Which menu items and icon the process-wide event handlers answer for, and whom they tell. Only the ids of the menu the
-/// icon shows now are in `items` (T-05-11): the wiring is replaced with the menu, so an id of an old menu is ignored.
+/// Which menu items and icon the process-wide event handlers answer for, and whom they tell. Only the ids of the items the
+/// menu holds now are in `items` (T-05-11): they follow every change of the menu, so the id of an item that left it, or of
+/// any other menu of the process, is ignored.
 struct Wiring {
     items: Vec<(MenuId, TrayAction)>,
     icon: TrayIconId,
@@ -73,34 +74,102 @@ fn install_handlers() {
 /// The service's tray icon. Dropping it removes the icon.
 pub struct Tray {
     icon: TrayIcon,
-    /// The entries the menu shows now, so [`Tray::apply`] can tell a new text from a new structure.
-    shown: Vec<TrayEntry>,
-    /// The menu item of each `TrayEntry::Item` of `shown`, in order.
-    items: Vec<MenuItem>,
+    /// The menu the icon shows and the item of every action.
+    menu: MenuBook,
 }
 
-/// A menu built from `entries`: the menu, its items in the order of the `Item` entries and their ids with the action each
-/// one stands for.
-type Built = (Menu, Vec<MenuItem>, Vec<(MenuId, TrayAction)>);
+/// The tray menu and the item of every action it has shown. There is one `Menu`, and one `MenuItem` per action, for the
+/// life of the tray. Windows reports a click with the command id of the item, and a click can be on its way while the
+/// service changes the menu: the menu was open, and an event that changes its items was queued behind it and is handled
+/// first. An action that is still in the menu after such a change has the item, and so the id, it had before, and the
+/// click reaches it. An action that left the menu is not among the menu's items any more: its click does nothing.
+struct MenuBook {
+    menu: Menu,
+    /// The item of each action shown so far, whether the menu holds it now or not.
+    items: Vec<(TrayAction, MenuItem)>,
+    /// The separator lines made so far: the n-th line of a menu is the n-th of these.
+    lines: Vec<PredefinedMenuItem>,
+    /// The entries the menu shows now, so [`MenuBook::apply`] can tell a new text from a new structure.
+    shown: Vec<TrayEntry>,
+}
 
-fn build_menu(entries: &[TrayEntry]) -> Result<Built, PlatformError> {
-    let menu = Menu::new();
-    let mut items = Vec::new();
-    let mut ids = Vec::new();
-    for entry in entries {
-        match entry {
-            TrayEntry::Item { action, text, enabled } => {
-                let item = MenuItem::new(text, *enabled, None);
-                menu.append(&item).map_err(|e| menu_error(&e))?;
-                ids.push((item.id().clone(), *action));
-                items.push(item);
-            }
-            TrayEntry::Separator => menu
-                .append(&PredefinedMenuItem::separator())
-                .map_err(|e| menu_error(&e))?,
+impl MenuBook {
+    fn new() -> Self {
+        Self {
+            menu: Menu::new(),
+            items: Vec::new(),
+            lines: Vec::new(),
+            shown: Vec::new(),
         }
     }
-    Ok((menu, items, ids))
+
+    /// Puts the menu in step with `entries`. When only texts or enabled flags differ from what is shown, the items
+    /// change in place. When the sequence of actions or separators differs, the menu is emptied and filled again in the
+    /// new order with the items the actions already have. `true` when the sequence changed.
+    fn apply(&mut self, entries: &[TrayEntry]) -> Result<bool, PlatformError> {
+        let arranged = !TrayEntry::same_structure(&self.shown, entries);
+        if arranged {
+            // Nothing counts as shown until every entry is in: after a failure halfway the next call fills the menu
+            // again instead of changing texts in place.
+            self.shown.clear();
+            while self.menu.remove_at(0).is_some() {}
+        }
+        let mut line = 0;
+        for entry in entries {
+            match entry {
+                TrayEntry::Item { action, text, enabled } => {
+                    let item = self.item(*action, text, *enabled);
+                    if arranged {
+                        self.menu.append(&item).map_err(|e| menu_error(&e))?;
+                    }
+                }
+                TrayEntry::Separator if arranged => {
+                    let separator = self.line(line);
+                    self.menu.append(&separator).map_err(|e| menu_error(&e))?;
+                    line += 1;
+                }
+                TrayEntry::Separator => {}
+            }
+        }
+        self.shown = entries.to_vec();
+        Ok(arranged)
+    }
+
+    /// The item of `action` with this text and flag: the one the action has, or a new one the first time.
+    fn item(&mut self, action: TrayAction, text: &str, enabled: bool) -> MenuItem {
+        if let Some((_, item)) = self.items.iter().find(|(known, _)| *known == action) {
+            if item.text() != text {
+                item.set_text(text);
+            }
+            if item.is_enabled() != enabled {
+                item.set_enabled(enabled);
+            }
+            return item.clone();
+        }
+        let item = MenuItem::new(text, enabled, None);
+        self.items.push((action, item.clone()));
+        item
+    }
+
+    /// The `index`-th separator line, made the first time a menu has that many.
+    fn line(&mut self, index: usize) -> PredefinedMenuItem {
+        if let Some(line) = self.lines.get(index) {
+            return line.clone();
+        }
+        let line = PredefinedMenuItem::separator();
+        self.lines.push(line.clone());
+        line
+    }
+
+    /// The id of every item the menu holds now with the action it stands for: what the event handler answers for.
+    fn wired(&self) -> Vec<(MenuId, TrayAction)> {
+        let held = self.menu.items();
+        self.items
+            .iter()
+            .filter(|(_, item)| held.iter().any(|kind| kind.id() == item.id()))
+            .map(|(action, item)| (item.id().clone(), *action))
+            .collect()
+    }
 }
 
 impl std::fmt::Debug for Tray {
@@ -145,10 +214,12 @@ impl Tray {
         on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Result<Self, PlatformError> {
         let icon = load_icon(ico)?;
-        let (menu, items, ids) = build_menu(entries)?;
+        let mut menu = MenuBook::new();
+        menu.apply(entries)?;
         install_handlers();
         let tray = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            // The icon shows the menu the book keeps changing: both are handles to the same menu.
+            .with_menu(Box::new(menu.menu.clone()))
             // A left click does nothing and a double-click opens; the menu is on the right button.
             .with_menu_on_left_click(false)
             .with_icon(icon)
@@ -159,43 +230,26 @@ impl Tray {
                 message: e.to_string(),
             })?;
         *wiring() = Some(Wiring {
-            items: ids,
+            items: menu.wired(),
             icon: tray.id().clone(),
             on_action: Arc::new(on_action),
         });
-        Ok(Self {
-            icon: tray,
-            shown: entries.to_vec(),
-            items,
-        })
+        Ok(Self { icon: tray, menu })
     }
 
     /// Puts the menu in step with `entries`. When only texts or enabled flags differ from what is shown, the items
-    /// change in place; when the sequence of actions or separators differs, the menu is replaced by a new one and the
-    /// wiring of the old ids goes with it. Must run on the thread that pumps the message loop.
+    /// change in place; when the sequence of actions or separators differs, the same menu is filled again in the new
+    /// order. Either way an action keeps its item, so a click that was on its way before the change still reaches an
+    /// action that is still in the menu. Must run on the thread that pumps the message loop.
     pub fn apply(&mut self, entries: &[TrayEntry]) -> Result<(), PlatformError> {
-        if TrayEntry::same_structure(&self.shown, entries) {
-            let mut items = self.items.iter();
-            for entry in entries {
-                if let (TrayEntry::Item { text, enabled, .. }, Some(item)) = (entry, items.next()) {
-                    if item.text() != *text {
-                        item.set_text(text);
-                    }
-                    if item.is_enabled() != *enabled {
-                        item.set_enabled(*enabled);
-                    }
-                }
-            }
-        } else {
-            let (menu, items, ids) = build_menu(entries)?;
-            self.icon.set_menu(Some(Box::new(menu)));
-            self.items = items;
-            if let Some(current) = wiring().as_mut().filter(|wiring| wiring.icon == *self.icon.id()) {
-                current.items = ids;
-            }
+        let outcome = self.menu.apply(entries);
+        if !matches!(outcome, Ok(false))
+            && let Some(current) = wiring().as_mut().filter(|wiring| wiring.icon == *self.icon.id())
+        {
+            // Also after a failure: the handler answers for what the menu holds, whatever that is.
+            current.items = self.menu.wired();
         }
-        self.shown = entries.to_vec();
-        Ok(())
+        outcome.map(|_| ())
     }
 
     /// Replaces the icon with the best entry of the ICO file `ico`; a file that cannot be read leaves the icon as it
@@ -227,5 +281,196 @@ impl Drop for Tray {
         if current.as_ref().is_some_and(|wiring| wiring.icon == *self.icon.id()) {
             *current = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tray_icon::menu::ContextMenu;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, HMENU};
+
+    use super::*;
+
+    fn item(action: TrayAction, text: &str) -> TrayEntry {
+        TrayEntry::Item {
+            action,
+            text: text.to_owned(),
+            enabled: true,
+        }
+    }
+
+    /// The menu while a wallpaper runs, as the service builds it.
+    fn running() -> Vec<TrayEntry> {
+        vec![
+            item(TrayAction::Open, "Open Sucrose"),
+            TrayEntry::Separator,
+            item(TrayAction::CloseWallpapers, "Close Wallpaper"),
+            item(TrayAction::ReloadWallpapers, "Reload Wallpaper"),
+            TrayEntry::Separator,
+            item(TrayAction::Settings, "Settings"),
+            item(TrayAction::ReportIssue, "Report Issue"),
+            TrayEntry::Separator,
+            item(TrayAction::Exit, "Exit"),
+        ]
+    }
+
+    /// The menu while none runs and a theme can start.
+    fn idle() -> Vec<TrayEntry> {
+        vec![
+            item(TrayAction::Open, "Open Sucrose"),
+            TrayEntry::Separator,
+            item(TrayAction::OpenWallpaper, "Open Wallpaper"),
+            TrayEntry::Separator,
+            item(TrayAction::Settings, "Settings"),
+            item(TrayAction::ReportIssue, "Report Issue"),
+            TrayEntry::Separator,
+            item(TrayAction::Exit, "Exit"),
+        ]
+    }
+
+    fn popup(book: &MenuBook) -> HMENU {
+        HMENU(book.menu.hpopupmenu() as _)
+    }
+
+    /// How many rows the native menu has.
+    fn rows(book: &MenuBook) -> i32 {
+        // SAFETY: the handle is the popup menu of `book.menu`, which lives as long as the book.
+        unsafe { GetMenuItemCount(Some(popup(book))) }
+    }
+
+    /// The command id Windows reports a click on the row `position` of the native menu with.
+    fn command(book: &MenuBook, position: usize) -> u32 {
+        let position = i32::try_from(position).expect("a menu has few rows");
+        // SAFETY: as in `rows`; a position past the end gives u32::MAX and no error.
+        unsafe { GetMenuItemID(popup(book), position) }
+    }
+
+    /// The command id of the row of each action in `entries`, the menu `book` shows.
+    fn commands(book: &MenuBook, entries: &[TrayEntry]) -> Vec<(TrayAction, u32)> {
+        entries
+            .iter()
+            .enumerate()
+            .filter_map(|(position, entry)| match entry {
+                TrayEntry::Item { action, .. } => Some((*action, command(book, position))),
+                TrayEntry::Separator => None,
+            })
+            .collect()
+    }
+
+    fn of(pairs: &[(TrayAction, u32)], action: TrayAction) -> Option<u32> {
+        pairs.iter().find(|(known, _)| *known == action).map(|(_, id)| *id)
+    }
+
+    fn wired_actions(book: &MenuBook) -> Vec<TrayAction> {
+        book.wired().into_iter().map(|(_, action)| action).collect()
+    }
+
+    /// What the menu holds in order: the text of an item, `None` for a separator.
+    fn texts(book: &MenuBook) -> Vec<Option<String>> {
+        book.menu
+            .items()
+            .iter()
+            .map(|kind| kind.as_menuitem().map(MenuItem::text))
+            .collect()
+    }
+
+    fn expected(entries: &[TrayEntry]) -> Vec<Option<String>> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                TrayEntry::Item { text, .. } => Some(text.clone()),
+                TrayEntry::Separator => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_action_that_stays_in_the_menu_keeps_its_command_when_the_items_change() {
+        let mut book = MenuBook::new();
+        assert!(book.apply(&running()).expect("the menu is filled"), "a new sequence");
+        let before = commands(&book, &running());
+        let wired_before = book.wired();
+        assert_eq!(rows(&book), 9);
+        assert_eq!(texts(&book), expected(&running()));
+
+        // The wallpaper closed while the menu was open: Close and Reload leave, Open Wallpaper comes.
+        assert!(book.apply(&idle()).expect("the menu is filled again"));
+
+        let after = commands(&book, &idle());
+        assert_eq!(rows(&book), 8, "no row of the old sequence is left behind");
+        assert_eq!(texts(&book), expected(&idle()));
+        for action in [
+            TrayAction::Open,
+            TrayAction::Settings,
+            TrayAction::ReportIssue,
+            TrayAction::Exit,
+        ] {
+            assert!(of(&before, action).is_some_and(|id| id != 0 && id != u32::MAX));
+            assert_eq!(
+                of(&after, action),
+                of(&before, action),
+                "a click on {action:?} that was on its way still names its row"
+            );
+        }
+        let wired = book.wired();
+        for (id, action) in &wired {
+            if *action != TrayAction::OpenWallpaper {
+                assert!(wired_before.contains(&(id.clone(), *action)), "{action:?} keeps its id");
+            }
+        }
+        assert_eq!(
+            wired_actions(&book),
+            [
+                TrayAction::Open,
+                TrayAction::Settings,
+                TrayAction::ReportIssue,
+                TrayAction::Exit,
+                TrayAction::OpenWallpaper
+            ],
+            "only what the menu holds is answered for: a click on Close or Reload that was on its way does nothing"
+        );
+        let open_wallpaper = of(&after, TrayAction::OpenWallpaper).expect("the row exists");
+        assert!(
+            before.iter().all(|(_, id)| *id != open_wallpaper),
+            "a new action gets a command of its own"
+        );
+
+        // The wallpaper is back: Close and Reload return with the commands they had.
+        assert!(book.apply(&running()).expect("the menu is filled again"));
+        assert_eq!(commands(&book, &running()), before);
+        assert_eq!(rows(&book), 9);
+        assert_eq!(
+            book.wired().len(),
+            wired_before.len(),
+            "Open Wallpaper is not answered for any more"
+        );
+        assert!(wired_before.iter().all(|pair| book.wired().contains(pair)));
+    }
+
+    #[test]
+    fn a_new_text_or_flag_changes_the_item_in_place() {
+        let mut book = MenuBook::new();
+        book.apply(&running()).expect("the menu is filled");
+        let before = commands(&book, &running());
+        let mut paused = running();
+        paused[2] = TrayEntry::Item {
+            action: TrayAction::CloseWallpapers,
+            text: "Close Wallpaper (Paused)".to_owned(),
+            enabled: false,
+        };
+
+        assert!(!book.apply(&paused).expect("the item changes"), "the same sequence");
+
+        assert_eq!(texts(&book), expected(&paused));
+        assert_eq!(commands(&book, &paused), before);
+        let close = book.menu.items()[2].as_menuitem().cloned().expect("an item");
+        assert!(!close.is_enabled());
+
+        // An item that is out of the menu takes its new text and flag with it when it comes back.
+        book.apply(&idle()).expect("the menu is filled again");
+        book.apply(&running()).expect("the menu is filled again");
+        assert_eq!(texts(&book), expected(&running()));
+        let close = book.menu.items()[2].as_menuitem().cloned().expect("an item");
+        assert!(close.is_enabled());
     }
 }

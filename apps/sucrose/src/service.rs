@@ -1635,17 +1635,20 @@ impl TrayMemo {
 }
 
 /// The monitors that run a wallpaper now: the renderer of the monitor's slot is one of `running` (the slots with a
-/// renderer process) and the service has not closed it. One entry per renderer: two monitors that play the same theme
-/// are two, and a Span, one renderer over every monitor, is one.
+/// renderer process) and the service has not closed it, or closed it only to start it again. One entry per renderer:
+/// two monitors that play the same theme are two, and a Span, one renderer over every monitor, is one.
+///
+/// A renderer that restarts (Reload, an engine change, a Use that restarts) keeps counting, so the menu keeps Close and
+/// Reload through the restart: for the user the wallpaper runs, and a menu that offered Open Wallpaper for that moment
+/// would change its items twice per restart for nothing.
 fn running_wallpapers(fleet: &Fleet, running: &[u8]) -> Vec<RunningWallpaper> {
     fleet
         .monitors
         .iter()
         .filter(|monitor| {
-            fleet
-                .slots
-                .slot_of(&monitor.id)
-                .is_some_and(|slot| running.contains(&slot) && !fleet.rule_closed.is_closed(slot))
+            fleet.slots.slot_of(&monitor.id).is_some_and(|slot| {
+                running.contains(&slot) && (!fleet.rule_closed.is_closed(slot) || fleet.rule_closed.coming_back(slot))
+            })
         })
         .map(|monitor| RunningWallpaper {
             monitor_id: monitor.id.clone(),
@@ -1714,8 +1717,8 @@ fn build_tray(
 }
 
 /// Puts the tray menu in step with `state` after an event: nothing when the entries are the ones shown, the items changed in
-/// place when only texts or enabled flags differ, a new menu when the sequence of items differs. Runs on the loop thread
-/// only (muda items belong to the thread that pumps the loop).
+/// place when only texts or enabled flags differ, the menu filled again in the new order when the sequence of items differs
+/// (an action keeps its item either way). Runs on the loop thread only (muda items belong to the thread that pumps the loop).
 fn refresh_tray(tray: Option<&mut Tray>, memo: &mut TrayMemo, state: &TrayState) {
     let Some(tray) = tray else {
         return;
@@ -4833,6 +4836,11 @@ impl RuleClosed {
         if self.closed.contains(&slot) {
             self.back.insert(slot);
         }
+    }
+
+    /// Whether `slot` is closed only to come back: a restart, or a close that is over while the old renderer still ends.
+    fn coming_back(&self, slot: u8) -> bool {
+        self.back.contains(&slot)
     }
 
     /// The slots that are wanted back and whose old renderer is gone.
@@ -9889,9 +9897,48 @@ mod tests {
         assert_eq!(
             running_ids(&fleet, &slots),
             [D1],
-            "a renderer the service closed (a rule, a restart, a library move) is left out"
+            "a renderer the service closed (a rule, a library move) is left out"
         );
         assert!(running_ids(&fleet, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wallpaper_that_restarts_still_counts_as_running_so_the_menu_keeps_its_items() {
+        let (mut fleet, renderers, logs, _host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "tray-running-restart");
+        let slots = [
+            fleet.slots.slot_of(D1).expect("a slot"),
+            fleet.slots.slot_of(D9).expect("a slot"),
+        ];
+        let state = |fleet: &Fleet, running: &[u8]| TrayState {
+            running: running_wallpapers(fleet, running),
+            rule: RuleState::None,
+            portal_running: false,
+            startable_selected: true,
+            app_exit: true,
+        };
+        let before = tray_menu::build(&state(&fleet, &slots));
+
+        assert!(
+            fleet.restart_slot(slots[1], &renderers),
+            "the renderer was told to close"
+        );
+
+        // The old renderer still ends and the new one is not started yet.
+        assert!(was_told_to_close(&logs, slots[1]));
+        assert!(fleet.rule_closed.is_closed(slots[1]));
+        assert_eq!(running_ids(&fleet, &slots), [D1, D9]);
+        assert_eq!(
+            tray_menu::changes(&before, &tray_menu::build(&state(&fleet, &slots))),
+            MenuChange::Same,
+            "a restart changes nothing in the menu"
+        );
+        assert_eq!(
+            running_ids(&fleet, &slots[..1]),
+            [D1],
+            "once its process is gone and no new one could start, it does not run"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -86,7 +86,7 @@ pub enum TrayEntry {
 
 impl TrayEntry {
     /// Whether `old` and `new` have the same structure: the same sequence of separators and actions. Only the texts and
-    /// the enabled flags may differ then, and the menu changes in place; any other difference needs a new menu.
+    /// the enabled flags may differ then, and the menu changes in place; any other difference fills the menu again.
     #[must_use]
     pub fn same_structure(old: &[Self], new: &[Self]) -> bool {
         old.len() == new.len()

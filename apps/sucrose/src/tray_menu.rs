@@ -22,7 +22,7 @@ pub struct RunningWallpaper {
 /// What the menu is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayState {
-    /// The monitors that run a wallpaper now (no renderer a rule closed).
+    /// The monitors that run a wallpaper now: no renderer the service closed, except one that only restarts.
     pub running: Vec<RunningWallpaper>,
     /// What a performance rule does to the wallpaper now.
     pub rule: RuleState,
@@ -42,7 +42,7 @@ pub enum MenuChange {
     Same,
     /// Only texts or enabled flags differ: the items change in place.
     Relabel,
-    /// The sequence of items or separators differs: the menu is built again.
+    /// The sequence of items or separators differs: the menu is filled again in the new order.
     Rebuild,
 }
 
