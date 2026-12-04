@@ -9,7 +9,7 @@ requires:
     provides: "05-02 foundation test file and Culture setting change, 05-05 the shared HTTP client (no code dependency)"
 provides:
   - "apps/sucrose/locales: launcher.<xx>.yml x25 (generated from the legacy Launcher locale files), service.en.yml (service-only keys); cargo xtask localize target 'service'"
-  - "apps/sucrose/src/i18n.rs: locale, effective, language_changed, apply, tr, tr_with (and a test-only english)"
+  - "apps/sucrose/src/i18n.rs: locale, effective, language_changed, apply, tr, tr_with, condition_key (and a test-only english)"
   - "apps/sucrose/src/tray_menu.rs: TrayState, RunningWallpaper, RuleState (re-export), MenuChange, TrayCommand, REPORT_ISSUE_URL, build, actions, changes, route"
   - "Platform: TrayAction::{Open, CloseWallpapers, ReloadWallpapers, OpenWallpaper, Settings, ReportIssue, Exit}, TrayEntry, Tray::apply, Platform::open_url, is_https_url"
   - "Log lines: tray menu built, tray menu updated, service language applied"
@@ -27,7 +27,7 @@ plan_head_after: 7fe40de5bc04bcad8b316a7019372b7ed800e895
 tech-stack:
   added: ["rust-i18n (already a workspace dependency, now also used by apps/sucrose)"]
   patterns:
-    - "The tray menu is a pure function of TrayState (build), compared with the entries shown (changes) and applied in place or rebuilt (Tray::apply); one refresh_tray runs after every event on the loop thread"
+    - "The tray menu is a pure function of TrayState (build), compared with the entries shown (changes) and applied in place or filled again in the new order with the item each action keeps (Tray::apply); one refresh_tray runs after every event on the loop thread"
     - "The service keeps its own locale set, separate from the Portal's strings; in a test build the applied locale is per thread so parallel tests do not share it"
 
 key-files:
@@ -53,8 +53,8 @@ key-files:
     - docs/ARCHITECTURE.md
 
 key-decisions:
-  - "A tray Close goes through the Remove Wallpaper path (handle_remove) and the service remembers the closed theme (TrayMemo.closed_theme) so Open Wallpaper still appears after Span or Duplicate cleared Library.Selected"
-  - "Tray::apply changes items in place when only text or enabled flags differ and builds a new menu (replacing the id wiring, T-05-11) when the item sequence differs"
+  - "A tray Close is a stop for this run (Fleet.closed_by_user): the renderer of every monitor closes and no setting is written; Open Wallpaper applies the stored placement again, every monitor with its own theme (corrected by the post-execution review, CO-1: the first version went through the Remove Wallpaper path and wrote the settings)"
+  - "Tray::apply changes items in place when only text or enabled flags differ and fills the same menu again in the new order when the item sequence differs; an action keeps its menu item, and the id wiring holds only the items the menu holds (T-05-11; corrected by the post-execution review, CO-3: the first version built a new menu with new ids)"
   - "Platform::open_url takes only https addresses (is_https_url) and the one caller passes the fixed issue address"
 
 patterns-established:
@@ -79,7 +79,7 @@ coverage:
     requirement: TRAY-02
     verification:
       - kind: unit
-        ref: "cargo test -p sucrose tray_menu (18 tests, incl. report_issue_opens_the_fixed_https_issue_address, settings_opens_the_portal_at_general, close_and_reload_name_every_running_monitor)"
+        ref: "cargo test -p sucrose tray_menu (17 tests since the post-execution review, incl. report_issue_opens_the_fixed_https_issue_address, settings_opens_the_portal_at_general, close_and_reload_name_every_running_monitor; the count of running monitors and the Close, Open Wallpaper and Reload handlers are tested on a fleet in service.rs)"
         status: pass
       - kind: other
         ref: "scratch run target/tray-a, tone-video, Culture TR: wallpaper placed, last tray menu built line has locale=tr and CloseWallpapers"
@@ -94,11 +94,11 @@ coverage:
         status: pass
     human_judgment: false
   - id: D4
-    description: "Platform::open_url opens only https addresses; Tray::apply replaces the id wiring so only ids of the current menu map to actions"
+    description: "Platform::open_url opens only https addresses; Tray::apply keeps the id wiring to the items the menu holds, so only ids of the current menu map to actions"
     requirement: TRAY-02
     verification:
       - kind: unit
-        ref: "cargo test -p sucrose-platform (is_https_url and same_structure tests)"
+        ref: "cargo test -p sucrose-platform (is_https_url and same_structure tests; os_windows::tray tests since the post-execution review)"
         status: pass
     human_judgment: false
   - id: D5
@@ -106,7 +106,7 @@ coverage:
     requirement: TRAY-02
     verification: []
     human_judgment: true
-    rationale: "No input is synthesized on the maintainer's desktop; the routing is unit tested and the handlers compile and reuse the existing paths, but no menu item was clicked"
+    rationale: "No input is synthesized on the maintainer's desktop; the routing is unit tested and, since the post-execution review, so are the Close, Open Wallpaper and Reload handlers on a fleet, but no menu item was clicked"
 
 duration: 32 min
 completed: 2026-12-03
@@ -129,8 +129,8 @@ status: complete
 
 - `cargo xtask localize` has a second target, `service`, that generates `apps/sucrose/locales/launcher.<xx>.yml` (26 keys each) from the legacy Launcher locale files; `service.en.yml` holds the keys the legacy files do not have (the plural Close and Reload labels, the tooltip sentences). The locale of a key falls back to English.
 - `i18n.rs` applies the language from `General.Culture`, else the OS UI language, and logs it; the old English label constants of lifecycle.rs are gone (`exit_key` names the key instead).
-- The platform tray takes `TrayEntry` lists: `Tray::apply` updates text and enabled flags in place when the structure is unchanged and builds a new menu (with a new id wiring) otherwise. `Platform::open_url` opens https addresses only.
-- `tray_menu.rs` is pure: `build(&TrayState)`, `changes(old, new)`, `route(action, &TrayState)`. The service rebuilds the state after every event (`refresh_tray`) and runs the command of each item: Close and Reload for every running monitor, Open Wallpaper through the Use path, Settings opens the Portal at General (or brings an open one to that page), Report Issue opens the issue page.
+- The platform tray takes `TrayEntry` lists: `Tray::apply` updates text and enabled flags in place when the structure is unchanged and fills the same menu again in the new order otherwise; an action keeps its menu item, and Open Sucrose is the menu's default item (post-execution review, CO-3 and RP-5; the first version built a new menu with a new id wiring). `Platform::open_url` opens https addresses only.
+- `tray_menu.rs` is pure: `build(&TrayState)`, `changes(old, new)`, `route(action, &TrayState)`. The service rebuilds the state after every event (`refresh_tray`) and runs the command of each item: Close (a stop for this run that writes no setting) and Reload for every running monitor, Open Wallpaper from the stored placement after a Close and through the Use path otherwise (post-execution review, CO-1), Settings opens the Portal at General (or brings an open one to that page), Report Issue opens the issue page.
 - A Culture change applies the language, relabels the menu and sets the tooltip in the same loop turn.
 
 ## Task Commits
@@ -161,7 +161,7 @@ Ran, all passing:
 - `git ls-files --eol` for tray_menu.rs, i18n.rs, service.en.yml, launcher.tr.yml and url.rs: `i/lf w/lf`. No Rust Sucrose process was left (`tasklist.exe` count 0 after `cargo xtask ci`).
 
 Only read, not run:
-- No menu item was clicked (no input is synthesized on the maintainer's desktop). Routing of each item is unit tested through `route`; the handlers in service.rs for Close, Reload, Open Wallpaper, Settings and Report Issue compile and reuse the Remove, restart, Use and `open_portal` paths, but were not driven end to end. `ShellExecuteExW` in `open_url` was not called against a real browser. D5 in the coverage block says so and is flagged for /gsd-verify-work.
+- No menu item was clicked (no input is synthesized on the maintainer's desktop). Routing of each item is unit tested through `route`; the handlers in service.rs for Close, Reload, Open Wallpaper, Settings and Report Issue compile and reuse the monitor close, restart, Use and `open_portal` paths (Close, Open Wallpaper and Reload are unit tested on a fleet since the post-execution review), but were not driven end to end. `ShellExecuteExW` in `open_url` was not called against a real browser. D5 in the coverage block says so and is flagged for /gsd-verify-work.
 - The Linux and macOS arms: `unsupported.rs` and the default `Platform::open_url` were written to compile warning-free there, but only the Windows target was built here; CI and 05-18's Docker check cover the others.
 - The RED step of the TDD tasks was not passed through `gsd_run check tdd-red-evidence` (no adapter for cargo test output).
 
@@ -170,6 +170,8 @@ Only read, not run:
 New, kept exactly: `i18n::{locale, effective, language_changed, apply, tr, tr_with}`; `lifecycle::exit_key(app_exit) -> &'static str` (replaces `exit_label`); `tray_menu::{TrayState { running, rule, portal_running, startable_selected, app_exit }, RunningWallpaper { monitor_id }, MenuChange { Same, Relabel, Rebuild }, TrayCommand, REPORT_ISSUE_URL, build, actions, changes, route}`; `sucrose_platform::{TrayAction, TrayEntry, TrayEntry::same_structure, Tray::apply, Platform::open_url, is_https_url}`; service.rs `TrayMemo`, `refresh_tray`, `tray_state`, `close_wallpapers`, `reload_wallpapers`; the xtask `Target` fields `neutral` and `generated`; the keys `Launcher.WallCloseAll`, `Launcher.WallReloadAll`, `Service.Tooltip.*`.
 
 Changed against the plan's text: `RunningWallpaper` has only `monitor_id` (no `title`, no `customizable`); 05-07 adds `customizable` when it adds Customize. `TrayLabels`, `set_open_enabled` and `set_exit_label` no longer exist.
+
+Changed by the post-execution review (see that section): `Tray::apply`, `TrayAction`, `TrayEntry` and `tray_menu::build` are as before. In service.rs `close_wallpapers(monitors, fleet, ctx)` takes no settings host and returns the new status, and `running_wallpapers(fleet, running_slots)` takes the slots that have a renderer process; `TrayMemo.closed_theme`, `TrayMemo::candidate`, `ClosedByTray` and `STARTABLE_TTL` are gone. New in service.rs: `Fleet.closed_by_user`, `Fleet::{close_by_user, open_by_user}`, `open_wallpapers`, `rebuild_jobs`, `open_candidates`, `TrayMemo::{invalidate, startable_by}`, `RuleClosed::coming_back`, `tooltip_text`, `FIXED_TEXTS`, `NO_RENDERER_STARTED`, `WALLPAPER_CLOSED`. New in i18n.rs: `condition_key`. In the platform tray `build_menu` and the fields `Tray.shown` and `Tray.items` are replaced by the private `MenuBook` (`apply`, `item`, `line`, `wired`, `mark_default`), the place where 05-07 adds its entries. New keys: `Service.Condition.<Variant>` (15), `Service.Reason.{NoMonitor, NothingPlaced, WallpaperRemoved, WallpaperClosed, NoRendererStarted}`, `Service.Hint.CheckTheLog`. A later plan that adds another way to change theme files (delete, import, edit) calls `TrayMemo::invalidate` there.
 
 ## Decisions Made
 
@@ -196,7 +198,7 @@ No D-id was reserved or added by this plan. The three choices under key-decision
 **3. [Rule 1 - Bug] A tooltip test expected the status sentence to change with the language**
 - **Found during:** Task 3 test run
 - **Issue:** the status sentences are in service.en.yml only and `Launcher.TrayText` is the product name in every language, so the test's assertion was wrong; only the legacy words inside the rule sentence (Paused, Closed) follow the language
-- **Fix:** the test asserts that the status line reads in English and the rule line changes
+- **Fix:** the test asserts that the status line reads in English and the rule line changes (the post-execution review, MH-3, replaced this: the test now compares both lines with the texts of their keys in the applied language and asserts no English)
 - **Files modified:** apps/sucrose/src/service.rs (test)
 - **Committed in:** 7fe40de5
 
@@ -204,8 +206,9 @@ No D-id was reserved or added by this plan. The three choices under key-decision
 
 - `apps/sucrose/translation-review.yml` is not created: the plan says it arrives with 05-14; the `service` target only names its path.
 - `RunningWallpaper` carries no `title` and no `customizable` (see above).
-- Close memorises the closed theme in the service (`TrayMemo.closed_theme`) so Open Wallpaper is offered after a Span or Duplicate Close, which clears `Library.Selected`; the legacy tray starts the selected theme after Close.
-- The startable check for Open Wallpaper is cached for 5 s so the menu rebuild after every event does not read the theme folder each time.
+- Close is a stop for this run and writes no setting: the fleet remembers that the user closed the wallpaper (`Fleet.closed_by_user`) and Open Wallpaper applies the stored placement again, as the legacy tray stops the engine on Close and starts the stored selection on Open Wallpaper. (Corrected by the post-execution review, CO-1: the first version went through Remove Wallpaper, which clears `Library.Selected` or the assignments, and kept the closed theme in `TrayMemo.closed_theme`.)
+- The startable check for Open Wallpaper is kept until an event can change its answer (`TrayMemo::invalidate`) or another library location or theme is asked about, so the menu state built after every event does not read the theme folder each time. (Corrected by the post-execution review, RP-4: the first version asked again every 5 s.)
+- A wallpaper that restarts keeps counting as running, so the menu keeps Close and Reload through a restart (post-execution review, CO-3; recorded in docs/FEATURES.md).
 - The foundation test parses the log time itself (microseconds) next to common's `log_instant`, which has a midnight handling of its own; both are tested.
 - docs/FEATURES.md (tray row) and docs/ARCHITECTURE.md (platform crate entry) were corrected in the Task 3 commit because the old text said the labels are English and the full menu is later.
 
@@ -213,10 +216,27 @@ No D-id was reserved or added by this plan. The three choices under key-decision
 
 ## Known Stubs
 
-None. The service's own tooltip sentences read in English in every language until the translations of 05-14 arrive; this is recorded in docs/FEATURES.md and is not a stub.
+None. The service's own tooltip sentences read in English in every language until the translations of 05-14 arrive, and so do the names of the rule conditions and the reasons and hints the service words itself, which have keys since the post-execution review (MH-3); the reasons of the theme gate, of a renderer and of a spent restart budget have no key and stay English. This is recorded in docs/FEATURES.md and is not a stub.
 
 ## Threat Flags
 
-None. T-05-11 (id wiring replaced with the menu), T-05-12 (https only, fixed address) and T-05-13 (Close and Reload reuse the Remove and restart paths, no C# process touched) are mitigated as planned; no new dependency was added.
+None. T-05-11 (the id wiring holds only the items the menu holds, so the id of an item that left the menu or of another menu is ignored), T-05-12 (https only, fixed address) and T-05-13 (Close reuses the close path of a monitor that lost its wallpaper and Reload the restart path; no setting, theme or file is written or deleted and no C# process is touched) are mitigated; no new dependency was added.
+
+## Post-execution review
+
+The review of this plan found eight things to fix; each is one commit after the plan's own.
+
+- **CO-1: Tray Close Wallpaper is a persistent Remove: it clears Library.Selected or deletes the DisplayAssignments entries, and Open Wallpaper cannot restore what was closed** (`6643c023`). Close Wallpaper is a stop for this run: the renderer of every monitor closes, the fleet remembers that the user closed the wallpaper (`Fleet.closed_by_user`) and places nothing on a monitor change, and no setting is written; Open Wallpaper builds the jobs again and applies the stored placement, so every monitor gets its own theme back, a Use opens the whole wallpaper again, and the next start of Sucrose plays it again (the legacy tray stops the engine on Close and starts the stored selection on Open Wallpaper).
+- **MH-2: Truth 9 is asserted by a test that restates its input; the code that derives the running monitors and runs Close, Reload and Open Wallpaper has no test, and a Span counts as one** (`3c6e7b8f`). The test that restated its input is replaced by service tests on a fleet: two monitors with one theme count as two in Per display and in Duplicate, a Span is one wallpaper with the singular labels (recorded in the UI-SPEC tray row 3 and in docs/FEATURES.md), a renderer the service closed is left out, the tray state offers Open Wallpaper after a Close, and Reload restarts the renderer of every monitor.
+- **RP-4: While no wallpaper runs the service checks the theme's files on its loop thread every 5 seconds** (`56c7a79a`). The answer about the themes Open Wallpaper would start is kept until `TrayMemo::invalidate` (a Use, a Remove, a tray Close or Open Wallpaper, a finished library maintenance or move) or until another library location or theme is asked about; no clock reads the theme files again.
+- **CO-3: A menu rebuild that lands while the tray menu is open drops the user's click; every Reload or restart causes two such rebuilds and shows an enabled Open Wallpaper in between** (`a9d89c44`). The platform tray keeps one menu and one item per action for its life and fills the same menu again in the new order when the items change, so an action that stays keeps its command id and a click that was on its way still reaches it; a wallpaper that restarts keeps counting as running, so a restart no longer changes the menu twice and never offers Open Wallpaper in between (recorded in docs/FEATURES.md).
+- **RP-5: UI-SPEC focal point for the tray (Open Sucrose as the bold default item) is neither built nor recorded** (`f2de193f`). Open Sucrose is made the default item of the menu after every refill (`SetMenuDefaultItem` on the popup menu), which Windows draws bold; a failure is logged and costs the bold text only.
+- **MH-3: English texts still reach the tray tooltip without a locale key (rule condition names, no-wallpaper reasons), and a new test pins the mixed-language result** (`e98d4500`). The 15 rule condition names (`Service.Condition.*`, through `i18n::condition_key`) and the reasons and hints the service words itself (`Service.Reason.*`, `Service.Hint.CheckTheLog`) have keys in service.en.yml and reach the tooltip through them, while the log and the comparisons in the code keep the English constants; the tooltip test compares with the texts of the keys and asserts no English any more.
+- **CO-2: Service texts now follow the OS language, which breaks an existing desktop test on the maintainer's Turkish Windows and makes the new foundation test vacuous on a German one** (`0c5f0366`). The ignored memory rule test and the tray relabel test store `General.Culture` EN, and the relabel test looks for the `code="de" source=settings` line that only the change can write.
+- **CO-5: Nothing in the test gate checks that the 25 generated launcher.<xx>.yml files are current: the xtask staleness tests are hard-wired to the Portal target** (`7e8f6592`). The two xtask tests that compare the generated locale files with their source loop over every target, so a stale or hand-edited `launcher.<xx>.yml` of the service fails `cargo test`; the usage text names `--target portal|service`.
+
+What ran after the fixes, all passing: `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p sucrose` (740 unit tests passed and 2 ignored; the integration suites: engines 3 passed and 26 ignored, foundation 5 passed, manifest 1 passed, portal 41 passed and 40 ignored); `cargo test -p sucrose-platform` (203 unit tests passed, 2 ignored; the other suites pass); `cargo test -p xtask` (179 passed, 1 ignored); `cargo test -p sucrose --test foundation a_culture_change_relabels_the_tray_within_a_second -- --test-threads=1 --nocapture` ten times in a row, ten passes, each printing a `service language applied code="de" source=settings` line. With one text changed by hand in `apps/sucrose/locales/launcher.tr.yml` the xtask test failed with "the service target, TR"; the file was restored and the test passes.
+
+Still only read, not run: no tray item was clicked and no input was synthesized, so Close, Open Wallpaper and Reload are proven on a fleet in unit tests and not in the native menu; the bold Open Sucrose item is asserted through `GetMenuDefaultItem` and was not looked at; the ignored `a_memory_rule_pauses_the_wallpaper` plays a GIF on the desktop and is a maintainer run; the Linux and macOS arms were not built here.
 
 ## Self-Check: PASSED
