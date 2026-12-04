@@ -1,9 +1,9 @@
 //! The Windows desktop picture and slideshow rows (DESK-09, 05-12).
 //!
-//! The rules are pure and tested without a desktop: which monitor gets which file ([plan]), when the picture the user had
-//! is saved ([should_save_previous]), how a thumbnail becomes a file the OS can set ([thumbnail_file], [wallpaper_file]),
-//! and the order of an apply ([apply_background]), a restore ([restore_background]) and the slideshow rule
-//! ([slideshow_rule], [slideshow_toggle]). They talk to the OS through [OsWallpaperOps], whose system implementation
+//! The rules are pure and tested without a desktop: which monitor gets which file ([plan]), which pictures are Sucrose's
+//! own and with that what is saved and what is put back ([Ours], [should_save_previous]), how a thumbnail becomes a file
+//! the OS can set ([thumbnail_file], [wallpaper_file]), and the order of an apply ([apply_background]), a restore
+//! ([restore_background]) and the slideshow rule ([slideshow_rule], [slideshow_toggle]). They talk to the OS through [OsWallpaperOps], whose system implementation
 //! calls the `Platform` methods; the tests use a fake that records the calls, because no test may write the
 //! maintainer's desktop picture or slideshow.
 //!
@@ -177,11 +177,60 @@ fn lies_under(path: &Path, root: &Path) -> bool {
     path == root || path.starts_with(&format!("{root}/"))
 }
 
-/// Whether the picture the OS shows now is the user's own and so is saved before Sucrose changes it: not when it is empty,
-/// and not when it lies under the library or under Sucrose's cache, where it can only be a thumbnail Sucrose set (a second
-/// Use never stores the first thumbnail as the user's picture, DESK-09).
-pub fn should_save_previous(path: &Path, library: &Path, cache: &Path) -> bool {
-    !path.as_os_str().is_empty() && !lies_under(path, library) && !lies_under(path, cache)
+/// Whether both name the same file or folder.
+fn same_path(one: &Path, other: &Path) -> bool {
+    comparable(one) == comparable(other)
+}
+
+/// The rule of the user's own picture (DESK-09): what tells a picture Sucrose set from one of the user's own, and with
+/// that what is saved before a change and what a restore touches.
+///
+/// **Ours.** A picture the shell reports is one of ours when it lies under the library, under Sucrose's cache (where
+/// the converted thumbnails go), under a library folder this run of the service used before (the library was moved or
+/// its location changed while the service ran), or is a file an apply of this run set. Every other picture is the
+/// user's own; an empty path is nobody's.
+///
+/// **Saved.** [apply_background] stores one path in `Engine.BackgroundImagePath` (the legacy key holds one), before its
+/// first write and only while no monitor shows a picture of ours: the first picture, in the shell's index order, of the
+/// monitors this apply changes (of every monitor in Span and Duplicate), unless that path is stored already. While a
+/// picture of ours is on show nothing is stored, so a thumbnail never becomes "the user's picture" and a later Use on
+/// another monitor never replaces the path that was saved first. Pictures that differ per monitor are therefore not kept
+/// one by one.
+///
+/// **Restored.** [restore_background] sets the stored path, when it names an existing picture file, on exactly the
+/// monitors that show a picture of ours now and not the stored one already. A monitor that shows the user's own picture
+/// is left alone, so turning Background Image off while no picture of ours is on show writes nothing.
+///
+/// The earlier library folders and the files that were set are remembered for one run of the service ([Driver] keeps
+/// them); after a restart the library and the cache alone tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ours {
+    /// The library folder.
+    pub library: PathBuf,
+    /// Sucrose's cache folder.
+    pub cache: PathBuf,
+    /// The library folders this run of the service used before the current one.
+    pub earlier_libraries: Vec<PathBuf>,
+    /// The files the applies of this run set.
+    pub set: Vec<PathBuf>,
+}
+
+impl Ours {
+    /// Whether `picture` is one Sucrose set, by the rule above.
+    pub fn holds(&self, picture: &Path) -> bool {
+        !picture.as_os_str().is_empty()
+            && (lies_under(picture, &self.library)
+                || lies_under(picture, &self.cache)
+                || self.earlier_libraries.iter().any(|root| lies_under(picture, root))
+                || self.set.iter().any(|file| same_path(picture, file)))
+    }
+}
+
+/// Whether `path`, a picture the OS shows now, is the user's own and so may be saved before Sucrose changes it: not when
+/// it is empty and not when it is one of ours ([Ours]), so a second Use never stores the first thumbnail as the user's
+/// picture (DESK-09).
+pub fn should_save_previous(path: &Path, ours: &Ours) -> bool {
+    !path.as_os_str().is_empty() && !ours.holds(path)
 }
 
 /// Whether the folder name is one name inside the library (no separator, no `..`).
@@ -280,27 +329,58 @@ pub fn wallpaper_file(thumbnail: &Path, cache: &Path) -> Result<PathBuf, OsWallp
 /// What an apply needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundRequest {
-    /// The library folder.
-    pub library: PathBuf,
-    /// Sucrose's cache folder.
-    pub cache: PathBuf,
+    /// What tells a picture of ours ([Ours]); its library is where the thumbnails come from and its cache where a
+    /// converted one goes. [run_job] takes it from its job.
+    pub ours: Ours,
     /// The display mode.
     pub mode: DisplayScreenType,
     /// The monitors that play.
     pub targets: Vec<PlanTarget>,
     /// `Engine.DisableSlideshow`: the slideshow is turned off before the pictures are set.
     pub disable_slideshow: bool,
-    /// `Engine.BackgroundImagePath` as stored now.
+    /// `Engine.BackgroundImagePath` as stored now. [run_job] takes it from its job.
     pub saved: String,
+}
+
+/// The monitor an entry of the shell's list names to [OsWallpaperOps::set_wallpaper]: its path, or every monitor for the
+/// one entry without a path (the shell object is missing and the old call answered).
+fn named(monitor: &OsWallpaper) -> Option<&str> {
+    (!monitor.monitor_path.is_empty()).then_some(monitor.monitor_path.as_str())
+}
+
+/// The picture to store before `planned` is written, by the rule on [Ours]: none while a monitor shows a picture of
+/// ours; else the first picture, in the shell's index order, of the monitors `planned` changes (of every monitor for the
+/// entry that names them all), unless it is the path stored already.
+fn picture_to_save<'a>(
+    monitors: &'a [OsWallpaper],
+    planned: &[(Option<String>, PathBuf)],
+    request: &BackgroundRequest,
+) -> Option<&'a Path> {
+    if monitors.iter().any(|monitor| request.ours.holds(&monitor.file)) {
+        return None;
+    }
+    let changed = |monitor: &OsWallpaper| {
+        planned.iter().any(|(target, _)| {
+            target
+                .as_deref()
+                .is_none_or(|path| path.eq_ignore_ascii_case(&monitor.monitor_path))
+        })
+    };
+    monitors
+        .iter()
+        .filter(|monitor| changed(monitor))
+        .map(|monitor| monitor.file.as_path())
+        .find(|file| should_save_previous(file, &request.ours))
+        .filter(|file| file.to_string_lossy() != request.saved)
 }
 
 /// Sets the Windows picture from the themes' thumbnails. In this order, and the first step that fails ends it: every
 /// thumbnail is resolved and checked (the file exists, a WebP decodes and its PNG is written to the Cache) with no OS or
 /// settings write; the shell's monitors and their pictures are read; the picture the user has is saved through `save`
-/// once, when it is theirs; the slideshow is turned off when asked; then each planned monitor is set in the shell's index
-/// order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read: nothing is
-/// written before the picture it would replace is known. Returns how many monitors (or the single "all monitors"
-/// entry) were set.
+/// when the rule on [Ours] says so; the slideshow is turned off when asked; then each planned monitor is set in the
+/// shell's index order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read:
+/// nothing is written before the picture it would replace is known. Returns the files that were set, one for each
+/// planned monitor (one in all for the entry that names every monitor): pictures of ours from now on.
 ///
 /// # Errors
 /// The reason the picture could not be set; it never names a path.
@@ -308,14 +388,14 @@ pub fn apply_background(
     ops: &mut dyn OsWallpaperOps,
     request: &BackgroundRequest,
     save: &mut dyn FnMut(&str) -> Result<(), OsWallpaperError>,
-) -> Result<usize, OsWallpaperError> {
+) -> Result<Vec<PathBuf>, OsWallpaperError> {
     let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     for target in &request.targets {
         if files.contains_key(&target.theme) {
             continue;
         }
-        let thumbnail = thumbnail_file(&request.library, &target.theme)?;
-        files.insert(target.theme.clone(), wallpaper_file(&thumbnail, &request.cache)?);
+        let thumbnail = thumbnail_file(&request.ours.library, &target.theme)?;
+        files.insert(target.theme.clone(), wallpaper_file(&thumbnail, &request.ours.cache)?);
     }
     let monitors = ops.monitors()?;
     let paths: Vec<String> = monitors.iter().map(|monitor| monitor.monitor_path.clone()).collect();
@@ -327,15 +407,9 @@ pub fn apply_background(
     });
     if planned.is_empty() {
         tracing::info!("os wallpaper skipped reason=\"no monitor to set\"");
-        return Ok(0);
+        return Ok(Vec::new());
     }
-    if let Some(current) = monitors
-        .iter()
-        .map(|monitor| monitor.file.as_path())
-        .find(|file| !file.as_os_str().is_empty())
-        && should_save_previous(current, &request.library, &request.cache)
-        && current.to_string_lossy() != request.saved
-    {
+    if let Some(current) = picture_to_save(&monitors, &planned, request) {
         save(&current.to_string_lossy())?;
     }
     if request.disable_slideshow {
@@ -348,16 +422,17 @@ pub fn apply_background(
             None => tracing::info!(monitor = "all", "os wallpaper set"),
         }
     }
-    Ok(planned.len())
+    Ok(planned.into_iter().map(|(_, file)| file).collect())
 }
 
-/// Puts the picture saved in `Engine.BackgroundImagePath` back on every monitor (the legacy `ResetDefault`), only when it
-/// names an existing image file; a saved path that is empty, missing or not an image sets nothing. Returns whether a
-/// picture was restored.
+/// Puts the picture stored in `Engine.BackgroundImagePath` back (the legacy `ResetDefault`), by the rule on [Ours]: on
+/// the monitors that show a picture of ours now and not the stored one already, each of which is tried. A stored path
+/// that is empty, missing or not a picture file sets nothing and asks the OS nothing (T-05-26); with no picture of ours
+/// on show nothing is set either. Returns whether a picture was restored.
 ///
 /// # Errors
-/// When the OS refuses the picture.
-pub fn restore_background(ops: &mut dyn OsWallpaperOps, saved: &str) -> Result<bool, OsWallpaperError> {
+/// When the shell cannot be read (nothing is written then), or the first refusal of the OS once every monitor was tried.
+pub fn restore_background(ops: &mut dyn OsWallpaperOps, saved: &str, ours: &Ours) -> Result<bool, OsWallpaperError> {
     let path = Path::new(saved);
     let reason = if saved.trim().is_empty() {
         Some("none saved")
@@ -372,9 +447,31 @@ pub fn restore_background(ops: &mut dyn OsWallpaperOps, saved: &str) -> Result<b
         tracing::info!(reason, "os wallpaper restore skipped");
         return Ok(false);
     }
-    ops.set_wallpaper(None, path)?;
-    tracing::info!("os wallpaper restored");
-    Ok(true)
+    let monitors = ops.monitors()?;
+    let shown: Vec<&OsWallpaper> = monitors.iter().filter(|monitor| ours.holds(&monitor.file)).collect();
+    let stale: Vec<&OsWallpaper> = shown
+        .iter()
+        .copied()
+        .filter(|monitor| !same_path(&monitor.file, path))
+        .collect();
+    if stale.is_empty() {
+        let reason = if shown.is_empty() { "not ours" } else { "already shown" };
+        tracing::info!(reason, "os wallpaper restore skipped");
+        return Ok(false);
+    }
+    let mut refused = None;
+    for monitor in &stale {
+        if let Err(error) = ops.set_wallpaper(named(monitor), path) {
+            refused.get_or_insert(error);
+        }
+    }
+    match refused {
+        Some(error) => Err(error),
+        None => {
+            tracing::info!(monitors = stale.len(), "os wallpaper restored");
+            Ok(true)
+        }
+    }
 }
 
 /// The slideshow rule of a wallpaper that is applied: the slideshow is turned off only when it is active (nothing is
@@ -447,29 +544,44 @@ pub struct Job {
     pub live: bool,
     /// `Engine.BackgroundImagePath` as stored when the job starts.
     pub saved: String,
+    /// What tells a picture of ours when the job starts ([Ours]): the restore and the apply both judge by it.
+    pub ours: Ours,
 }
 
-/// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did; a
-/// restore or a slideshow failure is logged and changes no setting.
+/// What a job did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// Why the apply failed, if it did.
+    pub failed: Option<OsWallpaperError>,
+    /// The files the apply set: pictures of ours from now on ([Ours]).
+    pub set: Vec<PathBuf>,
+}
+
+/// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did, and
+/// the files it set; a restore or a slideshow failure is logged and changes no setting.
 pub fn run_job(
     ops: &mut dyn OsWallpaperOps,
     job: &Job,
     save: &mut dyn FnMut(&str) -> Result<(), OsWallpaperError>,
-) -> Option<OsWallpaperError> {
+) -> Ran {
     if job.restore
-        && let Err(error) = restore_background(ops, &job.saved)
+        && let Err(error) = restore_background(ops, &job.saved, &job.ours)
     {
         tracing::warn!(%error, "os wallpaper restore failed");
     }
-    let mut failure = None;
+    let mut ran = Ran::default();
     if let Some(request) = &job.apply {
         let request = BackgroundRequest {
             saved: job.saved.clone(),
+            ours: job.ours.clone(),
             ..request.clone()
         };
-        if let Err(error) = apply_background(ops, &request, save) {
-            tracing::warn!(%error, "os wallpaper failed");
-            failure = Some(error);
+        match apply_background(ops, &request, save) {
+            Ok(set) => ran.set = set,
+            Err(error) => {
+                tracing::warn!(%error, "os wallpaper failed");
+                ran.failed = Some(error);
+            }
         }
     }
     if job.live
@@ -477,7 +589,7 @@ pub fn run_job(
     {
         tracing::warn!(%error, "os slideshow disable failed");
     }
-    failure
+    ran
 }
 
 /// What the worker reports.
@@ -487,6 +599,8 @@ pub struct Finished {
     pub generation: u64,
     /// Why the apply failed, if it did.
     pub failed: Option<String>,
+    /// The files the apply set ([Ran::set]).
+    pub set: Vec<PathBuf>,
 }
 
 /// Starts a job on a short-lived thread; `deliver` gets the outcome, also when the job panics. `false` when the
@@ -498,14 +612,21 @@ pub fn spawn_job(
     mut save: impl FnMut(&str) -> Result<(), OsWallpaperError> + Send + 'static,
 ) -> bool {
     let started = thread::Builder::new().name("os-wallpaper".to_owned()).spawn(move || {
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_job(&mut SystemOps::new(), &job, &mut save).map(|error| error.to_string())
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_job(&mut SystemOps::new(), &job, &mut save)
         }))
         .unwrap_or_else(|_| {
             tracing::error!("the OS wallpaper worker panicked");
-            job.apply.as_ref().map(|_| "the worker panicked".to_owned())
+            Ran {
+                failed: job.apply.as_ref().map(|_| OsWallpaperError::new("the worker panicked")),
+                set: Vec::new(),
+            }
         });
-        deliver(Finished { generation, failed });
+        deliver(Finished {
+            generation,
+            failed: ran.failed.map(|error| error.to_string()),
+            set: ran.set,
+        });
     });
     match started {
         Ok(_) => true,
@@ -560,6 +681,17 @@ pub struct Driver {
     generation: u64,
     /// The Windows Slideshow change the worker approved, to be let through once.
     approved: bool,
+    /// The library folders this run used before the current one ([Ours::earlier_libraries]).
+    earlier_libraries: Vec<PathBuf>,
+    /// The files the applies of this run set ([Ours::set]).
+    set: Vec<PathBuf>,
+}
+
+/// Adds `path` to `list` unless it is empty or there already.
+fn remember(list: &mut Vec<PathBuf>, path: &Path) {
+    if !path.as_os_str().is_empty() && !list.iter().any(|known| same_path(known, path)) {
+        list.push(path.to_path_buf());
+    }
 }
 
 /// What the end of a job leaves to do.
@@ -581,30 +713,45 @@ impl Driver {
             pending: None,
             generation: 0,
             approved: false,
+            earlier_libraries: Vec::new(),
+            set: Vec::new(),
         }
     }
 
     /// Looks at what is wanted now. Returns the job to start now: none when nothing changed since the last look, when
     /// nothing is asked (Background Image off with no earlier on, no slideshow rule), or when a job runs (the job
-    /// waits, and a newer one replaces it). Background Image going off after it was on restores the saved picture.
+    /// waits, and a newer one replaces it). Background Image going off after it was on asks for a restore, which puts the
+    /// saved picture back where a picture of ours is on show ([Ours]). A library folder that is not the one of the last
+    /// look is remembered as an earlier one, so its thumbnails stay ours after a move.
     pub fn follow(&mut self, wanted: Wanted, saved: &str) -> Option<(u64, Job)> {
         if !self.capable || self.last.as_ref() == Some(&wanted) {
             return None;
         }
+        if let Some(last) = &self.last
+            && !same_path(&last.library, &wanted.library)
+        {
+            remember(&mut self.earlier_libraries, &last.library);
+        }
+        let ours = Ours {
+            library: wanted.library.clone(),
+            cache: wanted.cache.clone(),
+            earlier_libraries: self.earlier_libraries.clone(),
+            set: self.set.clone(),
+        };
         let was_on = self.last.as_ref().is_some_and(|last| last.background);
         let placed = !wanted.targets.is_empty();
         let mut job = Job {
             restore: was_on && !wanted.background,
             apply: (wanted.background && placed).then(|| BackgroundRequest {
-                library: wanted.library.clone(),
-                cache: wanted.cache.clone(),
+                ours: ours.clone(),
                 mode: wanted.mode,
                 targets: wanted.targets.clone(),
                 disable_slideshow: wanted.disable_slideshow,
-                saved: String::new(),
+                saved: saved.to_owned(),
             }),
             live: wanted.live && placed,
             saved: saved.to_owned(),
+            ours,
         };
         self.last = Some(wanted);
         if !job.restore && job.apply.is_none() && !job.live {
@@ -630,10 +777,14 @@ impl Driver {
         (self.generation, job)
     }
 
-    /// A job ended. A failed apply turns Background Image off only when it still is what was asked: a result that comes
-    /// after a newer request (a job waiting, or the setting changed meanwhile) changes nothing (05-08 review N-1). The
-    /// job that waited starts now, with `saved` as stored now.
+    /// A job ended. The files it set are remembered as ours. A failed apply turns Background Image off only when it still
+    /// is what was asked: a result that comes after a newer request (a job waiting, or the setting changed meanwhile)
+    /// changes nothing (05-08 review N-1). The job that waited starts now, with `saved` as stored now and the files
+    /// that were set until now.
     pub fn done(&mut self, finished: &Finished, saved: &str) -> Next {
+        for file in &finished.set {
+            remember(&mut self.set, file);
+        }
         if self.running != Some(finished.generation) {
             tracing::debug!(generation = finished.generation, "a result of an older job was ignored");
             return Next {
@@ -651,10 +802,13 @@ impl Driver {
         } else if let Some(reason) = &finished.failed {
             tracing::info!(%reason, "a failed apply of an older request was ignored");
         }
-        let job = waiting.map(|mut job| {
-            job.saved = saved.to_owned();
-            self.start(job)
-        });
+        let job = waiting
+            .map(|mut job| {
+                job.saved = saved.to_owned();
+                job.ours.set.clone_from(&self.set);
+                job
+            })
+            .map(|job| self.start(job));
         Next {
             job,
             turn_off: still_asked,
@@ -732,6 +886,8 @@ mod tests {
     /// The calls a fake received, shared with the save callback so the order of both can be read.
     type Log = Rc<RefCell<Vec<String>>>;
 
+    /// A shell that records its calls and shows what it was given: a set changes the picture of the monitor it names (of
+    /// every monitor without a name), so a later read reports it, as the real shell does.
     struct Fake {
         log: Log,
         monitors: Vec<OsWallpaper>,
@@ -761,6 +917,11 @@ mod tests {
                 sets: 0,
             }
         }
+
+        /// The picture each monitor shows now, in the shell's order.
+        fn pictures(&self) -> Vec<PathBuf> {
+            self.monitors.iter().map(|monitor| monitor.file.clone()).collect()
+        }
     }
 
     impl OsWallpaperOps for Fake {
@@ -782,10 +943,15 @@ mod tests {
             self.disable.clone()
         }
 
-        fn set_wallpaper(&mut self, monitor: Option<&str>, _file: &Path) -> Result<(), OsWallpaperError> {
+        fn set_wallpaper(&mut self, monitor: Option<&str>, file: &Path) -> Result<(), OsWallpaperError> {
             let index = self.sets;
             self.sets += 1;
             self.log.borrow_mut().push(format!("set {}", monitor.unwrap_or("all")));
+            for shown in &mut self.monitors {
+                if monitor.is_none_or(|path| shown.monitor_path == path) {
+                    shown.file = file.to_path_buf();
+                }
+            }
             if self.fail_set_at == Some(index) {
                 return Err(OsWallpaperError::new("the OS refused the picture"));
             }
@@ -819,15 +985,45 @@ mod tests {
             .collect()
     }
 
-    fn request(scratch: &Scratch, mode: DisplayScreenType, targets: Vec<PlanTarget>) -> BackgroundRequest {
-        BackgroundRequest {
+    /// The rule of a service that just started on the scratch folders: its library and cache, nothing remembered.
+    fn ours(scratch: &Scratch) -> Ours {
+        Ours {
             library: scratch.library(),
             cache: scratch.cache(),
+            ..Ours::default()
+        }
+    }
+
+    fn request(scratch: &Scratch, mode: DisplayScreenType, targets: Vec<PlanTarget>) -> BackgroundRequest {
+        BackgroundRequest {
+            ours: ours(scratch),
             mode,
             targets,
             disable_slideshow: false,
             saved: String::new(),
         }
+    }
+
+    /// Runs the apply on a shell that shows `monitors` and returns what it saved as the user's picture.
+    fn saved_by(asked: &BackgroundRequest, monitors: &[(&str, &str)]) -> Vec<String> {
+        let log = new_log();
+        let mut ops = Fake::new(&log, monitors);
+        let mut saves = Vec::new();
+        apply_background(&mut ops, asked, &mut |path| {
+            saves.push(path.to_owned());
+            Ok(())
+        })
+        .expect("the apply");
+        saves
+    }
+
+    /// A one-pixel picture file.
+    fn picture_file(path: &Path) -> String {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).expect("the folder of the picture");
+        }
+        image::RgbImage::new(1, 1).save(path).expect("a picture");
+        path.to_string_lossy().into_owned()
     }
 
     #[test]
@@ -925,37 +1121,50 @@ mod tests {
 
     #[test]
     fn the_users_picture_is_saved_unless_it_is_empty_or_one_of_ours() {
-        let library = Path::new(r"H:\Sucrose");
-        let cache = Path::new(r"C:\Users\x\AppData\Roaming\Sucrose\Cache");
-        assert!(should_save_previous(Path::new(r"C:\Pictures\mine.jpg"), library, cache));
-        assert!(!should_save_previous(Path::new(""), library, cache));
-        assert!(!should_save_previous(
-            Path::new(r"H:\Sucrose\Theme\thumb.png"),
-            library,
-            cache
-        ));
-        assert!(!should_save_previous(
-            Path::new(r"h:/sucrose/Theme/thumb.png"),
-            library,
-            cache
-        ));
-        assert!(!should_save_previous(
-            Path::new(r"C:\Users\x\AppData\Roaming\Sucrose\Cache\Wallpaper\Theme.png"),
-            library,
-            cache
-        ));
-        // A folder that only starts with the same letters is not under the library.
-        assert!(should_save_previous(
-            Path::new(r"H:\Sucrose-Pictures\a.png"),
-            library,
-            cache
-        ));
+        let ours = Ours {
+            library: PathBuf::from(r"H:\Sucrose"),
+            cache: PathBuf::from(r"C:\Users\x\AppData\Roaming\Sucrose\Cache"),
+            earlier_libraries: vec![PathBuf::from(r"D:\Old\Library")],
+            set: vec![PathBuf::from(r"E:\Elsewhere\Theme\thumb.png")],
+        };
+        assert!(should_save_previous(Path::new(r"C:\Pictures\mine.jpg"), &ours));
+        // An empty path is nobody's: it is not ours and it is not saved.
+        assert!(!ours.holds(Path::new("")));
+        assert!(!should_save_previous(Path::new(""), &ours));
+        for (picture, why) in [
+            (r"H:\Sucrose\Theme\thumb.png", "under the library"),
+            (
+                r"h:/sucrose/Theme/thumb.png",
+                "under the library, whatever the case and the slashes",
+            ),
+            (
+                r"C:\Users\x\AppData\Roaming\Sucrose\Cache\Wallpaper\Theme.png",
+                "under the cache",
+            ),
+            (
+                r"D:\Old\Library\Theme\thumb.png",
+                "under a library folder this run used before",
+            ),
+            (r"e:\elsewhere\theme\THUMB.png", "a file an apply of this run set"),
+        ] {
+            assert!(ours.holds(Path::new(picture)), "{why}");
+            assert!(!should_save_previous(Path::new(picture), &ours), "{why}");
+        }
+        // A folder that only starts with the same letters is not under the library, and a file beside one that was set
+        // is not that file.
+        assert!(should_save_previous(Path::new(r"H:\Sucrose-Pictures\a.png"), &ours));
+        assert!(should_save_previous(Path::new(r"E:\Elsewhere\Theme\other.png"), &ours));
+        // After a restart nothing is remembered: the library and the cache alone tell.
+        let fresh = Ours {
+            earlier_libraries: Vec::new(),
+            set: Vec::new(),
+            ..ours
+        };
+        assert!(fresh.holds(Path::new(r"H:\Sucrose\Theme\thumb.png")));
+        assert!(!fresh.holds(Path::new(r"D:\Old\Library\Theme\thumb.png")));
+        assert!(!fresh.holds(Path::new(r"E:\Elsewhere\Theme\thumb.png")));
         // An empty library or cache names nothing.
-        assert!(should_save_previous(
-            Path::new(r"C:\a.png"),
-            Path::new(""),
-            Path::new("")
-        ));
+        assert!(should_save_previous(Path::new(r"C:\a.png"), &Ours::default()));
     }
 
     #[test]
@@ -1103,7 +1312,12 @@ mod tests {
         })
         .expect("the apply");
 
-        assert_eq!(set, 2);
+        let thumbnails = [
+            scratch.library().join("B").join("thumb.png"),
+            scratch.library().join("A").join("thumb.png"),
+        ];
+        assert_eq!(set, thumbnails, "the files that were set, in the shell's index order");
+        assert_eq!(ops.pictures(), thumbnails);
         let calls = log.borrow().clone();
         assert_eq!(
             calls,
@@ -1137,6 +1351,82 @@ mod tests {
             .expect("the apply");
         }
         assert!(saves.is_empty(), "{saves:?}");
+    }
+
+    #[test]
+    fn a_thumbnail_of_an_earlier_library_is_not_saved_as_the_users_picture() {
+        // The library moved from "Old" to the scratch library while the service ran: the shell still reports the
+        // thumbnail under the old folder, and the user's real picture is the stored one.
+        let scratch = Scratch::new("moved-library");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let old_library = scratch.0.join("Old");
+        let old_thumbnail = old_library.join("A").join("thumb.png");
+        let shown = old_thumbnail.to_string_lossy().into_owned();
+        let asked = |ours: Ours| BackgroundRequest {
+            ours,
+            saved: r"C:\Pictures\mine.jpg".to_owned(),
+            ..request(
+                &scratch,
+                DisplayScreenType::SameDuplicate,
+                vec![target(Some("m-a"), "A")],
+            )
+        };
+        // The file is one an apply of this run set.
+        let by_file = Ours {
+            set: vec![old_thumbnail],
+            ..ours(&scratch)
+        };
+        assert!(saved_by(&asked(by_file), &[("m-a", &shown)]).is_empty());
+        // The folder is a library this run used before.
+        let by_folder = Ours {
+            earlier_libraries: vec![old_library],
+            ..ours(&scratch)
+        };
+        assert!(saved_by(&asked(by_folder), &[("m-a", &shown)]).is_empty());
+        // Without that memory (the service started again in between) the library and the cache alone tell.
+        assert_eq!(saved_by(&asked(ours(&scratch)), &[("m-a", &shown)]), [shown.as_str()]);
+    }
+
+    #[test]
+    fn the_saved_picture_is_the_one_of_a_monitor_this_apply_changes() {
+        let scratch = Scratch::new("saved-candidate");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let (first, second) = (r"C:\Pictures\first.jpg", r"C:\Pictures\second.jpg");
+        let second_plays = request(&scratch, DisplayScreenType::PerDisplay, vec![target(Some("m-b"), "A")]);
+        // Per display, only the second monitor plays: its picture is the one that is replaced, so it is the one kept.
+        assert_eq!(saved_by(&second_plays, &[("m-a", first), ("m-b", second)]), [second]);
+        // The monitor that is changed shows no picture: nothing is saved, not the picture of a monitor that is left alone.
+        assert!(saved_by(&second_plays, &[("m-a", first), ("m-b", "")]).is_empty());
+        // Every monitor is changed: the first one that shows a picture, in the shell's order.
+        let all = request(&scratch, DisplayScreenType::SpanAcross, vec![target(Some("m-a"), "A")]);
+        assert_eq!(saved_by(&all, &[("m-a", ""), ("m-b", second)]), [second]);
+    }
+
+    #[test]
+    fn nothing_is_saved_while_a_picture_of_ours_is_on_show() {
+        let scratch = Scratch::new("ours-on-show");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let (first, second) = (r"C:\Pictures\first.jpg", r"C:\Pictures\second.jpg");
+        // The first monitor got its thumbnail earlier and the first picture was saved then. A Use on the second monitor
+        // does not replace that path with the second monitor's picture (the legacy key holds one path).
+        let second_plays = BackgroundRequest {
+            saved: first.to_owned(),
+            ..request(&scratch, DisplayScreenType::PerDisplay, vec![target(Some("m-b"), "A")])
+        };
+        assert!(saved_by(&second_plays, &[("m-a", &thumbnail.to_string_lossy()), ("m-b", second)]).is_empty());
+        // The same with nothing stored: a thumbnail on show means the user's picture is not known any more.
+        let nothing_stored = BackgroundRequest {
+            saved: String::new(),
+            ..second_plays
+        };
+        assert!(
+            saved_by(
+                &nothing_stored,
+                &[("m-a", &thumbnail.to_string_lossy()), ("m-b", second)]
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1211,31 +1501,91 @@ mod tests {
         )
         .expect("the apply");
 
-        assert_eq!(set, 1);
+        assert_eq!(set, vec![scratch.library().join("A").join("thumb.png")]);
         assert_eq!(*log.borrow(), vec!["monitors", "save", "set all"]);
     }
 
     #[test]
     fn a_missing_saved_picture_is_not_restored() {
         let scratch = Scratch::new("restore");
+        let rule = ours(&scratch);
+        // A thumbnail of the library is on show.
+        let thumbnail = scratch.library().join("A").join("thumb.png");
         let log = new_log();
-        let mut ops = Fake::new(&log, &[("m-a", "x")]);
+        let mut ops = Fake::new(&log, &[("m-a", &thumbnail.to_string_lossy())]);
         // Nothing saved, a path that does not exist, a file that is not an image: no platform call.
-        assert_eq!(restore_background(&mut ops, ""), Ok(false));
-        assert_eq!(restore_background(&mut ops, "   "), Ok(false));
+        assert_eq!(restore_background(&mut ops, "", &rule), Ok(false));
+        assert_eq!(restore_background(&mut ops, "   ", &rule), Ok(false));
         assert_eq!(
-            restore_background(&mut ops, &scratch.0.join("gone.png").to_string_lossy()),
+            restore_background(&mut ops, &scratch.0.join("gone.png").to_string_lossy(), &rule),
             Ok(false)
         );
         let text = scratch.0.join("notes.txt");
         fs::write(&text, "x").expect("a text file");
-        assert_eq!(restore_background(&mut ops, &text.to_string_lossy()), Ok(false));
+        assert_eq!(restore_background(&mut ops, &text.to_string_lossy(), &rule), Ok(false));
         assert!(log.borrow().is_empty(), "{:?}", log.borrow());
-        // An existing image goes to every monitor.
+        // An existing image goes to the monitor that shows the picture of ours.
         let picture = scratch.0.join("mine.png");
-        image::RgbImage::new(1, 1).save(&picture).expect("a picture");
-        assert_eq!(restore_background(&mut ops, &picture.to_string_lossy()), Ok(true));
-        assert_eq!(*log.borrow(), vec!["set all"]);
+        let saved = picture_file(&picture);
+        assert_eq!(restore_background(&mut ops, &saved, &rule), Ok(true));
+        assert_eq!(*log.borrow(), vec!["monitors", "set m-a"]);
+        assert_eq!(ops.pictures(), [picture]);
+    }
+
+    #[test]
+    fn a_restore_touches_only_the_monitors_that_show_a_picture_of_ours() {
+        let scratch = Scratch::new("restore-ours");
+        let rule = ours(&scratch);
+        let mine = scratch.0.join("mine.png");
+        let saved = picture_file(&mine);
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let thumbnail = thumbnail.to_string_lossy();
+        let converted = scratch.cache().join(CACHE_FOLDER).join("B.png");
+        let converted = converted.to_string_lossy();
+        let other = r"C:\Pictures\other.jpg";
+        // The first monitor shows a picture of the user's own, the others a thumbnail and a converted one: only those
+        // two are set.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", other), ("m-b", &thumbnail), ("m-c", &converted)]);
+        assert_eq!(restore_background(&mut ops, &saved, &rule), Ok(true));
+        assert_eq!(*log.borrow(), vec!["monitors", "set m-b", "set m-c"]);
+        assert_eq!(ops.pictures(), [PathBuf::from(other), mine.clone(), mine]);
+        // The entry without a path (the shell object is missing) stands for every monitor.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("", &thumbnail)]);
+        assert_eq!(restore_background(&mut ops, &saved, &rule), Ok(true));
+        assert_eq!(*log.borrow(), vec!["monitors", "set all"]);
+        // Every monitor is tried, and the first refusal is the answer.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &thumbnail), ("m-b", &thumbnail)]);
+        ops.fail_set_at = Some(0);
+        assert!(restore_background(&mut ops, &saved, &rule).is_err());
+        assert_eq!(*log.borrow(), vec!["monitors", "set m-a", "set m-b"]);
+        // A shell that cannot be read: nothing is written.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &thumbnail)]);
+        ops.unreadable = true;
+        assert!(restore_background(&mut ops, &saved, &rule).is_err());
+        assert_eq!(*log.borrow(), vec!["monitors"]);
+    }
+
+    #[test]
+    fn a_restore_with_no_picture_of_ours_on_show_writes_nothing() {
+        let scratch = Scratch::new("restore-not-ours");
+        let rule = ours(&scratch);
+        let saved = picture_file(&scratch.0.join("mine.png"));
+        // Pictures of the user's own, the stored one among them, and a monitor with none: nothing is set, although the
+        // stored path names an existing picture that is not on show everywhere.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", r"C:\Pictures\now.jpg"), ("m-b", &saved), ("m-c", "")]);
+        assert_eq!(restore_background(&mut ops, &saved, &rule), Ok(false));
+        assert_eq!(*log.borrow(), vec!["monitors"]);
+        // A stored path that is itself one of ours and is on show already is not set again (the legacy rule).
+        let inside = picture_file(&scratch.library().join("A").join("thumb.png"));
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &inside)]);
+        assert_eq!(restore_background(&mut ops, &inside, &rule), Ok(false));
+        assert_eq!(*log.borrow(), vec!["monitors"]);
     }
 
     #[test]
@@ -1309,12 +1659,13 @@ mod tests {
             )),
             live: false,
             saved: String::new(),
+            ours: ours(&scratch),
         };
 
-        let failure = run_job(&mut ops, &job, &mut |_| Ok(()));
+        let ran = run_job(&mut ops, &job, &mut |_| Ok(()));
         let events = background_failed(&mut host);
 
-        assert!(failure.is_some());
+        assert!(ran.failed.is_some() && ran.set.is_empty());
         assert!(log.borrow().is_empty(), "no OS call is recorded: {:?}", log.borrow());
         assert!(!host.view().wallpaper_background_image, "the stored value is false");
         assert!(!host.settings().engine.background_image);
@@ -1331,10 +1682,11 @@ mod tests {
     fn a_job_restores_first_then_applies_then_checks_the_slideshow() {
         let scratch = Scratch::new("job-order");
         theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
-        let picture = scratch.0.join("mine.png");
-        image::RgbImage::new(1, 1).save(&picture).expect("a picture");
+        let saved = picture_file(&scratch.0.join("mine.png"));
+        // A converted thumbnail of an earlier apply is on show.
+        let earlier = scratch.cache().join(CACHE_FOLDER).join("Earlier.png");
         let log = new_log();
-        let mut ops = Fake::new(&log, &[("m-a", r"C:\Pictures\mine.jpg")]);
+        let mut ops = Fake::new(&log, &[("m-a", &earlier.to_string_lossy())]);
         ops.slideshow = Some(true);
         let job = Job {
             restore: true,
@@ -1344,15 +1696,27 @@ mod tests {
                 vec![target(Some("m-a"), "A")],
             )),
             live: true,
-            saved: picture.to_string_lossy().into_owned(),
+            saved,
+            ours: ours(&scratch),
         };
+        let mut saves = 0;
 
-        assert!(run_job(&mut ops, &job, &mut |_| Ok(())).is_none());
+        let ran = run_job(&mut ops, &job, &mut |_| {
+            saves += 1;
+            Ok(())
+        });
 
+        assert_eq!(ran.failed, None);
+        assert_eq!(ran.set, [scratch.library().join("A").join("thumb.png")]);
+        assert_eq!(
+            saves, 0,
+            "the apply finds the stored picture on show, put back by the restore"
+        );
         assert_eq!(
             *log.borrow(),
             vec![
-                "set all",
+                "monitors",
+                "set m-a",
                 "monitors",
                 "set all",
                 "slideshow_active",
@@ -1361,12 +1725,14 @@ mod tests {
         );
     }
 
-    /// The settings and wallpapers of a service that asks for nothing: Background Image and Windows Slideshow off.
+    /// What a service on its default settings asks of the OS picture while `targets` play: Background Image, its checkbox
+    /// and Windows Slideshow as `Settings::default()` has them.
     fn quiet(targets: Vec<PlanTarget>) -> Wanted {
+        let engine = sucrose_config::model::Settings::default().engine;
         Wanted {
-            background: false,
-            disable_slideshow: false,
-            live: false,
+            background: engine.background_image,
+            disable_slideshow: engine.disable_slideshow,
+            live: engine.disable_slideshow_live,
             mode: DisplayScreenType::PerDisplay,
             targets,
             library: PathBuf::from("lib"),
@@ -1374,27 +1740,59 @@ mod tests {
         }
     }
 
+    /// The result of a job that ran without a failure and set `set`.
+    fn finished(generation: u64, set: Vec<PathBuf>) -> Finished {
+        Finished {
+            generation,
+            failed: None,
+            set,
+        }
+    }
+
     #[test]
     fn a_service_on_default_settings_writes_nothing_to_the_windows_picture() {
+        let defaults = quiet(Vec::new());
+        assert!(!defaults.background && !defaults.disable_slideshow && !defaults.live);
+        let one = vec![target(Some("m-a"), "A")];
+        let two = vec![target(Some("m-a"), "A"), target(Some("m-b"), "A")];
+        let log = new_log();
+        let mut ops = Fake::new(
+            &log,
+            &[("m-a", r"C:\Pictures\mine.jpg"), ("m-b", r"C:\Pictures\mine.jpg")],
+        );
         let mut driver = Driver::new(true);
-        // Start, a wallpaper placed, a monitor change: with both rows off no job is ever handed out.
-        assert!(driver.follow(quiet(Vec::new()), "").is_none());
-        assert!(driver.follow(quiet(vec![target(Some("m-a"), "A")]), "").is_none());
+        // An older path is stored (a migrated C# setting has one). Whatever job the driver hands out runs on the fake.
+        let stored = r"C:\Pictures\old.jpg";
+        let mut jobs = 0;
+        for (step, targets) in [
+            ("the start, nothing placed yet", Vec::new()),
+            ("a wallpaper placed", one),
+            ("a monitor change while it runs", two.clone()),
+            ("the tray Close, nothing is placed any more", Vec::new()),
+            ("Open Wallpaper", two),
+            ("the exit, the renderers are gone", Vec::new()),
+        ] {
+            if let Some((generation, job)) = driver.follow(quiet(targets), stored) {
+                jobs += 1;
+                let ran = run_job(&mut ops, &job, &mut |_| panic!("a save at {step}"));
+                driver.done(&finished(generation, ran.set), stored);
+            }
+        }
+        assert_eq!(jobs, 0, "with both rows off no job is ever handed out");
         assert!(
-            driver
-                .follow(quiet(vec![target(Some("m-a"), "A"), target(Some("m-b"), "A")]), "")
-                .is_none()
+            log.borrow().is_empty(),
+            "no OS call, not even a read: {:?}",
+            log.borrow()
         );
         // And a job that has nothing asked runs no OS call.
-        let log = new_log();
-        let mut ops = Fake::new(&log, &[("m-a", "x")]);
         let nothing = Job {
             restore: false,
             apply: None,
             live: false,
-            saved: String::new(),
+            saved: stored.to_owned(),
+            ours: Ours::default(),
         };
-        assert!(run_job(&mut ops, &nothing, &mut |_| Ok(())).is_none());
+        assert_eq!(run_job(&mut ops, &nothing, &mut |_| Ok(())), Ran::default());
         assert!(log.borrow().is_empty());
         // An OS that cannot set the picture is never asked either.
         let mut incapable = Driver::new(false);
@@ -1429,7 +1827,8 @@ mod tests {
                 .done(
                     &Finished {
                         generation: first,
-                        failed: None
+                        failed: None,
+                        set: Vec::new(),
                     },
                     ""
                 )
@@ -1463,6 +1862,7 @@ mod tests {
             &Finished {
                 generation: first,
                 failed: None,
+                set: Vec::new(),
             },
             "saved",
         );
@@ -1497,6 +1897,7 @@ mod tests {
                 &Finished {
                     generation: first,
                     failed: None,
+                    set: Vec::new(),
                 },
                 "kept",
             )
@@ -1513,6 +1914,7 @@ mod tests {
         let failed = |generation| Finished {
             generation,
             failed: Some("no thumbnail".to_owned()),
+            set: Vec::new(),
         };
         // Nothing newer: the setting goes off, and the next look at the stored off value starts no restore.
         let mut driver = Driver::new(true);
@@ -1543,6 +1945,163 @@ mod tests {
         let (generation, _) = driver.follow(asking(true, false, placed), "").expect("an apply");
         let next = driver.done(&failed(generation + 7), "");
         assert!(!next.turn_off && next.job.is_none());
+    }
+
+    #[test]
+    fn the_driver_remembers_an_earlier_library_and_the_files_that_were_set() {
+        let mut driver = Driver::new(true);
+        let in_library = |library: &str| Wanted {
+            library: PathBuf::from(library),
+            ..asking(true, false, vec![target(Some("m-a"), "A")])
+        };
+        let rule = |library: &str, earlier: &[&str], set: &[&str]| Ours {
+            library: PathBuf::from(library),
+            cache: PathBuf::from("cache"),
+            earlier_libraries: earlier.iter().map(PathBuf::from).collect(),
+            set: set.iter().map(PathBuf::from).collect(),
+        };
+        // A service that just started remembers nothing: the library and the cache alone tell.
+        let (first, job) = driver.follow(in_library("old"), "").expect("an apply");
+        assert_eq!(job.ours, rule("old", &[], &[]));
+        assert_eq!(job.apply.as_ref().map(|apply| &apply.ours), Some(&job.ours));
+        // The library moves while that apply runs. The job that waits knows the old folder at once and, when the
+        // first apply ends, the file it set.
+        assert!(driver.follow(in_library("new"), "").is_none(), "waits");
+        let (second, job) = driver
+            .done(&finished(first, vec![PathBuf::from("old/A/thumb.png")]), "")
+            .job
+            .expect("the waiting job");
+        assert_eq!(job.ours, rule("new", &["old"], &["old/A/thumb.png"]));
+        // A later look carries both, and nothing is listed twice: the same file set again, the old folder left again.
+        let set_again = vec![PathBuf::from("OLD/A/thumb.png"), PathBuf::from("new/A/thumb.png")];
+        assert!(driver.done(&finished(second, set_again), "").job.is_none());
+        let (third, job) = driver.follow(in_library("old"), "").expect("an apply");
+        assert_eq!(
+            job.ours,
+            rule("old", &["old", "new"], &["old/A/thumb.png", "new/A/thumb.png"])
+        );
+        assert!(driver.done(&finished(third, Vec::new()), "").job.is_none());
+        let (_, job) = driver.follow(in_library("new"), "").expect("an apply");
+        assert_eq!(
+            job.ours.earlier_libraries,
+            rule("", &["old", "new"], &[]).earlier_libraries
+        );
+        // The result of a job that is not the running one changes no state, but what it set is ours all the same.
+        driver.done(&finished(99, vec![PathBuf::from("late/thumb.png")]), "");
+        assert!(driver.follow(in_library("old"), "").is_none(), "waits");
+        let Some(waiting) = &driver.pending else {
+            panic!("a job waits");
+        };
+        assert!(waiting.ours.holds(Path::new("late/thumb.png")));
+    }
+
+    #[test]
+    fn background_image_turned_on_and_off_with_no_wallpaper_placed_writes_nothing() {
+        let scratch = Scratch::new("on-off");
+        // An older picture of the user's is stored; they show another one now.
+        let stored = picture_file(&scratch.0.join("older.png"));
+        let now = r"C:\Pictures\now.jpg";
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", now)]);
+        let mut driver = Driver::new(true);
+        let wanted = |background| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(background, false, Vec::new())
+        };
+        assert!(
+            driver.follow(wanted(true), &stored).is_none(),
+            "nothing is placed: no apply"
+        );
+
+        let (_, job) = driver.follow(wanted(false), &stored).expect("the look at off");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved"));
+
+        assert!(job.restore);
+        assert_eq!(ran, Ran::default());
+        assert!(writes(&log).is_empty(), "{:?}", log.borrow());
+        assert_eq!(ops.pictures(), [PathBuf::from(now)]);
+    }
+
+    #[test]
+    fn the_users_picture_is_saved_at_the_apply_and_comes_back_when_background_image_goes_off() {
+        let scratch = Scratch::new("round-trip");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let mine = scratch.0.join("mine.png");
+        let other = PathBuf::from(r"C:\Pictures\other.jpg");
+        let log = new_log();
+        // Two monitors with pictures of the user's own; only the first plays.
+        let mut ops = Fake::new(
+            &log,
+            &[("m-a", &picture_file(&mine)), ("m-b", &other.to_string_lossy())],
+        );
+        let mut driver = Driver::new(true);
+        let wanted = |background| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(background, false, vec![target(Some("m-a"), "A")])
+        };
+        let mut stored = String::new();
+
+        let (generation, job) = driver.follow(wanted(true), "").expect("an apply");
+        let ran = run_job(&mut ops, &job, &mut |path| {
+            stored = path.to_owned();
+            Ok(())
+        });
+
+        assert_eq!(ran.failed, None);
+        assert_eq!(
+            stored,
+            mine.to_string_lossy(),
+            "the picture of the monitor that is changed"
+        );
+        assert_eq!(ops.pictures(), [thumbnail, other.clone()]);
+        assert!(driver.done(&finished(generation, ran.set), &stored).job.is_none());
+
+        let (_, job) = driver.follow(wanted(false), &stored).expect("a restore");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore"));
+
+        assert_eq!(ran, Ran::default());
+        assert_eq!(
+            ops.pictures(),
+            [mine, other],
+            "the monitor that was changed shows the user's picture again; the other was never touched"
+        );
+        assert_eq!(writes(&log), vec!["set m-a", "set m-a"]);
+    }
+
+    #[test]
+    fn after_a_restart_the_thumbnail_of_the_last_session_is_ours_and_off_puts_the_picture_back() {
+        let scratch = Scratch::new("restart");
+        theme_folder(&scratch.library(), "A", "thumb.webp", Some(image::ImageFormat::WebP));
+        let mine = scratch.0.join("mine.png");
+        let stored = picture_file(&mine);
+        // The last session left the converted thumbnail on both monitors and the user's picture in the settings; the
+        // driver of the new session remembers nothing.
+        let converted = scratch.cache().join(CACHE_FOLDER).join("A.png");
+        let shown = converted.to_string_lossy();
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &shown), ("m-b", &shown)]);
+        let mut driver = Driver::new(true);
+        let wanted = |background| Wanted {
+            mode: DisplayScreenType::SameDuplicate,
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(background, false, vec![target(Some("m-a"), "A")])
+        };
+
+        let (generation, job) = driver.follow(wanted(true), &stored).expect("the apply of the start");
+        let ran = run_job(&mut ops, &job, &mut |_| {
+            panic!("a thumbnail is not saved as the user's picture")
+        });
+        assert_eq!(ran.set, [converted]);
+        assert!(driver.done(&finished(generation, ran.set), &stored).job.is_none());
+        let (_, job) = driver.follow(wanted(false), &stored).expect("a restore");
+        assert_eq!(run_job(&mut ops, &job, &mut |_| Ok(())), Ran::default());
+
+        assert_eq!(ops.pictures(), [mine.clone(), mine]);
+        assert_eq!(writes(&log), vec!["set all", "set m-a", "set m-b"]);
     }
 
     #[test]

@@ -324,6 +324,7 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
             &os_wallpaper::Finished {
                 generation,
                 failed: None,
+                set: Vec::new(),
             },
             saved,
         );
@@ -14789,5 +14790,29 @@ mod tests {
         assert!(module.is_none());
         assert!(start_keep_awake(&host, &capable, &fleet).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_default_settings_ask_nothing_of_the_windows_picture_at_start_while_running_at_a_tray_close_and_at_exit() {
+        let settings = Settings::default();
+        let wanted = |fleet: &Fleet| os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"));
+        let mut driver = OsPicture::new(true);
+        // The start: a job, no monitor plays yet.
+        let mut fleet = fleet_of(&[("a", true), ("b", false)], &[]);
+        assert!(driver.follow(wanted(&fleet), "").is_none(), "the start");
+        // While it runs: one monitor plays, then both.
+        fleet.targets.insert("a".to_owned(), "main".to_owned());
+        assert!(driver.follow(wanted(&fleet), "").is_none(), "a wallpaper placed");
+        fleet.targets.insert("b".to_owned(), "main".to_owned());
+        assert!(driver.follow(wanted(&fleet), "").is_none(), "a second monitor");
+        // The tray Close: nothing counts as placed, and the two rows are still off.
+        fleet.closed_by_user = true;
+        let closed = wanted(&fleet);
+        assert!(closed.targets.is_empty() && !closed.background && !closed.disable_slideshow && !closed.live);
+        assert!(driver.follow(closed, "").is_none(), "the tray Close");
+        // The exit: the renderers are gone. (The service does not even look while it closes, follow_os_picture.)
+        fleet.closed_by_user = false;
+        fleet.targets.clear();
+        assert!(driver.follow(wanted(&fleet), "").is_none(), "the exit");
     }
 }
