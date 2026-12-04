@@ -6,8 +6,8 @@
 //! `os_windows/userinit.rs` only implements [`UserinitStore`]:
 //!
 //! - the value is read and changed as text token by token, every token and its order kept, the trailing comma kept;
-//! - nothing is written when no token is `userinit.exe`, when the value is not a plain string, or when the change
-//!   would leave the value as it is;
+//! - nothing is written when no token is `userinit.exe`, when the value is not a plain string (or its data is not
+//!   well-formed text, [`decode_reg_sz`]), or when the change would leave the value as it is;
 //! - the previous value is saved before it is replaced, read back after, and written again when the read-back differs;
 //! - the work of the elevated process ([`ElevatedVerb`]) takes no path and no text from its command line: Sucrose's
 //!   own path is the one the elevated process runs from.
@@ -61,7 +61,7 @@ pub enum UserinitError {
     /// No token of the value is `userinit.exe`: the value is not the one Windows ships, so nothing is written.
     #[error("the Userinit value has no userinit.exe token")]
     NoUserinit,
-    /// The value is missing or is not a plain string (REG_SZ).
+    /// The value is missing, is not a plain string (REG_SZ), or its data is not well-formed text ([`decode_reg_sz`]).
     #[error("the Userinit value is missing or is not a plain string")]
     NotPlainString,
     /// The path cannot be a token: it is empty, names no folder, or holds a comma, a double quote or a control character.
@@ -98,7 +98,8 @@ pub trait UserinitStore {
     /// The current value.
     ///
     /// # Errors
-    /// [`UserinitError::NotPlainString`] when it is missing or not a string, [`UserinitError::Registry`] otherwise.
+    /// [`UserinitError::NotPlainString`] when it is missing, not a string or not well-formed text
+    /// ([`decode_reg_sz`]), [`UserinitError::Registry`] otherwise.
     fn read(&mut self) -> Result<String, UserinitError>;
     /// Saves `original` (and when) before the value is replaced.
     ///
@@ -110,6 +111,28 @@ pub trait UserinitStore {
     /// # Errors
     /// [`UserinitError::Registry`] when the value cannot be written.
     fn write(&mut self, value: &str) -> Result<(), UserinitError>;
+}
+
+/// The text of a plain string value (REG_SZ) from its bytes, UTF-16 in little-endian order, read strictly: the value is
+/// rewritten from this text and saved from it as the backup, so data that would not come back as it is stored is not
+/// text to work on. The text ends at the first NUL, or at the end of the data when there is none (the registry stores
+/// a string with or without its terminator); more NULs after it are accepted.
+///
+/// # Errors
+/// [`UserinitError::NotPlainString`] for an odd number of bytes, for anything but NULs after the first NUL, and for
+/// units that are not UTF-16 text (an unpaired surrogate). Nothing is replaced or dropped to make the data fit.
+pub fn decode_reg_sz(bytes: &[u8]) -> Result<String, UserinitError> {
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err(UserinitError::NotPlainString);
+    }
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let (text, after) = units.split_at(end);
+    if after.iter().any(|unit| *unit != 0) {
+        return Err(UserinitError::NotPlainString);
+    }
+    String::from_utf16(text).map_err(|_| UserinitError::NotPlainString)
 }
 
 /// `text` without surrounding blanks and one pair of double quotes, and without the verbatim prefix Windows puts before
@@ -559,6 +582,182 @@ mod tests {
             EXIT_NOT_KEPT
         );
         assert_eq!(mismatch.value, DEFAULT);
+    }
+
+    /// The UTF-16 units of `text`.
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// The bytes the registry holds for `units` (little endian).
+    fn reg_bytes(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    }
+
+    /// A value with our token whose other program's token holds an unpaired surrogate.
+    fn lone_surrogate_value() -> Vec<u8> {
+        let mut value = units(&format!(r"{DEFAULT}C:\tools\a"));
+        value.push(0xD800);
+        value.extend(units(&format!("b.exe,{OURS},")));
+        value.push(0);
+        reg_bytes(&value)
+    }
+
+    /// The default value, terminated, with more text after the terminator.
+    fn data_after_the_terminator() -> Vec<u8> {
+        let mut value = units(DEFAULT);
+        value.push(0);
+        value.extend(units(r"C:\tools\hidden.exe,"));
+        value.push(0);
+        reg_bytes(&value)
+    }
+
+    /// The default value, terminated, with one byte too many.
+    fn odd_length_value() -> Vec<u8> {
+        let mut value = units(DEFAULT);
+        value.push(0);
+        let mut bytes = reg_bytes(&value);
+        bytes.push(0x41);
+        bytes
+    }
+
+    #[test]
+    fn userinit_reg_sz_text_is_read_with_or_without_its_terminator() {
+        let text = units(DEFAULT);
+        assert_eq!(
+            decode_reg_sz(&reg_bytes(&text)).as_deref(),
+            Ok(DEFAULT),
+            "no terminator"
+        );
+        let mut terminated = text.clone();
+        terminated.push(0);
+        assert_eq!(
+            decode_reg_sz(&reg_bytes(&terminated)).as_deref(),
+            Ok(DEFAULT),
+            "terminated"
+        );
+        terminated.push(0);
+        assert_eq!(
+            decode_reg_sz(&reg_bytes(&terminated)).as_deref(),
+            Ok(DEFAULT),
+            "a second NUL"
+        );
+        assert_eq!(decode_reg_sz(&[]).as_deref(), Ok(""));
+        assert_eq!(decode_reg_sz(&[0, 0]).as_deref(), Ok(""));
+        // A character outside the basic plane is a surrogate pair, which is text.
+        let paired = format!(r"{DEFAULT}C:\tools\{}.exe,", '\u{1F600}');
+        assert_eq!(
+            decode_reg_sz(&reg_bytes(&units(&paired))).as_deref(),
+            Ok(paired.as_str())
+        );
+    }
+
+    #[test]
+    fn userinit_reg_sz_data_that_is_not_well_formed_is_not_a_plain_string() {
+        let refused = Err(UserinitError::NotPlainString);
+        assert_eq!(
+            decode_reg_sz(&lone_surrogate_value()),
+            refused,
+            "an unpaired high surrogate"
+        );
+        let mut low = units(DEFAULT);
+        low.push(0xDC00);
+        assert_eq!(decode_reg_sz(&reg_bytes(&low)), refused, "an unpaired low surrogate");
+        assert_eq!(
+            decode_reg_sz(&data_after_the_terminator()),
+            refused,
+            "text after the first NUL"
+        );
+        assert_eq!(decode_reg_sz(&odd_length_value()), refused, "an odd number of bytes");
+        assert_eq!(decode_reg_sz(&[0x41]), refused, "one byte");
+    }
+
+    /// A store over the raw bytes of the value, read the way the registry store reads them.
+    struct Raw {
+        bytes: Vec<u8>,
+        backup: Option<String>,
+        calls: Vec<String>,
+    }
+
+    impl Raw {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes,
+                backup: None,
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl UserinitStore for Raw {
+        fn read(&mut self) -> Result<String, UserinitError> {
+            self.calls.push("read".to_owned());
+            decode_reg_sz(&self.bytes)
+        }
+
+        fn write_backup(&mut self, original: &str) -> Result<(), UserinitError> {
+            self.calls.push("backup".to_owned());
+            self.backup = Some(original.to_owned());
+            Ok(())
+        }
+
+        fn write(&mut self, value: &str) -> Result<(), UserinitError> {
+            self.calls.push(format!("write {value}"));
+            let mut stored = units(value);
+            stored.push(0);
+            self.bytes = reg_bytes(&stored);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn userinit_a_value_that_is_not_well_formed_is_refused_untouched_and_never_backed_up() {
+        for (name, bytes) in [
+            ("an unpaired surrogate", lone_surrogate_value()),
+            ("text after the first NUL", data_after_the_terminator()),
+            ("an odd number of bytes", odd_length_value()),
+        ] {
+            for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+                let mut store = Raw::new(bytes.clone());
+
+                assert_eq!(
+                    run_verb_with(verb, true, Path::new(OURS), &mut store),
+                    EXIT_REFUSED,
+                    "{name}, {verb:?}"
+                );
+
+                assert_eq!(store.calls, ["read"], "{name}, {verb:?}: no backup and no write");
+                assert_eq!(store.backup, None, "{name}, {verb:?}");
+                assert_eq!(store.bytes, bytes, "{name}, {verb:?}: the value is as it was");
+            }
+            // The read of the service says there is no token it could remove, not that the read failed.
+            assert_eq!(token_exists(decode_reg_sz(&bytes), OURS), Ok(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn userinit_a_well_formed_value_is_backed_up_as_it_was_stored() {
+        let mut original = units(DEFAULT);
+        original.push(0);
+        let mut store = Raw::new(reg_bytes(&original));
+
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitAdd, true, Path::new(OURS), &mut store),
+            EXIT_DONE
+        );
+
+        assert_eq!(store.backup.as_deref(), Some(DEFAULT));
+        let wanted = format!("{DEFAULT}{OURS},");
+        assert_eq!(
+            store.calls,
+            [
+                "read".to_owned(),
+                "backup".to_owned(),
+                format!("write {wanted}"),
+                "read".to_owned()
+            ]
+        );
+        assert_eq!(decode_reg_sz(&store.bytes).as_deref(), Ok(wanted.as_str()));
     }
 
     #[test]

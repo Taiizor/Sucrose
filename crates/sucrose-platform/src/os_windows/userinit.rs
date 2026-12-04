@@ -25,7 +25,7 @@ use windows::{
 use super::autostart::{Key, is_missing, read_value, wide, write_text};
 use crate::{
     AutostartState, ElevatedVerb, PlatformError,
-    userinit::{UserinitError, UserinitStore, has_token, iso_utc, run_verb_with, token_exists},
+    userinit::{UserinitError, UserinitStore, decode_reg_sz, has_token, iso_utc, run_verb_with, token_exists},
 };
 
 /// The key that holds the value Windows starts at sign-in.
@@ -99,18 +99,14 @@ fn create(subkey: &str) -> Result<Key, UserinitError> {
     Ok(Key(handle))
 }
 
-/// The text of the Userinit value; a value that is missing or is not a REG_SZ is [`UserinitError::NotPlainString`].
+/// The text of the Userinit value; a value that is missing, is not a REG_SZ, or whose data is not well-formed text
+/// ([`decode_reg_sz`]: nothing is replaced or cut to make it fit) is [`UserinitError::NotPlainString`].
 fn read_userinit() -> Result<String, UserinitError> {
     let Some(key) = open(WINLOGON_KEY, KEY_QUERY_VALUE)? else {
         return Err(UserinitError::NotPlainString);
     };
     match read_value(&key, USERINIT_VALUE).map_err(|error| registry("reading Userinit", error))? {
-        Some((kind, bytes)) if kind == REG_SZ => {
-            let (pairs, _) = bytes.as_chunks::<2>();
-            let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-            let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
-            Ok(String::from_utf16_lossy(&units[..end]))
-        }
+        Some((kind, bytes)) if kind == REG_SZ => decode_reg_sz(&bytes),
         _ => Err(UserinitError::NotPlainString),
     }
 }
