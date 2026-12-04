@@ -138,6 +138,32 @@ fn a_path_that_would_break_the_value_is_refused() {
     }
 }
 
+#[test]
+fn priority_startup_is_a_capability_only_where_the_os_has_a_userinit_value() {
+    assert_eq!(
+        sucrose_platform::current().capabilities().priority_startup,
+        cfg!(windows)
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn priority_startup_is_unsupported_where_there_is_no_userinit_value() {
+    use sucrose_platform::ElevatedVerb;
+
+    let platform = sucrose_platform::current();
+    let exe = std::env::current_exe().expect("the test executable");
+
+    // No elevated step exists here: asking for one is an error, never a prompt and never a pretended success.
+    for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+        assert!(platform.run_elevated(verb).is_err(), "{verb:?}");
+    }
+    assert_eq!(
+        platform.userinit_state(&exe),
+        sucrose_platform::AutostartState::default()
+    );
+}
+
 /// Where there is no Userinit value the token is known to be absent: an error would make a stored Priority count as
 /// there (the service's rule for an entry it cannot read) and keep the user from leaving it.
 #[cfg(not(windows))]

@@ -269,11 +269,19 @@ pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
 }
 
 /// The options of Startup at Application Launch. Priority stays visible but cannot be chosen until its own plan
-/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35). `scheduler_startup` is the platform's
-/// `Capabilities::scheduler_startup`: where this OS has no Task Scheduler the option stays visible and says so (D-002).
-pub fn startup_options(scheduler_startup: bool) -> Vec<Choice<StartupMode>> {
+/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35). `scheduler_startup` and
+/// `priority_startup` are the platform's `Capabilities::scheduler_startup` and `Capabilities::priority_startup`:
+/// where this OS has no Task Scheduler, or no Userinit value for Priority, the option stays visible and says so
+/// (D-002). Where Priority exists it still carries the later tip, which 05-10 removes.
+pub fn startup_options(scheduler_startup: bool, priority_startup: bool) -> Vec<Choice<StartupMode>> {
     // The sentence a backdrop this OS lacks carries, until 05-11 adds the general key.
     let unavailable = || reason_text(&BackdropReason::UnavailableOn(os_display(std::env::consts::OS)));
+    // An OS that has no Priority startup says so for good; where it exists the option waits for its Portal plan.
+    let priority_reason = if priority_startup {
+        tr("Portal.GeneralSettingPage.ApplicationStartup.LaterTip")
+    } else {
+        unavailable()
+    };
     [
         (
             StartupMode::None,
@@ -288,7 +296,7 @@ pub fn startup_options(scheduler_startup: bool) -> Vec<Choice<StartupMode>> {
         (
             StartupMode::Priority,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority",
-            Some(tr("Portal.GeneralSettingPage.ApplicationStartup.LaterTip")),
+            Some(priority_reason),
         ),
         (
             StartupMode::Scheduler,
@@ -334,15 +342,22 @@ pub fn startup_refusal_text(refusal: StartupRefusal, stored: StartupMode) -> Sha
 /// Scheduler and written again (and so turned on) by choosing Scheduler. `scheduler_startup` is the platform's
 /// `Capabilities::scheduler_startup`: where this OS has no Task Scheduler the Scheduler option cannot be chosen
 /// ([`startup_options`]), so a stored Scheduler gets the text that names Normal, the way that exists there.
+/// `priority_startup` is `Capabilities::priority_startup`, with the same rule for a stored Priority.
 pub fn startup_note(
     mode: StartupMode,
     entry_present: bool,
     legacy: bool,
     disabled: bool,
     scheduler_startup: bool,
+    priority_startup: bool,
 ) -> String {
     let mut notes: Vec<SharedString> = Vec::new();
     match mode {
+        // No Priority startup here (a setting carried over from Windows): there is no entry on this OS whatever was
+        // reported, and "isn't available yet" would promise a mode that never comes; Normal is the way that exists.
+        StartupMode::Priority if !priority_startup => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        }
         StartupMode::Priority => {
             let name = tr(startup_title_key(mode));
             notes.push(tr_with(
@@ -447,6 +462,8 @@ pub struct GeneralPage {
     window_backdrop: bool,
     /// Whether this OS has a Task Scheduler; the Startup options are built from it again at a language switch.
     scheduler_startup: bool,
+    /// Whether this OS has Priority startup (the Userinit value); read with `scheduler_startup` and used like it.
+    priority_startup: bool,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -484,11 +501,13 @@ pub struct GeneralPage {
 
 impl GeneralPage {
     /// A page that shows skeletons until the service reports the settings; `window_backdrop` says whether this OS can show
-    /// a window backdrop and `scheduler_startup` whether it has a Task Scheduler for Scheduler startup.
+    /// a window backdrop, `scheduler_startup` whether it has a Task Scheduler for Scheduler startup and
+    /// `priority_startup` whether it has Priority startup.
     pub fn new(
         link: ServiceLink,
         window_backdrop: bool,
         scheduler_startup: bool,
+        priority_startup: bool,
         background: Entity<BackgroundImage>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -496,7 +515,7 @@ impl GeneralPage {
         let language_shown = i18n::applied_language(cx);
         let language = choice_select(Self::language_choices(), Some(&language_shown), window, cx);
         let theme = choice_select(theme_choices(), None, window, cx);
-        let startup = choice_select(startup_options(scheduler_startup), None, window, cx);
+        let startup = choice_select(startup_options(scheduler_startup, priority_startup), None, window, cx);
         let notify = choice_select(notify_choices(), None, window, cx);
         let backdrop = choice_select(backdrop_choices(window_backdrop), None, window, cx);
         let stretch = choice_select(stretch_choices(), None, window, cx);
@@ -554,6 +573,7 @@ impl GeneralPage {
             scroll: ScrollHandle::new(),
             window_backdrop,
             scheduler_startup,
+            priority_startup,
             background,
             language,
             language_shown,
@@ -756,7 +776,12 @@ impl GeneralPage {
     /// The language changed: every select holds its options in the new language again, with the same value chosen.
     pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         set_choices(&self.theme, theme_choices(), window, cx);
-        set_choices(&self.startup, startup_options(self.scheduler_startup), window, cx);
+        set_choices(
+            &self.startup,
+            startup_options(self.scheduler_startup, self.priority_startup),
+            window,
+            cx,
+        );
         set_choices(&self.notify, notify_choices(), window, cx);
         set_choices(&self.backdrop, backdrop_choices(self.window_backdrop), window, cx);
         set_choices(&self.stretch, stretch_choices(), window, cx);
@@ -1052,6 +1077,7 @@ impl Render for GeneralPage {
                 info.legacy_entry,
                 info.disabled_by_os,
                 self.scheduler_startup,
+                self.priority_startup,
             )
         }));
         let startup = SettingRow::new(tr("Portal.GeneralSettingPage.ApplicationStartup"), Some(description))
@@ -1496,7 +1522,7 @@ mod tests {
 
     #[test]
     fn settings_startup_a_stored_scheduler_with_no_task_and_the_c_entry_gets_both_notes() {
-        let note = startup_note(StartupMode::Scheduler, false, true, false, true);
+        let note = startup_note(StartupMode::Scheduler, false, true, false, true, true);
 
         assert_eq!(note, format!("{NO_TASK} {BOTH_APPS}"));
         assert!(
@@ -1507,7 +1533,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_disabled_by_os() {
-        let note = startup_note(StartupMode::Scheduler, true, false, true, true);
+        let note = startup_note(StartupMode::Scheduler, true, false, true, true, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
         assert_eq!(
@@ -1521,7 +1547,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_without_its_task_notes_no_entry() {
-        let note = startup_note(StartupMode::Scheduler, false, false, false, true);
+        let note = startup_note(StartupMode::Scheduler, false, false, false, true, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
         assert_eq!(note, NO_TASK);
@@ -1533,7 +1559,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_with_its_task_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false, true), "");
+        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false, true, true), "");
     }
 
     const NO_ENTRY: &str = "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on.";
@@ -1542,7 +1568,7 @@ mod tests {
     fn startup_note_scheduler_without_a_task_scheduler_points_to_normal() {
         // RunStartup 3 in the settings of an OS without a Task Scheduler: the service reports no entry there, and
         // the Scheduler option is turned off, so "Choose Scheduler again" names a way that does not exist.
-        let note = startup_note(StartupMode::Scheduler, false, false, false, false);
+        let note = startup_note(StartupMode::Scheduler, false, false, false, false, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         assert_eq!(note, NO_ENTRY);
@@ -1550,7 +1576,7 @@ mod tests {
         assert!(!note.contains("Choose Scheduler"), "{note}");
 
         // An entry reported as turned off gets the same text there, not the one that says to choose Scheduler again.
-        let turned_off = startup_note(StartupMode::Scheduler, true, false, true, false);
+        let turned_off = startup_note(StartupMode::Scheduler, true, false, true, false, true);
         assert_eq!(turned_off, NO_ENTRY);
         assert_ne!(
             turned_off,
@@ -1559,7 +1585,7 @@ mod tests {
 
         // The C# entry is noted after it, as for every mode.
         assert_eq!(
-            startup_note(StartupMode::Scheduler, false, true, false, false),
+            startup_note(StartupMode::Scheduler, false, true, false, false, true),
             format!("{NO_ENTRY} {BOTH_APPS}")
         );
     }
@@ -1575,10 +1601,62 @@ mod tests {
             (StartupMode::Priority, false, false, false),
         ] {
             assert_eq!(
-                startup_note(mode, entry_present, legacy, disabled, false),
-                startup_note(mode, entry_present, legacy, disabled, true),
+                startup_note(mode, entry_present, legacy, disabled, false, true),
+                startup_note(mode, entry_present, legacy, disabled, true, true),
                 "{mode:?}"
             );
+        }
+    }
+
+    #[test]
+    fn startup_note_priority_without_priority_startup_points_to_normal() {
+        // RunStartup 2 in the settings of an OS without Priority startup: the Priority option is turned off there for
+        // good, so "isn't available yet" would promise a mode that never comes.
+        let note = startup_note(StartupMode::Priority, false, false, false, true, false);
+
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        assert_eq!(note, NO_ENTRY);
+        assert!(!note.contains("isn't available yet"), "{note}");
+        assert!(
+            !note.contains("Priority"),
+            "the way that exists there is Normal: {note}"
+        );
+
+        // There is no entry of Priority on such an OS, whatever was reported about one.
+        assert_eq!(
+            startup_note(StartupMode::Priority, true, false, true, true, false),
+            NO_ENTRY
+        );
+        // The C# entry is noted after it, as for every mode.
+        assert_eq!(
+            startup_note(StartupMode::Priority, false, true, false, true, false),
+            format!("{NO_ENTRY} {BOTH_APPS}")
+        );
+        // Where Priority startup exists the note of today stays until its Portal plan.
+        assert_eq!(
+            startup_note(StartupMode::Priority, false, false, false, true, true),
+            format!("Priority{NOT_YET}")
+        );
+    }
+
+    #[test]
+    fn startup_note_of_the_other_modes_does_not_depend_on_priority_startup() {
+        for (mode, entry_present, legacy, disabled) in [
+            (StartupMode::None, false, false, false),
+            (StartupMode::None, false, true, false),
+            (StartupMode::Normal, false, false, false),
+            (StartupMode::Normal, true, false, true),
+            (StartupMode::Scheduler, false, false, false),
+            (StartupMode::Scheduler, true, false, true),
+            (StartupMode::Scheduler, true, true, false),
+        ] {
+            for scheduler_startup in [false, true] {
+                assert_eq!(
+                    startup_note(mode, entry_present, legacy, disabled, scheduler_startup, false),
+                    startup_note(mode, entry_present, legacy, disabled, scheduler_startup, true),
+                    "{mode:?}"
+                );
+            }
         }
     }
 
@@ -1688,14 +1766,14 @@ mod tests {
 
     #[test]
     fn settings_startup_a_stored_priority_names_priority() {
-        let note = startup_note(StartupMode::Priority, false, false, false, true);
+        let note = startup_note(StartupMode::Priority, false, false, false, true, true);
 
         assert_eq!(note, format!("Priority{NOT_YET}"));
     }
 
     #[test]
     fn settings_startup_an_entry_task_manager_turned_off_says_so() {
-        let note = startup_note(StartupMode::Normal, true, false, true, true);
+        let note = startup_note(StartupMode::Normal, true, false, true, true, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
         assert!(note.contains("Task Manager"), "{note}");
@@ -1704,13 +1782,13 @@ mod tests {
 
     #[test]
     fn settings_startup_normal_with_its_entry_and_nothing_else_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Normal, true, false, false, true), "");
-        assert_eq!(startup_note(StartupMode::None, false, false, false, true), "");
+        assert_eq!(startup_note(StartupMode::Normal, true, false, false, true, true), "");
+        assert_eq!(startup_note(StartupMode::None, false, false, false, true, true), "");
     }
 
     #[test]
     fn settings_startup_normal_without_an_entry_says_it_will_not_start() {
-        let note = startup_note(StartupMode::Normal, false, false, false, true);
+        let note = startup_note(StartupMode::Normal, false, false, false, true, true);
 
         assert!(note.contains("isn't set to start at sign-in"), "{note}");
         assert!(note.contains("Choose Normal"), "{note}");
@@ -1720,11 +1798,14 @@ mod tests {
     fn settings_startup_the_c_entry_is_noted_for_every_mode() {
         for mode in [StartupMode::None, StartupMode::Normal] {
             assert!(
-                startup_note(mode, true, true, false, true).contains(BOTH_APPS),
+                startup_note(mode, true, true, false, true, true).contains(BOTH_APPS),
                 "{mode:?}"
             );
         }
-        assert_eq!(startup_note(StartupMode::None, false, true, false, true), BOTH_APPS);
+        assert_eq!(
+            startup_note(StartupMode::None, false, true, false, true, true),
+            BOTH_APPS
+        );
     }
 
     #[test]
@@ -1734,7 +1815,7 @@ mod tests {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
             // Two notes. Each text is a run of its own; the notes themselves stay plain text joined by a space.
-            let note = startup_note(StartupMode::Normal, false, true, false, true);
+            let note = startup_note(StartupMode::Normal, false, true, false, true, true);
             assert_eq!(
                 note,
                 format!(
@@ -1763,7 +1844,7 @@ mod tests {
 
     #[test]
     fn settings_startup_options_without_a_task_scheduler_say_why_scheduler_cannot_be_chosen() {
-        let options = startup_options(false);
+        let options = startup_options(false, true);
         let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
         let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
         assert_eq!(
@@ -1781,8 +1862,40 @@ mod tests {
     }
 
     #[test]
+    fn settings_startup_options_without_priority_startup_say_why_priority_cannot_be_chosen() {
+        let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
+
+        let options = startup_options(true, false);
+        let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
+        assert_eq!(
+            reasons,
+            [None, None, Some(unavailable.as_str()), None],
+            "Priority says why it cannot be chosen, not that it comes later"
+        );
+        let values: Vec<StartupMode> = options.iter().map(|option| option.value).collect();
+        assert_eq!(
+            values,
+            [
+                StartupMode::None,
+                StartupMode::Normal,
+                StartupMode::Priority,
+                StartupMode::Scheduler
+            ],
+            "the option stays visible"
+        );
+
+        // An OS with neither (macOS and Linux): both options say why, and None and Normal work.
+        let neither = startup_options(false, false);
+        let reasons: Vec<Option<&str>> = neither.iter().map(|option| option.reason.as_deref()).collect();
+        assert_eq!(
+            reasons,
+            [None, None, Some(unavailable.as_str()), Some(unavailable.as_str())]
+        );
+    }
+
+    #[test]
     fn settings_startup_options_disable_priority_only_with_the_later_tip() {
-        let options = startup_options(true);
+        let options = startup_options(true, true);
         let titles: Vec<&str> = options.iter().map(|option| &*option.title).collect();
         assert_eq!(titles, ["None", "Normal", "Priority", "Scheduler"]);
         let values: Vec<StartupMode> = options.iter().map(|option| option.value).collect();
@@ -1855,7 +1968,7 @@ mod sound_tests {
         let (link, queue) = ServiceLink::recording();
         let (page, window) = cx.add_window_view(move |window, cx| {
             let background = cx.new(|cx| BackgroundImage::new(window, cx));
-            GeneralPage::new(link, true, true, background, window, cx)
+            GeneralPage::new(link, true, true, true, background, window, cx)
         });
         let settings = settings.clone();
         page.update_in(window, move |page, window, cx| {
@@ -2078,7 +2191,7 @@ mod sound_tests {
         let handed = slot.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
             let background = cx.new(|cx| BackgroundImage::new(window, cx));
-            let page = cx.new(|cx| GeneralPage::new(link, true, true, background, window, cx));
+            let page = cx.new(|cx| GeneralPage::new(link, true, true, true, background, window, cx));
             *handed.borrow_mut() = Some(page.clone());
             gpui_kit::base::Root::new(page, window, cx)
         });

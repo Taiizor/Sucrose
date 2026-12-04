@@ -1776,7 +1776,7 @@ mod tests {
         let lists = || {
             vec![
                 titles(general::theme_choices()),
-                titles(general::startup_options(true)),
+                titles(general::startup_options(true, true)),
                 titles(general::notify_choices()),
                 titles(general::backdrop_choices(false)),
                 titles(general::stretch_choices()),

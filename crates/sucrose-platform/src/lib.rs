@@ -266,8 +266,9 @@ pub struct Capabilities {
     /// ("Not available on" and the OS name), and the service has no task to read or remove (D-002).
     pub scheduler_startup: bool,
     /// Sucrose can start with the OS before the desktop does, through the machine-wide Winlogon `Userinit` value, behind
-    /// the OS's own elevation prompt ([`Platform::run_elevated`], D-36). Windows only; elsewhere the Portal shows the
-    /// Priority option turned off with the reason.
+    /// the OS's own elevation prompt ([`Platform::run_elevated`], D-36). Windows only. Where this is `false` the Portal
+    /// shows the Priority option turned off with the reason ("Not available on" and the OS name), a stored Priority
+    /// gets the note that names Normal, and the service has no token to read or remove (D-002).
     pub priority_startup: bool,
     /// The window backdrop materials (Mica, Acrylic, Tabbed) can be shown behind a window (Windows 11 22H2 and later).
     /// Where this is `false` a stored backdrop is applied as none without changing the setting (D-22).
