@@ -26,7 +26,8 @@ use sucrose_platform::{OsWallpaper, Platform};
 
 use crate::settings_host::SettingsHost;
 
-/// The folder of the Cache the converted thumbnails go to (`Cache/Wallpaper/<theme folder>.png`): never the library.
+/// The folder of the Cache the converted thumbnails go to (`Cache/Wallpaper/<theme folder>.png`, each with its
+/// `<theme folder>.key`): never the library.
 pub const CACHE_FOLDER: &str = "Wallpaper";
 
 /// The pictures the OS takes as they are; every other thumbnail type is converted to PNG first.
@@ -284,27 +285,53 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
         .is_some_and(|extension| list.iter().any(|known| extension.eq_ignore_ascii_case(known)))
 }
 
-/// The file the OS sets for `thumbnail`: a PNG, JPEG or bitmap as it is; anything else (a WebP, a GIF) decoded and
-/// written as `<cache>/Wallpaper/<theme folder>.png`, so nothing is ever written into the library (05-RESEARCH
-/// Pitfall 12). A converted file that is newer than its source is used again.
+/// What a converted picture was made from: the thumbnail's path, its length and its modification time. `None` when
+/// the file's length or time cannot be read, which never matches a stored key.
+fn source_key(thumbnail: &Path) -> Option<String> {
+    let meta = fs::metadata(thumbnail).ok()?;
+    let modified = match meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_nanos().to_string(),
+        Err(before) => format!("-{}", before.duration().as_nanos()),
+    };
+    Some(format!("{}\n{}\n{modified}", thumbnail.display(), meta.len()))
+}
+
+/// Writes `content` to `target` through `<target>.part` and a rename, so a file that is there is whole.
+fn write_whole(target: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut partial = target.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
+    fs::write(&partial, content)
+        .and_then(|()| fs::rename(&partial, target))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })
+}
+
+/// The file the OS sets for `thumbnail`, the thumbnail of the theme `folder`: a PNG, JPEG or bitmap as it is; anything
+/// else (a WebP, a GIF) decoded and written as `<cache>/Wallpaper/<folder>.png`, so nothing is ever written into the
+/// library (05-RESEARCH Pitfall 12) and two themes never share a file, wherever in its theme the thumbnail lies. Next to
+/// the PNG, `<folder>.key` holds what it was converted from ([source_key]). A converted file is used again only while
+/// that key is the one of the thumbnail now: a thumbnail that was replaced, also by a file with an older modification
+/// time, or that is another file of the theme, is converted again. The key is removed before the PNG is replaced and
+/// written after it, so a key never stands next to a PNG of another source.
 ///
 /// # Errors
-/// When the picture cannot be decoded within the limits or the PNG cannot be written.
-pub fn wallpaper_file(thumbnail: &Path, cache: &Path) -> Result<PathBuf, OsWallpaperError> {
+/// When `folder` is not one folder name, the picture cannot be decoded within the limits or the PNG cannot be written.
+pub fn wallpaper_file(thumbnail: &Path, folder: &str, cache: &Path) -> Result<PathBuf, OsWallpaperError> {
     if has_extension(thumbnail, &NATIVE) {
         return Ok(thumbnail.to_path_buf());
     }
-    let folder = thumbnail
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| OsWallpaperError::new("the thumbnail has no theme folder"))?;
+    if !single_name(folder) {
+        return Err(OsWallpaperError::new("the theme folder is missing"));
+    }
     let target_dir = cache.join(CACHE_FOLDER);
     let target = target_dir.join(format!("{folder}.png"));
-    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    if let (Some(done), Some(source)) = (modified(&target), modified(thumbnail))
-        && done >= source
-        && done > SystemTime::UNIX_EPOCH
+    let key_file = target_dir.join(format!("{folder}.key"));
+    let key = source_key(thumbnail);
+    if let Some(key) = &key
+        && target.is_file()
+        && fs::read_to_string(&key_file).is_ok_and(|stored| stored == *key)
     {
         return Ok(target);
     }
@@ -320,6 +347,11 @@ pub fn wallpaper_file(thumbnail: &Path, cache: &Path) -> Result<PathBuf, OsWallp
         .decode()
         .map_err(|_| OsWallpaperError::new("the thumbnail cannot be decoded"))?;
     fs::create_dir_all(&target_dir).map_err(|_| OsWallpaperError::new("the cache folder cannot be created"))?;
+    match fs::remove_file(&key_file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(OsWallpaperError::new("the converted picture cannot be written")),
+    }
     let partial = target_dir.join(format!("{folder}.png.part"));
     decoded
         .save_with_format(&partial, image::ImageFormat::Png)
@@ -328,6 +360,12 @@ pub fn wallpaper_file(thumbnail: &Path, cache: &Path) -> Result<PathBuf, OsWallp
         let _ = fs::remove_file(&partial);
         OsWallpaperError::new("the converted picture cannot be written")
     })?;
+    // Without its key the PNG is whole and is the picture of this thumbnail: it is set, and converted again next time.
+    if let Some(key) = key
+        && let Err(error) = write_whole(&key_file, key.as_bytes())
+    {
+        tracing::debug!(%error, "the key of a converted thumbnail cannot be written, it is converted again next time");
+    }
     Ok(target)
 }
 
@@ -457,7 +495,10 @@ pub fn apply_background(
             continue;
         }
         let thumbnail = thumbnail_file(&request.ours.library, &target.theme)?;
-        files.insert(target.theme.clone(), wallpaper_file(&thumbnail, &request.ours.cache)?);
+        files.insert(
+            target.theme.clone(),
+            wallpaper_file(&thumbnail, &target.theme, &request.ours.cache)?,
+        );
     }
     let targets = request.targets.len();
     let monitors = match ops.monitors() {
@@ -1407,7 +1448,7 @@ mod tests {
             .collect();
         let thumbnail = thumbnail_file(&library, "Theme").expect("the thumbnail");
 
-        let file = wallpaper_file(&thumbnail, &scratch.cache()).expect("the converted picture");
+        let file = wallpaper_file(&thumbnail, "Theme", &scratch.cache()).expect("the converted picture");
 
         assert_eq!(file, scratch.cache().join(CACHE_FOLDER).join("Theme.png"));
         assert_eq!(
@@ -1426,13 +1467,146 @@ mod tests {
         assert_eq!(before, after, "nothing is written into the library");
         // A PNG or a JPEG is used as it is.
         assert_eq!(
-            wallpaper_file(Path::new("a/b.PNG"), &scratch.cache()).expect("png"),
+            wallpaper_file(Path::new("a/b.PNG"), "a", &scratch.cache()).expect("png"),
             PathBuf::from("a/b.PNG")
         );
         assert_eq!(
-            wallpaper_file(Path::new("a/b.jpg"), &scratch.cache()).expect("jpg"),
+            wallpaper_file(Path::new("a/b.jpg"), "a", &scratch.cache()).expect("jpg"),
             PathBuf::from("a/b.jpg")
         );
+        // The name of the cache file is one folder name, never a path.
+        for folder in ["", "..", "a/b", r"a\b"] {
+            assert!(
+                wallpaper_file(&thumbnail, folder, &scratch.cache()).is_err(),
+                "{folder:?}"
+            );
+        }
+    }
+
+    /// A theme folder whose info names `thumbnail`, a WebP of one colour, which may lie in a subfolder of the theme.
+    fn webp_theme(library: &Path, folder: &str, thumbnail: &str, colour: [u8; 3]) -> PathBuf {
+        theme_folder(library, folder, thumbnail, None);
+        let file = library.join(folder).join(thumbnail);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("the thumbnail's folder");
+        image::RgbImage::from_pixel(2, 2, image::Rgb(colour))
+            .save_with_format(&file, image::ImageFormat::WebP)
+            .expect("the picture");
+        file
+    }
+
+    /// The colour of the first pixel of the picture `file`.
+    fn colour_of(file: &Path) -> [u8; 3] {
+        image::open(file)
+            .expect("the picture decodes")
+            .to_rgb8()
+            .get_pixel(0, 0)
+            .0
+    }
+
+    #[test]
+    fn two_themes_whose_thumbnails_lie_in_a_subfolder_of_the_same_name_each_get_their_own_converted_picture() {
+        const RED: [u8; 3] = [255, 0, 0];
+        const BLUE: [u8; 3] = [0, 0, 255];
+        let scratch = Scratch::new("subfolder");
+        let library = scratch.library();
+        webp_theme(&library, "A", "sub/thumb.webp", RED);
+        webp_theme(&library, "B", "sub/thumb.webp", BLUE);
+        let converted = |theme: &str| scratch.cache().join(CACHE_FOLDER).join(format!("{theme}.png"));
+
+        // One Per display job plays A on the first monitor and B on the second: A is converted first, B right after it.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", ""), ("m-b", "")]);
+        let asked = request(
+            &scratch,
+            DisplayScreenType::PerDisplay,
+            vec![target(Some("m-a"), "A"), target(Some("m-b"), "B")],
+        );
+        let applied = apply_background(&mut ops, &asked, &mut |_| panic!("no picture to save"));
+
+        assert_eq!(applied, Ok(Applied::Set(vec![converted("A"), converted("B")])));
+        assert_eq!(ops.pictures(), [converted("A"), converted("B")]);
+        assert_eq!(colour_of(&converted("A")), RED, "A.png is the picture of A");
+        assert_eq!(colour_of(&converted("B")), BLUE, "B.png is the picture of B");
+        assert!(
+            !scratch.cache().join(CACHE_FOLDER).join("sub.png").exists(),
+            "no file is named after the subfolder"
+        );
+        // The library is not written.
+        for theme in ["A", "B"] {
+            let names: Vec<_> = fs::read_dir(library.join(theme).join("sub"))
+                .expect("the subfolder")
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect();
+            assert_eq!(names, ["thumb.webp"], "{theme}");
+        }
+    }
+
+    #[test]
+    fn a_converted_picture_is_used_again_only_for_the_thumbnail_it_was_made_from() {
+        const RED: [u8; 3] = [255, 0, 0];
+        const BLUE: [u8; 3] = [0, 0, 255];
+        let scratch = Scratch::new("cache-key");
+        let library = scratch.library();
+        let cache = scratch.cache();
+        let thumbnail = webp_theme(&library, "A", "thumb.webp", RED);
+        let age = |file: &Path, seconds: u64| {
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .and_then(|file| file.set_modified(time))
+                .expect("the modification time is set");
+        };
+        let modified = |file: &Path| fs::metadata(file).and_then(|meta| meta.modified()).expect("a time");
+
+        let converted = wallpaper_file(&thumbnail, "A", &cache).expect("the first conversion");
+        assert_eq!(colour_of(&converted), RED);
+        assert!(
+            cache.join(CACHE_FOLDER).join("A.key").is_file(),
+            "the key is next to the PNG"
+        );
+        // The same thumbnail again: the converted file is used as it is. Its time is set back so a second conversion
+        // would show.
+        age(&converted, 1_000_000_000);
+        let kept = modified(&converted);
+        assert_eq!(wallpaper_file(&thumbnail, "A", &cache), Ok(converted.clone()));
+        assert_eq!(modified(&converted), kept, "not converted again");
+
+        // The thumbnail is replaced by another picture whose modification time is older than the cached PNG (a copied
+        // file keeps the time of its source): it is converted again.
+        image::RgbImage::from_pixel(2, 2, image::Rgb(BLUE))
+            .save_with_format(&thumbnail, image::ImageFormat::WebP)
+            .expect("the other picture");
+        age(&thumbnail, 900_000_000);
+        assert!(modified(&thumbnail) < modified(&converted), "older than the cached PNG");
+        assert_eq!(wallpaper_file(&thumbnail, "A", &cache), Ok(converted.clone()));
+        assert_eq!(colour_of(&converted), BLUE, "the picture of the thumbnail as it is now");
+
+        // The theme names another file as its thumbnail, with the length and the time of the old one: the key differs
+        // by the name, so it is converted again.
+        let other = library.join("A").join("other.webp");
+        fs::copy(&thumbnail, &other).expect("the copy");
+        age(&other, 900_000_000);
+        age(&converted, 1_000_000_000);
+        let kept = modified(&converted);
+        assert_eq!(wallpaper_file(&other, "A", &cache), Ok(converted.clone()));
+        assert_ne!(modified(&converted), kept, "converted again");
+        assert_eq!(colour_of(&converted), BLUE);
+
+        // A PNG whose key is gone (a cache of an earlier version, or a conversion that was cut short) is not trusted.
+        fs::remove_file(cache.join(CACHE_FOLDER).join("A.key")).expect("the key is removed");
+        fs::write(&converted, b"not the picture").expect("the cache file is overwritten");
+        assert_eq!(wallpaper_file(&other, "A", &cache), Ok(converted.clone()));
+        assert_eq!(colour_of(&converted), BLUE);
+        // No .part file is left behind.
+        let left: Vec<_> = fs::read_dir(cache.join(CACHE_FOLDER))
+            .expect("the cache folder")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
