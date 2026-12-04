@@ -1,0 +1,3 @@
+/target
+# The repository ignores every folder named bin; src/bin holds the spike's binaries.
+!/src/bin/

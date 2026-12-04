@@ -1,0 +1,53 @@
+[package]
+name = "sucrose-lockscreen-spike"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Throwaway DESK-10 spike (D-16): a credential provider DLL that swaps the LogonUI lock screen images for synthetic frames, plus the S0 still-image call and the installer"
+license = "GPL-3.0-only"
+autobins = false
+
+# Own workspace, like exp/GPUI: the root workspace ignores this crate and no product crate depends on it (D-16).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "spike"
+path = "src/bin/spike.rs"
+
+# Regenerates src/xaml.rs from the OS metadata; needs the optional windows-bindgen (cargo run --features gen-xaml --bin gen-xaml).
+[[bin]]
+name = "gen-xaml"
+path = "src/bin/gen-xaml.rs"
+required-features = ["gen-xaml"]
+
+[features]
+gen-xaml = ["dep:windows-bindgen"]
+
+[dependencies]
+windows = { version = "=0.62.2", features = [
+    "Foundation",
+    "Storage",
+    "Storage_Streams",
+    "System_UserProfile",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "=0.62.2"
+# gen-xaml only: the generator that pairs with windows-core 0.62.2 (released the same day).
+windows-bindgen = { version = "=0.65.0", optional = true }
+
+[profile.release]
+# catch_unwind needs unwinding: a panic must never abort LogonUI.
+panic = "unwind"
+strip = true

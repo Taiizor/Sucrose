@@ -10,6 +10,7 @@ mod bindgen_mpv;
 mod bindgen_vlc;
 mod fetch_engines;
 mod localize;
+mod lockscreen_spike;
 mod measure;
 mod media;
 mod synth_library;
@@ -22,6 +23,7 @@ tasks:
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   ci             run the checks CI runs: fmt, clippy, test
   fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --arch, --from, --print-sha256)
+  lockscreen-spike  package: build the DESK-10 lock screen spike (exp/LockScreen) with the static C runtime and write target/lockscreen-spike/package (DLL, spike.exe, runbook, test PNG, SHA256SUMS.txt); installs nothing
   localize       convert the legacy XAML strings of the 25 languages to the rust-i18n YAML of the Portal and the service (--lang <XX>|all, --target portal|service, --check; --review-check, --review-mark <xx>, --review-clear <xx>)
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
         Some("ci") => ci(),
         Some("fetch-engines") => fetch_engines::run(&args[2..]),
         Some("localize") => localize::run(&args[2..]),
+        Some("lockscreen-spike") => lockscreen_spike::run(&args[2..]),
         Some("measure") => measure::run(&args[2..]),
         Some("media-fixtures") => media::run(&args[2..]),
         Some("synth-library") => synth_library::run(&args[2..]),

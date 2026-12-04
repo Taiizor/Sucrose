@@ -1,0 +1,4 @@
+# No VC++ runtime inside LogonUI: the DLL and spike.exe link the C runtime statically.
+# Cargo reads this file when it runs inside this folder (cargo xtask lockscreen-spike package does that).
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]
