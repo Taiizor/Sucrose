@@ -92,7 +92,7 @@ RED evidence (`cargo test --lib` on the stubs, recorded before the GREEN commit)
 - Hook: window class `LogonUI Logon Window`, XAML names `LockLogonImage` and `SwapLockLogonImage`, registered message `SucroseLockScreenSpikeTick`, frame 960x540 BGRA at 30 per second; `hook::start_worker`, `hook::worker_started`.
 - Log lines (see the runbook, section 4, step 6): `SetUsageScenario: decision=Armed in_logonui=true`, `hook: installed on thread ...`, `hook: swapped LockLogonImage`, `hook: ... fps (target 30)`, `hook: restored ...`, `hook: error ...`, `hook: no lock screen image found within 30 s`.
 - The generator: `cargo run --features gen-xaml --bin gen-xaml` (optional `windows-bindgen =0.65.0`) rewrites `src/xaml.rs` with a provenance header.
-- Attribution and modification notice for the ported Windhawk mod (GPL-3.0, D-19) sit in `lib.rs`, `hook.rs` and `spike.rs`.
+- Attribution and modification notice for the ported Windhawk mod (GPL-3.0, D-19) sit in `lib.rs` (the LogonUI host check and the crash guard around every entry point) and `hook.rs` (the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow, the `LockLogonImage`/`SwapLockLogonImage` search, the fail-safe restore and the crash guard around the hook procedure). `spike.rs` ports nothing from the mod and carries no notice.
 
 ## Deviations from Plan
 

@@ -13,7 +13,8 @@
 //!
 //! Derived in part from lock-screen-live-wallpaper 1.1.0 by grn15RenS, GPL-3.0,
 //! https://github.com/grn15RenS/lock-screen-live-wallpaper; modified: ported from C++/Windhawk to Rust
-//! (the LogonUI host check and the crash guard around every entry point), D-19.
+//! (the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow, the `LockLogonImage`/`SwapLockLogonImage`
+//! search, the fail-safe restore and the crash guard around the hook procedure), D-19.
 
 use std::cell::RefCell;
 use std::panic::catch_unwind;
