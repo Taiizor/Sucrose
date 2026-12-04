@@ -1410,7 +1410,31 @@ impl Render for WallpaperPage {
 
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "Portal.WallpaperSettingPage.InputMode",
+    "Portal.WallpaperSettingPage.InputMode.InputModule",
+    "Portal.WallpaperSettingPage.InputMode.InputDesktop",
+    "Portal.WallpaperSettingPage.InputMode.DesktopIcon",
+    "Portal.WallpaperSettingPage.ScreenLayout",
+    "Portal.WallpaperSettingPage.StretchMode",
+    "Portal.WallpaperSettingPage.StayAwake",
+    "Portal.WallpaperSettingPage.LoopMode",
+    "Portal.WallpaperSettingPage.ShuffleMode",
+    "Portal.WallpaperSettingPage.DisableSlideshowLive",
+    "Portal.WallpaperSettingPage.BackgroundImage",
+    "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow",
+    "Portal.WallpaperSettingPage.HardwareAcceleration",
+    "Portal.WallpaperSettingPage.GifPlayer",
+    "Portal.WallpaperSettingPage.VideoPlayer",
+    "Portal.WallpaperSettingPage.UrlPlayer",
+    "Portal.WallpaperSettingPage.WebPlayer",
+    "Portal.WallpaperSettingPage.YouTubePlayer",
+    "Portal.WallpaperSettingPage.ApplicationPlayer",
+    "Portal.WallpaperSettingPage.Certificates",
+    "Portal.Enum.EngineType.WebView2",
+    "Portal.WallpaperSettingPage.SmartScreen",
+    "Portal.Enum.EngineType.Cef",
+];
 
 #[cfg(test)]
 mod tests {

@@ -399,7 +399,12 @@ impl Render for OtherPage {
 
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "Portal.OtherSettingPage.Agent",
+    "Portal.OtherSettingPage.Developer",
+    "Portal.OtherSettingPage.Developer.DeveloperMode",
+    "Portal.OtherSettingPage.Developer.DeveloperPort",
+];
 
 #[cfg(test)]
 mod tests {

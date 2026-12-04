@@ -1402,7 +1402,23 @@ const LOCATION_WIDTH: f32 = 300.0;
 
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "Portal.GeneralSettingPage.ApplicationLanguage",
+    "Portal.GeneralSettingPage.ThemeMode",
+    "Portal.GeneralSettingPage.ApplicationStartup",
+    "Portal.GeneralSettingPage.NotifyIcon",
+    "Portal.GeneralSettingPage.NotifyIcon.NotifyExit",
+    "Portal.GeneralSettingPage.WindowBackdrop",
+    "Portal.GeneralSettingPage.WindowBackdrop.BackgroundImage.Select",
+    "Portal.GeneralSettingPage.WindowBackdrop.BackdropStretch",
+    "Portal.GeneralSettingPage.WindowBackdrop.BackdropOpacity",
+    "Portal.GeneralSettingPage.EngineVolume",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeDesktop",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeActive",
+    "Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity",
+    "Portal.GeneralSettingPage.PrivateLibrary",
+    "Portal.GeneralSettingPage.PrivateLibrary.LibraryMove",
+];
 
 #[cfg(test)]
 mod tests {

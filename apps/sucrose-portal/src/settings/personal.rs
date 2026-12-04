@@ -391,7 +391,19 @@ pub fn sort_kind_choices() -> Vec<Choice<SortKind>> {
 
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "Portal.PersonalSettingPage.Delete",
+    "Portal.PersonalSettingPage.Preview",
+    "Portal.PersonalSettingPage.Preview.LibraryPreview",
+    "Portal.PersonalSettingPage.Preview.LibraryPreviewHide",
+    "Portal.PersonalSettingPage.Adaptive",
+    "Portal.PersonalSettingPage.Adaptive.AdaptiveMargin",
+    "Portal.PersonalSettingPage.Adaptive.AdaptiveLayout",
+    "Portal.PersonalSettingPage.Sort",
+    "Portal.PersonalSettingPage.Sort.SortMode",
+    "Portal.PersonalSettingPage.Sort.SortKind",
+    "Portal.PersonalSettingPage.Library",
+];
 
 #[cfg(test)]
 mod tests {

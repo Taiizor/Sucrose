@@ -842,7 +842,35 @@ impl Render for PerformancePage {
 
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "Portal.PerformanceSettingPage.Counter",
+    "Portal.PerformanceSettingPage.Pause",
+    "Portal.PerformanceSettingPage.Processor",
+    "Portal.PerformanceSettingPage.Processor.ProcessorUsage",
+    "Portal.PerformanceSettingPage.Graphic",
+    "Portal.PerformanceSettingPage.Graphic.GraphicAdapter",
+    "Portal.PerformanceSettingPage.Graphic.GraphicUsage",
+    "Portal.PerformanceSettingPage.Memory",
+    "Portal.PerformanceSettingPage.Memory.MemoryUsage",
+    "Portal.PerformanceSettingPage.Network",
+    "Portal.PerformanceSettingPage.Network.NetworkAdapter",
+    "Portal.PerformanceSettingPage.Network.NetworkUpload",
+    "Portal.PerformanceSettingPage.Network.NetworkDownload",
+    "Portal.PerformanceSettingPage.Network.NetworkPing",
+    "Portal.PerformanceSettingPage.Lock",
+    "Portal.PerformanceSettingPage.Sleep",
+    "Portal.PerformanceSettingPage.Console",
+    "Portal.PerformanceSettingPage.Session",
+    "Portal.PerformanceSettingPage.ScreenSaver",
+    "Portal.PerformanceSettingPage.Battery",
+    "Portal.PerformanceSettingPage.Battery.BatteryUsage",
+    "Portal.PerformanceSettingPage.BatterySaver",
+    "Portal.PerformanceSettingPage.Virtual",
+    "Portal.PerformanceSettingPage.Remote",
+    "Portal.PerformanceSettingPage.FullScreen",
+    "Portal.PerformanceSettingPage.FullScreen.Scope",
+    "Portal.PerformanceSettingPage.Focus",
+];
 
 #[cfg(test)]
 mod tests {
