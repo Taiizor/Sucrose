@@ -435,13 +435,43 @@ fn parse_destination(text: &str) -> Result<PathBuf, MoveOutcome> {
     }
 }
 
-/// Brings the keep-awake module in step with the state of the service (DESK-11): the setting and the wallpapers that
-/// play with no rule pausing or closing them ([`Fleet::awake_inputs`]). The one place that starts, holds, releases or
-/// drops it; a service that is closing wants nothing held.
-fn refresh_keep_awake(module: &mut Option<KeepAwake>, host: &SettingsHost, fleet: &Fleet, quitting: bool) {
-    let stay_awake = host.settings().engine.stay_awake && !quitting;
+/// Brings the keep-awake module in step with the state of the service (DESK-11): the setting, whether the OS can keep
+/// the system awake at all, and the wallpapers that play with no rule pausing or closing them
+/// ([`Fleet::awake_inputs`]). The one place that starts, holds, releases or drops it; a service that is closing wants
+/// nothing held. Where the OS has no such request the module never exists, whatever the stored setting says (D-002,
+/// D-008).
+fn refresh_keep_awake(
+    module: &mut Option<KeepAwake>,
+    host: &SettingsHost,
+    platform: &dyn sucrose_platform::Platform,
+    fleet: &Fleet,
+    quitting: bool,
+) {
+    let stay_awake = host.settings().engine.stay_awake && !quitting && platform.capabilities().keep_awake;
     let (playing, rule) = fleet.awake_inputs();
     keep_awake::follow(module, stay_awake, playing, rule);
+}
+
+/// The keep-awake module at the start of the service. Its thread exists only while Stay Awake is on (D-008) and the OS
+/// can keep the system awake (D-002): with the setting off, or stored as on where the OS cannot do it (a settings file
+/// carried over from another OS), nothing is created, and the service says so once.
+fn start_keep_awake(
+    host: &SettingsHost,
+    platform: &dyn sucrose_platform::Platform,
+    fleet: &Fleet,
+) -> Option<KeepAwake> {
+    if host.settings().engine.stay_awake && !platform.capabilities().keep_awake {
+        tracing::warn!(
+            os = platform.name(),
+            "this OS cannot keep the system awake: Stay Awake stays off"
+        );
+    }
+    let mut module = None;
+    refresh_keep_awake(&mut module, host, platform, fleet, false);
+    if module.is_none() {
+        module_off(keep_awake::MODULE);
+    }
+    module
 }
 
 /// The answer to a [`PortalRequest::GetDesktopIcons`] (`wanted` is `None`: the state is only read) or a
@@ -2226,14 +2256,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The memory report exists only while a Portal is connected (D-19): nothing runs until one registers.
     let mut memory = MemoryModule::default();
     module_off("memory");
-    // The keep-awake thread exists only while Stay Awake is on (D-008): with the setting off nothing is created, and the
-    // module says so once.
-    let mut keep_awake: Option<KeepAwake> = None;
-    if host.settings().engine.stay_awake {
-        refresh_keep_awake(&mut keep_awake, &host, &fleet, false);
-    } else {
-        module_off(keep_awake::MODULE);
-    }
+    // The keep-awake thread exists only while Stay Awake is on and the OS can keep the system awake (D-008, D-002):
+    // otherwise nothing is created, and the module says so once.
+    let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
@@ -3680,7 +3705,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
-        refresh_keep_awake(&mut keep_awake, &host, &fleet, quitting);
+        refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
         flow
     });
     drop(tray);
@@ -14505,5 +14530,69 @@ mod tests {
         let (playing, rule) = fleet.awake_inputs();
         assert_eq!((playing, rule), (0, RuleState::None));
         assert!(!keep_awake::wanted(true, playing, rule));
+    }
+
+    /// A platform that can or cannot keep the system awake, and nothing else.
+    struct AwakeFake(bool);
+
+    impl sucrose_platform::Platform for AwakeFake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities {
+                keep_awake: self.0,
+                ..sucrose_platform::Capabilities::default()
+            }
+        }
+    }
+
+    /// The settings of a scratch folder with Stay Awake stored as on.
+    fn stay_awake_host(name: &str) -> (SettingsHost, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut host, _) = SettingsHost::open(&dir, None);
+        host.update(|settings| settings.engine.stay_awake = true)
+            .expect("the settings are saved");
+        (host, dir)
+    }
+
+    #[test]
+    fn stay_awake_starts_no_module_where_the_os_cannot_keep_the_system_awake() {
+        let (host, dir) = stay_awake_host("awake-incapable");
+        let incapable = AwakeFake(false);
+        // A wallpaper plays, so only the missing capability keeps the module away.
+        let fleet = fleet_of(&[("a", true)], &["a"]);
+        assert_eq!(fleet.awake_inputs(), (1, RuleState::None));
+
+        // At the start of the service, and after every event of the loop.
+        let mut module = start_keep_awake(&host, &incapable, &fleet);
+        assert!(module.is_none(), "nothing is created at the start");
+        refresh_keep_awake(&mut module, &host, &incapable, &fleet, false);
+        assert!(module.is_none(), "nothing is created after an event");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stay_awake_starts_its_module_where_the_os_can_keep_the_system_awake() {
+        let (mut host, dir) = stay_awake_host("awake-capable");
+        let capable = AwakeFake(true);
+        // Nothing plays, so the module exists and asks the OS for nothing.
+        let fleet = fleet_with_a_job();
+        assert_eq!(fleet.awake_inputs(), (0, RuleState::None));
+
+        let mut module = start_keep_awake(&host, &capable, &fleet);
+        assert!(module.is_some(), "the module starts with the setting on");
+        refresh_keep_awake(&mut module, &host, &capable, &fleet, false);
+        assert!(module.is_some(), "an event keeps it");
+
+        // The setting goes off: the module goes, and a start with the setting off creates none.
+        host.update(|settings| settings.engine.stay_awake = false)
+            .expect("the settings are saved");
+        refresh_keep_awake(&mut module, &host, &capable, &fleet, false);
+        assert!(module.is_none());
+        assert!(start_keep_awake(&host, &capable, &fleet).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1,8 +1,9 @@
 //! The Stay Awake module (DESK-11): one thread that owns the OS request to keep the system and the display awake.
 //!
 //! The request belongs to the thread that made it (`SetThreadExecutionState` on Windows), so the module keeps a thread
-//! of its own for it and talks to it through a channel. The module exists only while `Engine.StayAwake` is on (D-008): with
-//! the setting off no thread and no request exist. While it exists it holds the request only while a wallpaper plays
+//! of its own for it and talks to it through a channel. The module exists only while `Engine.StayAwake` is on (D-008)
+//! and the OS can keep the system awake (`Capabilities::keep_awake`, D-002): with the setting off, or on an OS without
+//! such a request, no thread and no request exist. While it exists it holds the request only while a wallpaper plays
 //! and no rule pauses or closes it ([`wanted`]), and it clears the request when it is dropped. No elevation and no
 //! machine-wide power override is involved (the legacy `powercfg /requestsoverride` is not carried over).
 
