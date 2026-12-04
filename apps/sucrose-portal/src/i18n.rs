@@ -1239,6 +1239,24 @@ mod tests {
     }
 
     #[test]
+    fn japanese_names_a_screen_a_default_and_a_corrupt_theme_with_the_legacy_words() {
+        // The legacy Japanese texts call a monitor ディスプレイ (the Display Preferences dialog), a default デフォルト (the
+        // editor's Restore Default) and a corrupt theme 壊れた (the Personal row), and the Rust-only texts drawn next to
+        // them say the same, not 画面, 既定 or 破損.
+        let legacy = |key: &str| rust_i18n::t!(key, locale = "ja").into_owned();
+        assert!(legacy("Portal.DisplayPreferences.Expand").contains("ディスプレイ"));
+        assert!(legacy("Property.RestoreTip").contains("デフォルト"));
+        assert!(legacy("Portal.PersonalSettingPage.Delete").contains("壊れた"));
+        for key in keys(NEW) {
+            let text = rust_i18n::t!(key, locale = "ja").into_owned();
+            assert!(
+                !["画面", "既定", "破損"].iter().any(|word| text.contains(word)),
+                "ja {key}: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
