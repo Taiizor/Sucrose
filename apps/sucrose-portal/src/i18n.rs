@@ -1449,6 +1449,29 @@ mod tests {
     }
 
     #[test]
+    fn swedish_and_russian_name_a_corrupt_theme_with_the_word_of_the_legacy_delete_row() {
+        // The Personal page draws the legacy Delete row title right above the Rust-only description, and the toasts of
+        // moved corrupt themes name the same themes, so they use the legacy adjective (Swedish "Dåliga", Russian "битых"),
+        // as Danish (05-14) and Japanese (05-15) do.
+        for (locale, legacy, other) in [("sv", "dålig", "skada"), ("ru", "бит", "поврежд")] {
+            let text = |key: &str| rust_i18n::t!(key, locale = locale).to_lowercase();
+            let title = text("Portal.PersonalSettingPage.Delete");
+            assert!(title.contains(legacy), "{locale} {title:?}");
+            for key in [
+                "Portal.PersonalSettingPage.Delete.Description",
+                "Portal.LibraryPage.CorruptMoved",
+                "Portal.LibraryPage.CorruptMovedOne",
+            ] {
+                let found = text(key);
+                assert!(
+                    found.contains(legacy) && !found.contains(other),
+                    "{locale} {key}: {found}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
