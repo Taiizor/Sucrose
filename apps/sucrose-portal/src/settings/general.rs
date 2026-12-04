@@ -331,8 +331,16 @@ pub fn startup_refusal_text(refusal: StartupRefusal, stored: StartupMode) -> Sha
 /// the stored mode is missing or turned off, and that the C# app also starts. Empty when there is nothing to say.
 /// The Run value of Normal and the task of Scheduler have texts of their own, because the way back differs: Task
 /// Manager's Startup apps turn the Run value off and on and never list the task, which is turned off in the Task
-/// Scheduler and written again (and so turned on) by choosing Scheduler.
-pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabled: bool) -> String {
+/// Scheduler and written again (and so turned on) by choosing Scheduler. `scheduler_startup` is the platform's
+/// `Capabilities::scheduler_startup`: where this OS has no Task Scheduler the Scheduler option cannot be chosen
+/// ([`startup_options`]), so a stored Scheduler gets the text that names Normal, the way that exists there.
+pub fn startup_note(
+    mode: StartupMode,
+    entry_present: bool,
+    legacy: bool,
+    disabled: bool,
+    scheduler_startup: bool,
+) -> String {
     let mut notes: Vec<SharedString> = Vec::new();
     match mode {
         StartupMode::Priority => {
@@ -347,6 +355,10 @@ pub fn startup_note(mode: StartupMode, entry_present: bool, legacy: bool, disabl
         }
         StartupMode::Normal if disabled => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
+        }
+        // No Task Scheduler here (a setting carried over from Windows): "Choose Scheduler again" cannot be done.
+        StartupMode::Scheduler if !scheduler_startup && (!entry_present || disabled) => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         }
         StartupMode::Scheduler if !entry_present => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
@@ -1034,7 +1046,13 @@ impl Render for GeneralPage {
 
         // The notes are part of the description, so they wrap with it; they wait for the first answer of the service.
         let description = startup_description(&self.startup_info.map_or_else(String::new, |info| {
-            startup_note(info.mode, info.entry_present, info.legacy_entry, info.disabled_by_os)
+            startup_note(
+                info.mode,
+                info.entry_present,
+                info.legacy_entry,
+                info.disabled_by_os,
+                self.scheduler_startup,
+            )
         }));
         let startup = SettingRow::new(tr("Portal.GeneralSettingPage.ApplicationStartup"), Some(description))
             .control(select_box(&self.startup, disabled), SELECT_WIDTH)
@@ -1478,7 +1496,7 @@ mod tests {
 
     #[test]
     fn settings_startup_a_stored_scheduler_with_no_task_and_the_c_entry_gets_both_notes() {
-        let note = startup_note(StartupMode::Scheduler, false, true, false);
+        let note = startup_note(StartupMode::Scheduler, false, true, false, true);
 
         assert_eq!(note, format!("{NO_TASK} {BOTH_APPS}"));
         assert!(
@@ -1489,7 +1507,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_disabled_by_os() {
-        let note = startup_note(StartupMode::Scheduler, true, false, true);
+        let note = startup_note(StartupMode::Scheduler, true, false, true, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
         assert_eq!(
@@ -1503,7 +1521,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_without_its_task_notes_no_entry() {
-        let note = startup_note(StartupMode::Scheduler, false, false, false);
+        let note = startup_note(StartupMode::Scheduler, false, false, false, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
         assert_eq!(note, NO_TASK);
@@ -1515,7 +1533,53 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_with_its_task_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false), "");
+        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false, true), "");
+    }
+
+    const NO_ENTRY: &str = "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on.";
+
+    #[test]
+    fn startup_note_scheduler_without_a_task_scheduler_points_to_normal() {
+        // RunStartup 3 in the settings of an OS without a Task Scheduler: the service reports no entry there, and
+        // the Scheduler option is turned off, so "Choose Scheduler again" names a way that does not exist.
+        let note = startup_note(StartupMode::Scheduler, false, false, false, false);
+
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        assert_eq!(note, NO_ENTRY);
+        assert_ne!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
+        assert!(!note.contains("Choose Scheduler"), "{note}");
+
+        // An entry reported as turned off gets the same text there, not the one that says to choose Scheduler again.
+        let turned_off = startup_note(StartupMode::Scheduler, true, false, true, false);
+        assert_eq!(turned_off, NO_ENTRY);
+        assert_ne!(
+            turned_off,
+            tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled")
+        );
+
+        // The C# entry is noted after it, as for every mode.
+        assert_eq!(
+            startup_note(StartupMode::Scheduler, false, true, false, false),
+            format!("{NO_ENTRY} {BOTH_APPS}")
+        );
+    }
+
+    #[test]
+    fn startup_note_of_the_other_modes_does_not_depend_on_the_task_scheduler() {
+        for (mode, entry_present, legacy, disabled) in [
+            (StartupMode::None, false, false, false),
+            (StartupMode::None, false, true, false),
+            (StartupMode::Normal, false, false, false),
+            (StartupMode::Normal, true, false, true),
+            (StartupMode::Normal, true, true, false),
+            (StartupMode::Priority, false, false, false),
+        ] {
+            assert_eq!(
+                startup_note(mode, entry_present, legacy, disabled, false),
+                startup_note(mode, entry_present, legacy, disabled, true),
+                "{mode:?}"
+            );
+        }
     }
 
     /// The service's answer with `mode` stored and `refusal`; the entry flags play no part in the toast.
@@ -1624,14 +1688,14 @@ mod tests {
 
     #[test]
     fn settings_startup_a_stored_priority_names_priority() {
-        let note = startup_note(StartupMode::Priority, false, false, false);
+        let note = startup_note(StartupMode::Priority, false, false, false, true);
 
         assert_eq!(note, format!("Priority{NOT_YET}"));
     }
 
     #[test]
     fn settings_startup_an_entry_task_manager_turned_off_says_so() {
-        let note = startup_note(StartupMode::Normal, true, false, true);
+        let note = startup_note(StartupMode::Normal, true, false, true, true);
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
         assert!(note.contains("Task Manager"), "{note}");
@@ -1640,13 +1704,13 @@ mod tests {
 
     #[test]
     fn settings_startup_normal_with_its_entry_and_nothing_else_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Normal, true, false, false), "");
-        assert_eq!(startup_note(StartupMode::None, false, false, false), "");
+        assert_eq!(startup_note(StartupMode::Normal, true, false, false, true), "");
+        assert_eq!(startup_note(StartupMode::None, false, false, false, true), "");
     }
 
     #[test]
     fn settings_startup_normal_without_an_entry_says_it_will_not_start() {
-        let note = startup_note(StartupMode::Normal, false, false, false);
+        let note = startup_note(StartupMode::Normal, false, false, false, true);
 
         assert!(note.contains("isn't set to start at sign-in"), "{note}");
         assert!(note.contains("Choose Normal"), "{note}");
@@ -1655,9 +1719,12 @@ mod tests {
     #[test]
     fn settings_startup_the_c_entry_is_noted_for_every_mode() {
         for mode in [StartupMode::None, StartupMode::Normal] {
-            assert!(startup_note(mode, true, true, false).contains(BOTH_APPS), "{mode:?}");
+            assert!(
+                startup_note(mode, true, true, false, true).contains(BOTH_APPS),
+                "{mode:?}"
+            );
         }
-        assert_eq!(startup_note(StartupMode::None, false, true, false), BOTH_APPS);
+        assert_eq!(startup_note(StartupMode::None, false, true, false, true), BOTH_APPS);
     }
 
     #[test]
@@ -1667,7 +1734,7 @@ mod tests {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
             // Two notes. Each text is a run of its own; the notes themselves stay plain text joined by a space.
-            let note = startup_note(StartupMode::Normal, false, true, false);
+            let note = startup_note(StartupMode::Normal, false, true, false, true);
             assert_eq!(
                 note,
                 format!(
