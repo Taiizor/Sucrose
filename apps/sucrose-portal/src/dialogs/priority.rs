@@ -81,6 +81,8 @@ impl PriorityDialog {
                     footer()
                         .child(
                             Button::new("priority-keep")
+                                // The marks are for the view tests, which press the buttons with the pointer.
+                                .debug_selector(|| "priority-keep".to_string())
                                 .outline()
                                 .label(tr("Portal.GeneralSettingPage.ApplicationStartup.Warning.Close"))
                                 .track_focus(&keep_focus)
@@ -91,6 +93,7 @@ impl PriorityDialog {
                         )
                         .child(
                             Button::new("priority-confirm")
+                                .debug_selector(|| "priority-confirm".to_string())
                                 .primary()
                                 .label(tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm"))
                                 .track_focus(&confirm_focus)

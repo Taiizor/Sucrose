@@ -2561,6 +2561,73 @@ mod sound_tests {
         assert_eq!(shown(&page, window), Some(StartupMode::Priority));
     }
 
+    /// The open dialog has ended its entrance and is drawn where it stays, so its parts can be pressed.
+    fn settle_dialog(window: &mut gpui_kit::VisualTestContext) {
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    /// Presses the left mouse button at `at` and lets it go. A press in the GPUI test window never reaches the OS.
+    fn click_at(window: &mut gpui_kit::VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>) {
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+    }
+
+    /// Presses the element marked `selector` in its middle.
+    fn click(window: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        let bounds = window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element marked {selector}"));
+        click_at(window, bounds.center());
+    }
+
+    #[gpui_kit::test]
+    fn priority_dialog_buttons_by_click(cx: &mut TestAppContext) {
+        // The keyboard tests never reach a button: Enter is the dialog's own action. The pointer does, and it is the
+        // way most users take, so each button's own handler is pressed here.
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+        let grants = |page: &gpui_kit::Entity<GeneralPage>, window: &mut gpui_kit::VisualTestContext| {
+            page.read_with(window, |page, _| page.link.grant_count())
+        };
+
+        // A click on Keep Current Startup sends nothing, closes the dialog and puts the select back.
+        choose_priority(&page, window);
+        settle_dialog(window);
+        click(window, "priority-keep");
+        assert!(requests(&queue).is_empty(), "Keep Current Startup sends nothing");
+        assert_eq!(grants(&page, window), 0, "and hands over no right to the foreground");
+        assert!(!dialog_open(window), "Keep Current Startup closes the dialog");
+        assert_eq!(shown(&page, window), Some(StartupMode::Normal));
+        assert!(!page.read_with(window, |page, _| page.startup_rests()));
+
+        // A click outside the dialog, beside its surface, does the same.
+        choose_priority(&page, window);
+        settle_dialog(window);
+        let surface = window.debug_bounds("dialog-0").expect("the dialog is drawn");
+        assert!(
+            surface.left() > gpui_kit::px(16.),
+            "the window is wider than the dialog: {surface:?}"
+        );
+        click_at(window, gpui_kit::point(surface.left() / 2., surface.center().y));
+        assert!(requests(&queue).is_empty(), "a click outside sends nothing");
+        assert_eq!(grants(&page, window), 0);
+        assert!(!dialog_open(window), "a click outside closes the dialog");
+        assert_eq!(shown(&page, window), Some(StartupMode::Normal));
+        assert!(!page.read_with(window, |page, _| page.startup_rests()));
+
+        // A click on Turn On Priority Startup sends the one request, and the select waits for its answer.
+        choose_priority(&page, window);
+        settle_dialog(window);
+        click(window, "priority-confirm");
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Priority)]);
+        assert_eq!(grants(&page, window), 1);
+        assert!(!dialog_open(window), "Turn On Priority Startup closes the dialog");
+        assert!(page.read_with(window, |page, _| page.startup_rests()));
+        assert_eq!(shown(&page, window), Some(StartupMode::Priority));
+    }
+
     #[gpui_kit::test]
     fn priority_dialog_keyboard(cx: &mut TestAppContext) {
         let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
