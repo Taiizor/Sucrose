@@ -15,6 +15,13 @@ use crate::PlatformError;
 
 /// The Windows Run value Sucrose's own start entry uses (D-034). The C# app uses "Sucrose", so both can exist.
 pub const RUN_VALUE_NAME: &str = "Sucrose.Service";
+/// The Windows scheduled task Scheduler startup registers (D-35). The C# app's own task is [`LEGACY_SCHEDULER_TASK`];
+/// it is never written, changed or removed.
+pub const SCHEDULER_TASK: &str = r"\Sucrose\Sucrose.Service";
+/// The task of the C# app (Scheduler startup of the classic app). Only queried, and refused as a name to write.
+pub const LEGACY_SCHEDULER_TASK: &str = r"\Sucrose\Autorun for Sucrose";
+/// The description Sucrose's task carries, the legacy one.
+pub const SCHEDULER_TASK_DESCRIPTION: &str = "Sucrose Wallpaper Engine";
 /// The label of the macOS LaunchAgent (D-034).
 pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
 /// The file name of the XDG autostart entry (D-034).
@@ -71,6 +78,50 @@ fn without_verbatim_prefix(text: &str) -> &str {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
         _ => text,
     }
+}
+
+/// The folder and the task name of a task path such as `\Sucrose\Sucrose.Service`: a folder under the root, and a
+/// name. The task of the C# app is refused here, so no call of this crate can write, change or remove it (D-35).
+pub fn scheduler_task_parts(name: &str) -> Result<(&str, &str), PlatformError> {
+    if name.chars().any(char::is_control) {
+        return Err(unusable("the task name has a control character"));
+    }
+    if name.eq_ignore_ascii_case(LEGACY_SCHEDULER_TASK) {
+        return Err(unusable("the task of the C# app is never written or removed"));
+    }
+    let Some(rest) = name.strip_prefix('\\') else {
+        return Err(unusable("the task name has no folder"));
+    };
+    match rest.split_once('\\') {
+        Some((folder, leaf)) if !folder.is_empty() && !leaf.is_empty() && !leaf.contains('\\') => {
+            Ok((&name[..=folder.len()], leaf))
+        }
+        _ => Err(unusable("the task name is not a folder and a name")),
+    }
+}
+
+/// The path of `exe` as the task's action holds it: valid Unicode, not empty, free of control characters, without the
+/// verbatim prefix, and without a double quote (the action path is one program, never a command line).
+pub fn scheduler_exe_text(exe: &Path) -> Result<&str, PlatformError> {
+    let text = without_verbatim_prefix(exe_text(exe)?);
+    if text.contains('"') {
+        return Err(unusable("the executable path has a double quote"));
+    }
+    Ok(text)
+}
+
+/// Whether the action path `found` in a task starts `exe`: the same path, ignoring case, with or without the quotes
+/// the Task Scheduler UI adds.
+pub fn scheduler_action_matches(found: &str, exe: &Path) -> bool {
+    let Ok(expected) = scheduler_exe_text(exe) else {
+        return false;
+    };
+    let found = found.trim();
+    let found = found
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(found);
+    found.eq_ignore_ascii_case(expected)
 }
 
 /// The data of the Run value for `exe`: the path in double quotes and nothing after it. A path that holds a double
@@ -263,6 +314,24 @@ pub fn disable_autostart() -> Result<(), PlatformError> {
 /// [`AutostartState::legacy_entry`] is false; ask [`legacy_entry`] for that.
 pub fn autostart_state(exe: &Path) -> AutostartState {
     crate::imp::autostart_state(exe)
+}
+
+/// Registers the scheduled task `name` (see [`SCHEDULER_TASK`]) for the current user: it starts `exe`, with no arguments
+/// and its folder as working directory, when the user signs in. Writing it again updates it. Where the OS has no
+/// Task Scheduler this fails with [`PlatformError::Unsupported`] (see [`crate::Capabilities::scheduler_startup`]).
+pub fn enable_scheduler_task(name: &str, exe: &Path) -> Result<(), PlatformError> {
+    crate::current().enable_scheduler_task(name, exe)
+}
+
+/// Removes the scheduled task `name` and nothing else (never its folder); a missing task is success.
+pub fn disable_scheduler_task(name: &str) -> Result<(), PlatformError> {
+    crate::current().disable_scheduler_task(name)
+}
+
+/// The state of the scheduled task `name` for `exe`: present when it exists and starts `exe`, disabled by the OS when
+/// Task Manager or the Task Scheduler turned it off. [`AutostartState::legacy_entry`] is false.
+pub fn scheduler_task_state(name: &str, exe: &Path) -> AutostartState {
+    crate::current().scheduler_task_state(name, exe)
 }
 
 /// Whether the C# app has a start entry (the Run value "Sucrose" or its scheduled task) on Windows; false elsewhere.

@@ -2306,9 +2306,52 @@ fn next_startup(portal: &PortalClient) -> StartupInfo {
     panic!("no Startup answer");
 }
 
+/// Whether the machine already has Sucrose's own Run value or its \Sucrose\Sucrose.Service task, with the read-only
+/// answers of `reg.exe` and `schtasks.exe`. Tests that would write them leave an existing entry alone.
+#[cfg(windows)]
+fn own_startup_entries() -> Option<String> {
+    use std::process::Command;
+    let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into);
+    let task = Command::new(root.join("System32").join("schtasks.exe"))
+        .args(["/Query", "/TN", sucrose_platform::autostart::SCHEDULER_TASK])
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    let run = Command::new(root.join("System32").join("reg.exe"))
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            sucrose_platform::autostart::RUN_VALUE_NAME,
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    if task.is_none() && run.is_none() {
+        return None;
+    }
+    let mut report = String::new();
+    for output in [task, run].into_iter().flatten() {
+        report.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    Some(report)
+}
+
+#[cfg(not(windows))]
+fn own_startup_entries() -> Option<String> {
+    None
+}
+
 #[test]
-fn refresh_startup_answers_the_stored_mode() {
-    if !service_runs("refresh_startup_answers_the_stored_mode") {
+fn refresh_startup_reports_a_missing_scheduler_task() {
+    if !service_runs("refresh_startup_reports_a_missing_scheduler_task") {
+        return;
+    }
+    if let Some(found) = own_startup_entries() {
+        skipped(
+            "refresh_startup_reports_a_missing_scheduler_task",
+            &format!("the machine has an entry of Sucrose's own, which the test leaves alone: {found}"),
+        );
         return;
     }
     let service = TestService::start("startup-refresh", &json!({ "General": { "RunStartup": 3 } }));
@@ -2321,31 +2364,121 @@ fn refresh_startup_answers_the_stored_mode() {
     assert_eq!(info.mode, StartupMode::Scheduler);
     assert!(
         !info.entry_present,
-        "Scheduler writes no entry of Sucrose's own: {info:?}"
+        "a stored Scheduler with no task has no entry: {info:?}"
     );
+    assert_eq!(info.refusal, None, "{info:?}");
 }
 
 #[test]
-fn set_startup_priority_and_scheduler_are_refused_and_change_nothing() {
-    if !service_runs("set_startup_priority_and_scheduler_are_refused_and_change_nothing") {
+fn set_startup_priority_is_refused_until_its_plan() {
+    if !service_runs("set_startup_priority_is_refused_until_its_plan") {
         return;
     }
+    // Priority writes nothing, so this test touches no real entry; a stored Scheduler only makes the service read the
+    // task, never write it.
     let service = TestService::start("startup-refused", &json!({ "General": { "RunStartup": 3 } }));
     let (mut portal, first) = PortalClient::hello(&service, None);
     assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
 
-    for mode in [StartupMode::Scheduler, StartupMode::Priority] {
-        portal.request(&PortalRequest::SetStartup(mode));
+    portal.request(&PortalRequest::SetStartup(StartupMode::Priority));
+    let info = next_startup(&portal);
+
+    assert_eq!(
+        info.mode,
+        StartupMode::Scheduler,
+        "asked for Priority: the stored mode stays"
+    );
+    assert_eq!(service.settings_file()["General"]["RunStartup"], 3);
+}
+
+/// The XML of the task of the C# app as `schtasks.exe` prints it, with its exit status: compared before and after.
+#[cfg(windows)]
+fn csharp_task_xml() -> (bool, Vec<u8>) {
+    let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into);
+    let output = std::process::Command::new(root.join("System32").join("schtasks.exe"))
+        .args([
+            "/Query",
+            "/TN",
+            sucrose_platform::autostart::LEGACY_SCHEDULER_TASK,
+            "/XML",
+        ])
+        .output()
+        .expect("schtasks runs");
+    (output.status.success(), output.stdout)
+}
+
+/// Removes the real task even when an assertion fails.
+#[cfg(windows)]
+struct TaskGuard;
+
+#[cfg(windows)]
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        let _ = sucrose_platform::disable_scheduler_task(sucrose_platform::autostart::SCHEDULER_TASK);
+    }
+}
+
+#[test]
+#[ignore = "writes the real \\Sucrose\\Sucrose.Service task, run it with --ignored"]
+#[allow(clippy::print_stderr)]
+fn scheduler_startup_writes_and_removes_its_task() {
+    const TEST: &str = "scheduler_startup_writes_and_removes_its_task";
+    if !service_runs(TEST) {
+        return;
+    }
+    #[cfg(not(windows))]
+    skipped(TEST, "this OS has no Task Scheduler");
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        use sucrose_platform::autostart::SCHEDULER_TASK;
+        // An entry that was there before the test is never overwritten or deleted.
+        if let Some(found) = own_startup_entries() {
+            skipped(
+                TEST,
+                &format!("the machine has an entry of Sucrose's own, which the test leaves alone: {found}"),
+            );
+            return;
+        }
+        let legacy_before = csharp_task_xml();
+        let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_sucrose"));
+        let _guard = TaskGuard;
+        let service = TestService::start("startup-scheduler-real", &json!({ "General": { "RunStartup": 0 } }));
+        let (mut portal, first) = PortalClient::hello(&service, None);
+        assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+
+        portal.request(&PortalRequest::SetStartup(StartupMode::Scheduler));
         let info = next_startup(&portal);
 
-        assert_eq!(
-            info.mode,
-            StartupMode::Scheduler,
-            "asked for {mode:?}: the stored mode stays"
+        assert_eq!(info.mode, StartupMode::Scheduler, "{info:?}");
+        assert!(info.entry_present, "{info:?}");
+        assert!(!info.disabled_by_os, "{info:?}");
+        assert_eq!(info.refusal, None, "{info:?}");
+        assert_eq!(service.settings_file()["General"]["RunStartup"], 3);
+        let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into);
+        let queried = Command::new(root.join("System32").join("schtasks.exe"))
+            .args(["/Query", "/TN", SCHEDULER_TASK, "/XML"])
+            .output()
+            .expect("schtasks runs");
+        let xml: String = String::from_utf8_lossy(&queried.stdout)
+            .chars()
+            .filter(|c| *c != '\0')
+            .collect();
+        assert!(queried.status.success(), "the task exists: {xml}");
+        assert!(
+            xml.to_lowercase().contains(&exe.to_string_lossy().to_lowercase()),
+            "the task starts the service executable of this run: {xml}"
         );
-        assert!(!info.entry_present, "{info:?}");
+
+        portal.request(&PortalRequest::SetStartup(StartupMode::None));
+        let info = next_startup(&portal);
+
+        assert_eq!(info.mode, StartupMode::None, "{info:?}");
+        assert_eq!(service.settings_file()["General"]["RunStartup"], 0);
+        assert!(own_startup_entries().is_none(), "the task is gone");
+        assert_eq!(csharp_task_xml(), legacy_before, "the task of the C# app is untouched");
+        eprintln!("{TEST}: round trip checked");
     }
-    assert_eq!(service.settings_file()["General"]["RunStartup"], 3);
 }
 
 fn move_library(portal: &mut PortalClient, destination: &std::path::Path) -> MoveOutcome {

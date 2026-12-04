@@ -15,6 +15,7 @@ mod prereq;
 mod press;
 mod raw_input;
 mod refresh;
+mod scheduler;
 mod session;
 mod surface;
 mod tray;
@@ -59,8 +60,8 @@ use windows::{
 };
 
 use crate::{
-    Arch, Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
-    PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
+    Arch, AutostartState, Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo,
+    Platform, PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
 };
 
 pub use app::AppProcess;
@@ -90,6 +91,7 @@ impl Platform for Current {
             embed_application: true,
             fullscreen_detection: true,
             autostart: true,
+            scheduler_startup: true,
             gpu_preference: true,
             window_backdrop: backdrop_supported(windows_build()),
             recycle_bin: true,
@@ -101,6 +103,18 @@ impl Platform for Current {
 
     fn user_key(&self) -> Result<String, PlatformError> {
         current_user_sid()
+    }
+
+    fn enable_scheduler_task(&self, name: &str, exe: &Path) -> Result<(), PlatformError> {
+        scheduler::register(name, exe)
+    }
+
+    fn disable_scheduler_task(&self, name: &str) -> Result<(), PlatformError> {
+        scheduler::remove(name)
+    }
+
+    fn scheduler_task_state(&self, name: &str, exe: &Path) -> AutostartState {
+        scheduler::state(name, exe)
     }
 
     fn monitors(&self) -> Vec<MonitorInfo> {

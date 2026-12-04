@@ -1226,6 +1226,21 @@ pub struct StartupInfo {
     pub disabled_by_os: bool,
     /// Whether an entry of the C# app exists.
     pub legacy_entry: bool,
+    /// Why the last `SetStartup` request did not end in the mode it asked for, when the service knows; `None` for every
+    /// answer that is not the answer to such a request. Appended under protocol 14 (D-033).
+    pub refusal: Option<StartupRefusal>,
+}
+
+/// Why a `SetStartup` request did not take effect, so the Portal can say so. Appended under protocol 14: `StartupInfo`
+/// is postcard and a value of this type is only ever sent after the fields before it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupRefusal {
+    /// The user refused the Windows administrator prompt of Priority startup (sent from the Priority plan on).
+    UacRefused,
+    /// The scheduled task of Scheduler startup could not be created or updated.
+    SchedulerFailed,
+    /// The OS did not keep the new entry when it was read back, so the previous setting was restored.
+    EntryNotKept,
 }
 
 /// How Sucrose starts with the OS.
@@ -1563,6 +1578,7 @@ mod tests {
                 entry_present: false,
                 disabled_by_os: false,
                 legacy_entry: false,
+                refusal: None,
             }),
             PortalEvent::Focus { page: None },
             PortalEvent::Close,
@@ -1904,6 +1920,30 @@ mod tests {
         for (expected, refusal) in refusals.iter().enumerate() {
             assert_eq!(usize::from(index(refusal)), expected, "{refusal:?}");
         }
+    }
+
+    #[test]
+    fn startup_refusals_keep_their_wire_index_and_the_info_carries_one_after_its_other_fields() {
+        assert_eq!(
+            [
+                StartupRefusal::UacRefused,
+                StartupRefusal::SchedulerFailed,
+                StartupRefusal::EntryNotKept
+            ]
+            .map(|refusal| index(&refusal)),
+            [0, 1, 2]
+        );
+        let info = StartupInfo {
+            mode: StartupMode::Scheduler,
+            entry_present: false,
+            disabled_by_os: false,
+            legacy_entry: true,
+            refusal: Some(StartupRefusal::SchedulerFailed),
+        };
+        let bytes = postcard::to_stdvec(&info).expect("encode");
+        // The refusal is the last field: an option tag of 1, then the variant index.
+        assert_eq!(&bytes[bytes.len() - 2..], [1, 1]);
+        assert_eq!(postcard::from_bytes::<StartupInfo>(&bytes).expect("decode"), info);
     }
 
     #[test]

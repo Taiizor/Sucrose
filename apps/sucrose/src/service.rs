@@ -73,7 +73,7 @@ use crate::{
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
-    startup::{SystemStartup, set_startup, startup_info},
+    startup::{SystemStartup, set_startup, startup_info, startup_refusal_of},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -2690,12 +2690,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     env.begin(&destination, library_job);
                                 }
                                 PortalRequest::SetStartup(mode) => {
-                                    set_startup(mode, &startup_exe, &SystemStartup, &mut host);
+                                    let change = set_startup(mode, &startup_exe, &SystemStartup, &mut host);
                                     portals.send(PortalEvent::Startup(startup_info(
                                         &host,
                                         &startup_exe,
                                         &SystemStartup,
                                         legacy_startup,
+                                        startup_refusal_of(change),
                                     )));
                                 }
                                 PortalRequest::RefreshStartup => {
@@ -2706,6 +2707,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             &startup_exe,
                                             &SystemStartup,
                                             legacy_startup,
+                                            None,
                                         )));
                                     }
                                 }
@@ -2841,6 +2843,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             &startup_exe,
                             &SystemStartup,
                             legacy_startup,
+                            None,
                         )));
                     }
                     Event::SoundOthers(playing) => {

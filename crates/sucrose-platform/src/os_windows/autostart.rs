@@ -33,7 +33,7 @@ const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 /// The Run value of the C# app. Only read.
 const LEGACY_RUN_VALUE: &str = "Sucrose";
 /// The scheduled task of the C# app (Scheduler startup). Only queried.
-const LEGACY_TASK: &str = r"\Sucrose\Autorun for Sucrose";
+const LEGACY_TASK: &str = crate::autostart::LEGACY_SCHEDULER_TASK;
 /// How long the task query may take before it counts as "no task".
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 

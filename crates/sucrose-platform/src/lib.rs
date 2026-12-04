@@ -42,7 +42,10 @@ pub mod layout;
 
 pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
-pub use autostart::{AutostartState, autostart_state, disable_autostart, enable_autostart, legacy_entry};
+pub use autostart::{
+    AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
+    enable_scheduler_task, legacy_entry, scheduler_task_state,
+};
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
@@ -255,6 +258,9 @@ pub struct Capabilities {
     pub gpu_preference: bool,
     /// Sucrose can start with the OS: a Run value (Windows), a LaunchAgent (macOS) or an XDG autostart file (Linux).
     pub autostart: bool,
+    /// Sucrose can start with the OS through a scheduled task for the current user ([`Platform::enable_scheduler_task`]):
+    /// the Windows Task Scheduler. Where this is `false` Scheduler startup cannot be chosen and says why (D-002).
+    pub scheduler_startup: bool,
     /// The window backdrop materials (Mica, Acrylic, Tabbed) can be shown behind a window (Windows 11 22H2 and later).
     /// Where this is `false` a stored backdrop is applied as none without changing the setting (D-22).
     pub window_backdrop: bool,
@@ -575,6 +581,27 @@ pub trait Platform: Send + Sync {
     /// caller maps it to one of the app's languages; macOS and Linux report none until their phases.
     fn os_ui_language(&self) -> Option<String> {
         None
+    }
+
+    /// Registers the scheduled task `name` (a folder and a name, see [`autostart::SCHEDULER_TASK`]) for the current user:
+    /// it starts `exe` with no arguments, with the folder of `exe` as working directory, when the user signs in, at the
+    /// limited run level and with no stored password. Writing it again updates it. The task of the C# app is refused as
+    /// a name. Fails with [`PlatformError::Unsupported`] where [`Capabilities::scheduler_startup`] is false.
+    fn enable_scheduler_task(&self, name: &str, exe: &Path) -> Result<(), PlatformError> {
+        let _ = (name, exe);
+        Err(PlatformError::Unsupported("scheduler startup"))
+    }
+
+    /// Removes the scheduled task `name`; a missing task is success, and the folder of the task is never removed.
+    fn disable_scheduler_task(&self, name: &str) -> Result<(), PlatformError> {
+        let _ = name;
+        Err(PlatformError::Unsupported("scheduler startup"))
+    }
+
+    /// What the OS says about the scheduled task `name` for `exe`: absent where there is no Task Scheduler.
+    fn scheduler_task_state(&self, name: &str, exe: &Path) -> AutostartState {
+        let _ = (name, exe);
+        AutostartState::default()
     }
 
     /// Asks the OS to give the Direct3D devices of the executable `exe` the GPU `preference` names (the per-app
