@@ -116,7 +116,7 @@
 "Portal.StatusBar.MemoryRenderer": "渲染器"
 "Portal.StatusBar.MemoryPortal": "界面"
 "Portal.GeneralSettingPage.ThemeMode": "应用程序主题"
-"Portal.GeneralSettingPage.ThemeMode.Description": "选择浅色主题、深色主题，或跟随系统设置。"
+"Portal.GeneralSettingPage.ThemeMode.Description": "选择明亮主题、深色主题，或跟随系统设置。"
 "Portal.GeneralSettingPage.ThemeMode.Light": "明亮"
 "Portal.GeneralSettingPage.ThemeMode.Dark": "深色"
 "Portal.GeneralSettingPage.ThemeMode.System": "跟随系统"

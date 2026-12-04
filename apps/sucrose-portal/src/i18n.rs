@@ -1484,6 +1484,24 @@ mod tests {
     }
 
     #[test]
+    fn chinese_names_the_light_and_dark_theme_with_the_labels_the_portal_draws() {
+        // The Application Theme description sits above its options, whose Light is "明亮" (legacy MenuLightTip "明亮主题")
+        // and Dark "深色"; Han characters count as letters, so the check is a plain "contains".
+        let text = |key: &str| rust_i18n::t!(key, locale = "zh").into_owned();
+        let description = text("Portal.GeneralSettingPage.ThemeMode.Description");
+        for key in [
+            "Portal.GeneralSettingPage.ThemeMode.Light",
+            "Portal.GeneralSettingPage.ThemeMode.Dark",
+        ] {
+            let label = text(key);
+            assert!(
+                description.contains(&label),
+                "zh {description:?} does not name {label:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
