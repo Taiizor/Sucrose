@@ -5,7 +5,10 @@
 //! Reading (the monitor list, the pictures, the slideshow state) changes nothing. Every write goes through
 //! [`set_wallpaper`] or [`disable_slideshow`]; nothing here runs at start-up or on its own.
 
-use std::{ffi::c_void, path::Path};
+use std::{
+    ffi::c_void,
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{
@@ -17,7 +20,8 @@ use windows::{
         UI::{
             Shell::{DSS_SLIDESHOW, DWPOS_FILL, DesktopWallpaper, IDesktopWallpaper},
             WindowsAndMessaging::{
-                SPI_SETDESKWALLPAPER, SPIF_SENDWININICHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+                SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDWININICHANGE, SPIF_UPDATEINIFILE,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
             },
         },
     },
@@ -84,44 +88,74 @@ fn take(text: PWSTR) -> String {
     }
 }
 
-/// The monitors in the order of `IDesktopWallpaper`'s index, each with its device path and the picture it shows now
-/// (empty when it shows none).
-fn listed(desktop: &IDesktopWallpaper) -> Result<Vec<OsWallpaper>, PlatformError> {
-    // SAFETY: plain COM calls on a live interface.
+/// The device paths of the shell's monitors in the order of `IDesktopWallpaper`'s index; a monitor the shell names with
+/// an empty path is left out.
+fn monitor_paths(desktop: &IDesktopWallpaper) -> Result<Vec<String>, PlatformError> {
+    // SAFETY: plain COM call on a live interface.
     let count = unsafe { desktop.GetMonitorDevicePathCount() }
         .map_err(|error| os_error("counting the monitors of the desktop wallpaper", &error))?;
-    let mut monitors = Vec::new();
+    let mut paths = Vec::new();
     for index in 0..count {
         // SAFETY: the index is below the count just read.
-        let path = match unsafe { desktop.GetMonitorDevicePathAt(index) } {
-            Ok(path) => take(path),
-            Err(error) => return Err(os_error("reading a monitor path of the desktop wallpaper", &error)),
-        };
-        if path.is_empty() {
-            continue;
-        }
-        let wide_path = wide(&path);
-        // SAFETY: `wide_path` is NUL-terminated and outlives the call.
-        let file = unsafe { desktop.GetWallpaper(PCWSTR(wide_path.as_ptr())) }
+        let path = unsafe { desktop.GetMonitorDevicePathAt(index) }
             .map(take)
-            .unwrap_or_default();
-        monitors.push(OsWallpaper {
-            monitor_path: path,
-            file: file.into(),
-        });
+            .map_err(|error| os_error("reading a monitor path of the desktop wallpaper", &error))?;
+        if !path.is_empty() {
+            paths.push(path);
+        }
     }
-    Ok(monitors)
+    Ok(paths)
 }
 
-/// The monitors and their pictures; empty when the shell object cannot be created. Reads only.
-pub(super) fn wallpapers() -> Vec<OsWallpaper> {
-    let Ok(_com) = Com::enter() else {
-        return Vec::new();
-    };
-    let Ok(desktop) = desktop() else {
-        return Vec::new();
-    };
-    listed(&desktop).unwrap_or_default()
+/// The picture the monitor `path` shows now; empty when it shows none.
+fn picture_of(desktop: &IDesktopWallpaper, path: &str) -> Result<PathBuf, PlatformError> {
+    let wide_path = wide(path);
+    // SAFETY: `wide_path` is NUL-terminated and outlives the call.
+    unsafe { desktop.GetWallpaper(PCWSTR(wide_path.as_ptr())) }
+        .map(|file| take(file).into())
+        .map_err(|error| os_error("reading the desktop wallpaper of a monitor", &error))
+}
+
+/// The monitors and their pictures. Reads only. A monitor count, a monitor path or a picture that cannot be read is an
+/// error and never "no monitor" or "no picture": the caller saves the user's picture from this answer before it writes.
+/// Where [`set_wallpaper`] falls back to the old call (COM cannot be entered or the shell object cannot be created), the
+/// answer is the one picture that call would replace, under an empty monitor path, so that it can be saved first.
+pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
+    let com = Com::enter();
+    let desktop = com.as_ref().ok().map(|_| desktop());
+    match desktop {
+        Some(Ok(desktop)) => monitor_paths(&desktop)?
+            .into_iter()
+            .map(|monitor_path| {
+                let file = picture_of(&desktop, &monitor_path)?;
+                Ok(OsWallpaper { monitor_path, file })
+            })
+            .collect(),
+        _ => Ok(vec![OsWallpaper {
+            monitor_path: String::new(),
+            file: picture_from_parameters()?,
+        }]),
+    }
+}
+
+/// The fallback of [`wallpapers`]: the one picture `SystemParametersInfoW(SPI_GETDESKWALLPAPER)` reports for every
+/// monitor (empty when there is none), as the legacy app read it. Reads only.
+fn picture_from_parameters() -> Result<PathBuf, PlatformError> {
+    // MAX_PATH wide characters, the size SPI_GETDESKWALLPAPER documents.
+    let mut picture = [0_u16; 260];
+    // SAFETY: `picture` is writable for the 260 wide characters passed as uiParam and outlives the call; flags 0 write
+    // nothing and broadcast nothing.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            picture.len() as u32,
+            Some(picture.as_mut_ptr().cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .map_err(|error| os_error("reading the desktop wallpaper", &error))?;
+    let length = picture.iter().position(|unit| *unit == 0).unwrap_or(picture.len());
+    Ok(String::from_utf16_lossy(&picture[..length]).into())
 }
 
 /// Sets `file` as the picture of the monitor `monitor_path`, or of every monitor with `None`, and fills it.
@@ -214,11 +248,15 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
     }
     let _com = Com::enter()?;
     let desktop = desktop()?;
-    let monitors = listed(&desktop)?;
     let mut changed = false;
-    for monitor in monitors.iter().filter(|monitor| !monitor.file.as_os_str().is_empty()) {
-        let monitor_id = wide(&monitor.monitor_path);
-        let picture = wide(&monitor.file.to_string_lossy());
+    for path in monitor_paths(&desktop)? {
+        // A monitor that shows no picture, or whose picture cannot be read, has nothing to set again.
+        let file = picture_of(&desktop, &path).unwrap_or_default();
+        if file.as_os_str().is_empty() {
+            continue;
+        }
+        let monitor_id = wide(&path);
+        let picture = wide(&file.to_string_lossy());
         // SAFETY: both strings are NUL-terminated and outlive the call.
         unsafe { desktop.SetWallpaper(PCWSTR(monitor_id.as_ptr()), PCWSTR(picture.as_ptr())) }
             .map_err(|error| os_error("setting the current desktop wallpaper as a static picture", &error))?;
@@ -235,7 +273,7 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{slideshow_to_disable, status_is_slideshow};
+    use super::{picture_from_parameters, slideshow_to_disable, status_is_slideshow};
 
     #[test]
     fn only_the_slideshow_bit_of_the_status_says_a_slideshow_is_set() {
@@ -254,5 +292,14 @@ mod tests {
         assert!(slideshow_to_disable(Some(true)));
         assert!(!slideshow_to_disable(Some(false)));
         assert!(!slideshow_to_disable(None), "an unknown state writes nothing");
+    }
+
+    /// The fallback read of `wallpapers` on the real desktop: one `SPI_GETDESKWALLPAPER` call, which changes nothing. It
+    /// prints nothing, because the answer is a path of the user.
+    #[test]
+    #[ignore = "reads the real desktop picture path; run by hand on Windows"]
+    fn the_old_call_reads_the_one_picture_of_every_monitor() {
+        let picture = picture_from_parameters().expect("SPI_GETDESKWALLPAPER answers");
+        assert!(picture.as_os_str().len() <= 260);
     }
 }

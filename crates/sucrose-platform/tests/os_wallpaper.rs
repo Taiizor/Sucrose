@@ -15,7 +15,7 @@ fn os_wallpaper_capability_follows_the_os() {
     );
     if !cfg!(windows) {
         let platform = current();
-        assert!(platform.os_wallpapers().is_empty());
+        assert_eq!(platform.os_wallpapers(), Ok(Vec::new()));
         assert_eq!(platform.slideshow_active(), None);
         assert!(platform.disable_slideshow().is_err());
         assert!(platform.set_os_wallpaper(None, std::path::Path::new("x.png")).is_err());
@@ -32,7 +32,9 @@ fn os_wallpaper_probe_lists_monitors_and_pictures() {
         println!("os wallpaper probe: not supported on this OS");
         return;
     }
-    let monitors = platform.os_wallpapers();
+    let monitors = platform
+        .os_wallpapers()
+        .expect("the shell's monitors and their pictures can be read");
     let pictures = monitors
         .iter()
         .filter(|monitor| !monitor.file.as_os_str().is_empty())

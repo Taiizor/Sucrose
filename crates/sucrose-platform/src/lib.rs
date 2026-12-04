@@ -306,7 +306,8 @@ pub struct Capabilities {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OsWallpaper {
     /// The monitor's device path as the shell's desktop wallpaper object names it; it equals [`MonitorInfo::device_path`]
-    /// of the same display.
+    /// of the same display. Empty for the one entry that stands for every monitor where that object cannot be created
+    /// and the older call of the OS answers instead (Windows: `SPI_GETDESKWALLPAPER`).
     pub monitor_path: String,
     /// The picture the monitor shows now; empty when it shows none (a colour).
     pub file: std::path::PathBuf,
@@ -850,9 +851,13 @@ pub trait Platform: Send + Sync {
     }
 
     /// The monitors of the OS desktop picture in the shell's index order, each with the picture it shows now. Reads only;
-    /// empty where [`Capabilities::os_wallpaper`] is false or the shell cannot be read.
-    fn os_wallpapers(&self) -> Vec<OsWallpaper> {
-        Vec::new()
+    /// empty where [`Capabilities::os_wallpaper`] is false.
+    ///
+    /// # Errors
+    /// When the shell's monitors or one of their pictures cannot be read. That is never answered as "no monitor" or "no
+    /// picture", because the caller saves the user's picture from this answer before it writes.
+    fn os_wallpapers(&self) -> Result<Vec<OsWallpaper>, PlatformError> {
+        Ok(Vec::new())
     }
 
     /// Sets `file` as the OS desktop picture of the monitor `monitor_path` (as [`OsWallpaper::monitor_path`] names it), or

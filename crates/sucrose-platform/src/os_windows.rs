@@ -227,7 +227,7 @@ impl Platform for Current {
         awake::system_execution_state()
     }
 
-    fn os_wallpapers(&self) -> Vec<crate::OsWallpaper> {
+    fn os_wallpapers(&self) -> Result<Vec<crate::OsWallpaper>, PlatformError> {
         os_wallpaper::wallpapers()
     }
 

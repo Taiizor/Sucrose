@@ -61,7 +61,10 @@ impl std::error::Error for OsWallpaperError {}
 /// What the OS is asked to do. The system implementation is [SystemOps].
 pub trait OsWallpaperOps {
     /// The monitors of the OS picture in the shell's index order with the picture each shows. Reads only.
-    fn monitors(&mut self) -> Vec<OsWallpaper>;
+    ///
+    /// # Errors
+    /// When the shell cannot be read: that is never an empty list or a monitor without a picture.
+    fn monitors(&mut self) -> Result<Vec<OsWallpaper>, OsWallpaperError>;
     /// Whether the background is a slideshow. Reads only.
     fn slideshow_active(&mut self) -> Option<bool>;
     /// Turns the slideshow off; whether anything changed.
@@ -81,8 +84,10 @@ impl SystemOps {
 }
 
 impl OsWallpaperOps for SystemOps {
-    fn monitors(&mut self) -> Vec<OsWallpaper> {
-        self.0.os_wallpapers()
+    fn monitors(&mut self) -> Result<Vec<OsWallpaper>, OsWallpaperError> {
+        self.0
+            .os_wallpapers()
+            .map_err(|error| OsWallpaperError::new(error.to_string()))
     }
 
     fn slideshow_active(&mut self) -> Option<bool> {
@@ -125,12 +130,14 @@ pub struct Inputs<'a> {
 
 /// Which file goes to which monitor, in the shell's index order (the same inputs give the same plan). Per display each
 /// monitor that plays gets the file of its theme, a monitor that plays nothing is left alone, and a monitor the shell
-/// does not know by its path is skipped. Span and Duplicate give one file for every monitor (`None`).
+/// does not know by its path is skipped (an entry of the shell without a path names no monitor and is never matched).
+/// Span and Duplicate give one file for every monitor (`None`).
 pub fn plan(inputs: &Inputs<'_>) -> Vec<(Option<String>, PathBuf)> {
     match inputs.mode {
         DisplayScreenType::PerDisplay => inputs
             .os_monitors
             .iter()
+            .filter(|monitor| !monitor.is_empty())
             .filter_map(|monitor| {
                 let target = inputs.targets.iter().find(|target| {
                     target
@@ -289,9 +296,11 @@ pub struct BackgroundRequest {
 
 /// Sets the Windows picture from the themes' thumbnails. In this order, and the first step that fails ends it: every
 /// thumbnail is resolved and checked (the file exists, a WebP decodes and its PNG is written to the Cache) with no OS or
-/// settings write; the picture the user has is saved through `save` once, when it is theirs; the slideshow is turned off when
-/// asked; then each planned monitor is set in the shell's index order. A missing thumbnail therefore changes nothing.
-/// Returns how many monitors (or the single "all monitors" entry) were set.
+/// settings write; the shell's monitors and their pictures are read; the picture the user has is saved through `save`
+/// once, when it is theirs; the slideshow is turned off when asked; then each planned monitor is set in the shell's index
+/// order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read: nothing is
+/// written before the picture it would replace is known. Returns how many monitors (or the single "all monitors"
+/// entry) were set.
 ///
 /// # Errors
 /// The reason the picture could not be set; it never names a path.
@@ -308,7 +317,7 @@ pub fn apply_background(
         let thumbnail = thumbnail_file(&request.library, &target.theme)?;
         files.insert(target.theme.clone(), wallpaper_file(&thumbnail, &request.cache)?);
     }
-    let monitors = ops.monitors();
+    let monitors = ops.monitors()?;
     let paths: Vec<String> = monitors.iter().map(|monitor| monitor.monitor_path.clone()).collect();
     let planned = plan(&Inputs {
         mode: request.mode,
@@ -726,6 +735,8 @@ mod tests {
     struct Fake {
         log: Log,
         monitors: Vec<OsWallpaper>,
+        /// The shell cannot be read.
+        unreadable: bool,
         slideshow: Option<bool>,
         disable: Result<bool, OsWallpaperError>,
         fail_set_at: Option<usize>,
@@ -743,6 +754,7 @@ mod tests {
                         file: PathBuf::from(file),
                     })
                     .collect(),
+                unreadable: false,
                 slideshow: Some(false),
                 disable: Ok(true),
                 fail_set_at: None,
@@ -752,9 +764,12 @@ mod tests {
     }
 
     impl OsWallpaperOps for Fake {
-        fn monitors(&mut self) -> Vec<OsWallpaper> {
+        fn monitors(&mut self) -> Result<Vec<OsWallpaper>, OsWallpaperError> {
             self.log.borrow_mut().push("monitors".to_owned());
-            self.monitors.clone()
+            if self.unreadable {
+                return Err(OsWallpaperError::new("the shell cannot be read"));
+            }
+            Ok(self.monitors.clone())
         }
 
         fn slideshow_active(&mut self) -> Option<bool> {
@@ -853,6 +868,14 @@ mod tests {
             mode: DisplayScreenType::PerDisplay,
             targets: &[target(None, "A")],
             os_monitors: &os,
+            files: &files(&[("A", "a.png")]),
+        });
+        assert!(planned.is_empty());
+        // The entry without a path (the shell object is missing) names no monitor, whatever a target says.
+        let planned = plan(&Inputs {
+            mode: DisplayScreenType::PerDisplay,
+            targets: &[target(Some(""), "A"), target(Some("m-a"), "A")],
+            os_monitors: &[String::new()],
             files: &files(&[("A", "a.png")]),
         });
         assert!(planned.is_empty());
@@ -1133,6 +1156,63 @@ mod tests {
 
         assert!(result.is_err());
         assert!(writes(&log).is_empty(), "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_read_changes_nothing() {
+        let scratch = Scratch::new("unreadable");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        // Every monitor in Duplicate and Span, one monitor in Per display: the picture that would be replaced is not
+        // known, so nothing is saved and nothing is written, and the apply fails (it is not "no monitor to set").
+        for mode in [
+            DisplayScreenType::SameDuplicate,
+            DisplayScreenType::SpanAcross,
+            DisplayScreenType::PerDisplay,
+        ] {
+            let log = new_log();
+            let mut ops = Fake::new(&log, &[("m-a", r"C:\Pictures\mine.jpg")]);
+            ops.unreadable = true;
+            let mut asked = request(&scratch, mode, vec![target(Some("m-a"), "A")]);
+            asked.disable_slideshow = true;
+            let mut saves = 0;
+
+            let result = apply_background(&mut ops, &asked, &mut |_| {
+                saves += 1;
+                Ok(())
+            });
+
+            assert!(result.is_err(), "{mode:?}");
+            assert_eq!(*log.borrow(), vec!["monitors"], "{mode:?}");
+            assert_eq!(saves, 0, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_one_picture_of_a_missing_shell_object_is_saved_before_every_monitor_is_set() {
+        let scratch = Scratch::new("old-call");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        // The shell object cannot be created: the read answers with the one picture of the old call, under no path.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("", r"C:\Pictures\mine.jpg")]);
+        let order = Rc::clone(&log);
+
+        let set = apply_background(
+            &mut ops,
+            &request(
+                &scratch,
+                DisplayScreenType::SameDuplicate,
+                vec![target(Some("m-a"), "A")],
+            ),
+            &mut |path| {
+                assert_eq!(path, r"C:\Pictures\mine.jpg");
+                order.borrow_mut().push("save".to_owned());
+                Ok(())
+            },
+        )
+        .expect("the apply");
+
+        assert_eq!(set, 1);
+        assert_eq!(*log.borrow(), vec!["monitors", "save", "set all"]);
     }
 
     #[test]
