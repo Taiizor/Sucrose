@@ -108,7 +108,7 @@ coverage:
         ref: "crates/sucrose-ipc/tests/socket.rs#each_end_names_the_process_of_the_other"
         status: pass
     human_judgment: true
-    rationale: "Windows may still show the prompt as a flashing taskbar button; this needs the maintainer's real prompt at the 05-18 checkpoint"
+    rationale: "Windows may still show the prompt as a flashing taskbar button; this needs the maintainer's real prompt at the 05-18 checkpoint. No step of 05-18-PLAN asks where the prompt appeared (S4 and S3 ask for the toast, the select and the note under the row), so the orchestrator of the review carries that question to the checkpoint (post-execution review, MH-3)"
   - id: D6
     description: "The Keep button reads Keep Current Startup and the 25 legacy files no longer define the key"
     requirement: UI-04
@@ -228,7 +228,7 @@ Not run: no Linux or macOS build (the `peer_creds` Pid is an i32 there; the conv
 
 | Flag | File | Description |
 |------|------|-------------|
-| threat_flag: process-handoff | apps/sucrose-portal/src/ipc.rs | The Portal reads the pid of the other end of its own per-user pipe and lets that process take the foreground once. It sends nothing new and widens no endpoint; the effect on the UAC prompt is unverified until 05-18. |
+| threat_flag: process-handoff | apps/sucrose-portal/src/ipc.rs | The Portal reads the pid of the other end of its own per-user pipe and lets that process take the foreground once. It sends nothing new and widens no endpoint; the effect on the UAC prompt is unverified: no step of 05-18-PLAN asks where the prompt appears, and the orchestrator of the review carries the question to the 05-18 checkpoint (post-execution review, MH-3). |
 
 ## Known Stubs
 
@@ -240,7 +240,9 @@ None - no external service configuration required.
 
 ## Next Phase Readiness
 
-05-18 step S3 is the real-machine proof of Priority through the maintainer's own UAC prompt, including whether the prompt comes to the front after the foreground grant and whether the dialog and the footer alert look right. 05-14..05-17 bring back the translations of the Keep button.
+- What 05-18 holds for this plan, as planned: S4 (the Windows permission window refused), S3 (allowed) and S5 (None, allowed) are the real-machine run of Priority through the maintainer's own UAC prompt. S4 asks that the error toast appears and the select returns to Normal, S3 that the select stays on Priority and the note appears under the row, S5 names no expectation. Where the Windows permission window appears is asked in no step, and neither is the look of the confirmation. This summary first said that S3 includes whether the prompt comes to the front after the foreground grant and whether the dialog and the footer alert look right; that was wrong (post-execution review, MH-3).
+- For the checkpoint, carried there by the orchestrator of the review (05-18-PLAN.md is not edited by this plan): at S4, the first real prompt of the run, and at S3, whether the Windows permission window opened in front of the Portal or stayed a flashing taskbar button. The answer goes into the 05-18 SUMMARY and into the Priority sentence of the FEATURES startup row, which until then says that the effect of the foreground grant is unverified.
+- 05-14..05-17 bring back the translations of the Keep button.
 
 ## Self-Check: PASSED
 
