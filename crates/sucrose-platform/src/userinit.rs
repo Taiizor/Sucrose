@@ -201,6 +201,24 @@ pub fn has_token(current: &str, ours: &str) -> bool {
     tokens(current).into_iter().any(|token| same_path(token, ours))
 }
 
+/// Whether a read of the Userinit value shows a token that is `ours`, for a caller that has to tell "not there" from
+/// "cannot say" ([`crate::Platform::userinit_exists`]); `read` is what the read gave.
+///
+/// A value that is missing or is not a plain string ([`UserinitError::NotPlainString`]) is `Ok(false)`, not an error:
+/// the elevated verb never writes a token into such a value and refuses to change one, so there is no token of
+/// Sucrose's own that a removal could take out, and an error here would keep a stored Priority from ever being left
+/// (every try would ask the user and end in that refusal).
+///
+/// # Errors
+/// The error of a read that failed (access denied or another registry error): whether the token is there is not known.
+pub fn token_exists(read: Result<String, UserinitError>, ours: &str) -> Result<bool, UserinitError> {
+    match read {
+        Ok(value) => Ok(has_token(&value, ours)),
+        Err(UserinitError::NotPlainString) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// `current` with `ours` added: every token kept in order, `ours` last, the value ending with a comma. When a
 /// token already is `ours` the value is returned as it is, so nothing is written for it.
 ///
@@ -541,6 +559,21 @@ mod tests {
             EXIT_NOT_KEPT
         );
         assert_eq!(mismatch.value, DEFAULT);
+    }
+
+    #[test]
+    fn userinit_a_read_that_failed_is_not_an_absent_token() {
+        let present = format!("{DEFAULT}{OURS},");
+        assert_eq!(token_exists(Ok(present), OURS), Ok(true));
+        assert_eq!(token_exists(Ok(DEFAULT.to_owned()), OURS), Ok(false));
+        // No such value, or one the elevated verb refuses to change: nothing of Sucrose's own can be removed there.
+        assert_eq!(token_exists(Err(UserinitError::NotPlainString), OURS), Ok(false));
+        // The read itself failed (access denied here): "cannot say" must not be read as "not there".
+        let denied = UserinitError::Registry {
+            context: "RegOpenKeyExW",
+            code: -2_147_024_891,
+        };
+        assert_eq!(token_exists(Err(denied.clone()), OURS), Err(denied));
     }
 
     #[test]

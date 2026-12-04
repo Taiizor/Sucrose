@@ -193,6 +193,10 @@ impl Platform for Current {
         userinit::userinit_state(exe)
     }
 
+    fn userinit_exists(&self, exe: &Path) -> Result<bool, PlatformError> {
+        userinit::userinit_exists(exe)
+    }
+
     fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
         audio_session::set_process_tree_volume(root_pid, level, muted)
     }

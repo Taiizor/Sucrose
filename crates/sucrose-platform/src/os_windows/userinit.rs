@@ -25,7 +25,7 @@ use windows::{
 use super::autostart::{Key, is_missing, read_value, wide, write_text};
 use crate::{
     AutostartState, ElevatedVerb, PlatformError,
-    userinit::{UserinitError, UserinitStore, has_token, iso_utc, run_verb_with},
+    userinit::{UserinitError, UserinitStore, has_token, iso_utc, run_verb_with, token_exists},
 };
 
 /// The key that holds the value Windows starts at sign-in.
@@ -129,6 +129,21 @@ pub(crate) fn userinit_state(exe: &Path) -> AutostartState {
         entry_present: present,
         ..AutostartState::default()
     }
+}
+
+/// See [`crate::Platform::userinit_exists`]: the same read, with a read that failed kept apart from a token that is not
+/// there. A path that is not text cannot be a token.
+pub(crate) fn userinit_exists(exe: &Path) -> Result<bool, PlatformError> {
+    let Some(ours) = exe.to_str() else {
+        return Ok(false);
+    };
+    token_exists(read_userinit(), ours).map_err(|error| match error {
+        UserinitError::Registry { context, code } => PlatformError::Os { context, code },
+        other => PlatformError::Failed {
+            context: "reading Userinit",
+            message: other.to_string(),
+        },
+    })
 }
 
 /// The registry behind [`UserinitStore`].

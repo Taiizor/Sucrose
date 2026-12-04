@@ -45,7 +45,8 @@ pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{
     AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
-    enable_scheduler_task, legacy_entry, run_elevated, scheduler_task_exists, scheduler_task_state, userinit_state,
+    enable_scheduler_task, legacy_entry, run_elevated, scheduler_task_exists, scheduler_task_state, userinit_exists,
+    userinit_state,
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
@@ -774,6 +775,18 @@ pub trait Platform: Send + Sync {
     fn userinit_state(&self, exe: &Path) -> AutostartState {
         let _ = exe;
         AutostartState::default()
+    }
+
+    /// Whether Sucrose's own path (`exe`) is a token of the machine-wide Userinit value, for a caller that has to know
+    /// whether the token is gone: [`Platform::userinit_state`] reports a value it cannot read as absent. `Ok(false)` where
+    /// there is no such value (every OS but Windows, and a missing key or value there) and for a value that is not a
+    /// plain string, which the elevated verb never writes to and refuses to change ([`userinit::token_exists`]).
+    ///
+    /// # Errors
+    /// The read itself failed (access denied or another registry error): whether the token is there is not known.
+    fn userinit_exists(&self, exe: &Path) -> Result<bool, PlatformError> {
+        let _ = exe;
+        Ok(false)
     }
 }
 

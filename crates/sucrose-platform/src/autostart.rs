@@ -362,6 +362,17 @@ pub fn userinit_state(exe: &Path) -> AutostartState {
     crate::current().userinit_state(exe)
 }
 
+/// Whether Sucrose's own path is a token of the machine-wide Userinit value, with "cannot say" kept apart from "not
+/// there": `Ok(false)` on every OS without such a value, for a missing value and for one that is not a plain string;
+/// see [`crate::Platform::userinit_exists`]. [`userinit_state`] counts a value it cannot read as absent; this is the
+/// read for "is the token gone".
+///
+/// # Errors
+/// The read itself failed (access denied or another registry error).
+pub fn userinit_exists(exe: &Path) -> Result<bool, PlatformError> {
+    crate::current().userinit_exists(exe)
+}
+
 /// Whether the C# app has a start entry (the Run value "Sucrose" or its scheduled task) on Windows; false elsewhere.
 /// Read-only, and it may start a short-lived process, so the caller runs it off the UI thread and only when asked.
 pub fn legacy_entry() -> bool {

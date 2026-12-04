@@ -91,8 +91,10 @@ impl StartupOs for SystemStartup {
             StartupMode::Normal => Ok(sucrose_platform::autostart_state(exe).entry_present),
             // A task of that name, whatever it starts; `Ok(false)` where there is no Task Scheduler.
             StartupMode::Scheduler => sucrose_platform::scheduler_task_exists(SCHEDULER_TASK),
-            // The token in the Userinit value, read without elevation; a value that cannot be read counts as absent.
-            StartupMode::Priority => Ok(sucrose_platform::userinit_state(exe).entry_present),
+            // The token in the Userinit value, read without elevation: `Ok(false)` where there is no such value, an
+            // error when the read itself fails, so [`present`] lets the stored mode decide instead of reading "cannot
+            // say" as "gone" for the one machine-wide entry.
+            StartupMode::Priority => sucrose_platform::userinit_exists(exe),
             StartupMode::None => Ok(false),
         }
     }
@@ -1162,6 +1164,136 @@ mod tests {
                 .any(|(mode, result)| *mode == PRIORITY
                     && *result == Err(PlatformError::Elevate(ElevateError::UacRefused))),
             "{results:?}"
+        );
+    }
+
+    #[test]
+    fn a_stored_priority_whose_token_cannot_be_read_is_removed_before_none_is_stored() {
+        // The Userinit value cannot be read (`exists` is an error): with Priority stored the token counts as there, so
+        // None asks for its removal instead of storing 0 with the token left.
+        let scratch = Scratch::new("priority-unreadable-none");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs {
+            unreadable: vec![PRIORITY],
+            ..FakeOs::with(&[PRIORITY])
+        };
+
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+
+        assert_eq!(stored(&host), 0);
+        assert!(!os.has(PRIORITY), "the token went");
+        assert_eq!(
+            os.calls(),
+            [("disable", NORMAL), ("disable", SCHEDULER), ("disable", PRIORITY)],
+            "the removal is asked for once, after the cheap ones"
+        );
+    }
+
+    #[test]
+    fn a_stored_priority_whose_token_can_be_neither_read_nor_removed_stays_stored() {
+        // A refused prompt and a removal that failed both leave a token that cannot be read: it is not known to be gone,
+        // so Priority stays stored.
+        for (name, refused, expected) in [
+            ("priority-unreadable-refused", true, StartupChange::UacRefused),
+            ("priority-unreadable-failed", false, StartupChange::Failed),
+        ] {
+            let scratch = Scratch::new(name);
+            let mut host = saved_host(&scratch, 2);
+            let os = FakeOs {
+                unreadable: vec![PRIORITY],
+                uac_refused: if refused { vec![PRIORITY] } else { Vec::new() },
+                fail_disable: if refused { Vec::new() } else { vec![PRIORITY] },
+                ..FakeOs::with(&[PRIORITY])
+            };
+
+            assert_eq!(
+                set_startup(StartupMode::None, exe(), &os, &mut host),
+                expected,
+                "{name}"
+            );
+
+            assert_eq!(stored(&host), 2, "{name}: RunStartup stays");
+            assert!(os.has(PRIORITY), "{name}: the token stays");
+        }
+
+        // Leaving for another mode: the new entry is taken back and Priority stays.
+        let scratch = Scratch::new("priority-unreadable-to-normal");
+        let mut host = saved_host(&scratch, 2);
+        let os = FakeOs {
+            unreadable: vec![PRIORITY],
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[PRIORITY])
+        };
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::UacRefused);
+
+        assert_eq!(stored(&host), 2);
+        assert!(os.has(PRIORITY) && !os.has(NORMAL), "the token is the only entry");
+    }
+
+    #[test]
+    fn a_token_that_cannot_be_read_is_never_asked_for_while_another_mode_is_stored() {
+        // Priority was never asked for here, so "cannot say" does not cost a prompt: the request goes on as before.
+        let scratch = Scratch::new("priority-unreadable-not-stored");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs {
+            unreadable: vec![PRIORITY],
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL])
+        };
+
+        assert_eq!(set_startup(SCHEDULER, exe(), &os, &mut host), StartupChange::Scheduled);
+        assert_eq!(stored(&host), 3);
+        assert_eq!(
+            set_startup(StartupMode::None, exe(), &os, &mut host),
+            StartupChange::Disabled
+        );
+        assert_eq!(stored(&host), 0);
+
+        assert!(
+            os.calls().iter().all(|call| *call != ("disable", PRIORITY)),
+            "{:?}",
+            os.calls()
+        );
+    }
+
+    #[test]
+    fn remove_all_startup_entries_tries_a_token_it_cannot_read() {
+        // The Round E cleanup: a token that cannot be read is tried once, as the removal of an absent token writes nothing.
+        let os = FakeOs {
+            unreadable: vec![PRIORITY],
+            ..FakeOs::with(&[NORMAL, PRIORITY])
+        };
+
+        let results = remove_all_startup_entries(&os, exe());
+
+        assert!(results.iter().all(|(_, result)| result.is_ok()), "{results:?}");
+        assert_eq!(
+            os.calls().iter().filter(|call| **call == ("disable", PRIORITY)).count(),
+            1,
+            "{:?}",
+            os.calls()
+        );
+        assert!(!os.has(PRIORITY) && !os.has(NORMAL));
+
+        // A refusal there is reported for Priority, never as success.
+        let os = FakeOs {
+            unreadable: vec![PRIORITY],
+            uac_refused: vec![PRIORITY],
+            ..FakeOs::default()
+        };
+        let results = remove_all_startup_entries(&os, exe());
+        assert_eq!(
+            results.last(),
+            Some(&(PRIORITY, Err(PlatformError::Elevate(ElevateError::UacRefused)))),
+            "{results:?}"
+        );
+        assert_eq!(
+            os.calls().iter().filter(|call| **call == ("disable", PRIORITY)).count(),
+            1
         );
     }
 

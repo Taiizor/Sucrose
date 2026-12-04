@@ -138,6 +138,17 @@ fn a_path_that_would_break_the_value_is_refused() {
     }
 }
 
+/// Where there is no Userinit value the token is known to be absent: an error would make a stored Priority count as
+/// there (the service's rule for an entry it cannot read) and keep the user from leaving it.
+#[cfg(not(windows))]
+#[test]
+fn an_os_without_a_userinit_value_has_no_token_and_no_read_error() {
+    let exe = std::path::Path::new("/opt/sucrose/sucrose");
+
+    assert_eq!(sucrose_platform::userinit_exists(exe), Ok(false));
+    assert!(!sucrose_platform::userinit_state(exe).entry_present);
+}
+
 /// Reads the real Userinit value (read-only, never writes), adds a test path and removes it in memory, and compares
 /// with the original. The original is printed for the SUMMARY.
 #[cfg(windows)]
