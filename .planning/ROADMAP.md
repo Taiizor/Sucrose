@@ -565,7 +565,7 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: 11/20 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Rounds B..F are planned after Round A executes, 05-CONTEXT D-01)
+**Plans**: 12/20 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Rounds B..F are planned after Round A executes, 05-CONTEXT D-01)
 Plans:
 **Wave 1**
 - [x] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
@@ -601,7 +601,7 @@ Plans:
 - [x] 05-11-PLAN.md — Stay Awake as an optional module and the live Hide desktop icons toggle (DESK-11, DESK-08)
 
 **Wave 12** *(blocked on Wave 11 completion)*
-- [ ] 05-12-PLAN.md — The Windows picture from the theme thumbnail per monitor and the slideshow rows (DESK-09)
+- [x] 05-12-PLAN.md — The Windows picture from the theme thumbnail per monitor and the slideshow rows (DESK-09)
 
 **Wave 13** *(blocked on Wave 12 completion)*
 - [ ] 05-13-PLAN.md — SETTING_ROWS completeness table and the Internet Agent row (UI-04 partial)
@@ -687,7 +687,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
-| 5. M4 — Product features | 11/20 | In Progress | - |
+| 5. M4 — Product features | 12/20 | In Progress | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
