@@ -435,12 +435,13 @@ fn parse_destination(text: &str) -> Result<PathBuf, MoveOutcome> {
     }
 }
 
-/// Brings the keep-awake module in step with the state of the service (DESK-11): the setting, the wallpapers that show a
-/// frame and play, and what a performance rule does to them. The one place that starts, holds, releases or drops it; a
-/// service that is closing wants nothing held.
+/// Brings the keep-awake module in step with the state of the service (DESK-11): the setting and the wallpapers that
+/// play with no rule pausing or closing them ([`Fleet::awake_inputs`]). The one place that starts, holds, releases or
+/// drops it; a service that is closing wants nothing held.
 fn refresh_keep_awake(module: &mut Option<KeepAwake>, host: &SettingsHost, fleet: &Fleet, quitting: bool) {
     let stay_awake = host.settings().engine.stay_awake && !quitting;
-    keep_awake::follow(module, stay_awake, fleet.playing.len(), fleet.rule_state());
+    let (playing, rule) = fleet.awake_inputs();
+    keep_awake::follow(module, stay_awake, playing, rule);
 }
 
 /// The answer to a [`PortalRequest::GetDesktopIcons`] (`wanted` is `None`: the state is only read) or a
@@ -6855,6 +6856,30 @@ impl Fleet {
             Some((_, PerformanceType::Close)) => RuleState::Closed,
             Some((_, PerformanceType::Pause)) => RuleState::Paused,
             _ => RuleState::None,
+        }
+    }
+
+    /// What Stay Awake is told (DESK-11): how many wallpapers play with no rule pausing or closing them, and what a
+    /// rule does to the wallpaper when there is none. A rule can act on some monitors only (the fullscreen rule with
+    /// the scope "Only that screen"), so the rule that is active says nothing about a wallpaper on another monitor:
+    /// each playing renderer is asked about by its own monitor, and while one of them plays freely the rule state is
+    /// `None`. A renderer whose monitor lost its wallpaper (removed, unplugged, closed from the tray) was told to close
+    /// and no longer counts, also before its exit is seen.
+    fn awake_inputs(&self) -> (usize, RuleState) {
+        let held = |monitor: &str| {
+            self.governor
+                .as_ref()
+                .is_some_and(|governor| governor.pauses(monitor) || governor.closes(monitor))
+        };
+        let free = self
+            .playing
+            .iter()
+            .filter(|slot| self.slots.monitor_of(**slot).is_some_and(|monitor| !held(monitor)))
+            .count();
+        if free > 0 {
+            (free, RuleState::None)
+        } else {
+            (0, self.rule_state())
         }
     }
 
@@ -14350,5 +14375,135 @@ mod tests {
                 failed: true
             }
         );
+    }
+
+    /// A governor whose fullscreen condition, with the scope `scope`, acted with `action` while a fullscreen window
+    /// covered `covered` of the surfaces `all`.
+    fn fullscreen_on(action: PerformanceType, scope: FullScreenScope, covered: &[&str], all: &[&str]) -> Governor {
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<String>>();
+        let mut governor = Governor::new(RuleSet::from_settings(&Backgroundog {
+            performance_counter: true,
+            fullscreen: action,
+            full_screen_scope: scope,
+            screen_saver_performance: PerformanceType::Resume,
+            session_performance: PerformanceType::Resume,
+            console_performance: PerformanceType::Resume,
+            sleep_performance: PerformanceType::Resume,
+            lock_performance: PerformanceType::Resume,
+            ..Backgroundog::default()
+        }));
+        let signals = Signals {
+            fullscreen: ids(covered),
+            ..Signals::default()
+        };
+        let all = ids(all);
+        for _ in 0..50 {
+            governor.evaluate(&signals, &all, true);
+            if governor.state().is_some() {
+                return governor;
+            }
+        }
+        panic!("the rule never acted");
+    }
+
+    #[test]
+    fn stay_awake_holds_for_the_wallpaper_a_rule_of_one_monitor_leaves_playing() {
+        // Per display and Duplicate both have one renderer per monitor.
+        for mode in [DisplayScreenType::PerDisplay, DisplayScreenType::SameDuplicate] {
+            for (action, state) in [
+                (PerformanceType::Pause, RuleState::Paused),
+                (PerformanceType::Close, RuleState::Closed),
+            ] {
+                let mut fleet = fleet_of(&[("a", true), ("b", false)], &["a", "b"]);
+                fleet.placement.mode = mode;
+                assert_eq!(fleet.awake_inputs(), (2, RuleState::None), "no rule: both count");
+
+                // "Only that screen": the fullscreen window is on a, so only a's renderer is paused or closed.
+                fleet.governor = Some(fullscreen_on(
+                    action,
+                    FullScreenScope::AffectedMonitor,
+                    &["a"],
+                    &["a", "b"],
+                ));
+                assert_eq!(fleet.rule_state(), state, "the rule is active ({mode:?}, {action:?})");
+                let (playing, rule) = fleet.awake_inputs();
+                assert_eq!(
+                    (playing, rule),
+                    (1, RuleState::None),
+                    "b plays on ({mode:?}, {action:?})"
+                );
+                assert!(keep_awake::wanted(true, playing, rule));
+                // The exit of a renderer the rule closed changes nothing for the one that plays.
+                let a = fleet.slots.slot_of("a").expect("a slot");
+                fleet.playing.remove(&a);
+                assert_eq!(fleet.awake_inputs(), (1, RuleState::None));
+
+                // The window covers both monitors: every wallpaper is paused or closed.
+                let mut fleet = fleet_of(&[("a", true), ("b", false)], &["a", "b"]);
+                fleet.placement.mode = mode;
+                fleet.governor = Some(fullscreen_on(
+                    action,
+                    FullScreenScope::AffectedMonitor,
+                    &["a", "b"],
+                    &["a", "b"],
+                ));
+                let (playing, rule) = fleet.awake_inputs();
+                assert_eq!((playing, rule), (0, state), "both are held ({mode:?}, {action:?})");
+                assert!(!keep_awake::wanted(true, playing, rule));
+
+                // "All screens": a window on a alone holds every wallpaper.
+                fleet.governor = Some(fullscreen_on(action, FullScreenScope::AllMonitors, &["a"], &["a", "b"]));
+                let (playing, rule) = fleet.awake_inputs();
+                assert_eq!(
+                    (playing, rule),
+                    (0, state),
+                    "all monitors are held ({mode:?}, {action:?})"
+                );
+                assert!(!keep_awake::wanted(true, playing, rule));
+            }
+        }
+    }
+
+    #[test]
+    fn stay_awake_holds_nothing_while_a_fullscreen_window_covers_a_part_of_a_span() {
+        // In Span one renderer plays on a surface that lies over every monitor.
+        let mut fleet = fleet_of(&[(SPAN_TARGET, true)], &[SPAN_TARGET]);
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        assert_eq!(fleet.awake_inputs(), (1, RuleState::None));
+
+        // A fullscreen window on one monitor covers the span surface, whatever the scope says.
+        let covered = covered_surfaces(vec![D1.to_owned()], &fleet.monitor_ids(), SPAN_TARGET);
+        let covered: Vec<&str> = covered.iter().map(String::as_str).collect();
+        for scope in [FullScreenScope::AffectedMonitor, FullScreenScope::AllMonitors] {
+            fleet.governor = Some(fullscreen_on(PerformanceType::Pause, scope, &covered, &[SPAN_TARGET]));
+
+            let (playing, rule) = fleet.awake_inputs();
+
+            assert_eq!((playing, rule), (0, RuleState::Paused), "{scope:?}");
+            assert!(!keep_awake::wanted(true, playing, rule));
+        }
+    }
+
+    #[test]
+    fn stay_awake_holds_nothing_after_the_wallpaper_was_closed_from_the_tray() {
+        let (mut fleet, renderers, _logs) = recording_fleet(&both_monitors());
+        for slot in fleet.slots.active_slots() {
+            fleet.playing.insert(slot);
+        }
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        assert_eq!(fleet.awake_inputs(), (2, RuleState::None));
+
+        assert_eq!(fleet.close_by_user(&ctx), 2);
+
+        // The renderers were told to close and their exits have not been seen yet: they count no more.
+        assert!(fleet.closed_by_user);
+        assert_eq!(fleet.playing.len(), 2);
+        let (playing, rule) = fleet.awake_inputs();
+        assert_eq!((playing, rule), (0, RuleState::None));
+        assert!(!keep_awake::wanted(true, playing, rule));
     }
 }
