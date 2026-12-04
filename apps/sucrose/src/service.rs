@@ -4799,7 +4799,8 @@ struct Fleet {
     /// When the fullscreen rule paused the renderer of a slot, until it resumes: the time that was paused.
     paused_since: HashMap<u8, Instant>,
     /// A display mode change was saved while a fullscreen rule had the wallpaper paused or closed: the fleet places the
-    /// renderers again when the rule lets go (D-02).
+    /// renderers again when the rule lets go (D-02). A snapshot applied while the user has the wallpaper closed from the
+    /// tray drops it: opening the wallpaper places every monitor by the mode as saved.
     replan_pending: bool,
     /// The Engine Volume as saved, 0..=100: what the wallpapers play at while no sound rule silences them (PLAY-02).
     volume: u8,
@@ -5637,6 +5638,9 @@ impl Fleet {
         log_monitors_identified(&monitors);
         self.connected.clone_from(&monitors);
         if self.closed_by_user {
+            // No display mode change waits for a rule to let go either: Open Wallpaper or a Use places every monitor by
+            // the mode as saved, and a change that stayed kept here would be tried again on every evaluation.
+            self.replan_pending = false;
             tracing::info!("the wallpaper is closed from the tray, no renderer is placed");
             return Applied::default();
         }
@@ -10332,6 +10336,94 @@ mod tests {
         let nine = fleet.slots.slot_of(D9).expect("a slot");
         assert!(sent_to(&renderers, &logs, nine).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Platform that reports the given monitors and counts how often it is asked for them.
+    struct CountedMonitors {
+        monitors: Vec<MonitorInfo>,
+        asked: AtomicU64,
+    }
+
+    impl sucrose_platform::Platform for CountedMonitors {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> sucrose_platform::Capabilities {
+            sucrose_platform::Capabilities::default()
+        }
+
+        fn monitors(&self) -> Vec<MonitorInfo> {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            self.monitors.clone()
+        }
+    }
+
+    #[test]
+    fn a_kept_display_mode_change_is_tried_once_while_the_wallpaper_is_closed_from_the_tray_and_open_applies_it() {
+        // The tray Close comes before the rule and the mode change, or after them: both end in the same state.
+        for close_first in [true, false] {
+            let name = if close_first {
+                "closed-then-kept"
+            } else {
+                "kept-then-closed"
+            };
+            let (mut fleet, renderers, _logs, _host, dir) =
+                per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), name);
+            let supervisor = no_spawn_supervisor();
+            let ctx = Ctx {
+                supervisor: &supervisor,
+                renderers: &renderers,
+            };
+            let platform = CountedMonitors {
+                monitors: both_monitors(),
+                asked: AtomicU64::new(0),
+            };
+            if close_first {
+                fleet.close_by_user(&ctx);
+            }
+            fleet.governor = Some(triggered(PerformanceType::Pause, &[D1, D9]));
+            duplicate_of_main(&mut fleet);
+            assert_eq!(fleet.replan(&platform, false, &ctx), Applied::default());
+            assert!(fleet.replan_pending, "the change is kept for the rule to let go");
+            if !close_first {
+                fleet.close_by_user(&ctx);
+            }
+            assert!(fleet.closed_by_user && fleet.monitors.is_empty());
+
+            // The fullscreen window is gone. The rule lets go on its third sample and stays armed, so its timer keeps
+            // evaluating every second.
+            for _ in 0..10 {
+                fleet.governor_evaluate(&Signals::default(), true, &platform, &ctx);
+            }
+
+            assert_eq!(fleet.rule_state(), RuleState::None, "{name}");
+            assert!(fleet.governor.is_some(), "the rule is still armed ({name})");
+            assert_eq!(
+                platform.asked.load(Ordering::Relaxed),
+                1,
+                "the monitors are read once when the rule lets go, not on every evaluation ({name})"
+            );
+            assert!(
+                !fleet.replan_pending,
+                "nothing is kept: opening the wallpaper places every monitor ({name})"
+            );
+            assert!(
+                fleet.closed_by_user && fleet.monitors.is_empty(),
+                "nothing was placed ({name})"
+            );
+
+            let applied = fleet.open_by_user(both_monitors(), &ctx);
+
+            // This supervisor starts no process, so the start that was tried for both monitors reads as a failure.
+            assert_eq!(applied, Applied { started: 0, failed: 2 }, "{name}");
+            assert_eq!(
+                placed_themes(&fleet),
+                [(D1, "main"), (D9, "main")],
+                "Open Wallpaper places by the display mode that was saved meanwhile ({name})"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
