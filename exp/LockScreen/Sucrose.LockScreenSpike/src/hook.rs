@@ -300,10 +300,11 @@ pub fn tick_interval() -> Duration {
     Duration::from_millis(1000 / FRAME_RATE)
 }
 
-/// One lock screen image as the swap logic sees it: the XAML `Image` inside LogonUI, plain data in the tests.
-pub trait ImageElement: Clone {
+/// One lock screen image as the swap logic sees it: the XAML `Image` inside LogonUI, plain data in the tests. Two
+/// elements are equal when they are the same object (COM identity for XAML), and so are two sources.
+pub trait ImageElement: Clone + PartialEq {
     /// What the image shows (`ImageSource` in XAML).
-    type Source: Clone;
+    type Source: Clone + PartialEq;
     /// How the image scales its source (`Stretch` in XAML).
     type Stretch: Copy;
     /// The current source; `None` when the image has none.
@@ -326,21 +327,45 @@ pub fn null_as_none<T>(result: windows::core::Result<T>) -> windows::core::Resul
     }
 }
 
+/// True on the ticks that scan the tree: once a second, also after both images were swapped, so a picture LogonUI sets
+/// again or an element it rebuilds is noticed (legacy §4.3 keeps scanning at 1000 ms once both are found).
+#[must_use]
+pub fn scan_due(ticks: u64) -> bool {
+    ticks.is_multiple_of(FRAME_RATE)
+}
+
+/// What `attach` did with one image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attach {
+    /// Swapped for the first time.
+    Attached,
+    /// It still shows the frames: nothing changed.
+    Kept,
+    /// The same element showed another source (LogonUI set its own picture): that source is the new original and the
+    /// frames are back.
+    Reattached,
+    /// A new element under the same name (LogonUI rebuilt it): the old one was restored if it still showed the frames,
+    /// and the new one swapped.
+    Replaced,
+}
+
 /// What one scan of the XAML tree did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scan {
     /// No root yet (LogonUI has not set the window or its content): a miss, tried again on a later tick; the give-up rule
     /// decides when to stop trying.
     NoRoot,
-    /// The tree was searched; the names swapped by this scan.
-    Searched(Vec<&'static str>),
+    /// The tree was searched; what changed (images that still show the frames are not listed).
+    Searched(Vec<(&'static str, Attach)>),
 }
 
 /// What the fail-safe did with one image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restore {
-    /// The original source and stretch are back.
+    /// It showed the frames: the original source and stretch are back.
     Restored,
+    /// It showed something else (LogonUI set its own source since): left as it is.
+    LeftAsSet,
     /// A restore call failed.
     Failed,
 }
@@ -351,6 +376,27 @@ struct Swapped<I: ImageElement> {
     image: I,
     original: Option<I::Source>,
     stretch: I::Stretch,
+}
+
+impl<I: ImageElement> Swapped<I> {
+    /// Puts the original back while the image still shows `ours` (or when its source cannot be read: the frames must
+    /// not stay); a source LogonUI set since is left alone.
+    fn restore(&self, ours: &I::Source) -> Restore {
+        let shows_ours = self
+            .image
+            .source()
+            .map_or(true, |current| current.as_ref() == Some(ours));
+        if !shows_ours {
+            return Restore::LeftAsSet;
+        }
+        let source = self.image.set_source(self.original.as_ref());
+        let stretch = self.image.set_stretch(self.stretch);
+        if source.is_ok() && stretch.is_ok() {
+            Restore::Restored
+        } else {
+            Restore::Failed
+        }
+    }
 }
 
 /// The images the spike has swapped and the session that decides when they go back: the fail-safe's whole state.
@@ -387,30 +433,54 @@ impl<I: ImageElement> Swaps<I> {
         !self.entries.is_empty()
     }
 
-    /// Shows `ours` on `image`, scaled with `fill`. The swap is recorded before the element changes, so a call that
-    /// fails half-way (the source set, the stretch refused) still leaves the fail-safe the original to put back.
+    /// Makes `image` show `ours`, scaled with `fill`, unless it already does. A source that is not `ours` becomes the
+    /// original to restore (on the same element the stretch from before the first swap is kept). The swap is recorded
+    /// before the element changes, so a call that fails half-way (the source set, the stretch refused) still leaves the
+    /// fail-safe the original to put back; a source that does not stick is an error.
     pub fn attach(
         &mut self,
         name: &'static str,
         image: I,
         ours: &I::Source,
         fill: I::Stretch,
-    ) -> windows::core::Result<()> {
-        let original = image.source()?;
-        let stretch = image.stretch()?;
+    ) -> windows::core::Result<Attach> {
+        let current = image.source()?;
+        let mut outcome = Attach::Attached;
+        let mut kept_stretch = None;
+        if let Some(position) = self.entries.iter().position(|entry| entry.name == name) {
+            if self.entries[position].image == image {
+                if current.as_ref() == Some(ours) {
+                    return Ok(Attach::Kept);
+                }
+                kept_stretch = Some(self.entries[position].stretch);
+                outcome = Attach::Reattached;
+            } else {
+                self.entries[position].restore(ours);
+                outcome = Attach::Replaced;
+            }
+            self.entries.remove(position);
+        }
+        let stretch = match kept_stretch {
+            Some(stretch) => stretch,
+            None => image.stretch()?,
+        };
         self.session.record_swap(name);
         self.entries.push(Swapped {
             name,
             image: image.clone(),
-            original,
+            original: current,
             stretch,
         });
         image.set_source(Some(ours))?;
-        image.set_stretch(fill)
+        if image.source()?.as_ref() != Some(ours) {
+            return Err(windows::core::Error::new(E_FAIL, "the swap did not stick"));
+        }
+        image.set_stretch(fill)?;
+        Ok(outcome)
     }
 
-    /// Searches `root` for the target images and swaps the ones not swapped yet; `image_of` turns a found node into its
-    /// image. A missing root is a miss, not an error.
+    /// Searches `root` for the target images and makes each one found show `ours` (see [`Self::attach`]); `image_of`
+    /// turns a found node into its image. A missing root is a miss, not an error; so is a missing image.
     pub fn scan<N: TreeNode>(
         &mut self,
         root: Option<&N>,
@@ -421,34 +491,25 @@ impl<I: ImageElement> Swaps<I> {
         let Some(root) = root else {
             return Ok(Scan::NoRoot);
         };
-        let mut swapped = Vec::new();
+        let mut changed = Vec::new();
         for (name, node) in TARGET_NAMES.iter().zip(find_named(root, &TARGET_NAMES)) {
             let Some(node) = node else { continue };
-            if self.has(name) {
-                continue;
+            let outcome = self.attach(name, image_of(&node)?, ours, fill)?;
+            if outcome != Attach::Kept {
+                changed.push((*name, outcome));
             }
-            self.attach(name, image_of(&node)?, ours, fill)?;
-            swapped.push(*name);
         }
-        Ok(Scan::Searched(swapped))
+        Ok(Scan::Searched(changed))
     }
 
-    /// Stops the session for good and puts every swapped image back, newest first; returns what happened to each.
-    pub fn restore_all(&mut self) -> Vec<(&'static str, Restore)> {
+    /// Stops the session for good and puts back, newest first, every image that still shows `ours`; returns what
+    /// happened to each.
+    pub fn restore_all(&mut self, ours: &I::Source) -> Vec<(&'static str, Restore)> {
         self.session.on_error();
         self.entries
             .drain(..)
             .rev()
-            .map(|entry| {
-                let source = entry.image.set_source(entry.original.as_ref());
-                let stretch = entry.image.set_stretch(entry.stretch);
-                let outcome = if source.is_ok() && stretch.is_ok() {
-                    Restore::Restored
-                } else {
-                    Restore::Failed
-                };
-                (entry.name, outcome)
-            })
+            .map(|entry| (entry.name, entry.restore(ours)))
             .collect()
     }
 }
@@ -479,8 +540,8 @@ impl TreeNode for XamlNode {
     }
 }
 
-/// The XAML `Image` as an [`ImageElement`].
-#[derive(Clone)]
+/// The XAML `Image` as an [`ImageElement`] (equality is COM identity, through the generated `PartialEq`).
+#[derive(Clone, PartialEq)]
 struct XamlImage(Image);
 
 impl ImageElement for XamlImage {
@@ -539,11 +600,12 @@ fn armed_now() -> bool {
         .is_some_and(|config| config.is_armed(config::now()))
 }
 
-/// Puts every swapped image back (newest first) and stops the session for good.
+/// Puts back every image that still shows the frames (newest first) and stops the session for good.
 fn restore_all(ui: &mut Ui, why: &str) {
-    for (name, outcome) in ui.swaps.restore_all() {
+    for (name, outcome) in ui.swaps.restore_all(&ui.source) {
         match outcome {
             Restore::Restored => log(&format!("hook: restored {name} ({why})")),
+            Restore::LeftAsSet => log(&format!("hook: left {name} as LogonUI set it ({why})")),
             Restore::Failed => log(&format!("hook: could not restore {name} ({why})")),
         }
     }
@@ -563,7 +625,8 @@ fn xaml_root() -> windows::core::Result<Option<XamlNode>> {
     Ok(Some(XamlNode(content.cast::<DependencyObject>()?)))
 }
 
-/// Looks for the images that are not swapped yet and swaps them.
+/// Looks for the images and makes each one show the frames again where it does not (a first swap, a source LogonUI set
+/// since, or a rebuilt element).
 fn find_and_swap(ui: &mut Ui) -> windows::core::Result<()> {
     let root = xaml_root()?;
     let scan = ui.swaps.scan(
@@ -575,9 +638,14 @@ fn find_and_swap(ui: &mut Ui) -> windows::core::Result<()> {
     match scan {
         Scan::NoRoot if ui.ticks == 0 => log("hook: no XAML content yet; looking again every second"),
         Scan::NoRoot => {}
-        Scan::Searched(names) => {
-            for name in names {
-                log(&format!("hook: swapped {name}"));
+        Scan::Searched(changes) => {
+            for (name, change) in changes {
+                match change {
+                    Attach::Attached => log(&format!("hook: swapped {name}")),
+                    Attach::Reattached => log(&format!("hook: re-attached {name} (LogonUI had set another source)")),
+                    Attach::Replaced => log(&format!("hook: re-attached {name} (a new element)")),
+                    Attach::Kept => {}
+                }
             }
         }
     }
@@ -634,7 +702,7 @@ fn tick(slot: &mut Option<Ui>, stop: bool) -> windows::core::Result<()> {
         restore_all(ui, "stop requested");
         return Ok(());
     }
-    if TARGET_NAMES.iter().any(|name| !ui.swaps.has(name)) && ui.ticks.is_multiple_of(FRAME_RATE) {
+    if scan_due(ui.ticks) {
         find_and_swap(ui)?;
     }
     if should_give_up(elapsed_ms(ui.started), ui.swaps.any()) {
@@ -1065,15 +1133,23 @@ mod tests {
         assert_eq!(session.phase(), Phase::Stopped);
     }
 
-    /// A fake image: its source and stretch as plain numbers, and a switch that makes `set_stretch` fail.
+    /// A fake image: its source and stretch as plain numbers, a switch that makes `set_stretch` fail and one that makes
+    /// `set_source` not stick. Two handles are equal when they share the state (the same element).
     #[derive(Clone, Default)]
     struct FakeImage(Rc<FakeState>);
+
+    impl PartialEq for FakeImage {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+    }
 
     #[derive(Default)]
     struct FakeState {
         source: Cell<Option<u32>>,
         stretch: Cell<u8>,
         refuse_stretch: Cell<bool>,
+        ignore_source: Cell<bool>,
     }
 
     impl FakeImage {
@@ -1098,7 +1174,9 @@ mod tests {
         }
 
         fn set_source(&self, source: Option<&u32>) -> windows::core::Result<()> {
-            self.0.source.set(source.copied());
+            if !self.0.ignore_source.get() {
+                self.0.source.set(source.copied());
+            }
             Ok(())
         }
 
@@ -1141,7 +1219,7 @@ mod tests {
             "the half-done swap is known to the fail-safe"
         );
         image.0.refuse_stretch.set(false);
-        assert_eq!(swaps.restore_all(), vec![("LockLogonImage", Restore::Restored)]);
+        assert_eq!(swaps.restore_all(&OURS), vec![("LockLogonImage", Restore::Restored)]);
         assert_eq!(image.now(), (Some(7), 1), "the original picture is back");
         assert_eq!(swaps.session().phase(), Phase::Stopped);
     }
@@ -1159,14 +1237,92 @@ mod tests {
             .expect("attach");
         assert_eq!((first.now(), second.now()), ((Some(OURS), FILL), (Some(OURS), FILL)));
         assert_eq!(
-            swaps.restore_all(),
+            swaps.restore_all(&OURS),
             vec![
                 ("SwapLockLogonImage", Restore::Restored),
                 ("LockLogonImage", Restore::Restored)
             ]
         );
         assert_eq!((first.now(), second.now()), ((Some(7), 1), (None, 2)));
-        assert!(swaps.restore_all().is_empty(), "nothing is restored twice");
+        assert!(swaps.restore_all(&OURS).is_empty(), "nothing is restored twice");
+    }
+
+    #[test]
+    fn a_picture_logonui_set_after_the_swap_is_left_alone_on_restore() {
+        let image = FakeImage::showing(Some(7), 1);
+        let mut swaps = running_swaps();
+        swaps
+            .attach("LockLogonImage", image.clone(), &OURS, FILL)
+            .expect("attach");
+        image.0.source.set(Some(42));
+        assert_eq!(swaps.restore_all(&OURS), vec![("LockLogonImage", Restore::LeftAsSet)]);
+        assert_eq!(
+            image.now().0,
+            Some(42),
+            "LogonUI's newer picture is not replaced by the stale original"
+        );
+    }
+
+    #[test]
+    fn a_rescan_reattaches_an_image_whose_source_logonui_replaced() {
+        let lock = FakeImage::showing(Some(7), 1);
+        let tree = node("root", vec![image_node("LockLogonImage", &lock)]);
+        let mut swaps = running_swaps();
+        assert_eq!(
+            swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
+            Scan::Searched(vec![("LockLogonImage", Attach::Attached)])
+        );
+        lock.0.source.set(Some(42));
+        assert_eq!(
+            swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
+            Scan::Searched(vec![("LockLogonImage", Attach::Reattached)]),
+            "the re-scan notices the new picture"
+        );
+        assert_eq!(lock.now(), (Some(OURS), FILL), "the frames are back");
+        assert_eq!(swaps.restore_all(&OURS), vec![("LockLogonImage", Restore::Restored)]);
+        assert_eq!(
+            lock.now(),
+            (Some(42), 1),
+            "the restore brings LogonUI's newer picture and the stretch from before the first swap"
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_element_is_swapped_and_the_old_one_restored() {
+        let old = FakeImage::showing(Some(7), 1);
+        let new = FakeImage::showing(Some(8), 2);
+        let mut swaps = running_swaps();
+        let before = node("root", vec![image_node("LockLogonImage", &old)]);
+        swaps.scan(Some(&before), image_of, &OURS, FILL).expect("searched");
+        let after = node("root", vec![image_node("LockLogonImage", &new)]);
+        assert_eq!(
+            swaps.scan(Some(&after), image_of, &OURS, FILL).expect("searched"),
+            Scan::Searched(vec![("LockLogonImage", Attach::Replaced)])
+        );
+        assert_eq!(old.now(), (Some(7), 1), "the old element got its picture back");
+        assert_eq!(new.now(), (Some(OURS), FILL));
+        swaps.restore_all(&OURS);
+        assert_eq!(new.now(), (Some(8), 2));
+    }
+
+    #[test]
+    fn a_source_that_does_not_stick_is_an_error_and_the_image_is_left_as_it_was() {
+        let image = FakeImage::showing(Some(7), 1);
+        image.0.ignore_source.set(true);
+        let mut swaps = running_swaps();
+        assert!(swaps.attach("LockLogonImage", image.clone(), &OURS, FILL).is_err());
+        assert_eq!(swaps.restore_all(&OURS), vec![("LockLogonImage", Restore::LeftAsSet)]);
+        assert_eq!(image.now(), (Some(7), 1), "neither the source nor the stretch changed");
+    }
+
+    #[test]
+    fn the_tree_is_scanned_once_a_second_also_after_both_images_were_swapped() {
+        for ticks in [0, FRAME_RATE, 2 * FRAME_RATE, 100 * FRAME_RATE] {
+            assert!(scan_due(ticks), "tick {ticks}");
+        }
+        for ticks in [1, FRAME_RATE - 1, FRAME_RATE + 1] {
+            assert!(!scan_due(ticks), "tick {ticks}");
+        }
     }
 
     #[test]
@@ -1205,13 +1361,16 @@ mod tests {
         );
         assert_eq!(
             swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
-            Scan::Searched(vec!["LockLogonImage", "SwapLockLogonImage"])
+            Scan::Searched(vec![
+                ("LockLogonImage", Attach::Attached),
+                ("SwapLockLogonImage", Attach::Attached)
+            ])
         );
         assert_eq!((lock.now(), swap.now()), ((Some(OURS), FILL), (Some(OURS), FILL)));
         assert_eq!(
             swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
             Scan::Searched(Vec::new()),
-            "nothing is swapped twice"
+            "images that still show the frames are kept as they are"
         );
     }
 
