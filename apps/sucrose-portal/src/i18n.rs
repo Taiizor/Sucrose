@@ -1426,6 +1426,29 @@ mod tests {
     }
 
     #[test]
+    fn romanian_quotes_the_pause_options_and_asks_politely_not_to_be_reminded() {
+        // "Ușor" and "Greu" are also everyday adverbs, so the Pause hint quotes them as the option labels the page draws;
+        // the Snooze button takes the polite "-ți" imperative of the other buttons and the dative "nu-mi" ("nu mă" reads as
+        // "don't mention me"); the SI prefixes are zetta and yotta.
+        let text = |key: &str| rust_i18n::t!(key, locale = "ro").into_owned();
+        let hint = text("Portal.PerformanceSettingPage.Pause.Hint");
+        for key in [
+            "Portal.Enum.PausePerformanceType.Light",
+            "Portal.Enum.PausePerformanceType.Heavy",
+        ] {
+            let quoted = format!("\u{201E}{}\u{201D}", text(key));
+            assert!(hint.contains(&quoted), "ro {hint:?} does not quote {quoted:?}");
+        }
+        let snooze = text("Portal.FallbackToast.Snooze");
+        assert!(
+            snooze.contains("Nu-mi") && snooze.contains("reamintiți"),
+            "ro {snooze:?}"
+        );
+        assert_eq!(text("Portal.Enum.StorageType.Zetabyte"), "Zettaoctet");
+        assert_eq!(text("Portal.Enum.StorageType.Yottabyte"), "Yottaoctet");
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
