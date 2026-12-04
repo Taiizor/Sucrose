@@ -33,7 +33,7 @@ key-files:
     - apps/sucrose/translation-review.yml
 key-decisions:
   - "Requirements are marked by the Complete rule cell by cell: DESK-09 stays out (W2 failed, G6 lacks the slideshow line), UI-06 stays out (R1 not checked while limit 1 is open); UI-04, TRAY-02 and DESK-10 are never listed in Round A"
-  - "G4 is read as passed on the outcomes and their order, the read-backs and the absence of an elevated verb outside S3..S5; the exit codes of the elevated verbs are not in the info log and were not read (flagged for /gsd-verify-work)"
+  - "G4 is read as passed on the outcomes and their order, the read-backs and the absence of an elevated verb outside S3..S5; the exit codes of the elevated verbs are not printed in the log, and the code and the log show that each verb that ran exited 0 (only code 0 maps to success, every other outcome logs a warning or its own refused line, and the only such lines are the refusals, where no elevated process ran)"
   - "TR1 accepted the Turkish texts without fixes, so the Turkish review marks were cleared"
 requirements-completed: [SEC-01, TRAY-04, DESK-08, DESK-11]
 duration: 37min active (the maintainer's run of 67 min is not counted)
@@ -122,7 +122,7 @@ Not checked (no requirement depends on them): the 20 s exit bound during an unan
 - **G1 passed with benign lines.** 0 `panicked` in any log. ERROR: 5 Portal lines `unable to get cursor position: Erişim engellendi. (0x80070005)` at 18:52-18:58, one per UAC prompt (the secure desktop; benign). WARN: 13 `libmpv: client removed during hook handling`; the two W2 warnings (`the service did not apply a setting reason=The Windows slideshow could not be turned off.`, `Windows Slideshow stays off: the slideshow could not be turned off`, `os slideshow disable failed ...`, two each); the S5 refusal warning.
 - **G2 passed.** Portal `language applied` lines for de (18:29:09, 18:32:02), ar (18:29:45, 18:31:27, 18:32:15, 18:37:18, `direction=Rtl`), he (18:31:41, `Rtl`), tr and en, each with the right direction.
 - **G3 passed.** The Service's `service language applied` line is within 1 ms of the Portal's for every switch (for example de 18:29:09.683816 and .684011; ar 18:29:45.779767 and .779910). The tray lines for de (`tray menu updated locale="de"` 18:32:02.033884) and ar (`tray direction rtl=true` and `tray menu updated locale="ar"` 18:32:15.810) follow within 2 ms; the first de and ar switches (18:29) have no tray line because the tray module was off until 18:31:14 (the AppVisible setting above).
-- **G4 passed, with a limit.** `startup entry written mode=Scheduler` 18:43:52, `mode=Normal` 18:44:27, `the elevation prompt was refused, nothing changed mode=Priority` 18:52:22 and 18:52:45, `mode=Priority` written 18:57:14, entries removed 18:57:50, Priority written 18:57:58, the refused removal warning 18:58:12, entries removed 18:58:34: the S1, S2, S4, S3, S5 order; no elevation line outside S3..S5. The exit codes of the elevated verbs are not in the info log and were not read; their effect was read back in the registry (Userinit and UserinitBackup).
+- **G4 passed.** `startup entry written mode=Scheduler` 18:43:52, `mode=Normal` 18:44:27, `the elevation prompt was refused, nothing changed mode=Priority` 18:52:22 and 18:52:45, `mode=Priority` written 18:57:14, entries removed 18:57:50, Priority written 18:57:58, the refused removal warning 18:58:12, entries removed 18:58:34: the S1, S2, S4, S3, S5 order; no elevation line outside S3..S5. The exit codes of the elevated verbs are not printed in the log, but each verb that ran exited 0, which follows from the code and the log: the elevated process's exit code goes to `elevate_result` (crates/sucrose-platform/src/os_windows/elevate.rs:71-72), which maps only 0 to success (crates/sucrose-platform/src/userinit.rs:336); every other outcome of `run_elevated` is an error, and apps/sucrose/src/startup.rs logs each error of an elevated write or removal as a WARN or as its own refused or not-kept line (`choose` 395-416 and 429-439, `remove_all` 330-337). The Service log has the INFO outcomes of the elevated steps at 18:57:14, 18:57:50, 18:57:58 and 18:58:34 and no other line of `sucrose::startup` around them than the refusals: the two of S4 at 18:52:22 and 18:52:45 and the WARN at 18:58:12, each a cancelled prompt where no elevated process ran. The effect was also read back in the registry: Userinit and UserinitBackup after S3, Userinit equal to the snapshot after S5.
 - **G5 passed.** `desktop icons set visible=false` 19:00:36.677 then `visible=true` 19:00:37.543.
 - **G6 FAILED.** `os wallpaper set monitor=0/1` and `os wallpaper restored monitors=2` appear (19:07:24 ... 19:17:18); the line `os slideshow checked active=true changed=true` never appears: the log has `os slideshow disable failed` at 19:25:02 and 19:25:09 instead (W2).
 
@@ -153,7 +153,7 @@ The rows and the reading paragraph "Round A foundation, reading the numbers." ar
 | SEC-01: bad certificates refused, Soferity read works | U2 passed (`UnknownIssuer`, `NotValidForName`, `Expired`; the live read ok) |
 | SEC-01: SSL2 and SSL3 disabled | U2 passed (no native-tls or openssl; rustls has TLS 1.2 and 1.3 only) |
 | SEC-01: the product's download uses it | U2 passed |
-| TRAY-04: Scheduler task written and removed, C# task untouched | U3 passed; S1 passed; S2 passed; G4 passed (with the limit above) |
+| TRAY-04: Scheduler task written and removed, C# task untouched | U3 passed; S1 passed; S2 passed; G4 passed |
 | TRAY-04: Priority through UAC with backup, read-back, exact removal | U3 passed; S4 passed; S3 passed; S5 passed; G4 passed |
 | DESK-08: hide and show the icons, live state | U4 passed; D1 passed; G5 passed |
 | DESK-09: Windows picture from the thumbnail per monitor, WebP, restore | U4 passed; W1 passed; G6 failed (slideshow line) |
@@ -164,7 +164,7 @@ The rows and the reading paragraph "Round A foundation, reading the numbers." ar
 
 ## Outcome by the Complete rule
 
-- **SEC-01, TRAY-04, DESK-08, DESK-11: case 1** (the run finished and every cell passed). Listed in `requirements-completed`. TRAY-04 and DESK-11 cite G4; its exit-code part was not read (see G4), which /gsd-verify-work may re-check.
+- **SEC-01, TRAY-04, DESK-08, DESK-11: case 1** (the run finished and every cell passed). Listed in `requirements-completed`. TRAY-04 cites the whole G4 cell, its exit-code part included: the exit codes are not printed, and the code and the log show that each elevated verb that ran exited 0 (see G4). DESK-11's G4 cell is only the absence of an elevated verb outside the S-steps, which holds.
 - **DESK-09: case 2.** W2 failed and G6's slideshow line is absent. Left out; the failure is recorded verbatim above for /gsd-debug.
 - **UI-06: case 2.** R1 was not checked and the right-to-left glyph order (limit 1) is open. Left out; flagged for /gsd-verify-work.
 - **UI-04, TRAY-02, DESK-10:** never listed in Round A.
@@ -179,7 +179,7 @@ The rows and the reading paragraph "Round A foundation, reading the numbers." ar
 
 ## Findings for /gsd-verify-work
 
-- The not-checked items above; the G4 exit codes; the M5 service size against M3 and M4 on a fresh service; the 20 s exit bound during an unanswered UAC prompt.
+- The not-checked items above; the M5 service size against M3 and M4 on a fresh service; the 20 s exit bound during an unanswered UAC prompt.
 - Plan defect for later checkpoints: U7 must set `General.AppVisible=true` (the migrated scratch settings carry false, so the tray module stays off), and the `video-clip` fixture's 16-byte `clip.mp4` cannot play (see Deviations).
 - The service copies the maintainer's real legacy Properties into a scratch data folder at start (36 files seen in target/round-a/Properties). It is the existing import; nothing from it is in any committed file.
 
