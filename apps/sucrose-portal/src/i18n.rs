@@ -854,7 +854,7 @@ mod tests {
     fn rtl_a_value_in_a_sentence_is_isolated_by_its_first_strong_character() {
         test_log::set_locale("ar");
         let key = "Portal.LibraryCard.MonitorBadge";
-        // The sentence as Arabic has it (the English fallback until 05-14 gives it a text) with the value in an isolate
+        // The sentence as Arabic has it (its machine translation, D-22) with the value in an isolate
         // of its own; the run around the sentence is the one the sentence rule gives that text, whichever it is.
         let template = rust_i18n::t!(key, locale = "ar").into_owned();
         assert!(template.contains("%{number}"), "{template}");

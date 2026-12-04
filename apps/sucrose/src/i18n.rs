@@ -231,14 +231,22 @@ mod tests {
     }
 
     #[test]
-    fn a_key_only_english_has_reads_in_english_in_every_language() {
+    fn a_key_reads_in_english_in_a_language_without_a_rust_only_file_and_in_its_own_text_in_one_with_it() {
+        // D-22: English is the fallback of a missing key only. A language whose `service.<xx>.yml` exists (05-14 to
+        // 05-17 write them) has a text of its own for every key; one without the file reads the English text.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         for language in ALL {
-            assert_eq!(
-                text("Launcher.WallCloseAll", language.locale()),
-                "Close All Wallpapers",
-                "{}",
-                language.locale()
-            );
+            let locale = language.locale();
+            let own = locale != "en" && folder.join(format!("service.{locale}.yml")).is_file();
+            let found = text("Launcher.WallCloseAll", locale);
+            if own {
+                assert!(
+                    !found.is_empty() && found != "Close All Wallpapers",
+                    "{locale}: {found}"
+                );
+            } else {
+                assert_eq!(found, "Close All Wallpapers", "{locale}");
+            }
         }
     }
 
