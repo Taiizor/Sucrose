@@ -528,7 +528,8 @@ impl PortalApp {
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
         self.personal.update(cx, |page, cx| page.set_connected(connected, cx));
-        self.general.update(cx, |page, cx| page.set_connected(connected, cx));
+        self.general
+            .update(cx, |page, cx| page.set_connected(connected, window, cx));
         self.performance
             .update(cx, |page, cx| page.set_connected(connected, cx));
         self.wallpaper.update(cx, |page, cx| page.set_connected(connected, cx));

@@ -59,6 +59,29 @@ fn hello_and_close_round_trip_over_a_real_socket() {
 }
 
 #[test]
+fn each_end_names_the_process_of_the_other() {
+    // Both ends live in this process, so each reports this process: the Portal reads the service's id this way to hand
+    // the service the foreground right (the Priority prompt).
+    let name = unique_name();
+    let listener = Listener::bind(&name, None).expect("bind");
+    let server = thread::spawn(move || {
+        let mut connection = listener.accept().expect("accept");
+        let _: ToService = connection.recv().expect("recv Hello");
+        connection.peer_pid()
+    });
+
+    let mut client = connect(&name).expect("connect");
+    client.send(&hello()).expect("send Hello");
+    let client_sees = client.peer_pid();
+    let server_sees = server.join().expect("server thread");
+
+    if cfg!(windows) {
+        assert_eq!(client_sees, Some(std::process::id()));
+        assert_eq!(server_sees, Some(std::process::id()));
+    }
+}
+
+#[test]
 fn a_peer_that_sends_garbage_does_not_stop_the_listener() {
     let name = unique_name();
     let listener = Listener::bind(&name, None).expect("bind");

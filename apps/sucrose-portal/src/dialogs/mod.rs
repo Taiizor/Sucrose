@@ -11,6 +11,7 @@ pub mod display;
 pub mod help;
 pub mod install;
 pub mod move_library;
+pub mod priority;
 pub mod restart;
 pub mod tray_hint;
 

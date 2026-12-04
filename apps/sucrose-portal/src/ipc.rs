@@ -8,7 +8,10 @@ use std::{
     io,
     path::PathBuf,
     process::Command,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -106,6 +109,11 @@ pub fn backoff(attempt: u32) -> Duration {
 pub struct ServiceLink {
     requests: Sender<PortalRequest>,
     retry: Sender<()>,
+    /// The process id of the service the link is connected to, 0 while it is not connected.
+    service_pid: Arc<AtomicU32>,
+    /// How many times the foreground grant was asked for, for the view tests.
+    #[cfg(test)]
+    grants: Arc<AtomicU32>,
 }
 
 impl ServiceLink {
@@ -116,12 +124,14 @@ impl ServiceLink {
         let (requests, queue) = bounded(REQUEST_QUEUE);
         let (retry, retries) = bounded(1);
         let slot: Slot = Arc::new(Mutex::new(None));
+        let service_pid = Arc::new(AtomicU32::new(0));
 
         let supervisor = Supervisor {
             page,
             events: events.clone(),
             retries,
             slot: Arc::clone(&slot),
+            service_pid: Arc::clone(&service_pid),
         };
         let started = thread::Builder::new()
             .name("portal-ipc".to_owned())
@@ -136,7 +146,34 @@ impl ServiceLink {
             // The channel is unbounded and its receiver is alive, so this cannot fail.
             let _ = events.try_send(LinkEvent::Failed);
         }
-        (Self { requests, retry }, receiver)
+        (
+            Self {
+                requests,
+                retry,
+                service_pid,
+                #[cfg(test)]
+                grants: Arc::default(),
+            },
+            receiver,
+        )
+    }
+
+    /// Lets the service process take the foreground once. The Priority prompt is asked for by the windowless service,
+    /// and Windows may show a prompt that does not hold the foreground right as a flashing taskbar button; the Portal
+    /// holds the right while the user is in it, so it hands the right over right before the request that raises the
+    /// prompt. The effect on the prompt is unverified until the 05-18 checkpoint. A failed grant only means the prompt
+    /// may flash instead of coming to the front; nothing here stops the request.
+    pub fn grant_service_foreground(&self) {
+        #[cfg(test)]
+        self.grants.fetch_add(1, Ordering::Relaxed);
+        match self.service_pid.load(Ordering::Relaxed) {
+            0 => tracing::warn!("the service's process id is not known, the foreground right is not handed over"),
+            pid => {
+                if let Err(error) = sucrose_platform::allow_set_foreground(pid) {
+                    tracing::warn!(%error, pid, "cannot hand the foreground to the service");
+                }
+            }
+        }
     }
 
     /// Starts a new connection cycle after the link gave up (Try Again). Does nothing while the link is still trying.
@@ -171,7 +208,20 @@ impl ServiceLink {
     pub fn recording() -> (Self, Receiver<PortalRequest>) {
         let (requests, queue) = bounded(REQUEST_QUEUE);
         let (retry, _) = bounded(1);
-        (Self { requests, retry }, queue)
+        (
+            Self {
+                requests,
+                retry,
+                service_pid: Arc::new(AtomicU32::new(0)),
+                grants: Arc::default(),
+            },
+            queue,
+        )
+    }
+
+    /// How many times the foreground grant was asked for.
+    pub fn grant_count(&self) -> u32 {
+        self.grants.load(Ordering::Relaxed)
     }
 }
 
@@ -232,6 +282,7 @@ struct Supervisor {
     events: async_channel::Sender<LinkEvent>,
     retries: Receiver<()>,
     slot: Slot,
+    service_pid: Arc<AtomicU32>,
 }
 
 impl Supervisor {
@@ -342,6 +393,8 @@ impl Supervisor {
             return Ok(Served::Lost { welcomed });
         }
         *lock(&self.slot) = Some(writer);
+        self.service_pid
+            .store(reader.peer_pid().unwrap_or(0), Ordering::Relaxed);
 
         let served = loop {
             match reader.recv::<PortalEvent>() {
@@ -372,6 +425,7 @@ impl Supervisor {
             }
         };
         *lock(&self.slot) = None;
+        self.service_pid.store(0, Ordering::Relaxed);
         Ok(served)
     }
 }

@@ -245,6 +245,20 @@ impl Connection {
         }
     }
 
+    /// The process id of the other end of the connection, `None` where the OS cannot say. The Portal reads the
+    /// service's id from it to hand the service the right to take the foreground (the Priority prompt).
+    #[allow(
+        clippy::unnecessary_fallible_conversions,
+        clippy::useless_conversion,
+        reason = "the id is a u32 on Windows and an i32 elsewhere, so the one expression must be a fallible conversion"
+    )]
+    pub fn peer_pid(&self) -> Option<u32> {
+        use interprocess::local_socket::traits::StreamCommon as _;
+
+        let creds = self.stream.peer_creds().ok()?;
+        creds.pid().and_then(|pid| u32::try_from(pid).ok())
+    }
+
     /// Another handle to the same connection, so one thread can read while another writes.
     pub fn try_clone(&self) -> Result<Self, IpcError> {
         Ok(Self {

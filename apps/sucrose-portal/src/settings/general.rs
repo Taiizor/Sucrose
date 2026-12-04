@@ -6,6 +6,7 @@ use std::{path::Path, time::Duration};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{Input, InputEvent},
@@ -28,7 +29,7 @@ use super::row::{
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
-    dialogs::move_library,
+    dialogs::{move_library, priority::PriorityDialog},
     i18n::{self, tr, tr_with},
     ipc::ServiceLink,
     library, toast,
@@ -268,20 +269,14 @@ pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
     .collect()
 }
 
-/// The options of Startup at Application Launch. Priority stays visible but cannot be chosen until its own plan
-/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35). `scheduler_startup` and
-/// `priority_startup` are the platform's `Capabilities::scheduler_startup` and `Capabilities::priority_startup`:
-/// where this OS has no Task Scheduler, or no Userinit value for Priority, the option stays visible and says so
-/// (D-002). Where Priority exists it still carries the later tip, which 05-10 removes.
+/// The options of Startup at Application Launch. Priority is chosen through its confirmation ([`PriorityDialog`], D-36,
+/// TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35). `scheduler_startup` and `priority_startup` are
+/// the platform's `Capabilities::scheduler_startup` and `Capabilities::priority_startup`: where this OS has no Task
+/// Scheduler, or no Userinit value for Priority, the option stays visible and says so (D-002); an option with a reason
+/// cannot be chosen, so it opens no dialog and sends nothing.
 pub fn startup_options(scheduler_startup: bool, priority_startup: bool) -> Vec<Choice<StartupMode>> {
     // The sentence a backdrop this OS lacks carries, until 05-11 adds the general key.
     let unavailable = || reason_text(&BackdropReason::UnavailableOn(os_display(std::env::consts::OS)));
-    // An OS that has no Priority startup says so for good; where it exists the option waits for its Portal plan.
-    let priority_reason = if priority_startup {
-        tr("Portal.GeneralSettingPage.ApplicationStartup.LaterTip")
-    } else {
-        unavailable()
-    };
     [
         (
             StartupMode::None,
@@ -296,7 +291,7 @@ pub fn startup_options(scheduler_startup: bool, priority_startup: bool) -> Vec<C
         (
             StartupMode::Priority,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority",
-            Some(priority_reason),
+            (!priority_startup).then(unavailable),
         ),
         (
             StartupMode::Scheduler,
@@ -358,12 +353,9 @@ pub fn startup_note(
         StartupMode::Priority if !priority_startup => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         }
-        StartupMode::Priority => {
-            let name = tr(startup_title_key(mode));
-            notes.push(tr_with(
-                "Portal.GeneralSettingPage.ApplicationStartup.NotYet",
-                &[("mode", &name)],
-            ));
+        // Priority is stored and its Userinit token is missing: the way back is Normal, which writes its own entry.
+        StartupMode::Priority if !entry_present => {
+            notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         }
         StartupMode::Normal if !entry_present => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
@@ -381,12 +373,20 @@ pub fn startup_note(
         StartupMode::Scheduler if disabled => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
         }
-        StartupMode::Normal | StartupMode::Scheduler | StartupMode::None => {}
+        // Present Priority has its Info alert in the row footer ([`priority_note_shown`]), not a sentence here.
+        StartupMode::Priority | StartupMode::Normal | StartupMode::Scheduler | StartupMode::None => {}
     }
     if legacy {
         notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry"));
     }
     notes.iter().map(|note| &**note).collect::<Vec<&str>>().join(" ")
+}
+
+/// Whether the Startup row's footer shows the Priority note: Priority is the stored mode, its Userinit token is there
+/// and this OS has Priority startup. A stored Priority without its token has the NoEntry sentence of [`startup_note`]
+/// instead, which says the opposite.
+pub fn priority_note_shown(mode: StartupMode, entry_present: bool, priority_startup: bool) -> bool {
+    mode == StartupMode::Priority && entry_present && priority_startup
 }
 
 /// The description of the Startup row with the notes of [`startup_note`] after it. The description and each note are
@@ -531,7 +531,10 @@ impl GeneralPage {
                 this.send(SettingChange::ThemeMode(mode));
             }),
             // The select shows the requested value at once; the answer of the service puts the stored one back.
-            on_choice(&startup, window, cx, |this, mode, _, _| this.send_startup(mode)),
+            // Priority first asks its confirmation.
+            on_choice(&startup, window, cx, |this, mode, window, cx| {
+                this.choose_startup(mode, window, cx);
+            }),
             on_choice(&notify, window, cx, |this, visible, _, _| {
                 this.send(SettingChange::AppVisible(visible));
             }),
@@ -598,13 +601,16 @@ impl GeneralPage {
     }
 
     /// Whether the service is connected.
-    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+    pub fn set_connected(&mut self, connected: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected != connected {
             self.connected = connected;
             if !connected {
-                // The answer of a request that was in flight is lost with the connection.
+                // The answer of a request that was in flight is lost with the connection (the service ended while a
+                // permission prompt was open, say): the Startup select shows the stored mode again and can be used.
                 self.pending_move = None;
-                self.pending_startup = None;
+                if self.pending_startup.take().is_some() {
+                    self.show_stored_startup(window, cx);
+                }
             }
             cx.notify();
         }
@@ -831,7 +837,9 @@ impl GeneralPage {
     /// The page was opened (or the service reported again while it is shown): ask the service about the start entries.
     /// They are read only now, never polled (D-08).
     pub fn on_opened(&mut self, cx: &mut Context<Self>) {
-        if self.state() == ControlState::Enabled {
+        // Not while a change is running: the service answers a read with the stored mode, which is not the answer of
+        // the change the select waits for.
+        if self.state() == ControlState::Enabled && self.pending_startup.is_none() {
             self.link.send(PortalRequest::RefreshStartup);
         }
         cx.notify();
@@ -905,6 +913,73 @@ impl GeneralPage {
             self.pending_startup = Some(mode);
             self.link.send(PortalRequest::SetStartup(mode));
         }
+    }
+
+    /// Whether the Startup select rests: a change is on its way and its answer has not come.
+    fn startup_rests(&self) -> bool {
+        self.pending_startup.is_some()
+    }
+
+    /// The mode startup is stored on, as the service last said; before its first answer, the setting.
+    fn stored_startup(&self) -> Option<StartupMode> {
+        self.startup_info.map(|info| info.mode).or_else(|| {
+            self.settings
+                .as_ref()
+                .map(|settings| StartupMode::from_run_startup(settings.run_startup))
+        })
+    }
+
+    /// The Startup select shows the stored mode again, without telling anyone.
+    fn show_stored_startup(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mode) = self.stored_startup() {
+            show_choice(&self.startup, &mode, window, cx);
+        }
+    }
+
+    /// The user picked `mode` in the Startup select. Priority only opens its confirmation: nothing is sent until the
+    /// user turns it on; every other mode goes to the service at once. While a change is running the select cannot be
+    /// used, so a pick that still arrives is put back.
+    fn choose_startup(&mut self, mode: StartupMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state() != ControlState::Enabled {
+            return;
+        }
+        if self.pending_startup.is_some() {
+            self.show_stored_startup(window, cx);
+            return;
+        }
+        if mode != StartupMode::Priority {
+            self.send_startup(mode);
+            return;
+        }
+        let confirm = cx.weak_entity();
+        let keep = confirm.clone();
+        PriorityDialog::open(
+            window,
+            cx,
+            move |window, cx| {
+                confirm.update(cx, |page, cx| page.confirm_priority(window, cx)).ok();
+            },
+            move |window, cx| {
+                keep.update(cx, |page, cx| {
+                    page.show_stored_startup(window, cx);
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// The user pressed Turn On Priority Startup: the service process may take the foreground for the Windows
+    /// permission prompt it asks for, then the request goes out and the select waits for the answer.
+    fn confirm_priority(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state() == ControlState::Enabled && self.pending_startup.is_none() {
+            self.link.grant_service_foreground();
+            self.send_startup(StartupMode::Priority);
+        } else {
+            // The service went away while the question was open: nothing is sent.
+            self.show_stored_startup(window, cx);
+        }
+        cx.notify();
     }
 
     fn show_opacity(&self, percent: u8, window: &mut Window, cx: &mut App) {
@@ -1080,10 +1155,23 @@ impl Render for GeneralPage {
                 self.priority_startup,
             )
         }));
-        let startup = SettingRow::new(tr("Portal.GeneralSettingPage.ApplicationStartup"), Some(description))
-            .control(select_box(&self.startup, disabled), SELECT_WIDTH)
-            .state(state)
-            .build(cx);
+        let priority_note = self
+            .startup_info
+            .is_some_and(|info| priority_note_shown(info.mode, info.entry_present, self.priority_startup));
+        let mut startup = SettingRow::new(tr("Portal.GeneralSettingPage.ApplicationStartup"), Some(description))
+            // The select rests while a change is on its way: the service answers a second request at once with the
+            // stored mode, and a permission prompt can stay open for a long time.
+            .control(
+                select_box(&self.startup, disabled || self.startup_rests()),
+                SELECT_WIDTH,
+            );
+        if priority_note {
+            startup = startup.footer(Alert::info(
+                "priority-note",
+                tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityNote"),
+            ));
+        }
+        let startup = startup.state(state).build(cx);
 
         let notify = SettingRow::new(
             tr("Portal.GeneralSettingPage.NotifyIcon"),
@@ -1314,8 +1402,8 @@ mod tests {
 
     use super::{
         BackdropReason, LocationProblem, MoveEffect, Picked, backdrop_options, image_choice, move_effect,
-        precheck_destination, reason_text, startup_answer_toast, startup_description, startup_note, startup_options,
-        startup_refusal_text, truncate_path,
+        precheck_destination, priority_note_shown, reason_text, startup_answer_toast, startup_description,
+        startup_note, startup_options, startup_refusal_text, truncate_path,
     };
     use crate::{background::BackgroundError, i18n::tr};
 
@@ -1514,8 +1602,6 @@ mod tests {
         );
     }
 
-    const NOT_YET: &str =
-        " startup isn't available yet, so Sucrose won't start at sign-in. Choose Normal to turn it on.";
     const BOTH_APPS: &str = "The classic Sucrose app is also set to start at sign-in. Both apps will start together.";
     const NO_TASK: &str =
         "The Sucrose startup task is missing, so Sucrose won't start at sign-in. Choose Scheduler again to create it.";
@@ -1632,10 +1718,45 @@ mod tests {
             startup_note(StartupMode::Priority, false, true, false, true, false),
             format!("{NO_ENTRY} {BOTH_APPS}")
         );
-        // Where Priority startup exists the note of today stays until its Portal plan.
+        // Where Priority startup exists, a stored Priority without its token says the same (the way back is Normal).
         assert_eq!(
             startup_note(StartupMode::Priority, false, false, false, true, true),
-            format!("Priority{NOT_YET}")
+            NO_ENTRY
+        );
+    }
+
+    #[test]
+    fn priority_without_its_entry_notes_no_entry() {
+        let note = startup_note(StartupMode::Priority, false, false, false, true, true);
+
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
+        assert!(
+            !note.contains(&*tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityNote")),
+            "{note}"
+        );
+        assert!(!note.contains("isn't available yet"), "{note}");
+        // The Info alert of the footer is for a Priority that is there, and for nothing else.
+        assert!(!priority_note_shown(StartupMode::Priority, false, true));
+    }
+
+    #[test]
+    fn priority_with_its_entry_shows_its_info_note_in_the_footer_and_no_sentence() {
+        // The note sits in the row's footer as an Info alert (UI-SPEC), so the description gets no sentence.
+        assert_eq!(startup_note(StartupMode::Priority, true, false, false, true, true), "");
+        assert!(priority_note_shown(StartupMode::Priority, true, true));
+        assert_eq!(
+            &*tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityNote"),
+            "Priority startup runs Sucrose before the desktop appears, for every user of this computer."
+        );
+        // Only while Priority is the stored mode, and only where this OS has it.
+        for mode in [StartupMode::None, StartupMode::Normal, StartupMode::Scheduler] {
+            assert!(!priority_note_shown(mode, true, true), "{mode:?}");
+        }
+        assert!(!priority_note_shown(StartupMode::Priority, true, false));
+        // The C# entry is noted after the Priority one, as for every mode.
+        assert_eq!(
+            startup_note(StartupMode::Priority, true, true, false, true, true),
+            BOTH_APPS
         );
     }
 
@@ -1765,13 +1886,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_startup_a_stored_priority_names_priority() {
-        let note = startup_note(StartupMode::Priority, false, false, false, true, true);
-
-        assert_eq!(note, format!("Priority{NOT_YET}"));
-    }
-
-    #[test]
     fn settings_startup_an_entry_task_manager_turned_off_says_so() {
         let note = startup_note(StartupMode::Normal, true, false, true, true, true);
 
@@ -1849,13 +1963,8 @@ mod tests {
         let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
         assert_eq!(
             reasons,
-            [
-                None,
-                None,
-                Some("Available in a later version"),
-                Some(unavailable.as_str())
-            ],
-            "None and Normal work on every OS; Scheduler says why it cannot be chosen"
+            [None, None, None, Some(unavailable.as_str())],
+            "None, Normal and Priority work where this OS has them; Scheduler says why it cannot be chosen"
         );
         let values: Vec<StartupMode> = options.iter().map(|option| option.value).collect();
         assert_eq!(values.last(), Some(&StartupMode::Scheduler), "the option stays visible");
@@ -1894,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_startup_options_disable_priority_only_with_the_later_tip() {
+    fn settings_startup_options_can_all_be_chosen_where_the_os_has_them() {
         let options = startup_options(true, true);
         let titles: Vec<&str> = options.iter().map(|option| &*option.title).collect();
         assert_eq!(titles, ["None", "Normal", "Priority", "Scheduler"]);
@@ -1909,7 +2018,11 @@ mod tests {
             ]
         );
         let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
-        assert_eq!(reasons, [None, None, Some("Available in a later version"), None]);
+        assert_eq!(
+            reasons,
+            [None, None, None, None],
+            "no option carries a later tip any more"
+        );
     }
 }
 
@@ -1972,7 +2085,7 @@ mod sound_tests {
         });
         let settings = settings.clone();
         page.update_in(window, move |page, window, cx| {
-            page.set_connected(connected, cx);
+            page.set_connected(connected, window, cx);
             page.load(&settings, window, cx);
         });
         window.run_until_parked();
@@ -2197,7 +2310,7 @@ mod sound_tests {
         });
         let page = slot.borrow().clone().expect("the page was built with the window");
         page.update_in(window, |page, window, cx| {
-            page.set_connected(true, cx);
+            page.set_connected(true, window, cx);
             page.load(&settings(), window, cx);
         });
         window.run_until_parked();
@@ -2268,5 +2381,286 @@ mod sound_tests {
         });
         window.run_until_parked();
         assert_eq!(toasts(window), 1);
+    }
+
+    fn startup_answer(mode: StartupMode, refusal: Option<StartupRefusal>) -> StartupInfo {
+        StartupInfo {
+            mode,
+            entry_present: true,
+            disabled_by_os: false,
+            legacy_entry: false,
+            refusal,
+        }
+    }
+
+    /// A rooted page the service reported `stored` startup for, with the requests of the setup read.
+    fn rooted_page_on(
+        cx: &mut TestAppContext,
+        stored: StartupMode,
+    ) -> (
+        gpui_kit::Entity<GeneralPage>,
+        &mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        let (page, window, queue) = rooted_page(cx);
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(&startup_answer(stored, None), window, cx);
+        });
+        window.run_until_parked();
+        let _ = requests(&queue);
+        (page, window, queue)
+    }
+
+    fn choose_priority(page: &gpui_kit::Entity<GeneralPage>, window: &mut gpui_kit::VisualTestContext) {
+        let select = page.read_with(window, |page, _| page.startup.clone());
+        // The select shows the pick at once, as a click on the option does.
+        select.update_in(window, |state, window, cx| {
+            state.set_selected_value(&StartupMode::Priority, window, cx);
+            cx.emit(SelectEvent::Confirm(Some(StartupMode::Priority)));
+        });
+        window.run_until_parked();
+        // The dialog's buttons join the focus tree once it is drawn; the focus moves to Keep in the frame after.
+        for _ in 0..2 {
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            window.run_until_parked();
+        }
+    }
+
+    fn shown(page: &gpui_kit::Entity<GeneralPage>, window: &mut gpui_kit::VisualTestContext) -> Option<StartupMode> {
+        let select = page.read_with(window, |page, _| page.startup.clone());
+        select.read_with(window, |select, _| select.selected_value().copied())
+    }
+
+    fn dialog_open(window: &mut gpui_kit::VisualTestContext) -> bool {
+        // A dialog leaves with a short exit transition.
+        window.run_until_parked();
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn toasts(window: &mut gpui_kit::VisualTestContext) -> usize {
+        window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    #[gpui_kit::test]
+    fn priority_needs_the_confirmation(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+
+        // Choosing Priority sends nothing: it asks.
+        choose_priority(&page, window);
+        assert!(requests(&queue).is_empty(), "no request before the confirmation");
+        assert!(dialog_open(window), "the confirmation is open");
+        let grants = |page: &gpui_kit::Entity<GeneralPage>, window: &mut gpui_kit::VisualTestContext| {
+            page.read_with(window, |page, _| page.link.grant_count())
+        };
+        assert_eq!(
+            grants(&page, window),
+            0,
+            "the service gets no foreground right before the confirmation"
+        );
+
+        // Keep Current Startup has the focus: Enter keeps the stored mode, sends nothing and closes the dialog.
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "Keep sends nothing");
+        assert!(!dialog_open(window));
+        assert_eq!(
+            shown(&page, window),
+            Some(StartupMode::Normal),
+            "the select is back on the stored mode"
+        );
+        assert!(
+            !page.read_with(window, |page, _| page.startup_rests()),
+            "no request is open"
+        );
+
+        // Turn On Priority Startup sends exactly one request, and the select waits for the answer.
+        choose_priority(&page, window);
+        assert!(requests(&queue).is_empty());
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Priority)]);
+        assert_eq!(
+            grants(&page, window),
+            1,
+            "the right to the foreground is handed over with the request"
+        );
+        assert!(!dialog_open(window));
+        assert!(
+            page.read_with(window, |page, _| page.startup_rests()),
+            "the select waits for the answer"
+        );
+        assert_eq!(shown(&page, window), Some(StartupMode::Priority));
+    }
+
+    #[gpui_kit::test]
+    fn priority_dialog_keyboard(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+
+        // Escape closes the dialog without a change.
+        choose_priority(&page, window);
+        assert!(dialog_open(window));
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(!dialog_open(window), "Escape closes the dialog");
+        assert!(requests(&queue).is_empty(), "Escape sends nothing");
+        assert_eq!(shown(&page, window), Some(StartupMode::Normal));
+        assert!(!page.read_with(window, |page, _| page.startup_rests()));
+
+        // The focus starts on Keep Current Startup: Enter alone sends nothing. Tab moves on to Turn On Priority
+        // Startup, and Enter on it sends one request.
+        choose_priority(&page, window);
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert!(
+            requests(&queue).is_empty(),
+            "the first Enter is on Keep Current Startup"
+        );
+        assert!(!dialog_open(window));
+        choose_priority(&page, window);
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "Tab sends nothing");
+        assert!(dialog_open(window), "Tab leaves the dialog open");
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Priority)]);
+    }
+
+    #[gpui_kit::test]
+    fn priority_refused_reverts_the_select(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+        choose_priority(&page, window);
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Priority)]);
+
+        // The user refused the Windows prompt: the toast says so, and the select is back on the stored mode.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(
+                &startup_answer(StartupMode::Normal, Some(StartupRefusal::UacRefused)),
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        assert_eq!(shown(&page, window), Some(StartupMode::Normal));
+        assert_eq!(toasts(window), 1, "the refusal is said once");
+        assert!(
+            !page.read_with(window, |page, _| page.startup_rests()),
+            "the select can be used again"
+        );
+        assert_eq!(
+            &*super::startup_refusal_text(StartupRefusal::UacRefused, StartupMode::Normal),
+            "Priority startup needs administrator permission, so startup stays Normal. Choose Priority again and allow the Windows prompt to turn it on."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn priority_entry_not_kept_reverts_with_its_toast(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Scheduler);
+        choose_priority(&page, window);
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Priority)]);
+
+        // Windows did not keep the value: the service restored the old one, and the toast names the stored mode.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(
+                &startup_answer(StartupMode::Scheduler, Some(StartupRefusal::EntryNotKept)),
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        assert_eq!(shown(&page, window), Some(StartupMode::Scheduler));
+        assert_eq!(toasts(window), 1);
+        assert_eq!(
+            &*super::startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Scheduler),
+            "Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays Scheduler."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn priority_select_rests_until_the_answer_of_the_open_request(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+        choose_priority(&page, window);
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue).len(), 1);
+
+        // A UAC prompt can stay open for a long time: the select rests, a pick that still arrives is put back and
+        // sends nothing, and opening the page again asks nothing (the service would answer with the stored mode).
+        assert!(page.read_with(window, |page, _| page.startup_rests()));
+        let select = page.read_with(window, |page, _| page.startup.clone());
+        select.update(window, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(StartupMode::Scheduler)))
+        });
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty(), "no second request while one is open");
+        assert!(!dialog_open(window));
+        page.update(window, |page, cx| page.on_opened(cx));
+        assert!(requests(&queue).is_empty(), "no read while a change is running");
+
+        // The answer arrives: the select is usable again.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(&startup_answer(StartupMode::Priority, None), window, cx);
+        });
+        window.run_until_parked();
+        assert!(!page.read_with(window, |page, _| page.startup_rests()));
+        assert_eq!(shown(&page, window), Some(StartupMode::Priority));
+        assert_eq!(toasts(window), 0);
+    }
+
+    #[gpui_kit::test]
+    fn priority_select_recovers_when_the_service_goes_without_an_answer(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+        choose_priority(&page, window);
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(requests(&queue).len(), 1);
+        assert!(page.read_with(window, |page, _| page.startup_rests()));
+
+        // The service exited (it gives up its exit wait after 20 s) and no answer came: the connection is lost.
+        page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
+        window.run_until_parked();
+        assert!(
+            !page.read_with(window, |page, _| page.startup_rests()),
+            "no answer is waited for"
+        );
+        assert_eq!(
+            shown(&page, window),
+            Some(StartupMode::Normal),
+            "the select shows the stored mode"
+        );
+
+        // The service is back: the select is usable and a new pick asks again.
+        page.update_in(window, |page, window, cx| page.set_connected(true, window, cx));
+        window.run_until_parked();
+        choose_priority(&page, window);
+        assert!(dialog_open(window));
+        assert!(
+            requests(&queue)
+                .iter()
+                .all(|request| *request != PortalRequest::SetStartup(StartupMode::Priority))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn priority_dialog_closed_by_the_lost_service_sends_nothing(cx: &mut TestAppContext) {
+        let (page, window, queue) = rooted_page_on(cx, StartupMode::Normal);
+        choose_priority(&page, window);
+        page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
+        window.run_until_parked();
+
+        // Turn On Priority Startup after the connection went: nothing is sent, the select shows the stored mode.
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert!(requests(&queue).is_empty());
+        assert_eq!(shown(&page, window), Some(StartupMode::Normal));
     }
 }
