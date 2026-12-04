@@ -24,7 +24,7 @@ use crate::{
     header::{Header, HeaderEvent},
     i18n::{self, tr, tr_count_with, tr_with},
     ipc::{ConnectionState, LinkEvent, ServiceLink, next_state},
-    library::{ChangeLocation, Customize, LibraryView, bin_name},
+    library::{ChangeLocation, Customize, LibraryView, ScanFinished, bin_name},
     settings::{
         Mode, SettingsTab,
         arguments::saved_list,
@@ -119,6 +119,11 @@ pub struct PortalApp {
     /// The folder the measurement-only switch (`SUCROSE_MEASURE_EDITOR`) opens the editor for once the service has
     /// answered; read once at start, never a command line flag.
     measure_editor: Option<String>,
+    /// The theme folder a tray Customize asked the editor for while the library was still being scanned: the editor opens
+    /// for it when the scan ends, so it is headed by the theme's title and not by the folder name.
+    pending_editor: Option<String>,
+    /// Follows the end of a library scan, for [`Self::pending_editor`].
+    _scan_events: Subscription,
 }
 
 /// How long the window waits for the service to confirm that the hint is off before it closes anyway.
@@ -188,6 +193,12 @@ impl PortalApp {
         let customize_events = cx.subscribe_in(&library, window, |this, _, event: &Customize, window, cx| {
             this.open_editor(&event.0, window, cx);
         });
+        let scan_events = cx.subscribe_in(&library, window, |this, _, _: &ScanFinished, window, cx| {
+            // A library that cannot be read ends its scan too: the editor then shows the folder name.
+            if let Some(folder) = this.pending_editor.take() {
+                this.open_editor(&folder, window, cx);
+            }
+        });
         let header_events = cx.subscribe_in(&header, window, |this, _, event: &HeaderEvent, window, cx| {
             this.set_mode(event.0, window, cx);
         });
@@ -252,6 +263,8 @@ impl PortalApp {
             measure_editor: std::env::var(MEASURE_EDITOR_ENV)
                 .ok()
                 .filter(|folder| !folder.is_empty()),
+            pending_editor: None,
+            _scan_events: scan_events,
         };
         // The first close with the hint on explains the tray (UI-05); every other close goes through. The answer is always
         // false: the Portal closes its window itself (close.rs).
@@ -285,10 +298,18 @@ impl PortalApp {
     /// Customize Wallpaper of the tray for the monitor `monitor`: the same editor the card and Display Preferences open.
     /// The theme comes from this Portal's own view of what the monitors show; nothing the event carries is a path. A
     /// monitor that shows no theme here gives the "no properties" toast.
+    ///
+    /// The editor takes the theme's title from the library. A Portal the tray started for the click has only begun to
+    /// scan it, so the editor then opens when the scan ends ([`ScanFinished`]), also when the library cannot be read.
     fn on_tray_customize(&mut self, monitor: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = theme_on(self.runtime.as_ref(), monitor) {
-            tracing::info!("the tray asked for the properties editor");
-            self.open_editor(&folder, window, cx);
+            if self.library.read(cx).scanned() {
+                tracing::info!("the tray asked for the properties editor");
+                self.open_editor(&folder, window, cx);
+            } else {
+                tracing::info!("the tray asked for the properties editor, it opens when the library is scanned");
+                self.pending_editor = Some(folder);
+            }
         } else {
             tracing::info!("the tray asked for the properties editor of a monitor that shows no theme");
             toast::show_error(tr("Property.Empty.Body"), window, cx);
@@ -873,7 +894,7 @@ fn theme_on(runtime: Option<&RuntimeState>, monitor: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -888,7 +909,7 @@ mod tests {
     };
     use sucrose_platform::PlatformError;
 
-    use super::{PortalApp, dwm_result_text, theme_on};
+    use super::{PortalApp, dwm_result_text, editor, theme_on};
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
         i18n,
@@ -1188,6 +1209,96 @@ mod tests {
         let (_app, window, _events, _requests) = portal_started_with(early, cx);
 
         assert_eq!(toasts(window), 1, "the fallback is announced once");
+    }
+
+    /// A theme folder named as real libraries name them: random characters that say nothing to the user.
+    const FOLDER: &str = "q7Zk2mXw9Lb4Rt6Yp1Vc8Nd3A";
+    /// The title of the theme in [`FOLDER`].
+    const TITLE: &str = "Rain at Night";
+
+    /// A scratch library folder that holds the theme [`FOLDER`], titled [`TITLE`].
+    fn scratch_library(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sucrose-portal-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let theme = dir.join(FOLDER);
+        std::fs::create_dir_all(&theme).expect("a scratch theme folder");
+        let info = format!(
+            r#"{{"AppVersion":"1.0.0.0","Title":"{TITLE}","Thumbnail":"t.png","Preview":"p.gif","Type":3,"Source":"v.mp4"}}"#
+        );
+        std::fs::write(theme.join("SucroseInfo.json"), info).expect("the theme description");
+        for file in ["t.png", "p.gif", "v.mp4"] {
+            std::fs::write(theme.join(file), b"").expect("a file of the theme");
+        }
+        dir
+    }
+
+    /// The folder and the title the editor window shows, when it is open.
+    fn editor_shows(window: &mut VisualTestContext) -> Option<(String, String)> {
+        window.update(|_, cx| editor::open_now(cx).map(|(_, folder, title)| (folder, title)))
+    }
+
+    /// The Portal the tray started for Customize has only begun to scan the library when OpenEditor arrives right after
+    /// the Welcome, among the early events. The editor opens when the scan has ended and is headed by the theme's title,
+    /// not by the folder name.
+    #[gpui_kit::test]
+    fn a_tray_customize_that_arrives_with_the_welcome_heads_the_editor_with_the_title_of_the_theme(
+        cx: &mut TestAppContext,
+    ) {
+        let library = scratch_library("early");
+        let location = library.to_string_lossy().into_owned();
+        let early = vec![
+            LinkEvent::Connected,
+            welcome(&location, vec![view(D1, Some(FOLDER))]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, requests) = portal_started_with(early, cx);
+
+        assert_eq!(editor_shows(window), Some((FOLDER.to_owned(), TITLE.to_owned())));
+        assert_eq!(opened(&requests), [FOLDER], "one editor, opened once");
+        std::fs::remove_dir_all(library).ok();
+    }
+
+    /// The same when the window opened before the service answered: the Welcome and OpenEditor come through the channel
+    /// one right after the other, and the scan the Welcome started has not ended when OpenEditor is applied.
+    #[gpui_kit::test]
+    fn a_tray_customize_right_after_a_late_welcome_heads_the_editor_with_the_title_of_the_theme(
+        cx: &mut TestAppContext,
+    ) {
+        let library = scratch_library("late");
+        let location = library.to_string_lossy().into_owned();
+        let (_app, window, events, requests) = portal_started_with(Vec::new(), cx);
+
+        for event in [
+            LinkEvent::Connected,
+            welcome(&location, vec![view(D1, Some(FOLDER))]),
+            tray_customize(D1),
+        ] {
+            events.try_send(event).expect("the channel takes the event");
+        }
+        window.run_until_parked();
+
+        assert_eq!(editor_shows(window), Some((FOLDER.to_owned(), TITLE.to_owned())));
+        assert_eq!(opened(&requests), [FOLDER], "one editor, opened once");
+        std::fs::remove_dir_all(library).ok();
+    }
+
+    /// A library folder that cannot be read ends its scan too: the editor still opens, headed by the folder name.
+    #[gpui_kit::test]
+    fn a_tray_customize_opens_the_editor_with_the_folder_name_when_the_library_cannot_be_read(cx: &mut TestAppContext) {
+        let missing = std::env::temp_dir().join(format!("sucrose-portal-app-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        let location = missing.to_string_lossy().into_owned();
+        let early = vec![
+            LinkEvent::Connected,
+            welcome(&location, vec![view(D1, Some(FOLDER))]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, requests) = portal_started_with(early, cx);
+
+        assert_eq!(editor_shows(window), Some((FOLDER.to_owned(), FOLDER.to_owned())));
+        assert_eq!(opened(&requests), [FOLDER]);
     }
 
     #[gpui_kit::test]

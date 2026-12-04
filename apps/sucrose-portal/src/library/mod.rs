@@ -189,6 +189,12 @@ pub struct Customize(pub String);
 
 impl EventEmitter<Customize> for LibraryView {}
 
+/// A scan of the library folder ended, with the themes or with the folder unreadable: what waited for the titles of the
+/// themes can go on.
+pub struct ScanFinished;
+
+impl EventEmitter<ScanFinished> for LibraryView {}
+
 /// The library page: owned by the Portal's root entity, which feeds it the settings the service reports.
 pub struct LibraryView {
     settings: Option<LibrarySettings>,
@@ -389,6 +395,12 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// Whether the library has been scanned: its titles are known, or its folder cannot be read. False until the first
+    /// scan ends and while the scan that follows a failed one runs; a [`ScanFinished`] follows then.
+    pub fn scanned(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Failed)
+    }
+
     /// The title the card of `folder` shows, when the library has that theme.
     pub fn title_of(&self, folder: &str) -> Option<String> {
         self.themes
@@ -566,6 +578,7 @@ impl LibraryView {
             }
         }
         self.request_maintenance();
+        cx.emit(ScanFinished);
         cx.notify();
     }
 

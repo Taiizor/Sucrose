@@ -915,6 +915,17 @@ pub fn on_language_changed(culture: Option<&str>, cx: &mut App) {
         .ok();
 }
 
+/// The editor window that is open, with the folder and the title it shows: for the tests of the paths that open it.
+#[cfg(test)]
+pub(crate) fn open_now(cx: &App) -> Option<(AnyWindowHandle, String, String)> {
+    let EditorSlot(Some((handle, view))) = cx.try_global::<EditorSlot>()? else {
+        return None;
+    };
+    let editor = view.upgrade()?;
+    let editor = editor.read(cx);
+    Some((*handle, editor.folder.clone(), editor.title.to_string()))
+}
+
 /// Makes `view` in the window `handle` the editor that language switches and events of the service reach.
 pub(crate) fn track(handle: AnyWindowHandle, view: WeakEntity<PropertiesEditor>, cx: &mut App) {
     cx.set_global(EditorSlot(Some((handle, view))));
