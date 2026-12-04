@@ -1290,6 +1290,19 @@ mod tests {
     }
 
     #[test]
+    fn dutch_names_the_service_and_the_debugging_port_as_its_other_texts_do() {
+        // The restart prompt names the row the user just changed, whose legacy label is "Debugging-Poort:", and the status
+        // bar's memory tooltip calls the service "Dienst", so the connection error names that process with the same word.
+        let text = |key: &str| rust_i18n::t!(key, locale = "nl").to_lowercase();
+        let label = text("Portal.OtherSettingPage.Developer.DeveloperPort");
+        let port = label.trim_end_matches(':');
+        let setting = text("Portal.RestartPrompt.Setting.DeveloperPort");
+        assert!(setting.contains(port), "nl {setting:?} does not name {port:?}");
+        let (failed, service) = (text("Portal.Connection.Failed"), text("Portal.StatusBar.MemoryService"));
+        assert!(failed.contains(&service), "nl {failed:?} does not name {service:?}");
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
