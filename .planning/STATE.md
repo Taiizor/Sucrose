@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-10-PLAN.md
-last_updated: "2026-12-04T06:46:38.940Z"
+stopped_at: Completed 05-11-PLAN.md
+last_updated: "2026-12-04T08:13:42.211Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: f673810225f57a8ff22015a8f971fcea95b875d3
+state_head: 8b4b60c178018ab789696c6f061dac03fff08eab
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 180
+  completed_plans: 181
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 11 of 20
+Plan: 12 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -236,6 +236,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P08 | 31 min | 2 tasks | 16 files |
 | Phase 05 P09 | 20 min | 2 tasks | 17 files |
 | Phase 05 P10 | 23min | 2 tasks | 37 files |
+| Phase 05 P11 | 85min | 2 tasks | 19 files |
 
 ## Accumulated Context
 
@@ -528,6 +529,8 @@ Recent decisions affecting current work:
 - [Phase 05]: The Priority note is the Info alert in the row footer; startup_note returns no sentence for a present Priority
 - [Phase 05]: The Startup select rests for every mode while its request is open and recovers on disconnect
 - [Phase 05]: The service pid for the foreground grant comes from the pipe (Connection::peer_pid), no protocol change
+- [Phase 05]: 05-11: Stay Awake uses only the unelevated per-thread execution state; the legacy elevated powercfg /requestsoverride is not carried over until the 05-18 K1 measurement
+- [Phase 05]: 05-11: the Hide desktop icons checkbox is drawn only from the state the service read and is disabled while that state is unknown; the Portal never flips it on click
 
 ### Pending Todos
 
@@ -604,6 +607,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T06:46:03.740Z
-Stopped at: Completed 05-10-PLAN.md
+Last session: 2026-12-04T08:13:13.959Z
+Stopped at: Completed 05-11-PLAN.md
 Resume file: None
