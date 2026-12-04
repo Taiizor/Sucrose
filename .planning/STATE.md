@@ -537,9 +537,9 @@ Recent decisions affecting current work:
 - [Phase 05]: Slideshow detection reads the BackgroundType registry value first and IDesktopWallpaper GetStatus second, as the legacy GetModeRegistry does (05-12)
 - [Phase 05]: Every OS picture and slideshow write goes through the OsWallpaperOps trait with a recording fake; no test or scratch run writes the real desktop picture (05-12)
 - [Phase 05]: A failed Background Image apply turns the setting off and puts the saved picture back where a Sucrose picture is still on show; while the setting is on, a wallpaper that stops (tray Close, a rule that closes every wallpaper, the exit) puts the saved picture back, as the legacy Kill.Stop does (05-12)
-- [Phase 05]: 05-13: SETTING_ROWS keys are the legacy localization keys of a row's own text; the table and each page's KEYS are cfg(test); the Internet Agent row shows the agent Sucrose sends (stored value if it matches the server pattern, else the legacy default), cut to 100 characters for display
+- [Phase 05]: 05-13: SETTING_ROWS keys are the legacy localization keys of a row's own text; the table and each page's KEYS are cfg(test); the Internet Agent row shows the User-Agent of Sucrose's own HTTP requests (stored value if it matches the server pattern, else the legacy default; web wallpapers get the stored value as it is), cut to 100 characters for display
 - [Phase 05]: 05-14: machine translations for AR, HE, CS, DA, DE, EL use the legacy glossary; names and words that stay English are listed under same-as-english in the review lists
-- [Phase 05]: 05-14: a locale file that is only added does not make cargo rebuild the Portal (no build.rs); touch apps/sucrose-portal/src/main.rs before a build or test that must see it
+- [Phase 05]: 05-14: a locale file that is added or edited rebuilds the Portal and the service (both build.rs print `cargo::rerun-if-changed=locales`, 05-14 review RP-1); no touch of main.rs is needed
 
 ### Pending Todos
 
