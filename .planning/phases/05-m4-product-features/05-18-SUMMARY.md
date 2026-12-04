@@ -164,7 +164,7 @@ The rows and the reading paragraph "Round A foundation, reading the numbers." ar
 
 ## Outcome by the Complete rule
 
-- **SEC-01, TRAY-04, DESK-08, DESK-11: case 1** (the run finished and every cell passed). Listed in `requirements-completed`. TRAY-04 cites the whole G4 cell, its exit-code part included: the exit codes are not printed, and the code and the log show that each elevated verb that ran exited 0 (see G4). DESK-11's G4 cell is only the absence of an elevated verb outside the S-steps, which holds.
+- **SEC-01, TRAY-04, DESK-08, DESK-11: case 1** (the run finished and every cell passed). Listed in `requirements-completed`. TRAY-04 cites the whole G4 cell, its exit-code part included: the exit codes are not printed, and the code and the log show that each elevated verb that ran exited 0 (see G4). DESK-11's G4 cell is only the absence of an elevated verb outside the S-steps, which holds. DESK-11 stays Complete although the FEATURES Stay awake row is 🟨: its open part, the legacy `powercfg /requestsoverride` that A10 gave a real cause, is a separate legacy behaviour (see Decisions Made).
 - **DESK-09: case 2.** W2 failed and G6's slideshow line is absent. Left out; the failure is recorded verbatim above for /gsd-debug.
 - **UI-06: case 2.** R1 was not checked and the right-to-left glyph order (limit 1) is open. Left out; flagged for /gsd-verify-work.
 - **UI-04, TRAY-02, DESK-10:** never listed in Round A.
@@ -194,13 +194,13 @@ The rows and the reading paragraph "Round A foundation, reading the numbers." ar
 ## Files Created/Modified
 
 - `docs/MEASUREMENTS.md` - three Round A rows and the reading paragraph.
-- `docs/FEATURES.md` - Hide desktop icons, Stay awake and Startup rows ✅ with the real-machine results; the OS wallpaper row 🟨 with the W1 pass and the W2 failure; the languages and tray rows 🟨 with the 05-18 results.
+- `docs/FEATURES.md` - Hide desktop icons and Startup rows ✅ with the real-machine results; the Stay awake row with the K1 and A10 results (✅ in 1673c94c, 🟨 since the post-execution review, RP-1: the `powercfg /requestsoverride` decision is open); the OS wallpaper row 🟨 with the W1 pass and the W2 failure; the languages and tray rows 🟨 with the 05-18 results.
 - `docs/GPUI.md` - the real-machine caret, tray menu and font results.
 - `apps/sucrose-portal/translation-review.yml`, `apps/sucrose/translation-review.yml` - the tr marks removed.
 
 ## Decisions Made
 
-None beyond the marks above; the maintainer's decision to carry over the elevated `powercfg /requestsoverride` is open (A10).
+None beyond the marks above; the maintainer's decision to carry over the elevated `powercfg /requestsoverride` is open (A10) and is routed to `.planning/STATE.md` Pending Todos. DESK-11 (keep the computer awake while a wallpaper runs, without UAC) stays Complete: the override is a separate legacy behaviour for Stay Awake off, so the FEATURES Stay awake row is 🟨 with the override named as its open part.
 
 ## Deviations from Plan
 
