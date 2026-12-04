@@ -1417,6 +1417,34 @@ mod tests {
         assert!(compared >= 15, "English alone has 15 conditions");
     }
 
+    /// The Polish status bar names the renderer processes with the noun of the Polish service texts ("moduł renderujący"),
+    /// not with "silnik", the Polish word for an engine (legacy `Portal.Area.Engines` "Silniki"), so the memory breakdown
+    /// keeps the engine and the renderer apart as English does. The service texts decline the noun, so stems are compared.
+    #[test]
+    fn the_polish_portal_names_the_renderer_with_the_word_of_the_service_texts() {
+        let root = workspace_root();
+        let portal = read_rust_only(&root, &PORTAL, "PL")
+            .unwrap()
+            .expect("sucrose.pl.yml exists");
+        let service = read_rust_only(&root, &SERVICE, "PL")
+            .unwrap()
+            .expect("service.pl.yml exists");
+        let legacy = parse_flat(&fs::read_to_string(legacy_path(&root, &PORTAL, "PL")).unwrap());
+        assert!(legacy["Portal.Area.Engines"].to_lowercase().starts_with("silnik"));
+        let label = portal["Portal.StatusBar.MemoryRenderer"].to_lowercase();
+        assert!(
+            !label.contains("silnik"),
+            "the renderer label {label:?} names an engine"
+        );
+        for text in [
+            label,
+            service["Service.Reason.NoRendererStarted"].to_lowercase(),
+            service["Service.Engine.BuiltInGif"].to_lowercase(),
+        ] {
+            assert!(text.contains("moduł") && text.contains("renderując"), "{text}");
+        }
+    }
+
     /// The generated files of every target, the Portal's and the service's, are the ones the task writes now: a file that
     /// was edited by hand, or not generated again after its source changed, fails here and so in `cargo test` and CI.
     #[test]

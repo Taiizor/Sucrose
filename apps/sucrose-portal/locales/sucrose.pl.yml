@@ -113,7 +113,7 @@
 "Portal.StatusBar.CopyFailed": "Nie udało się skopiować cytatu"
 "Portal.StatusBar.MemoryTotal": "Razem"
 "Portal.StatusBar.MemoryService": "Usługa"
-"Portal.StatusBar.MemoryRenderer": "Silnik renderujący"
+"Portal.StatusBar.MemoryRenderer": "Moduł renderujący"
 "Portal.StatusBar.MemoryPortal": "Interfejs"
 "Portal.GeneralSettingPage.ThemeMode": "Motyw Aplikacji"
 "Portal.GeneralSettingPage.ThemeMode.Description": "Wybierz jasny motyw, ciemny motyw lub podążaj za ustawieniem systemu."

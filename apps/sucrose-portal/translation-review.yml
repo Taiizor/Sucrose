@@ -3622,7 +3622,7 @@ pl:
   "Portal.StatusBar.Copied": "76f317523aac7bcf6da7f67db3ba75fbb4d8842db2473fd2d14f4f234f403deb"
   "Portal.StatusBar.CopyFailed": "ef7241a3cbaf2baf61f0995b90a2d94eceb14d5774e88cde74af07f78d6bf01f"
   "Portal.StatusBar.MemoryPortal": "ee8c0630b6d8f834a4bd740f4eacf8ea216d8691f17f7fdbfeb6e8a548671453"
-  "Portal.StatusBar.MemoryRenderer": "e9962c9f67b7a7ded9e287b253e03bc306d47f471710a3c35095617aec942cf2"
+  "Portal.StatusBar.MemoryRenderer": "9dbe3a5012dd57ba9bb6b024191c377b12fea73c233ce8753da88f99216bfe5f"
   "Portal.StatusBar.MemoryService": "8730cefb70ff642efabf95ac99cf4aac01366414818bcbb07d5902422f9ed783"
   "Portal.StatusBar.MemoryTotal": "41b1e9306d61024891f1911c929e78017be3519c63890735a23e1819f0eda462"
   "Portal.TrayIcon.CloseCountdown": "ce9a742f4b714a5ee81aff1074dd73d721f362b898f0a5d896065f198a942042"
