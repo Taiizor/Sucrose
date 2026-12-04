@@ -22,8 +22,8 @@ fn os_wallpaper_capability_follows_the_os() {
     }
 }
 
-/// Lists the monitors, whether each shows a picture and the slideshow state. Prints counts only, no file names, and calls
-/// no write.
+/// Lists the monitors, whether each shows a picture, how many of them are a connected display by their device path, and
+/// the slideshow state. Prints counts only, no file names and no paths, and calls no write.
 #[test]
 #[ignore = "reads the real desktop picture state; run by hand on Windows"]
 fn os_wallpaper_probe_lists_monitors_and_pictures() {
@@ -50,11 +50,29 @@ fn os_wallpaper_probe_lists_monitors_and_pictures() {
                 .is_some_and(|name| name.eq_ignore_ascii_case("TranscodedWallpaper"))
         })
         .count();
+    // Per display the service names a monitor to the shell by the device path of its display (`MonitorInfo::device_path`):
+    // how many of the shell's monitors are a connected display by that path, whatever the case. A count below the number
+    // of connected displays means Background Image cannot set those displays one by one. Counts only.
+    let displays = platform.monitors();
+    let matched = monitors
+        .iter()
+        .filter(|monitor| {
+            displays.iter().any(|display| {
+                display
+                    .device_path
+                    .as_deref()
+                    .is_some_and(|path| path.eq_ignore_ascii_case(&monitor.monitor_path))
+            })
+        })
+        .count();
     println!(
-        "os wallpaper probe: monitors={} with_picture={} transcoded_name={} slideshow_active={:?}",
+        "os wallpaper probe: monitors={} with_picture={} transcoded_name={} displays={} matched_device_paths={} \
+         slideshow_active={:?}",
         monitors.len(),
         pictures,
         transcoded,
+        displays.len(),
+        matched,
         platform.slideshow_active()
     );
     assert!(!monitors.is_empty(), "the shell reports at least one monitor");

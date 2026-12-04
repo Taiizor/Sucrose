@@ -411,15 +411,32 @@ fn picture_to_save<'a>(
         .filter(|file| file.to_string_lossy() != request.saved)
 }
 
+/// What an apply did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// The files that were set, one for each planned monitor in the shell's index order (one in all for the entry that
+    /// names every monitor): pictures of ours from now on.
+    Set(Vec<PathBuf>),
+    /// No monitor of the shell is a monitor that plays (a display without a device path, or one the shell does not
+    /// list): nothing was saved and nothing was written. That is not a failure. Background Image stays on, and the next
+    /// change of the monitors that play is a new request that tries again.
+    NoMonitor {
+        /// How many monitors play.
+        targets: usize,
+        /// How many monitors the shell lists.
+        monitors: usize,
+    },
+}
+
 /// Sets the Windows picture from the themes' thumbnails. In this order, and the first step that fails ends it: every
 /// thumbnail is resolved and checked (the file exists, a WebP decodes and its PNG is written to the Cache) with no OS or
-/// settings write; the shell's monitors and their pictures are read; the picture the user has is saved through `save`
-/// when the rule on [Ours] says so; the slideshow is turned off when asked; then each planned monitor is set in the
-/// shell's index order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read:
+/// settings write; the shell's monitors and their pictures are read, and when none of them is a monitor that plays the
+/// apply ends there as [Applied::NoMonitor], logged once as a warning with the two counts; the picture the user has is
+/// saved through `save` when the rule on [Ours] says so; the slideshow is turned off when asked; then each planned
+/// monitor is set in the shell's index order. A missing thumbnail therefore changes nothing, and neither does a shell that cannot be read:
 /// nothing is written before the picture it would replace is known. A set that fails ends the apply and the monitors it
 /// had changed until then get the pictures back that they showed before (`put_back`); a slideshow that was turned off
-/// stays off. Returns the files that were set, one for each planned monitor (one in all for the entry that names every
-/// monitor): pictures of ours from now on.
+/// stays off.
 ///
 /// # Errors
 /// The reason the picture could not be set; it never names a path.
@@ -427,7 +444,7 @@ pub fn apply_background(
     ops: &mut dyn OsWallpaperOps,
     request: &BackgroundRequest,
     save: &mut dyn FnMut(&str) -> Result<(), OsWallpaperError>,
-) -> Result<Vec<PathBuf>, OsWallpaperError> {
+) -> Result<Applied, OsWallpaperError> {
     let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     for target in &request.targets {
         if files.contains_key(&target.theme) {
@@ -445,8 +462,14 @@ pub fn apply_background(
         files: &files,
     });
     if planned.is_empty() {
-        tracing::info!("os wallpaper skipped reason=\"no monitor to set\"");
-        return Ok(Vec::new());
+        let (targets, monitors) = (request.targets.len(), monitors.len());
+        tracing::warn!(
+            targets,
+            monitors,
+            reason = "no monitor of the shell is a monitor that plays",
+            "os wallpaper skipped"
+        );
+        return Ok(Applied::NoMonitor { targets, monitors });
     }
     if let Some(current) = picture_to_save(&monitors, &planned, request) {
         save(&current.to_string_lossy())?;
@@ -464,7 +487,7 @@ pub fn apply_background(
             None => tracing::info!(monitor = "all", "os wallpaper set"),
         }
     }
-    Ok(planned.into_iter().map(|(_, file)| file).collect())
+    Ok(Applied::Set(planned.into_iter().map(|(_, file)| file).collect()))
 }
 
 /// Puts the picture stored in `Engine.BackgroundImagePath` back (the legacy `ResetDefault`), by the rule on [Ours]: on
@@ -619,7 +642,9 @@ pub fn run_job(
             ..request.clone()
         };
         match apply_background(ops, &request, save) {
-            Ok(set) => ran.set = set,
+            Ok(Applied::Set(set)) => ran.set = set,
+            // Nothing was set and nothing failed: the setting stays as it is.
+            Ok(Applied::NoMonitor { .. }) => {}
             Err(error) => {
                 tracing::warn!(%error, "os wallpaper failed");
                 ran.failed = Some(error);
@@ -1373,7 +1398,11 @@ mod tests {
             scratch.library().join("B").join("thumb.png"),
             scratch.library().join("A").join("thumb.png"),
         ];
-        assert_eq!(set, thumbnails, "the files that were set, in the shell's index order");
+        assert_eq!(
+            set,
+            Applied::Set(thumbnails.to_vec()),
+            "the files that were set, in the shell's index order"
+        );
         assert_eq!(ops.pictures(), thumbnails);
         let calls = log.borrow().clone();
         assert_eq!(
@@ -1644,6 +1673,51 @@ mod tests {
     }
 
     #[test]
+    fn an_apply_that_matches_no_monitor_of_the_shell_writes_nothing_and_is_no_failure() {
+        let scratch = Scratch::new("no-monitor");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let shown = [("m-a", r"C:\Pictures\mine.jpg"), ("m-b", r"C:\Pictures\mine.jpg")];
+        // Per display with a display that has no device path, and with one the shell does not list: nothing is saved,
+        // the slideshow is left alone and nothing is set, and the answer is neither a failure nor "set".
+        for targets in [vec![target(None, "A")], vec![target(Some("m-x"), "A")]] {
+            let log = new_log();
+            let mut ops = Fake::new(&log, &shown);
+            let mut asked = request(&scratch, DisplayScreenType::PerDisplay, targets);
+            asked.disable_slideshow = true;
+
+            let applied = apply_background(&mut ops, &asked, &mut |_| panic!("nothing is saved"));
+
+            assert_eq!(
+                applied,
+                Ok(Applied::NoMonitor {
+                    targets: 1,
+                    monitors: 2
+                })
+            );
+            assert_eq!(*log.borrow(), vec!["monitors"]);
+        }
+        // Through the driver: no failure, so Background Image is not turned off, the same look does not run again, and
+        // a change of the monitors that play (the display got its path) is a new apply.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &shown);
+        let mut driver = Driver::new(true);
+        let wanted = |path: Option<&str>| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(true, false, vec![target(path, "A")])
+        };
+        let (generation, job) = driver.follow(wanted(None), "").expect("an apply");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved"));
+        assert_eq!(ran, Ran::default());
+        let next = driver.done(&finished(generation, ran.set), "");
+        assert!(!next.turn_off && next.job.is_none());
+        assert!(driver.follow(wanted(None), "").is_none());
+        let (_, job) = driver.follow(wanted(Some("m-a")), "").expect("a new apply");
+        assert_eq!(run_job(&mut ops, &job, &mut |_| Ok(())).failed, None);
+        assert_eq!(*log.borrow(), vec!["monitors", "monitors", "set m-a"]);
+    }
+
+    #[test]
     fn the_one_picture_of_a_missing_shell_object_is_saved_before_every_monitor_is_set() {
         let scratch = Scratch::new("old-call");
         theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
@@ -1667,7 +1741,7 @@ mod tests {
         )
         .expect("the apply");
 
-        assert_eq!(set, vec![scratch.library().join("A").join("thumb.png")]);
+        assert_eq!(set, Applied::Set(vec![scratch.library().join("A").join("thumb.png")]));
         assert_eq!(*log.borrow(), vec!["monitors", "save", "set all"]);
     }
 
