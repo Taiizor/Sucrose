@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-15-PLAN.md
-last_updated: "2026-12-04T15:17:38.985Z"
+stopped_at: Completed 05-16-PLAN.md
+last_updated: "2026-12-04T16:24:54.315Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 394767d2d1fc39999febd756f4fffcb3e696f5ca
+state_head: 061610fe87d19ed4c8b0cf17dc7f3e03c31bad22
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 185
+  completed_plans: 186
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 16 of 20
+Plan: 17 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -241,6 +241,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P13 | 17 min | 2 tasks | 38 files |
 | Phase 05 P14 | 19 min | 2 tasks | 18 files |
 | Phase 05 P15 | 19 min | 2 tasks | 16 files |
+| Phase 05 P16 | 24 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -543,6 +544,9 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-14: a locale file that is added or edited rebuilds the Portal and the service (both build.rs print `cargo::rerun-if-changed=locales`, 05-14 review RP-1); no touch of main.rs is needed
 - [Phase 05]: 05-15: machine translations for ES, FR, HI, ID, IT, JA use the legacy glossary; a monitor is named with each language's legacy word for screen or display, and Japanese quotes legacy option labels in corner brackets
 - [Phase 05]: 05-15: two tray condition names differ from a wrong legacy Performance title (FR Full Screen accent typo, JA Graphic Italian text) and are named exceptions in the xtask test
+- [Phase 05]: Machine translations of the Rust-only strings into KO, MS, NB, NL, PL and PT: every key marked for review; Service.Condition names, the Wallpaper group heading and the Appearance and Library headings come from the legacy file of the language; the Portal type-name test names exceptions for MS Url, NL Application and PT Video
+- [Phase 05]: Startup and Use labels are quoted exactly as the legacy file of each language draws them (KO in curly quotes); Malay Use is "Guna"
+- [Phase 05]: Polish names the bin as "folderu Kosz" and counts with "liczba: N" so neither the bin name nor the numeral needs declining
 
 ### Pending Todos
 
@@ -619,6 +623,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T15:17:05.395Z
-Stopped at: Completed 05-15-PLAN.md
+Last session: 2026-12-04T16:24:20.871Z
+Stopped at: Completed 05-16-PLAN.md
 Resume file: None
