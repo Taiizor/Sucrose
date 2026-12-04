@@ -10,7 +10,7 @@ requires:
 provides:
   - "Stay Awake (DESK-11): Engine.StayAwake, a service thread that holds SetThreadExecutionState while at least one wallpaper plays unpaused, and the switch after Stretch Mode on the Wallpaper page"
   - "Hide desktop icons (DESK-08): the live desktop state read through SHGetSetSettings, the toggle through the SHELLDLL_DefView found at toggle time, the checkbox in the Interaction Method footer"
-  - "The shared key Portal.WallpaperSettingPage.NotSupported (Not available on {OS}) that the Wallpaper rows and the Scheduler and Priority options use"
+  - "The shared key Portal.WallpaperSettingPage.NotSupported (Not available on {OS}. with the final period since the post-execution review) that the Wallpaper rows and the Scheduler and Priority options use"
 affects: [05-12, 05-13, 05-14, 05-15, 05-16, 05-17, 05-18]
 
 actuals:
@@ -56,7 +56,7 @@ key-decisions:
   - "Stay Awake uses the unelevated per-thread execution state only; the legacy elevated powercfg /requestsoverride is not carried over until the 05-18 K1 measurement shows a Rust engine that keeps the display on by itself"
   - "With no wallpaper playing a running service holds nothing even with the setting on (flagged assumption of the plan, test keep_awake_wanted_only_while_a_wallpaper_plays_unpaused)"
   - "The checkbox shows the state the service read and is disabled while that state is unknown (no read, or the OS has no such state), so a click is never sent for a state nobody knows"
-  - "NotSupported is one shared key with the same text as the backdrop sentence; the backdrop key stays, so the backdrop row is untouched"
+  - "NotSupported is one shared key with the UI-SPEC copy, Not available on {OS}. with its final period (corrected by the post-execution review, CO-7: the executor had taken the backdrop text without the period); the backdrop key stays with its Phase 3 text, so the backdrop row is untouched"
 
 requirements-completed: []
 
@@ -70,6 +70,12 @@ coverage:
         status: pass
       - kind: unit
         ref: "apps/sucrose/src/keep_awake.rs#keep_awake_does_not_exist_while_the_setting_is_off"
+        status: pass
+      - kind: unit
+        ref: "apps/sucrose/src/service.rs#stay_awake_holds_for_the_wallpaper_a_rule_of_one_monitor_leaves_playing"
+        status: pass
+      - kind: unit
+        ref: "apps/sucrose/src/service.rs#stay_awake_starts_no_module_where_the_os_cannot_keep_the_system_awake"
         status: pass
       - kind: integration
         ref: "apps/sucrose/tests/foundation.rs#stay_awake_holds_while_a_wallpaper_plays"
@@ -98,6 +104,9 @@ coverage:
         ref: "apps/sucrose-portal/src/settings/wallpaper.rs#desktop_icons_failure_reverts_with_toast"
         status: pass
       - kind: unit
+        ref: "apps/sucrose-portal/src/app.rs#a_failed_change_of_the_desktop_icons_shows_the_live_state_and_one_save_failed_toast"
+        status: pass
+      - kind: unit
         ref: "apps/sucrose-portal/src/settings/general.rs#startup_options (the two Not-available tests of Scheduler and Priority)"
         status: pass
     human_judgment: true
@@ -121,9 +130,9 @@ status: complete
 
 - Platform: `Capabilities::{desktop_icons, keep_awake}` (true on Windows, false elsewhere), `Platform::{desktop_icons_visible, set_desktop_icons_visible, set_thread_awake, system_execution_state}` with unsupported defaults; the Windows code in `awake.rs` and `desktop_icons.rs`. `desktop_icons.rs` holds pure decision functions and an `IconShell` trait; ten tests named `desktop_icons_*`.
 - IPC (append-only, protocol version stays 14): `PortalRequest::{GetDesktopIcons, SetDesktopIcons(bool)}`, `PortalEvent::DesktopIcons { visible: Option<bool>, failed }`, `SettingChange::StayAwake(bool)`, `PortalSettings.stay_awake`; the wire indexes are pinned by the existing tests.
-- Service: the `keep awake` module (D-008: it starts only while `Engine.StayAwake` is on), the settings write arm, the answers to the two icon requests, and the log lines `keep awake held`, `keep awake released`, `module started name="keep awake"`, `module off name="keep awake"`, `desktop icons set visible=<bool>` and `desktop icons not changed reason=<..>`. A service never toggles on its own: the only caller of `set_desktop_icons_visible` is the `SetDesktopIcons` arm.
+- Service: the `keep awake` module (D-008: it starts only while `Engine.StayAwake` is on and, since the post-execution review, only where `Capabilities.keep_awake` is true), the settings write arm, the answers to the two icon requests, and the log lines `keep awake held`, `keep awake released`, `module started name="keep awake"`, `module off name="keep awake"`, `desktop icons set visible=<bool>` and `desktop icons not changed reason=<..>`. A service never toggles on its own: the only caller of `set_desktop_icons_visible` is the `SetDesktopIcons` arm.
 - Portal: the Stay Awake switch after Stretch Mode; the Hide desktop icons checkbox after the desktop-focus checkbox with the hint line; the state is asked when the page opens (also when the Portal opens on that page); a failed answer shows the real state and the toast `Portal.Setting.SaveFailed`.
-- Where the OS lacks a capability the rows say "Not available on {OS}" through one shared key, also used now by the Scheduler and Priority options.
+- Where the OS lacks a capability the rows say "Not available on {OS}." through one shared key (with the final period since the post-execution review), as a muted line under the row; the Scheduler and Priority options use the same key as the tooltip of the turned-off option.
 
 ## Stay Awake execution state (acceptance criterion)
 
@@ -134,7 +143,17 @@ Measured on this Windows machine with the real service on a scratch data folder 
 | on | video playing | `0x3` (system required and display required) |
 | off (after `Change(StayAwake(false))`) | video still playing | `0x0` |
 
-The test asserts the on value; it prints the off value without asserting it, because another program on a machine can hold the same bits. The service log held `module started name="keep awake"` before the theme was used, no `keep awake held` before it, then `keep awake held`, and after the change `module off name="keep awake"` and `keep awake released`.
+As executed, the test asserted the on value and only printed the off value, and the service log held `module started name="keep awake"` before the theme was used, no `keep awake held` before it, then `keep awake held`, and after the change `module off name="keep awake"` and `keep awake released`.
+
+Since the post-execution review (CO-4) the state is the sum of every program's request and the test treats it so: it reads a baseline after `module started name="keep awake"` and before the theme is used, fails when another program already holds the system or the display awake (it could not tell that request from the service's), asserts both bits while the wallpaper plays, and asserts that both are clear again after `keep awake released`. The run of the review (2026-12-04, this test alone with `--ignored --exact`, the same fixture and engine) printed three states and passed with no `skipped` line:
+
+| Setting | Wallpaper | System execution state |
+|---|---|---|
+| on | nothing playing yet (the baseline) | `0x0` |
+| on | video playing | `0x3` |
+| off | video still playing | `0x0` |
+
+The service log of that run held both state lines: `keep awake held` about 2.6 s after `module started name="keep awake"` (the first frame of the video), and `keep awake released` 40 ms after it (the change of the setting), followed by `module off name="keep awake"`.
 
 ## Task Commits
 
@@ -159,7 +178,7 @@ See key-decisions. The legacy elevated `powercfg /requestsoverride` (WebView2 an
 **2. [Rule 3 - Blocking] Files outside the plan's list for the shared key and the event routing**
 - **Found during:** Tasks 1 and 2
 - **Issue:** The orchestrator's note asked for Scheduler and Priority to use the new "Not available on {OS}" key; the Portal needs the `DesktopIcons` event routed; the new module needs its `mod` line.
-- **Fix:** `general.rs` (`startup_options` uses `not_supported_text`, `os_display` is `pub(super)`), `row.rs` (`not_supported_text`), `app.rs` (event arm, and `on_opened` of the Wallpaper page after a Welcome when the Portal was opened on that page), `main.rs` (`mod keep_awake`), 05-UI-SPEC.md (two sentences said the shared key would come with 05-11). The backdrop key and its tests are unchanged; the Not-available texts of Scheduler and Priority read the same as before.
+- **Fix:** `general.rs` (`startup_options` uses `not_supported_text`, `os_display` is `pub(super)`), `row.rs` (`not_supported_text`), `app.rs` (event arm, and `on_opened` of the Wallpaper page after a Welcome when the Portal was opened on that page), `main.rs` (`mod keep_awake`), 05-UI-SPEC.md (two sentences said the shared key would come with 05-11). The backdrop key and its tests are unchanged; the Not-available texts of Scheduler and Priority read the same as before (since the post-execution review they end with a period, deviation 4).
 - **Commit:** 8ab4e710, 8b4b60c1
 
 **3. [Rule 1 - Bug] Three test-code errors found by the compiler**
@@ -167,6 +186,20 @@ See key-decisions. The legacy elevated `powercfg /requestsoverride` (WebView2 an
 - **Issue:** a closure mutating a captured counter in an `Fn` (E0594), the deprecated `fetch_update`, and an `unsafe impl Sync` in a service test fake (unsafe is not allowed there).
 - **Fix:** `AtomicUsize::try_update`; `Mutex` fields in the fake.
 - **Commit:** 8ab4e710, 8b4b60c1
+
+### Deviations from the UI-SPEC named by the post-execution review (CO-7)
+
+Neither was listed here as executed. 05-12 and 05-13 follow the same two rules for their rows.
+
+**4. The Not-available sentence of the shared key ends with a period**
+- **Was:** the key was added as "Not available on {OS}", the text of the Phase 3 backdrop key, although the UI-SPEC copy and the plan give "Not available on {OS}.".
+- **Now:** `Portal.WallpaperSettingPage.NotSupported` reads "Not available on {OS}." (the UI-SPEC copy). The backdrop key `Portal.GeneralSettingPage.WindowBackdrop.Unavailable` keeps its Phase 3 text without the period (03-UI-SPEC). A row or option that is turned off for a missing capability takes the sentence from `row::not_supported_text()` and writes no copy of its own.
+- **Commit:** 383e7fa9
+
+**5. The sentence is a visible muted line under the row, not a tooltip**
+- **Was:** 05-UI-SPEC said "tooltip on a disabled row"; the page draws the sentence as a muted line (the status line under Stay Awake, and in place of the hint under the Hide desktop icons checkbox).
+- **Now:** the line stays, because a visible line also reaches keyboard users, and the UI-SPEC row says so, marked "changed by the 05-11 review, to be confirmed by the maintainer at the 05-18 checkpoint". The Scheduler and Priority options keep the tooltip of the turned-off option, as their own UI-SPEC rows say.
+- **Commit:** 383e7fa9
 
 ### Planned-order note
 
@@ -190,6 +223,7 @@ Machine safety: no `WM_COMMAND 0x7402` and no call of `set_desktop_icons_visible
 
 - New: `Capabilities::{desktop_icons, keep_awake}`; `Platform::{desktop_icons_visible, set_desktop_icons_visible, set_thread_awake, system_execution_state}`; `os_windows::awake::{set_thread_awake, system_execution_state}`; `os_windows::desktop_icons::{visible, set_visible}`; `surface::IconWindows`; `PortalRequest::{GetDesktopIcons, SetDesktopIcons(bool)}`; `PortalEvent::DesktopIcons { visible: Option<bool>, failed: bool }`; `SettingChange::StayAwake(bool)`; `PortalSettings.stay_awake`; settings key `Engine.StayAwake`; `keep_awake::{KeepAwake, MODULE, wanted, follow}`; `service::{refresh_keep_awake, desktop_icons_answer}`; `wallpaper::DesktopIcons` and `WallpaperPage::on_desktop_icons`; `row::not_supported_text`; keys `Portal.WallpaperSettingPage.NotSupported` and `Portal.WallpaperSettingPage.DesktopIcons.Hint` (`sucrose.en.yml` and `REQUIRED_KEYS`); foundation tests `stay_awake_holds_while_a_wallpaper_plays` and `desktop_icons_state_is_reported_without_a_change`.
 - Changed: `general::os_display` is `pub(super)`; `startup_options(scheduler_startup, priority_startup)` keeps its signature and now reads the shared key; `WallpaperPage::new` reads `sucrose_platform::current().capabilities()` itself (signature unchanged); the Wallpaper page's `on_opened` also sends `GetDesktopIcons`, and the app calls it after a Welcome when the Portal opened on that page.
+- Added or changed by the post-execution review: `Fleet::awake_inputs` (what Stay Awake is told: the wallpapers that play with no rule on their own monitor, and the rule state); `service::start_keep_awake(host, platform, fleet)`; `refresh_keep_awake(module, host, platform, fleet, quitting)` takes the platform; `WallpaperPage::desktop_icons` (test builds only); the text of `Portal.WallpaperSettingPage.NotSupported` ends with a period.
 - Kept: `Flag::ALL` (the Stay Awake row is its own row, not a Flag), `PORTAL_PROTOCOL_VERSION` 14, the backdrop key `WindowBackdrop.Unavailable`.
 - Removed: none.
 
@@ -215,7 +249,17 @@ None - no external service configuration required.
 
 ## Post-execution review
 
-None yet: the orchestrator's reviewers have not run on this plan. My own look at the diff before the commits found and fixed the hunk-split offsets (Issues Encountered) and aligned two docs sentences that the shared key made false (UI-SPEC lines 271 and 272).
+Run on 2026-12-04 by the orchestrator's reviewers. All five findings were re-checked against the code at HEAD and the plan, found true and fixed, one commit each, in this order (MH-3, MH-5, RP-6 and CO-5 are the same defects as CO-1, CO-4, CO-7 and MH-4). Before the two task commits the executor's own look at the diff had found and fixed the hunk-split offsets (Issues Encountered) and aligned two sentences of the UI-SPEC with the shared key (lines 271 and 272; CO-7 corrects them again).
+
+- **CO-1: Stay Awake lets go while a wallpaper still plays on another monitor (fullscreen rule with scope "Only that screen")** (`a146ef92`). `Fleet::awake_inputs` counts the playing renderers whose own monitor no rule pauses or closes, and `refresh_keep_awake` hands that count (with the rule state `None` while it is above 0) to the unchanged `keep_awake::wanted`: the request stays held while one wallpaper plays freely in Per display and Duplicate, a fullscreen window on any monitor of a Span releases it, and a renderer whose monitor lost its wallpaper (the tray Close included) counts no more, also before its exit is seen. Tests in service.rs: `stay_awake_holds_for_the_wallpaper_a_rule_of_one_monitor_leaves_playing`, `stay_awake_holds_nothing_while_a_fullscreen_window_covers_a_part_of_a_span` and `stay_awake_holds_nothing_after_the_wallpaper_was_closed_from_the_tray`; all three fail on the old count (`playing.len()` with the global rule state).
+- **CO-6: The service starts the keep-awake module where the OS has no keep-awake capability** (`6aabe93a`). `refresh_keep_awake` takes the platform and wants the module only where `Capabilities.keep_awake` is true, at both call sites; the start of the service goes through `start_keep_awake`, which warns once (`this OS cannot keep the system awake: Stay Awake stays off`) when the setting is stored as on for such an OS, creates no thread and logs `module off name="keep awake"`. Tests in service.rs: `stay_awake_starts_no_module_where_the_os_cannot_keep_the_system_awake` and `stay_awake_starts_its_module_where_the_os_can_keep_the_system_awake`.
+- **CO-4: The Stay Awake integration test cannot tell the service's request from another program's, never asserts the release, and passes when it skips** (`d645475b`). `stay_awake_holds_while_a_wallpaper_plays` reads the execution state before the theme is used and fails with a message that names the cause when another program already holds the system or the display awake, keeps the assertion of the two bits while the wallpaper plays, and asserts that both are clear again after `keep awake released`. The early returns still print `skipped` and end as ok (the suite's convention): a run of this test counts only when its output has no `skipped` line. The run is in "Stay Awake execution state" above.
+- **CO-7: The NotSupported copy lacks the final period of the UI-SPEC and is drawn as an inline line, not a tooltip** (`383e7fa9`). The shared key reads "Not available on {OS}." as the UI-SPEC copy does (the two startup option tests expect the period; the backdrop key keeps its Phase 3 text without it), and the visible muted line stays: the UI-SPEC row of the Wallpaper page now describes it, marked as changed by this review and to be confirmed by the maintainer at the 05-18 checkpoint, and the "same text" sentence in the UI-SPEC rows of the Scheduler and Priority options is corrected. Both points are deviations 4 and 5 above.
+- **MH-4: desktop_icons_failure_reverts_with_toast proves neither the toast nor a state that differs from the one before** (`f17c04f5`). The failure step of the model test now reports a state other than the one held (held hidden, the failed answer says shown), and the new GPUI test `a_failed_change_of_the_desktop_icons_shows_the_live_state_and_one_save_failed_toast` in app.rs sends `PortalEvent::DesktopIcons` through the channel the Portal reads its events from: an answer without a failure raises no toast, a failed one shows the state it carries (not the one asked for) with exactly one toast whose text was asked for under `Portal.Setting.SaveFailed`, and a failed answer with another state than the box holds is shown too. The page got the test-only reader `WallpaperPage::desktop_icons`. No product code changed.
+
+Other statements of this summary corrected in place with it: the copy of the shared key in `provides`, `key-decisions`, Accomplishments and deviation 2 (the final period); the service line of Accomplishments (the capability); the paragraph under the execution state table (what the test asserts now, and the run of the review); the `coverage` entries A1 and A3 (the new tests); "Names later plans rely on" (the names the review added or changed).
+
+Verification after the fixes (Windows toolchain, logs under `target/vlog/fix-*.log`): `cargo fmt --all` changed nothing; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p sucrose` 883 passed, 0 failed, 70 ignored; `cargo test -p sucrose-portal` 550 passed, 0 failed; `cargo test -p sucrose-platform` 298 passed, 0 failed, 7 ignored; `cargo test -p xtask` 180 passed, 0 failed, 1 ignored. The new tests were also run against the old behaviour put back by hand, and failed there as they should: the three CO-1 tests on the old count, the capability-false test of CO-6 without the capability check, the model test and the GPUI test of MH-4 on a failed answer that keeps the held state, and the GPUI test also with no toast and with another toast key. The sources were restored before each commit. Not run: a Linux or macOS build (what the fixes touch outside the tests is cfg-free), the full workspace gate (the orchestrator runs it), and nothing on the real desktop icons, no `powercfg`, no UAC, no sleep or lock. The one desktop run was the ignored Stay Awake test, alone, on its scratch data folder; `tasklist` showed no `sucrose.exe` afterwards.
 
 ## Self-Check: PASSED
 
