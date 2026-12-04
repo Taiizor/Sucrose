@@ -316,6 +316,26 @@ pub trait ImageElement: Clone {
     fn set_stretch(&self, stretch: Self::Stretch) -> windows::core::Result<()>;
 }
 
+/// A WinRT getter's result with a null return read as `None`. The generated bindings turn a null interface into an
+/// error without a code (`S_OK`): that means "not there (yet)", not a failure, so it must not trip the fail-safe.
+pub fn null_as_none<T>(result: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.code().is_ok() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What one scan of the XAML tree did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scan {
+    /// No root yet (LogonUI has not set the window or its content): a miss, tried again on a later tick; the give-up rule
+    /// decides when to stop trying.
+    NoRoot,
+    /// The tree was searched; the names swapped by this scan.
+    Searched(Vec<&'static str>),
+}
+
 /// What the fail-safe did with one image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restore {
@@ -389,6 +409,30 @@ impl<I: ImageElement> Swaps<I> {
         image.set_stretch(fill)
     }
 
+    /// Searches `root` for the target images and swaps the ones not swapped yet; `image_of` turns a found node into its
+    /// image. A missing root is a miss, not an error.
+    pub fn scan<N: TreeNode>(
+        &mut self,
+        root: Option<&N>,
+        image_of: impl Fn(&N) -> windows::core::Result<I>,
+        ours: &I::Source,
+        fill: I::Stretch,
+    ) -> windows::core::Result<Scan> {
+        let Some(root) = root else {
+            return Ok(Scan::NoRoot);
+        };
+        let mut swapped = Vec::new();
+        for (name, node) in TARGET_NAMES.iter().zip(find_named(root, &TARGET_NAMES)) {
+            let Some(node) = node else { continue };
+            if self.has(name) {
+                continue;
+            }
+            self.attach(name, image_of(&node)?, ours, fill)?;
+            swapped.push(*name);
+        }
+        Ok(Scan::Searched(swapped))
+    }
+
     /// Stops the session for good and puts every swapped image back, newest first; returns what happened to each.
     pub fn restore_all(&mut self) -> Vec<(&'static str, Restore)> {
         self.session.on_error();
@@ -444,7 +488,7 @@ impl ImageElement for XamlImage {
     type Stretch = Stretch;
 
     fn source(&self) -> windows::core::Result<Option<ImageSource>> {
-        Ok(self.0.Source().ok())
+        null_as_none(self.0.Source())
     }
 
     fn set_source(&self, source: Option<&ImageSource>) -> windows::core::Result<()> {
@@ -507,18 +551,35 @@ fn restore_all(ui: &mut Ui, why: &str) {
     UI_DONE.store(true, Ordering::SeqCst);
 }
 
+/// The root of the XAML tree (`Window::Current().Content()`), or `None` while LogonUI has not set the window or its
+/// content yet.
+fn xaml_root() -> windows::core::Result<Option<XamlNode>> {
+    let Some(window) = null_as_none(Window::Current())? else {
+        return Ok(None);
+    };
+    let Some(content) = null_as_none(window.Content())? else {
+        return Ok(None);
+    };
+    Ok(Some(XamlNode(content.cast::<DependencyObject>()?)))
+}
+
 /// Looks for the images that are not swapped yet and swaps them.
 fn find_and_swap(ui: &mut Ui) -> windows::core::Result<()> {
-    let root = Window::Current()?.Content()?.cast::<DependencyObject>()?;
-    let found = find_named(&XamlNode(root), &TARGET_NAMES);
-    for (name, node) in TARGET_NAMES.iter().zip(found) {
-        let Some(node) = node else { continue };
-        if ui.swaps.has(name) {
-            continue;
+    let root = xaml_root()?;
+    let scan = ui.swaps.scan(
+        root.as_ref(),
+        |node| node.0.cast::<Image>().map(XamlImage),
+        &ui.source,
+        Stretch::UniformToFill,
+    )?;
+    match scan {
+        Scan::NoRoot if ui.ticks == 0 => log("hook: no XAML content yet; looking again every second"),
+        Scan::NoRoot => {}
+        Scan::Searched(names) => {
+            for name in names {
+                log(&format!("hook: swapped {name}"));
+            }
         }
-        let image = XamlImage(node.0.cast::<Image>()?);
-        ui.swaps.attach(name, image, &ui.source, Stretch::UniformToFill)?;
-        log(&format!("hook: swapped {name}"));
     }
     Ok(())
 }
@@ -802,6 +863,7 @@ mod tests {
     struct Fake {
         name: &'static str,
         children: Vec<Fake>,
+        image: Option<FakeImage>,
     }
 
     impl TreeNode for Fake {
@@ -814,7 +876,23 @@ mod tests {
     }
 
     fn node(name: &'static str, children: Vec<Fake>) -> Fake {
-        Fake { name, children }
+        Fake {
+            name,
+            children,
+            image: None,
+        }
+    }
+
+    fn image_node(name: &'static str, image: &FakeImage) -> Fake {
+        Fake {
+            name,
+            children: Vec::new(),
+            image: Some(image.clone()),
+        }
+    }
+
+    fn image_of(node: &Fake) -> windows::core::Result<FakeImage> {
+        node.image.clone().ok_or_else(|| E_FAIL.into())
     }
 
     #[test]
@@ -1089,6 +1167,52 @@ mod tests {
         );
         assert_eq!((first.now(), second.now()), ((Some(7), 1), (None, 2)));
         assert!(swaps.restore_all().is_empty(), "nothing is restored twice");
+    }
+
+    #[test]
+    fn a_null_from_a_winrt_getter_is_none_and_a_real_error_stays_an_error() {
+        assert_eq!(null_as_none(Ok::<u8, windows::core::Error>(5)).ok(), Some(Some(5)));
+        assert_eq!(
+            null_as_none::<u8>(Err(windows::core::Error::empty())).ok(),
+            Some(None),
+            "a null interface (no error code) is not there yet"
+        );
+        assert_eq!(
+            null_as_none::<u8>(Err(E_FAIL.into())).map_err(|error| error.code()),
+            Err(E_FAIL)
+        );
+    }
+
+    #[test]
+    fn a_missing_xaml_root_is_a_miss_and_a_later_scan_still_swaps() {
+        let mut swaps = running_swaps();
+        assert_eq!(
+            swaps
+                .scan(None::<&Fake>, image_of, &OURS, FILL)
+                .expect("a miss is no error"),
+            Scan::NoRoot
+        );
+        assert_eq!(swaps.session().phase(), Phase::Running, "the session keeps running");
+        assert!(!swaps.any());
+        let lock = FakeImage::showing(Some(1), 0);
+        let swap = FakeImage::showing(Some(2), 0);
+        let tree = node(
+            "root",
+            vec![
+                image_node("LockLogonImage", &lock),
+                node("x", vec![image_node("SwapLockLogonImage", &swap)]),
+            ],
+        );
+        assert_eq!(
+            swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
+            Scan::Searched(vec!["LockLogonImage", "SwapLockLogonImage"])
+        );
+        assert_eq!((lock.now(), swap.now()), ((Some(OURS), FILL), (Some(OURS), FILL)));
+        assert_eq!(
+            swaps.scan(Some(&tree), image_of, &OURS, FILL).expect("searched"),
+            Scan::Searched(Vec::new()),
+            "nothing is swapped twice"
+        );
     }
 
     #[test]
