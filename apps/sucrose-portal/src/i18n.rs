@@ -1360,6 +1360,36 @@ mod tests {
     }
 
     #[test]
+    fn turkish_names_a_startup_option_and_the_application_embedder_as_turkish_reads_them() {
+        // A Startup note tells the user which quoted option to pick, and Turkish needs the accusative there; a suffix
+        // after the closing quote cannot agree with every label, so the label is followed by "seçeneğini". The Full
+        // Screen Scope row title is a noun phrase ("Etkiler" reads as the plural noun "Effects"), and the application
+        // embedder is a "yerleştirici" ("gömücü" is no Turkish word for it).
+        const NONE: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.None";
+        const NORMAL: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal";
+        const PRIORITY: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority";
+        const SCHEDULER: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler";
+        const NAMED: &[(&str, &[&str])] = &[
+            ("DisabledByOs", &[NONE, NORMAL]),
+            ("NoEntry", &[NORMAL]),
+            ("TaskDisabled", &[SCHEDULER]),
+            ("NoTask", &[SCHEDULER]),
+            ("UacRefused", &[PRIORITY]),
+            ("SchedulerFailed", &[NORMAL]),
+        ];
+        let text = |key: &str| rust_i18n::t!(key, locale = "tr").into_owned();
+        for (sentence, labels) in NAMED {
+            let sentence = text(&format!("Portal.GeneralSettingPage.ApplicationStartup.{sentence}"));
+            for label in *labels {
+                let named = format!("\u{201C}{}\u{201D} seçeneğini", text(label));
+                assert!(sentence.contains(&named), "tr {sentence:?} does not say {named:?}");
+            }
+        }
+        assert_eq!(text("Portal.PerformanceSettingPage.FullScreen.Scope"), "Etki Alanı");
+        assert!(text("Portal.Enum.EngineType.Aurora").contains("yerleştirici"));
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file

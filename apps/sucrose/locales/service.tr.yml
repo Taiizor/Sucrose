@@ -17,7 +17,7 @@
 "Service.Hint.CheckTheLog": "Ayrıntılar için günlüğe bakın."
 "Service.Engine.BuiltInGif": "yerleşik GIF oynatıcı"
 "Service.Engine.BuiltInVideo": "yerleşik video oynatıcı"
-"Service.Engine.AppEmbedder": "uygulama gömücü"
+"Service.Engine.AppEmbedder": "uygulama yerleştirici"
 "Service.Condition.Lock": "Oturum Kilidi"
 "Service.Condition.Focus": "Odaklanma Modu"
 "Service.Condition.Sleep": "Uyku Modu"

@@ -755,7 +755,7 @@ tr:
   "Service.Condition.Session": "6d2f51b6ef58060146922679446669054efd75012911b1f28364a6df42c8e964"
   "Service.Condition.Sleep": "0209eb929c9ffb11c84c6a03dc6323ce48af2664441ddacc255f945e9152446f"
   "Service.Condition.Virtual": "d4669fe7a67d6b12cfd92c8a4aeef956553ad01f39e114dbc03f0f5b4e134ebc"
-  "Service.Engine.AppEmbedder": "c3bbc5b2586cbec90f686f44ea5ed855f8a1e1bfc1bfa3398a2e648cf93729ea"
+  "Service.Engine.AppEmbedder": "f93e74db7f6c6bc0293358493f650a291abb10ec76a56b577f74576c768350c2"
   "Service.Engine.BuiltInGif": "b05f01e6dcda8dec632d3188ad046c68a9d538aa00bb15018da14302d78e5ee0"
   "Service.Engine.BuiltInVideo": "8c0a83b56b2db3f6a97da88a1d7dc7693dc6e651ac52f760315a306566c9ab83"
   "Service.Hint.CheckTheLog": "b26f7747c91ffab31bf66516bc7789b30fefed2b09c94130a827e55a10bde389"
