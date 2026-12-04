@@ -7,7 +7,7 @@ requires:
   - phase: 05-m4-product-features
     provides: "05-05 shared HTTP client (is_valid_user_agent, DEFAULT_USER_AGENT); 05-07 to 05-12 Round A rows on General and Wallpaper"
 provides:
-  - "PortalSettings.user_agent (appended last): the agent Sucrose sends, filled by the service"
+  - "PortalSettings.user_agent (appended last): the User-Agent of Sucrose's own HTTP requests, filled by the service"
   - "Other page Priority group with the read-only, selectable Internet Agent row"
   - "settings/rows.rs: SETTING_ROWS, Owner, Page, SettingRowSpec, CURRENT_ROUND and the completeness tests; KEYS in each page module"
   - "PREFIXES widened to Portal.OtherSettingPage.; the 25 legacy locale files regenerated"
@@ -21,7 +21,7 @@ plan_head_after: 016f8f0864f31f701244766cbd56e2c08458ddfe
 tech-stack:
   added: []
   patterns:
-    - "A settings completeness table (page, legacy key, owning round, note) checked by tests against a cfg(test) KEYS list in each page"
+    - "A settings completeness table (page, legacy key, owning round, note) checked by tests against a cfg(test) KEYS list in each page and against the row keys each page draws in a test window (row::named, rows::assert_drawn)"
     - "A display rule in the Portal (internet_agent_display) over a service-decided value; the field is a readonly gpui-kit Input"
 key-files:
   created:
@@ -43,7 +43,7 @@ key-files:
 key-decisions:
   - "The table's key is the legacy localization key of a row's own text (a title, or the label of a footer control); two controls never share one"
   - "The table and each KEYS list are cfg(test) items, so the binary carries no dead code"
-  - "The Internet Agent row shows what Sucrose sends (stored value when it matches the server pattern, else the legacy default), not the raw stored text"
+  - "The Internet Agent row shows the User-Agent of Sucrose's own HTTP requests (stored value when it matches the server pattern, else the legacy default), not the raw stored text; web wallpapers get the stored General.UserAgent as it is, so a hand-edited value outside the pattern differs from what they send"
 requirements-completed: []
 coverage:
   - id: D1
@@ -68,9 +68,15 @@ coverage:
     human_judgment: true
     rationale: "No window was captured in this plan: how the row looks (spacing, width of the field, tooltip) is not proven by the test window draw; the Round A checkpoint (05-18) or the maintainer's eye check covers it"
   - id: D2
-    description: "SETTING_ROWS lists every portal.md section 4 row with its owning round and a test fails when a promised row is missing, a key is unlisted, or the order differs"
+    description: "SETTING_ROWS lists every portal.md section 4 row with its owning round and a test fails when a promised row is missing, a key is unlisted, or the order differs, in the KEYS lists and in the rows each page draws"
     requirement: UI-04
     verification:
+      - kind: unit
+        ref: "apps/sucrose-portal/src/settings/rows.rs#setting_rows_the_wallpaper_page_draws_its_keys_in_the_table_order"
+        status: pass
+      - kind: unit
+        ref: "apps/sucrose-portal/src/settings/rows.rs#setting_rows_a_later_round_registers_its_rows_one_plan_at_a_time"
+        status: pass
       - kind: unit
         ref: "apps/sucrose-portal/src/settings/rows.rs#setting_rows_up_to_the_current_round_have_rows"
         status: pass
@@ -88,7 +94,7 @@ status: complete
 
 # Phase 5 Plan 13: The settings completeness table and the Internet Agent row Summary
 
-**SETTING_ROWS (113 entries from portal.md section 4, each with its owning round) checked by tests against what the five settings pages register, plus the read-only, selectable Internet Agent row fed by a new PortalSettings.user_agent.**
+**SETTING_ROWS (113 entries from portal.md section 4, each with its owning round) checked by tests against what the five settings pages register and draw, plus the read-only, selectable Internet Agent row fed by a new PortalSettings.user_agent.**
 
 ## Performance
 
@@ -179,7 +185,7 @@ None. T-05-27 is mitigated as planned: the field is read-only, no `SettingChange
 ## Names later plans rely on
 
 - New: `PortalSettings.user_agent`; `apps/sucrose/src/settings_host.rs` `shown_user_agent`; `settings::other::{internet_agent_display, AGENT_MAX_CHARS}`; `OtherPage::priority_group`; `settings::rows::{Page, Owner, SettingRowSpec, SETTING_ROWS, CURRENT_ROUND}` and `Owner::is_built`; `KEYS` in `settings::{general, personal, performance, wallpaper, other}`; keys `Portal.Area.Priority`, `Portal.OtherSettingPage.Agent`, `.Agent.Description` (legacy files); the test names above.
-- Later rounds: a plan that adds a settings row adds its entry's page KEYS item in table order and moves nothing else; Round E sets `CURRENT_ROUND` to `RoundE`. A round that gives the System page its tab adds `system::KEYS` and the `registered`/`source` arms in the rows.rs tests, plus `Portal.SystemSettingPage.` to PREFIXES.
+- Later rounds: a plan that adds a settings row draws it (a row title, a footer line label, or a control wrapped in `row::named`) and adds its entry's page KEYS item in table order and moves nothing else: a registered row of any round passes the tests. The plan that lands the last row of a round moves `CURRENT_ROUND` to that round, and the pin in `setting_rows_only_the_rounds_up_to_the_current_one_are_required` with it; Round E's last row moves it to `RoundE` and completes UI-04. A round that gives the System page its tab adds `system::KEYS`, the `registered` arm in rows.rs and the `source` arm in its tests, a `setting_rows_the_system_page_draws_its_keys_in_the_table_order` test, changes the System pin of `setting_rows_a_page_without_built_rows_is_not_shown`, and adds `Portal.SystemSettingPage.` to PREFIXES.
 - Changed: `PREFIXES` in xtask/src/localize.rs (`Portal.OtherSettingPage.Developer` to `Portal.OtherSettingPage.`). Renamed or removed: none.
 
 ## Next Phase Readiness
@@ -190,5 +196,19 @@ None. T-05-27 is mitigated as planned: the field is read-only, no `SettingChange
 ---
 *Phase: 05-m4-product-features*
 *Completed: 2026-12-04*
+
+## Post-execution review
+
+Five findings of the post-execution review were fixed, one commit each (RP-1 also covers MH-1 and CO-1, CO-3 covers RP-4, MH-4 covers CO-4 and RP-3, CO-2 covers RP-2 and MH-3).
+
+- **RP-1** (The completeness check reads a test-only KEYS mirror, not the rendered page, so render drift and render order are not checked), `66a42100`: a test per page (`setting_rows_the_<page>_page_draws_its_keys_in_the_table_order`, five) draws the page in a test window on a recording link with the default settings and asserts that the keys of the rows it lays out, in order, equal its `KEYS` and its `SETTING_ROWS` entries in the table order. A test build notes a row's title (`SettingRow`), a footer line's label (`footer_line`) and a `row::named` control (the General checkboxes and the Select button, the Personal Library Preview switch, the Wallpaper Input Desktop, Hide desktop icons and Disable Windows slideshow checkboxes) when the page lays it out, and `rows::drawn` reads each text back to its key; this restores the T2 link from the table to the row builders that the first version dropped. The rows.rs module doc and the FEATURES Settings pages row now say what is checked (a test fails, against the drawn page). Every Round A row is drawn whatever the OS offers (an OS without the capability shows the row with its not-available line), so no fake capability was needed; nothing is written. Mutation, not committed: moving `stay_awake` before `screen_layout` in `wallpaper_group` failed `setting_rows_the_wallpaper_page_draws_its_keys_in_the_table_order` with "assertion `left == right` failed: Wallpaper: the rows the page draws, in order, against the table" (left `… InputMode.DesktopIcon, StayAwake, ScreenLayout, StretchMode, LoopMode …`, right `… InputMode.DesktopIcon, ScreenLayout, StretchMode, StayAwake, LoopMode …`).
+- **CO-3** (CURRENT_ROUND guidance says only Round E moves it, but the tests force every round to move it), `74906ab0`: the unknown-key test accepts a registered row of any round and still refuses a row that is not ported or not listed; the order test compares `KEYS` with the page's entries that are built by `CURRENT_ROUND` or registered, in table order; the `CURRENT_ROUND` doc comment, the pin's message and the Later rounds line above say that a later round's rows are registered one plan at a time and the plan that lands a round's last row moves `CURRENT_ROUND` (Round E completes UI-04). The new test `setting_rows_a_later_round_registers_its_rows_one_plan_at_a_time` passes a Round B key in table order with `CURRENT_ROUND = RoundA` and fails it out of order, a not-ported key and an unlisted key; with the old rule put back it failed (not committed).
+- **MH-2** (Escape in the focused Internet Agent field leaves the settings page), `71793aac`: `OtherPage::field_focused` includes the Internet Agent field; the app-level test `escape_in_the_internet_agent_field_keeps_the_other_page` (Escape with the field focused keeps Settings(Other), with the field left it returns to the Library) failed without the fix (left: Library, right: Settings(Other)).
+- **MH-4** (Crash Mode 'not ported' reason cites the wrong decision (Phase 4 D-11 instead of Phase 2 D-11)), `eb09bea0`: the Crash Mode note cites Phase 2 D-11, and `setting_rows_a_row_that_is_not_ported_says_why` asserts it.
+- **CO-2** (Internet Agent shows the HTTP client's agent; web wallpapers send the stored value, so the 'actually sends' claim is false), `6d071c00`: reworded without a behavior change in `shown_user_agent` (settings_host.rs), the IPC doc of `PortalSettings.user_agent`, the other.rs doc comments and FEATURES: the row shows the `User-Agent` of Sucrose's own HTTP requests, validated against the server pattern, while web wallpapers get the stored `General.UserAgent` as it is, so a hand-edited value outside the pattern differs between them. `web_user_agent` is unchanged (one rule for both channels is a maintainer decision); the provides and key-decisions lines of this SUMMARY are corrected in place.
+
+New names: `settings::row::named` and the test-only `row::SHOWN_NOTE`; `settings::rows::{registered, expected, drawn, assert_drawn}` (the module is test-only); `OtherPage::agent_field` (test-only).
+
+Checks after the fixes (Windows toolchain, from WSL): `cargo fmt --all` (clean), `cargo clippy --workspace --all-targets -- -D warnings` (clean), `cargo test -p sucrose-portal` (572 passed, 0 failed), `cargo test -p sucrose-ipc` (102 passed, 0 failed), `cargo test -p xtask` (180 passed, 0 failed), `cargo test -p sucrose` (931 passed, 0 failed). The Linux and macOS arms were not compiled here; the fixes add no OS-specific code. In a test build a `row::named` control sits inside a component, which adds one segment to the element ids under it; layout and behavior are the same, and outside the tests `named` returns the element itself.
 
 ## Self-Check: PASSED
