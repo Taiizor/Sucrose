@@ -145,7 +145,7 @@
 "Portal.GeneralSettingPage.WindowBackdrop.RequiresWin11": "Kræver Windows 11"
 "Portal.GeneralSettingPage.WindowBackdrop.Unavailable": "Ikke tilgængelig på %{os}"
 "Portal.GeneralSettingPage.WindowBackdrop.ImageMissing": "Baggrundsbilledet kunne ikke indlæses."
-"Portal.PersonalSettingPage.Delete.Description": "Om korrupte eller manglende temaer automatisk skal flyttes fra biblioteket til %{bin}."
+"Portal.PersonalSettingPage.Delete.Description": "Om defekte eller manglende temaer automatisk skal flyttes fra biblioteket til %{bin}."
 "Portal.PersonalSettingPage.Delete.DeleteHint": "Bemærk: Temaer flyttes til %{bin}, så du kan gendanne dem."
 "Portal.Setting.SaveFailed": "Din indstilling kunne ikke gemmes. Prøv igen."
 "Portal.WallpaperSettingPage.NotSupported": "Ikke tilgængelig på %{os}."
