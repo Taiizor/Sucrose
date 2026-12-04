@@ -1,8 +1,9 @@
 # Hand-written English strings of the service (flat dotted keys, merged with launcher.en.yml into locale "en").
 # Keys that exist in the legacy Launcher resources belong to launcher.en.yml, which `cargo xtask localize --target service`
 # generates; only the keys that are new in the rewrite are defined here. The service has its own small locale set and never
-# embeds the Portal's strings. Placeholders: %{title} theme title, %{reason} and %{hint} sentences of the gate or a renderer,
-# %{monitor} monitor name, %{playing} and %{configured} engine names, %{action} Closed or Paused, %{condition} the rule.
+# embeds the Portal's strings. Placeholders: %{title} theme title, %{reason} and %{hint} a Service.Reason.* or Service.Hint.*
+# text below or the English sentence of the theme gate or a renderer, %{monitor} monitor name, %{playing} and %{configured}
+# engine names, %{action} Closed or Paused, %{condition} a Service.Condition.* name (the rule that holds the wallpaper).
 "Launcher.WallCloseAll": "Close All Wallpapers"
 "Launcher.WallReloadAll": "Reload All Wallpapers"
 "Service.Tooltip.Playing": "Sucrose — playing %{title}"
@@ -12,3 +13,24 @@
 "Service.Tooltip.Fallback": "Playing with %{playing} (%{configured} isn't available)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Sucrose couldn't open its window"
+"Service.Reason.NoMonitor": "the OS reports no monitor"
+"Service.Reason.NothingPlaced": "no connected monitor has a wallpaper assigned"
+"Service.Reason.WallpaperRemoved": "the wallpaper was removed"
+"Service.Reason.WallpaperClosed": "the wallpaper was closed"
+"Service.Reason.NoRendererStarted": "no renderer could be started for the theme"
+"Service.Hint.CheckTheLog": "Check the log for details."
+"Service.Condition.Lock": "Session Lock"
+"Service.Condition.Focus": "Focus Mode"
+"Service.Condition.Sleep": "Sleep Mode"
+"Service.Condition.Memory": "Memory Usage"
+"Service.Condition.Remote": "Remote Desktop"
+"Service.Condition.Battery": "Battery Power"
+"Service.Condition.Console": "User Switch"
+"Service.Condition.Graphic": "Graphics Usage"
+"Service.Condition.Network": "Network Usage"
+"Service.Condition.Session": "Log Out"
+"Service.Condition.Virtual": "Virtualization"
+"Service.Condition.Processor": "Processor Usage"
+"Service.Condition.FullScreen": "Full Screen Mode"
+"Service.Condition.ScreenSaver": "Screen Saver"
+"Service.Condition.BatterySaver": "Battery Saver"

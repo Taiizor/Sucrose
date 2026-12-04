@@ -5,7 +5,10 @@
 //! keeps it per thread instead, the rest of the module is the same.
 
 use sucrose_config::model::Settings;
-use sucrose_core::language::{Language, Source};
+use sucrose_core::{
+    language::{Language, Source},
+    settings::RuleCondition,
+};
 
 /// The language the service labels its texts in now, as its lowercase locale code; English before the first [`apply`].
 #[cfg(not(test))]
@@ -72,6 +75,28 @@ fn fill(template: String, values: &[(&str, &str)]) -> String {
     })
 }
 
+/// The key of the name of `condition`, the rule the tray tooltip names while it holds the wallpaper. The English text of
+/// the key is the condition's legacy row title.
+pub fn condition_key(condition: RuleCondition) -> &'static str {
+    match condition {
+        RuleCondition::Lock => "Service.Condition.Lock",
+        RuleCondition::Focus => "Service.Condition.Focus",
+        RuleCondition::Sleep => "Service.Condition.Sleep",
+        RuleCondition::Memory => "Service.Condition.Memory",
+        RuleCondition::Remote => "Service.Condition.Remote",
+        RuleCondition::Battery => "Service.Condition.Battery",
+        RuleCondition::Console => "Service.Condition.Console",
+        RuleCondition::Graphic => "Service.Condition.Graphic",
+        RuleCondition::Network => "Service.Condition.Network",
+        RuleCondition::Session => "Service.Condition.Session",
+        RuleCondition::Virtual => "Service.Condition.Virtual",
+        RuleCondition::Processor => "Service.Condition.Processor",
+        RuleCondition::FullScreen => "Service.Condition.FullScreen",
+        RuleCondition::ScreenSaver => "Service.Condition.ScreenSaver",
+        RuleCondition::BatterySaver => "Service.Condition.BatterySaver",
+    }
+}
+
 /// The English text of `key`, for a test that must not depend on the language another test applied.
 #[cfg(test)]
 pub fn english(key: &str) -> String {
@@ -106,6 +131,12 @@ mod tests {
         "Service.Tooltip.Fallback",
         "Service.Tooltip.Rule",
         "Service.Tooltip.OpenFailed",
+        "Service.Reason.NoMonitor",
+        "Service.Reason.NothingPlaced",
+        "Service.Reason.WallpaperRemoved",
+        "Service.Reason.WallpaperClosed",
+        "Service.Reason.NoRendererStarted",
+        "Service.Hint.CheckTheLog",
     ];
 
     #[test]
@@ -144,6 +175,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_rule_condition_has_a_key_whose_english_text_is_its_title() {
+        let mut keys = std::collections::BTreeSet::new();
+        for condition in RuleCondition::ORDER {
+            let key = condition_key(condition);
+            assert!(key.starts_with("Service.Condition."), "{key}");
+            assert!(keys.insert(key), "{key} names two conditions");
+            assert_eq!(english(key), condition.title(), "{key}");
+            for language in ALL {
+                let found = text(key, language.locale());
+                assert!(
+                    !found.is_empty() && found != key,
+                    "{} has no text for {key}",
+                    language.locale()
+                );
+            }
+        }
+        assert_eq!(keys.len(), 15);
     }
 
     #[test]

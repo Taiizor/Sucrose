@@ -1021,7 +1021,10 @@ fn rule_tooltip(action: PerformanceType, condition: RuleCondition) -> String {
     };
     sucrose_platform::truncate_tooltip(&i18n::tr_with(
         "Service.Tooltip.Rule",
-        &[("action", &verb), ("condition", condition.title())],
+        &[
+            ("action", &verb),
+            ("condition", &i18n::tr(i18n::condition_key(condition))),
+        ],
     ))
 }
 
@@ -1070,6 +1073,30 @@ const NOTHING_PLACED: &str = "no connected monitor has a wallpaper assigned";
 
 /// The hint for a failure that has no repair step of its own.
 const CHECK_THE_LOG: &str = "Check the log for details.";
+
+/// Why no wallpaper plays when a start was tried for the theme and no renderer process could be started.
+const NO_RENDERER_STARTED: &str = "no renderer could be started for the theme";
+
+/// The reasons and hints the service words itself, each with the key of its text in the service's locale set. The
+/// constants are the English wording: the log keeps it, and the code compares against it.
+const FIXED_TEXTS: [(&str, &str); 6] = [
+    (NO_MONITOR, "Service.Reason.NoMonitor"),
+    (NOTHING_PLACED, "Service.Reason.NothingPlaced"),
+    (WALLPAPER_REMOVED, "Service.Reason.WallpaperRemoved"),
+    (WALLPAPER_CLOSED, "Service.Reason.WallpaperClosed"),
+    (NO_RENDERER_STARTED, "Service.Reason.NoRendererStarted"),
+    (CHECK_THE_LOG, "Service.Hint.CheckTheLog"),
+];
+
+/// A reason or hint as the tray tooltip shows it: in the service's language when it is one of [`FIXED_TEXTS`]. Any other
+/// text is the sentence of the theme gate, of a renderer or of a spent restart budget: it has no key, stays as it is
+/// and passes through [`printable`].
+fn tooltip_text(text: &str) -> String {
+    match FIXED_TEXTS.iter().find(|(fixed, _)| *fixed == text) {
+        Some((_, key)) => i18n::tr(key),
+        None => printable(text),
+    }
+}
 
 /// The longest reason or hint taken from a renderer, so a misbehaving renderer cannot flood the log (T-02-19).
 const MAX_REPORT_CHARS: usize = 300;
@@ -1141,8 +1168,9 @@ impl Status {
                     ("configured", engines::label(note.configured)),
                 ],
             )),
-            // The sentence of the log, in the service's language: the free text of a theme, the gate or a renderer
-            // passes through `printable` here as it does in `text`.
+            // The sentence of the log, in the service's language: a reason or hint the service words itself reads from
+            // its key, and the free text of a theme, the gate or a renderer passes through `printable` as it does in
+            // `text` (`tooltip_text`).
             Self::Starting { .. } => sucrose_platform::truncate_tooltip(&i18n::tr("Launcher.TrayText")),
             Self::Playing { title, .. } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.Playing",
@@ -1150,15 +1178,15 @@ impl Status {
             )),
             Self::NoWallpaper { reason } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.NoWallpaper",
-                &[("reason", &printable(reason))],
+                &[("reason", &tooltip_text(reason))],
             )),
             Self::Failed { reason, hint } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.Failed",
-                &[("reason", &printable(reason)), ("hint", &printable(hint))],
+                &[("reason", &tooltip_text(reason)), ("hint", &tooltip_text(hint))],
             )),
             Self::RendererStopped { monitor, reason } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.RendererStopped",
-                &[("monitor", &printable(monitor)), ("reason", &printable(reason))],
+                &[("monitor", &printable(monitor)), ("reason", &tooltip_text(reason))],
             )),
         }
     }
@@ -6195,7 +6223,7 @@ fn handle_use(
     }
     tracing::info!(?kind, started = applied.started, failed = applied.failed, "theme used");
     if applied.started == 0 {
-        let reason = "no renderer could be started for the theme".to_owned();
+        let reason = NO_RENDERER_STARTED.to_owned();
         return UseDone {
             outcome: UseOutcome::Failed { reason: reason.clone() },
             status: Some(Status::Failed {
@@ -7006,7 +7034,7 @@ fn open_wallpapers(
         };
     } else if applied.started == 0 && applied.failed > 0 {
         status = Status::Failed {
-            reason: "no renderer could be started for the theme".to_owned(),
+            reason: NO_RENDERER_STARTED.to_owned(),
             hint: CHECK_THE_LOG.to_owned(),
         };
     } else if applied.started == 0 {
@@ -10563,7 +10591,10 @@ mod tests {
             for action in [PerformanceType::Pause, PerformanceType::Close] {
                 let tooltip = rule_tooltip(action, condition);
 
-                assert!(tooltip.ends_with(condition.title()), "{tooltip}");
+                assert!(
+                    tooltip.ends_with(&i18n::tr(i18n::condition_key(condition))),
+                    "{tooltip}"
+                );
                 assert!(tooltip.encode_utf16().count() <= 127, "{tooltip}");
             }
         }
@@ -10599,11 +10630,82 @@ mod tests {
         i18n::apply(turkish, sucrose_core::language::Source::Settings);
         let after = (tray_tooltip(&playing, None), tray_tooltip(&playing, paused));
 
-        // The service's own sentences are English until their translations arrive (they read in English in every language);
-        // the legacy words inside them, Paused and Closed, follow the language.
-        assert_eq!(before.0, after.0, "a service-only sentence reads in English");
+        // Every part of the two lines is read from a key in the language applied now: nothing is put in as English. (A
+        // key Turkish has no text for yet reads in English, which is no business of this test.)
+        assert_eq!(
+            after.0,
+            i18n::tr_with("Service.Tooltip.Playing", &[("title", "Cyber Samurai")])
+        );
+        assert_eq!(
+            after.1,
+            i18n::tr_with(
+                "Service.Tooltip.Rule",
+                &[
+                    ("action", &i18n::tr("Launcher.PausedText")),
+                    ("condition", &i18n::tr("Service.Condition.Lock")),
+                ],
+            )
+        );
         assert_ne!(before.1, after.1, "the rule line follows the language");
-        assert!(after.1.ends_with("Session Lock"), "{}", after.1);
+    }
+
+    #[test]
+    fn a_reason_or_hint_the_service_words_itself_reaches_the_tooltip_through_its_key() {
+        for (fixed, key) in FIXED_TEXTS {
+            assert_eq!(
+                i18n::english(key),
+                fixed,
+                "the English text of {key} is the wording of the log"
+            );
+            assert_eq!(tooltip_text(fixed), i18n::tr(key));
+        }
+        let waiting = Status::NoWallpaper {
+            reason: NO_MONITOR.to_owned(),
+        };
+        assert_eq!(
+            waiting.tooltip(),
+            i18n::tr_with(
+                "Service.Tooltip.NoWallpaper",
+                &[("reason", &i18n::tr("Service.Reason.NoMonitor"))]
+            )
+        );
+        assert!(
+            waiting.is_waiting_for_a_monitor(),
+            "the code still compares the English constant"
+        );
+        assert_eq!(
+            waiting.text(),
+            "Sucrose — no wallpaper: the OS reports no monitor",
+            "the log sentence stays English"
+        );
+        let failed = Status::Failed {
+            reason: NO_RENDERER_STARTED.to_owned(),
+            hint: CHECK_THE_LOG.to_owned(),
+        };
+        assert_eq!(
+            failed.tooltip(),
+            i18n::tr_with(
+                "Service.Tooltip.Failed",
+                &[
+                    ("reason", &i18n::tr("Service.Reason.NoRendererStarted")),
+                    ("hint", &i18n::tr("Service.Hint.CheckTheLog")),
+                ]
+            )
+        );
+
+        // The sentence of the theme gate or of a renderer has no key: it is shown as it came, made printable.
+        assert_eq!(
+            tooltip_text("libmpv is missing\nsecond line"),
+            "libmpv is missing\u{fffd}second line"
+        );
+        let stopped = Status::RendererStopped {
+            monitor: "DISPLAY1".to_owned(),
+            reason: "the renderer crashed 3 times in 60 s".to_owned(),
+        };
+        assert_eq!(
+            stopped.tooltip(),
+            "Sucrose — no wallpaper on DISPLAY1: the renderer crashed 3 times in 60 s"
+        );
     }
 
     #[test]
