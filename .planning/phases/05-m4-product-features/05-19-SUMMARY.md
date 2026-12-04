@@ -58,8 +58,81 @@ Run on this machine (build, in-process test, package, read-only status only):
 
 - `cargo fmt --all` (no diff), `cargo clippy --workspace --all-targets -- -D warnings` (exit 0) and `cargo clippy --all-targets --features gen-xaml -- -D warnings` in the spike (exit 0).
 - `cargo test --manifest-path exp/LockScreen/Sucrose.LockScreenSpike/Cargo.toml`: 31 library tests, 4 `spike.exe` tests, 1 DLL load test, 0 failed. `cargo test -p xtask lockscreen`: 2 passed.
-- `cargo xtask lockscreen-spike package` (release, `--locked`, static CRT): the package folder holds the DLL, `spike.exe`, the runbook, `test-lockscreen.png` and `SHA256SUMS.txt`. Neither binary imports a vcruntime, msvcp or api-ms-win-crt DLL (imports: kernel32, advapi32, combase, ntdll, oleaut32, shell32, the WinRT and synch api-sets, plus user32 for the DLL).
-- `spike.exe status` (read-only) from the package. Output, redacted of nothing sensitive (it holds no user-profile path): spike CLSID `{5C5047F6-977C-449E-9D72-B73D5EB9B72F}` absent (CLSID key, provider list key, no InprocServer32); legacy `{7C4B13B8-439D-4F18-A7F0-18DCEE32A001}` CLSID key and provider list key present, InprocServer32 points to the old `src\Sucrose\Package\net11.0-windows\x64\Native\Sucrose.LockScreen.Core.dll` which is MISSING, so `clean-legacy` would judge it stale; config absent (the DLL is disarmed); no log; no lock screen picture reported (Windows spotlight or none set).
+- `cargo xtask lockscreen-spike package` (release, `--locked`, static CRT): the package folder holds the DLL, `spike.exe`, the runbook, `test-lockscreen.png` and `SHA256SUMS.txt`. Neither binary imports a vcruntime, msvcp or api-ms-win-crt DLL. The `DLL Name` lines, verbatim:
+  - Task 1 build, `target/lockscreen-spike/dll-imports.txt` (the DLL before Task 2 added the hook):
+
+    ```
+    DLL Name: kernel32.dll
+    DLL Name: combase.dll
+    DLL Name: advapi32.dll
+    DLL Name: shell32.dll
+    DLL Name: api-ms-win-core-winrt-error-l1-1-0.dll
+    DLL Name: oleaut32.dll
+    DLL Name: api-ms-win-core-synch-l1-2-0.dll
+    DLL Name: ntdll.dll
+    ```
+
+    and `target/lockscreen-spike/exe-imports.txt` (`spike.exe`):
+
+    ```
+    DLL Name: KERNEL32.dll
+    DLL Name: combase.dll
+    DLL Name: advapi32.dll
+    DLL Name: api-ms-win-core-winrt-l1-1-0.dll
+    DLL Name: shell32.dll
+    DLL Name: oleaut32.dll
+    DLL Name: api-ms-win-core-synch-l1-2-0.dll
+    DLL Name: ntdll.dll
+    ```
+
+  - The package rebuilt after the second review round (`objdump -p` on `target/lockscreen-spike/package/sucrose_lockscreen_spike.dll`; the hook added `user32.dll` and `api-ms-win-core-winrt-l1-1-0.dll`):
+
+    ```
+    DLL Name: user32.dll
+    DLL Name: kernel32.dll
+    DLL Name: combase.dll
+    DLL Name: advapi32.dll
+    DLL Name: api-ms-win-core-winrt-l1-1-0.dll
+    DLL Name: shell32.dll
+    DLL Name: oleaut32.dll
+    DLL Name: api-ms-win-core-winrt-error-l1-1-0.dll
+    DLL Name: api-ms-win-core-synch-l1-2-0.dll
+    DLL Name: ntdll.dll
+    ```
+
+    and on `target/lockscreen-spike/package/spike.exe` (the same imports as in Task 1):
+
+    ```
+    DLL Name: KERNEL32.dll
+    DLL Name: combase.dll
+    DLL Name: advapi32.dll
+    DLL Name: api-ms-win-core-winrt-l1-1-0.dll
+    DLL Name: shell32.dll
+    DLL Name: oleaut32.dll
+    DLL Name: api-ms-win-core-synch-l1-2-0.dll
+    DLL Name: ntdll.dll
+    ```
+- `spike.exe status` (read-only) from the package. The output of the Task 1 build, `target/lockscreen-spike/status.txt`, verbatim except that the repository folder is shortened to `<repository>` (it holds no user-profile path):
+
+  ```
+  Sucrose lock screen spike: status (read-only)
+  spike CLSID: {5C5047F6-977C-449E-9D72-B73D5EB9B72F}
+  spike provider {5C5047F6-977C-449E-9D72-B73D5EB9B72F}
+    CLSID key:             absent
+    provider list key:     absent
+    InprocServer32:        (none)
+  legacy provider {7C4B13B8-439D-4F18-A7F0-18DCEE32A001}
+    CLSID key:             present
+    provider list key:     present
+    InprocServer32:        <repository>\src\Sucrose\Package\net11.0-windows\x64\Native\Sucrose.LockScreen.Core.dll (the file is MISSING)
+    -> the legacy registration is STALE (its DLL is gone); clean-legacy would back it up and remove it
+  config: absent or unreadable (the DLL is disarmed)
+  log: none
+  current lock screen picture: (none reported: Windows spotlight or no picture is set)
+  runbook: <repository>\target\lockscreen-spike\package\05-19-LOCKSCREEN-RUNBOOK.md
+  ```
+
+  The spike CLSID is absent, the legacy registration is stale (its InprocServer32 file is missing), the config is absent (the DLL is disarmed), there is no log and no lock screen picture is reported (Windows spotlight or none set).
 
 Only read or only compiled, never executed here:
 
