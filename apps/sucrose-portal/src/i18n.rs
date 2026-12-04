@@ -1303,6 +1303,26 @@ mod tests {
     }
 
     #[test]
+    fn korean_performance_hints_say_resume_and_none_as_the_options_of_the_page_do() {
+        // The Pause rule's hint says that Light and Heavy resume playback, and the same page draws the Pause and Resume
+        // options as legacy "일시 정지" and "재개"; "다시 시작" is the restart of the Korean restart prompt and would say the
+        // wallpaper starts over. The counter note says none of the rules works: "모두" with a long negation can read as
+        // "not all of them".
+        let text = |key: &str| rust_i18n::t!(key, locale = "ko").into_owned();
+        let hint = text("Portal.PerformanceSettingPage.Pause.Hint");
+        for label in [
+            "Portal.Enum.PerformanceType.Pause",
+            "Portal.Enum.PerformanceType.Resume",
+        ] {
+            assert!(hint.contains(&text(label)), "ko {hint:?} does not name {label}");
+        }
+        assert!(text("Portal.RestartPrompt.Now").contains("다시 시작"));
+        assert!(!hint.contains("다시 시작"), "ko {hint:?} says restart");
+        let note = text("Portal.PerformanceSettingPage.Counter.CounterHint");
+        assert!(!note.contains("모두"), "ko {note:?}");
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
