@@ -243,7 +243,8 @@ mod real {
             "the task exists, whatever it starts"
         );
 
-        // The task has the legacy shape and the hardening of T-05-15.
+        // The task has the legacy shape plus the working directory (the legacy task set none), and the hardening of
+        // T-05-15.
         let (found, xml) = query_xml(&name);
         let xml = text(&xml);
         assert!(found, "{xml}");
