@@ -149,11 +149,41 @@ mod real {
         disable_scheduler_task, enable_scheduler_task, scheduler_task_exists, scheduler_task_state,
     };
 
-    fn schtasks() -> PathBuf {
+    /// A program of the Windows system folder.
+    fn system32(program: &str) -> PathBuf {
         std::env::var_os("SystemRoot")
             .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
             .join("System32")
-            .join("schtasks.exe")
+            .join(program)
+    }
+
+    fn schtasks() -> PathBuf {
+        system32("schtasks.exe")
+    }
+
+    /// The user who runs the test, as `whoami` prints them: the account (`domain\user`) and the SID. The export of a
+    /// task names the user by the account in the trigger and by the SID in the principal.
+    fn current_user() -> (String, String) {
+        let output = Command::new(system32("whoami.exe"))
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .expect("whoami runs");
+        let line = text(&output.stdout);
+        let mut fields = line.trim().split(',').map(|field| field.trim_matches('"').to_owned());
+        let account = fields.next().expect("whoami prints the account");
+        let sid = fields.next().expect("whoami prints the SID");
+        assert!(
+            account.contains('\\') && sid.starts_with("S-1-"),
+            "an account and a SID"
+        );
+        (account, sid)
+    }
+
+    /// The text between the first `start` and the `end` that follows it.
+    fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+        let (_, rest) = text.split_once(start)?;
+        let (inner, _) = rest.split_once(end)?;
+        Some(inner)
     }
 
     /// The exit status and the XML of the task `name`, as `schtasks` prints them; a task that does not exist gives a
@@ -218,14 +248,35 @@ mod real {
         let xml = text(&xml);
         assert!(found, "{xml}");
         assert!(xml.contains(SCHEDULER_TASK_DESCRIPTION), "{xml}");
-        assert!(xml.contains("<LogonTrigger>"), "{xml}");
+        // The trigger is the sign-in of this user, not of every user, and the task runs as this user.
+        let (account, sid) = current_user();
+        let is_current_user = |user: &str| user.eq_ignore_ascii_case(&account) || user.eq_ignore_ascii_case(&sid);
+        let trigger = between(&xml, "<LogonTrigger>", "</LogonTrigger>").expect("a logon trigger");
+        let trigger_user = between(trigger, "<UserId>", "</UserId>").expect("the trigger names a user");
+        assert!(
+            is_current_user(trigger_user.trim()),
+            "the trigger is the sign-in of the current user: {xml}"
+        );
+        let principal = between(&xml, "<Principals>", "</Principals>").expect("a principal");
+        let principal_user = between(principal, "<UserId>", "</UserId>").expect("the principal names a user");
+        assert!(
+            is_current_user(principal_user.trim()),
+            "the task runs as the current user: {xml}"
+        );
         assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"), "{xml}");
         assert!(
             xml.contains("<RunLevel>LeastPrivilege</RunLevel>") || !xml.contains("<RunLevel>"),
             "{xml}"
         );
         assert!(!xml.contains("HighestAvailable"), "{xml}");
-        assert!(!xml.contains("<Password>"), "{xml}");
+        // No logon type that stores a password or signs in without the user: only the token of the signed-in user.
+        for stored in [
+            "<LogonType>Password</LogonType>",
+            "<LogonType>S4U</LogonType>",
+            "InteractiveTokenOrPassword",
+        ] {
+            assert!(!xml.contains(stored), "{stored}: {xml}");
+        }
         assert!(
             xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"),
             "{xml}"
@@ -239,10 +290,14 @@ mod real {
             xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"),
             "{xml}"
         );
-        assert!(xml.contains("<WorkingDirectory>"), "{xml}");
+        let folder = exe.parent().expect("the test executable is in a folder");
+        assert!(
+            xml.contains(&format!("<WorkingDirectory>{}</WorkingDirectory>", folder.display())),
+            "the working directory is the folder of the executable: {xml}"
+        );
         assert!(!xml.contains("<Arguments>"), "{xml}");
         assert!(
-            xml.contains(&exe.to_string_lossy().into_owned()),
+            xml.contains(&format!("<Command>{}</Command>", exe.display())),
             "the action starts the executable: {xml}"
         );
 
