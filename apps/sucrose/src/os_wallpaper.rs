@@ -627,7 +627,7 @@ impl Wanted {
 /// One run of the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
-    /// Put the saved picture back (Background Image went off).
+    /// Put the saved picture back (Background Image went off, the wallpaper stopped, or an apply failed).
     pub restore: bool,
     /// Set the pictures (Background Image is on and a wallpaper is placed).
     pub apply: Option<BackgroundRequest>,
@@ -769,9 +769,12 @@ pub enum Hold {
 /// its statements has a test.
 ///
 /// **A look** ([Driver::follow]) compares what is wanted now ([Wanted]) with what the last look saw. When that changed
-/// it hands out one job: an apply while Background Image is on and a wallpaper is placed, a restore when Background
-/// Image went off after it was on, and the slideshow rule while Windows Slideshow is on and a wallpaper is placed. The
-/// same look again hands out nothing, and an OS without the capability is never asked.
+/// it hands out one job: an apply while Background Image is on and a wallpaper is placed; a restore when Background
+/// Image went off after it was on, and when it stays on and the wallpaper stopped, which is when the monitors that play
+/// go from some to none (the tray Close, a rule that closed every wallpaper, the service closing: the legacy engine
+/// puts the picture back at every stop); and the slideshow rule while Windows Slideshow is on and a wallpaper is
+/// placed. A wallpaper that is placed again is applied again. The same look again hands out nothing, an OS without
+/// the capability is never asked, and with Background Image and Windows Slideshow off no look hands out anything.
 ///
 /// **One job at a time.** While a job runs a newer one waits; a still newer one replaces the one that waits, and keeps
 /// its restore unless it applies itself. A result that is not the running job's changes nothing, except that the files
@@ -852,8 +855,10 @@ impl Driver {
     /// Looks at what is wanted now. Returns the job to start now: none when nothing changed since the last look, when
     /// nothing is asked (Background Image off with no earlier on, no slideshow rule), or when a job runs (the job
     /// waits, and a newer one replaces it). Background Image going off after it was on asks for a restore, which puts the
-    /// saved picture back where a picture of ours is on show ([Ours]). A library folder that is not the one of the last
-    /// look is remembered as an earlier one, so its thumbnails stay ours after a move.
+    /// saved picture back where a picture of ours is on show ([Ours]); so does a wallpaper that stops while Background
+    /// Image stays on (the monitors that play go from some to none), as the legacy engine does at every stop. A
+    /// library folder that is not the one of the last look is remembered as an earlier one, so its thumbnails stay ours
+    /// after a move.
     ///
     /// A request whose apply failed is not tried again while the same is asked: the failure turns Background Image off,
     /// but where that value cannot be stored (no settings file, a file of a newer build, a write error) the settings
@@ -884,8 +889,10 @@ impl Driver {
         let ours = self.ours(&wanted);
         let was_on = self.last.as_ref().is_some_and(|last| last.background);
         let placed = !wanted.targets.is_empty();
+        // The wallpaper stopped while Background Image stays on: the thumbnails go, the user's picture comes back.
+        let stopped = wanted.background && !placed && self.last.as_ref().is_some_and(Wanted::applies);
         let mut job = Job {
-            restore: was_on && !wanted.background,
+            restore: (was_on && !wanted.background) || stopped,
             apply: (wanted.background && placed).then(|| BackgroundRequest {
                 ours: ours.clone(),
                 mode: wanted.mode,
@@ -932,6 +939,12 @@ impl Driver {
         // The job reads the shell from now on: a start of the shell or a display change before it is spent.
         self.nudged = false;
         (self.generation, job)
+    }
+
+    /// Whether a job runs now. One that waits starts when it ends, so the driver has nothing left to do once this is
+    /// `false`: the exit of the service waits for that.
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
     }
 
     /// The shell started (again) or the displays changed: when the shell was not ready for the request of the last
@@ -2280,8 +2293,10 @@ mod tests {
             ("a wallpaper placed", one),
             ("a monitor change while it runs", two.clone()),
             ("the tray Close, nothing is placed any more", Vec::new()),
-            ("Open Wallpaper", two),
-            ("the exit, the renderers are gone", Vec::new()),
+            ("Open Wallpaper", two.clone()),
+            ("a rule closes every wallpaper", Vec::new()),
+            ("the rule lets go", two),
+            ("the exit, the service is closing", Vec::new()),
         ] {
             if let Some((generation, job)) = driver.follow(quiet(targets), stored) {
                 jobs += 1;
@@ -2699,6 +2714,93 @@ mod tests {
             "the monitor that was changed shows the user's picture again; the other was never touched"
         );
         assert_eq!(writes(&log), vec!["set m-a", "set m-a"]);
+    }
+
+    #[test]
+    fn a_wallpaper_that_stops_gets_the_users_picture_back_and_one_that_is_placed_again_is_applied_again() {
+        let scratch = Scratch::new("stopped");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let mine = scratch.0.join("mine.png");
+        let other = PathBuf::from(r"C:\Pictures\other.jpg");
+        let log = new_log();
+        // Two monitors with pictures of the user's own; only the first plays.
+        let mut ops = Fake::new(
+            &log,
+            &[("m-a", &picture_file(&mine)), ("m-b", &other.to_string_lossy())],
+        );
+        let mut driver = Driver::new(true);
+        // Background Image stays on from the first look to the last; Windows Slideshow is on too.
+        let wanted = |targets: Vec<PlanTarget>| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(true, true, targets)
+        };
+        let placed = || vec![target(Some("m-a"), "A")];
+        let mut stored = String::new();
+
+        let (generation, job) = driver.follow(wanted(placed()), "").expect("an apply");
+        assert!(driver.busy());
+        let ran = run_job(&mut ops, &job, &mut |path| {
+            stored = path.to_owned();
+            Ok(())
+        });
+        assert_eq!(ops.pictures(), [thumbnail.clone(), other.clone()]);
+        assert!(driver.done(&reported(generation, &ran), &stored).job.is_none());
+        assert!(!driver.busy());
+
+        // The wallpaper stops: the tray Close, a rule that closed every wallpaper or the service closing leave no monitor
+        // that plays. One restore and nothing else: the saved picture goes to the monitor that shows the thumbnail.
+        let (generation, job) = driver.follow(wanted(Vec::new()), &stored).expect("a restore");
+        assert!(job.restore && job.apply.is_none() && !job.live);
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore"));
+        assert_eq!(ran, Ran::default());
+        assert_eq!(
+            writes(&log),
+            vec!["set m-a", "set m-a"],
+            "exactly one set after the apply's"
+        );
+        assert_eq!(ops.pictures(), [mine, other.clone()]);
+        let next = driver.done(&reported(generation, &ran), &stored);
+        assert!(!next.turn_off && next.job.is_none(), "Background Image stays on");
+        assert!(driver.follow(wanted(Vec::new()), &stored).is_none(), "the same look");
+
+        // Open Wallpaper, or the rule lets go: the wallpaper is placed again and applied again. The user's picture is
+        // the one stored already, so nothing is saved a second time.
+        let (generation, job) = driver.follow(wanted(placed()), &stored).expect("an apply");
+        assert!(job.apply.is_some() && !job.restore && job.live);
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("the stored picture is not saved again"));
+        assert_eq!(ops.pictures(), [thumbnail, other]);
+        assert!(driver.done(&reported(generation, &ran), &stored).job.is_none());
+
+        // Stopped again, then Background Image goes off: the look at off finds no picture of ours and writes nothing.
+        let (generation, job) = driver.follow(wanted(Vec::new()), &stored).expect("a restore");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore"));
+        assert!(driver.done(&reported(generation, &ran), &stored).job.is_none());
+        let written = writes(&log).len();
+        let off = Wanted {
+            background: false,
+            ..wanted(Vec::new())
+        };
+        let (_, job) = driver.follow(off, &stored).expect("the look at off");
+        assert_eq!(run_job(&mut ops, &job, &mut |_| Ok(())), Ran::default());
+        assert_eq!(writes(&log).len(), written);
+
+        // Background Image on with nothing placed, from the start: there is nothing to stop and nothing to put back.
+        let mut driver = Driver::new(true);
+        assert!(driver.follow(wanted(Vec::new()), &stored).is_none());
+        // And a wallpaper whose apply failed is not "stopped" later: the restore of the failure ran already.
+        let (generation, _) = driver.follow(wanted(placed()), &stored).expect("an apply");
+        let failed = Finished {
+            failed: Some("no thumbnail".to_owned()),
+            ..finished(generation, Vec::new())
+        };
+        let (restore, _) = driver
+            .done(&failed, &stored)
+            .job
+            .expect("the restore after the failure");
+        assert!(driver.done(&finished(restore, Vec::new()), &stored).job.is_none());
+        assert!(driver.follow(wanted(Vec::new()), &stored).is_none());
     }
 
     #[test]

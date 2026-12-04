@@ -534,7 +534,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-11: the Hide desktop icons checkbox is drawn only from the state the service read and is disabled while that state is unknown; the Portal never flips it on click
 - [Phase 05]: Slideshow detection reads the BackgroundType registry value first and IDesktopWallpaper GetStatus second, as the legacy GetModeRegistry does (05-12)
 - [Phase 05]: Every OS picture and slideshow write goes through the OsWallpaperOps trait with a recording fake; no test or scratch run writes the real desktop picture (05-12)
-- [Phase 05]: A failed Background Image apply turns the setting off and puts nothing back; the tray Close leaves the Windows picture alone (05-12)
+- [Phase 05]: A failed Background Image apply turns the setting off and puts the saved picture back where a Sucrose picture is still on show; while the setting is on, a wallpaper that stops (tray Close, a rule that closes every wallpaper, the exit) puts the saved picture back, as the legacy Kill.Stop does (05-12)
 
 ### Pending Todos
 

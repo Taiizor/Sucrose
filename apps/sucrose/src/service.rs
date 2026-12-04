@@ -14,7 +14,7 @@ use std::{
 mod properties;
 
 use anyhow::Context as _;
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use sucrose_config::{
     migrate::migrate,
     model::{Engine, Settings, Warehouse},
@@ -260,11 +260,23 @@ impl library_ops::Trash for OsBin {
 /// The sentence a Windows Slideshow change that could not be carried out is answered with.
 const SLIDESHOW_REFUSED: &str = "The Windows slideshow could not be turned off.";
 
-/// What the Windows picture and the slideshow rule are asked for now: the settings and the wallpapers placed on each monitor
-/// (nothing while the user has the wallpaper closed from the tray, which leaves the Windows picture as it is, as the legacy
-/// Close does).
-fn os_picture_wanted(settings: &Settings, fleet: &Fleet, library: PathBuf, cache: PathBuf) -> OsPictureWanted {
-    let targets = if fleet.closed_by_user {
+/// What the Windows picture and the slideshow rule are asked for now: the settings and the wallpapers placed on each monitor.
+/// No monitor counts as playing once the wallpaper was stopped: the user closed it from the tray, a performance rule holds
+/// the wallpaper of every monitor closed, or the service is closing (`closing`). While Background Image is on that puts the
+/// saved picture back ([`os_wallpaper::Driver`]), as every stop of the legacy engine does (`Kill.Stop` calls
+/// `ResetDefault`: the tray Close, the rule Close, the exit); Open Wallpaper and a rule that lets go place the wallpaper
+/// again, which applies the thumbnails again. A rule that closes the wallpaper of some monitors only (the fullscreen rule
+/// with the scope "Only that screen") changes nothing while another monitor still plays: the legacy app had one engine and
+/// one picture for every monitor, so its rule Close always stopped everything, and here the pictures stay as they are
+/// until no monitor plays.
+fn os_picture_wanted(
+    settings: &Settings,
+    fleet: &Fleet,
+    library: PathBuf,
+    cache: PathBuf,
+    closing: bool,
+) -> OsPictureWanted {
+    let targets = if closing || os_picture_stopped(fleet) {
         Vec::new()
     } else {
         fleet
@@ -289,6 +301,13 @@ fn os_picture_wanted(settings: &Settings, fleet: &Fleet, library: PathBuf, cache
         library,
         cache,
     }
+}
+
+/// Whether no wallpaper counts as placed for the Windows picture: none is, the user closed it from the tray, or a
+/// performance rule holds the wallpaper of every monitor closed.
+fn os_picture_stopped(fleet: &Fleet) -> bool {
+    let closed_by_rule = |monitor: &String| fleet.governor.as_ref().is_some_and(|governor| governor.closes(monitor));
+    fleet.closed_by_user || fleet.targets.keys().all(closed_by_rule)
 }
 
 /// Starts a job of the OS-wallpaper driver on its worker. When the thread cannot start the job is dropped and the driver is
@@ -333,7 +352,8 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
 }
 
 /// Looks at what the Windows picture and the slideshow rule are asked for and starts the worker when that changed
-/// (DESK-09). Nothing runs while the service closes.
+/// (DESK-09). A service that closes (`quitting`) asks for what a stopped wallpaper asks for: with Background Image on
+/// and a wallpaper placed that is one restore of the saved picture, and nothing else is started from then on.
 fn follow_os_picture(
     driver: &mut OsPicture,
     host: &mut SettingsHost,
@@ -342,14 +362,11 @@ fn follow_os_picture(
     notifier: &Notifier,
     quitting: bool,
 ) {
-    if quitting {
-        return;
-    }
     let (Some(root), Some(cache)) = (legacy_root, sucrose_core::paths::cache_dir()) else {
         return;
     };
     let settings = host.settings();
-    let wanted = os_picture_wanted(settings, fleet, settings.library_location(root), cache);
+    let wanted = os_picture_wanted(settings, fleet, settings.library_location(root), cache, quitting);
     let saved = settings.engine.background_image_path.clone();
     if let Some((generation, job)) = driver.follow(wanted, &saved) {
         start_os_picture(driver, generation, job, &saved, notifier);
@@ -367,7 +384,7 @@ fn os_slideshow_gate(
     let PortalRequest::Change(change) = &request else {
         return Some(request);
     };
-    let applied = fleet.has_jobs() && !fleet.closed_by_user && !fleet.targets.is_empty();
+    let applied = fleet.has_jobs() && !os_picture_stopped(fleet);
     if driver.hold_toggle(change, applied) == Hold::Pass {
         return Some(request);
     }
@@ -703,9 +720,12 @@ fn arm_startup_exit_wait(done: bool, startup_holds: bool, armed: &mut bool) -> b
 }
 
 /// Whether what the route that closes the service waits for is over. Close Applications waits for the renderers and the
-/// Portal (`closing`); Quit has no `closing` and waits for the renderers only (`quit_done`).
-fn exit_work_done(quit_done: bool, closing: Option<&Closing>) -> bool {
-    quit_done || closing.is_some_and(Closing::done)
+/// Portal (`closing`); Quit has no `closing` and waits for the renderers only (`quit_done`). Both wait while the
+/// Windows picture is still being put back (`picture_held`): that hold ends when no job of the Windows picture runs
+/// any more, and at the latest when the shutdown worker stopped waiting for it ([`OS_PICTURE_EXIT_WAIT`]), so a
+/// service with no renderer to close does not exit before the restore it owes has run.
+fn exit_work_done(quit_done: bool, closing: Option<&Closing>, picture_held: bool) -> bool {
+    !picture_held && (quit_done || closing.is_some_and(Closing::done))
 }
 
 /// What the end of the bounded wait for a startup request ([`STARTUP_EXIT_TIMER`]) comes to.
@@ -2409,6 +2429,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
     // is active; an OS without the capability is never asked.
     let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
+    // Held from the moment the service starts to close until the Windows picture worker has nothing left to do: the
+    // shutdown worker waits for it, for at most OS_PICTURE_EXIT_WAIT, before it repaints the desktop (`start_shutdown`).
+    let mut os_picture_exit: Option<Sender<()>> = None;
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
@@ -2677,10 +2700,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     }
                     // The Quit path leaves once nothing else holds it; Close Applications also waits for the Portal. Both
                     // wait for a library move (the exit check at the end of this pass).
-                    Event::ShutdownDone => match &mut closing {
-                        Some(closing) => closing.renderers_ended(),
-                        None => quit_done = true,
-                    },
+                    Event::ShutdownDone => {
+                        // The shutdown worker no longer waits for the Windows picture, so the exit does not either.
+                        os_picture_exit = None;
+                        match &mut closing {
+                            Some(closing) => closing.renderers_ended(),
+                            None => quit_done = true,
+                        }
+                    }
                     Event::PortalConnected {
                         link,
                         version,
@@ -3372,7 +3399,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                             closing_portal = portals.registered_pid();
                             closing = Some(Closing::new(supervisor.pids().len(), closing_portal.is_some()));
-                            start_shutdown(&renderers, &supervisor, &notifier);
+                            let (hold, os_picture_done) = crossbeam_channel::bounded(0);
+                            os_picture_exit = Some(hold);
+                            start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
                             if closing_portal.is_some() {
                                 portals.send(PortalEvent::Close);
                                 timers.set(CLOSE_TIMER, CLOSE_GRACE_MS);
@@ -3585,7 +3614,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 tray_memo.invalidate();
             }
             settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
-            let finished = exit_work_done(quit_done, closing.as_ref());
+            let finished = exit_work_done(quit_done, closing.as_ref(), os_picture_exit.is_some());
             let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
             if settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
                 tracing::info!("the renderers ended and the Portal is gone, the service exits");
@@ -3626,7 +3655,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                     timers.kill(id);
                 }
-                start_shutdown(&renderers, &supervisor, &notifier);
+                let (hold, os_picture_done) = crossbeam_channel::bounded(0);
+                os_picture_exit = Some(hold);
+                start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
             }
             Flow::Continue
         }
@@ -3664,11 +3695,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     closing.portal_gone();
                 }
                 let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
-                if settle_exit(closing.done(), fleet.library_move.is_some(), startup_holds, &mut exit_held) {
+                let finished = exit_work_done(false, Some(&*closing), os_picture_exit.is_some());
+                if settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
                     tracing::info!("Close Applications is done, the service exits");
                     return Flow::Exit;
                 }
-                if arm_startup_exit_wait(closing.done(), startup_holds, &mut startup_exit_armed) {
+                if arm_startup_exit_wait(finished, startup_holds, &mut startup_exit_armed) {
                     timers.set(STARTUP_EXIT_TIMER, STARTUP_EXIT_WAIT_MS);
                 }
             }
@@ -3685,7 +3717,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             let over = startup_exit_wait_over(
                 startup.running(),
                 quitting,
-                exit_work_done(quit_done, closing.as_ref()),
+                exit_work_done(quit_done, closing.as_ref(), os_picture_exit.is_some()),
                 fleet.library_move.is_some(),
             );
             if over.gave_up {
@@ -3905,8 +3937,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
         refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
-        // event (DESK-09).
+        // event (DESK-09). A service that closes puts the saved picture back here, once.
         follow_os_picture(&mut os_picture, &mut host, &fleet, legacy_root.as_deref(), &notifier, quitting);
+        // The shutdown worker is let go as soon as no job of the Windows picture runs: at once when nothing was to put back.
+        if !os_picture.busy() {
+            os_picture_exit = None;
+        }
         flow
     });
     drop(tray);
@@ -4302,9 +4338,41 @@ fn handle_property_request(
     }
 }
 
+/// How long the shutdown worker waits, after the renderers are gone, for the worker that puts the Windows picture back
+/// (DESK-09). The restore is one read of the shell and one set for each monitor that shows a thumbnail, and it runs
+/// while the renderers close (up to [`SHUTDOWN_GRACE`]), so this is what a slow shell gets on top of that; a shell that
+/// hangs holds the exit for this long and no longer. Chosen, not measured: no agent may write the real desktop picture.
+/// The wait for a startup request is four times as long because that one waits for a person at a prompt.
+const OS_PICTURE_EXIT_WAIT: Duration = Duration::from_secs(5);
+
+/// Waits until the service loop lets go of `done` (no job of the Windows picture runs any more), for at most `wait`.
+/// `false`, with a warning, when the picture was not put back in time: the exit goes on without it and the worker ends
+/// with the process.
+fn wait_for_os_picture(done: &Receiver<()>, wait: Duration) -> bool {
+    match done.recv_timeout(wait) {
+        Err(RecvTimeoutError::Timeout) => {
+            tracing::warn!(
+                waited_s = wait.as_secs(),
+                "the Windows picture was not put back in time, the service exits without waiting for it"
+            );
+            false
+        }
+        // The loop dropped its end, or is gone itself: nothing is left to wait for.
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+    }
+}
+
 /// Closes every renderer on a worker thread, so the message loop (and with it the tray) stays responsive while a
-/// renderer takes its time (T-02-20).
-fn start_shutdown(renderers: &SharedRenderers, supervisor: &Arc<Supervisor>, notifier: &Notifier) {
+/// renderer takes its time (T-02-20). `os_picture_done` is let go by the service loop once the Windows picture is put back
+/// (or nothing was to put back): the worker waits for it, bounded by [`OS_PICTURE_EXIT_WAIT`], before it repaints the
+/// desktop, so the repaint never applies a thumbnail again, and before it reports the end of the shutdown, so the
+/// service does not exit in the middle of the restore.
+fn start_shutdown(
+    renderers: &SharedRenderers,
+    supervisor: &Arc<Supervisor>,
+    notifier: &Notifier,
+    os_picture_done: Receiver<()>,
+) {
     let renderers = Arc::clone(renderers);
     let supervisor = Arc::clone(supervisor);
     let notifier = notifier.clone();
@@ -4322,6 +4390,7 @@ fn start_shutdown(renderers: &SharedRenderers, supervisor: &Arc<Supervisor>, not
             };
             let had_renderers = !control.slots().is_empty();
             shutdown(&mut control, SHUTDOWN_GRACE);
+            wait_for_os_picture(&os_picture_done, OS_PICTURE_EXIT_WAIT);
             if had_renderers {
                 // The renderers' surfaces are gone: make the shell paint the normal wallpaper again.
                 sucrose_platform::refresh_desktop();
@@ -14400,13 +14469,16 @@ mod tests {
         let holds = startup_holds_exit(true, false);
         let mut armed = false;
         assert!(
-            !arm_startup_exit_wait(exit_work_done(false, Some(&closing)), holds, &mut armed),
+            !arm_startup_exit_wait(exit_work_done(false, Some(&closing), false), holds, &mut armed),
             "the wait starts only when nothing but the request is left"
         );
         closing.renderers_ended();
-        assert!(!exit_work_done(false, Some(&closing)), "the Portal is still closing");
+        assert!(
+            !exit_work_done(false, Some(&closing), false),
+            "the Portal is still closing"
+        );
         closing.portal_gone();
-        let finished = exit_work_done(false, Some(&closing));
+        let finished = exit_work_done(false, Some(&closing), false);
         assert!(!may_exit(finished, false, holds), "the request holds the exit");
         assert!(
             arm_startup_exit_wait(finished, holds, &mut armed),
@@ -14428,8 +14500,8 @@ mod tests {
     #[test]
     fn quit_with_a_prompt_left_open_exits_when_the_bounded_wait_is_over() {
         // Quit has no `closing`: the renderers are all it waits for.
-        assert!(!exit_work_done(false, None), "the renderers have not ended yet");
-        let finished = exit_work_done(true, None);
+        assert!(!exit_work_done(false, None, false), "the renderers have not ended yet");
+        let finished = exit_work_done(true, None, false);
         let holds = startup_holds_exit(true, false);
         let mut armed = false;
         assert!(!may_exit(finished, false, holds), "the request holds the exit");
@@ -14800,24 +14872,184 @@ mod tests {
     #[test]
     fn the_default_settings_ask_nothing_of_the_windows_picture_at_start_while_running_at_a_tray_close_and_at_exit() {
         let settings = Settings::default();
-        let wanted = |fleet: &Fleet| os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"));
+        let wanted = |fleet: &Fleet, closing: bool| {
+            os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"), closing)
+        };
         let mut driver = OsPicture::new(true);
         // The start: a job, no monitor plays yet.
         let mut fleet = fleet_of(&[("a", true), ("b", false)], &[]);
-        assert!(driver.follow(wanted(&fleet), "").is_none(), "the start");
+        assert!(driver.follow(wanted(&fleet, false), "").is_none(), "the start");
         // While it runs: one monitor plays, then both.
         fleet.targets.insert("a".to_owned(), "main".to_owned());
-        assert!(driver.follow(wanted(&fleet), "").is_none(), "a wallpaper placed");
+        assert!(driver.follow(wanted(&fleet, false), "").is_none(), "a wallpaper placed");
         fleet.targets.insert("b".to_owned(), "main".to_owned());
-        assert!(driver.follow(wanted(&fleet), "").is_none(), "a second monitor");
+        assert!(driver.follow(wanted(&fleet, false), "").is_none(), "a second monitor");
         // The tray Close: nothing counts as placed, and the two rows are still off.
         fleet.closed_by_user = true;
-        let closed = wanted(&fleet);
+        let closed = wanted(&fleet, false);
         assert!(closed.targets.is_empty() && !closed.background && !closed.disable_slideshow && !closed.live);
         assert!(driver.follow(closed, "").is_none(), "the tray Close");
-        // The exit: the renderers are gone. (The service does not even look while it closes, follow_os_picture.)
         fleet.closed_by_user = false;
+        assert!(driver.follow(wanted(&fleet, false), "").is_none(), "Open Wallpaper");
+        // A rule closes every wallpaper, and lets go again.
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Close,
+            FullScreenScope::AllMonitors,
+            &["a"],
+            &["a", "b"],
+        ));
+        let closed = wanted(&fleet, false);
+        assert!(closed.targets.is_empty() && !closed.background);
+        assert!(driver.follow(closed, "").is_none(), "the rule Close");
+        fleet.governor = None;
+        assert!(driver.follow(wanted(&fleet, false), "").is_none(), "the rule lets go");
+        // The exit: the service is closing with the wallpaper still placed, then the renderers are gone.
+        let closing = wanted(&fleet, true);
+        assert!(closing.targets.is_empty() && !closing.background && !closing.disable_slideshow && !closing.live);
+        assert!(driver.follow(closing, "").is_none(), "the exit");
         fleet.targets.clear();
-        assert!(driver.follow(wanted(&fleet), "").is_none(), "the exit");
+        assert!(driver.follow(wanted(&fleet, true), "").is_none(), "the exit, later");
+        assert!(!driver.busy(), "nothing holds the exit");
+    }
+
+    #[test]
+    fn with_background_image_on_every_stop_asks_for_one_restore_and_a_wallpaper_placed_again_for_an_apply() {
+        let mut settings = Settings::default();
+        settings.engine.background_image = true;
+        let wanted = |fleet: &Fleet, closing: bool| {
+            os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"), closing)
+        };
+        let ended = |generation| os_wallpaper::Finished {
+            generation,
+            failed: None,
+            not_ready: false,
+            set: Vec::new(),
+        };
+        // The look asks for an apply on both monitors, which runs to its end.
+        let applies = |driver: &mut OsPicture, fleet: &Fleet, step: &str| {
+            let Some((generation, job)) = driver.follow(wanted(fleet, false), "saved") else {
+                panic!("an apply: {step}");
+            };
+            assert!(!job.restore, "{step}");
+            assert_eq!(job.apply.map(|apply| apply.targets.len()), Some(2), "{step}");
+            assert!(driver.done(&ended(generation), "saved").job.is_none());
+        };
+        // The look asks for one restore and nothing else, which runs to its end; the same look again asks for nothing.
+        let restores = |driver: &mut OsPicture, fleet: &Fleet, closing: bool, step: &str| {
+            let Some((generation, job)) = driver.follow(wanted(fleet, closing), "saved") else {
+                panic!("a restore: {step}");
+            };
+            assert!(job.restore && job.apply.is_none() && !job.live, "{step}");
+            assert!(driver.busy(), "the restore holds the exit while it runs");
+            assert!(driver.done(&ended(generation), "saved").job.is_none());
+            assert!(!driver.busy());
+            assert!(driver.follow(wanted(fleet, closing), "saved").is_none(), "once: {step}");
+        };
+        let mut driver = OsPicture::new(true);
+        let mut fleet = fleet_of(&[("a", true), ("b", false)], &["a", "b"]);
+        fleet.targets.insert("a".to_owned(), "main".to_owned());
+        fleet.targets.insert("b".to_owned(), "main".to_owned());
+        applies(&mut driver, &fleet, "the start");
+
+        // The tray Close puts the saved picture back; Open Wallpaper applies the thumbnails again.
+        fleet.closed_by_user = true;
+        restores(&mut driver, &fleet, false, "the tray Close");
+        fleet.closed_by_user = false;
+        applies(&mut driver, &fleet, "Open Wallpaper");
+
+        // A rule that pauses, and a rule that closes the wallpaper of one monitor of two, change nothing: a wallpaper is
+        // still placed.
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Pause,
+            FullScreenScope::AllMonitors,
+            &["a"],
+            &["a", "b"],
+        ));
+        assert!(driver.follow(wanted(&fleet, false), "saved").is_none(), "a rule Pause");
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Close,
+            FullScreenScope::AffectedMonitor,
+            &["a"],
+            &["a", "b"],
+        ));
+        assert_eq!(wanted(&fleet, false).targets.len(), 2);
+        assert!(
+            driver.follow(wanted(&fleet, false), "saved").is_none(),
+            "a rule Close of one monitor while the other plays"
+        );
+        // A rule that closes every wallpaper puts the saved picture back; when it lets go the thumbnails are applied again.
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Close,
+            FullScreenScope::AllMonitors,
+            &["a"],
+            &["a", "b"],
+        ));
+        restores(&mut driver, &fleet, false, "the rule Close");
+        fleet.governor = None;
+        applies(&mut driver, &fleet, "the rule lets go");
+        // So does the fullscreen window that covers every monitor with the scope of one.
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Close,
+            FullScreenScope::AffectedMonitor,
+            &["a", "b"],
+            &["a", "b"],
+        ));
+        restores(&mut driver, &fleet, false, "the rule Close of each monitor");
+        fleet.governor = None;
+        applies(&mut driver, &fleet, "the rule lets go again");
+
+        // What the Windows Slideshow gate calls "a wallpaper is applied" is the same rule.
+        assert!(!os_picture_stopped(&fleet));
+        fleet.governor = Some(fullscreen_on(
+            PerformanceType::Close,
+            FullScreenScope::AllMonitors,
+            &["a"],
+            &["a", "b"],
+        ));
+        assert!(os_picture_stopped(&fleet));
+        fleet.governor = None;
+        fleet.closed_by_user = true;
+        assert!(os_picture_stopped(&fleet));
+        fleet.closed_by_user = false;
+        assert!(os_picture_stopped(&fleet_with_a_job()), "nothing is placed");
+
+        // The exit: the service is closing with the wallpaper still placed. One restore, and nothing after it.
+        restores(&mut driver, &fleet, true, "the exit");
+        fleet.targets.clear();
+        assert!(
+            driver.follow(wanted(&fleet, true), "saved").is_none(),
+            "the exit, later"
+        );
+    }
+
+    #[test]
+    fn the_exit_waits_for_the_windows_picture_until_it_is_put_back_and_no_longer_than_the_bound() {
+        // Nothing was to put back: the loop let go before the shutdown worker asks.
+        let (hold, done) = crossbeam_channel::bounded::<()>(0);
+        drop(hold);
+        assert!(wait_for_os_picture(&done, Duration::from_secs(60)));
+        // The restore ends while the worker waits: the wait ends with it, long before the bound.
+        let (hold, done) = crossbeam_channel::bounded::<()>(0);
+        let restore = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(hold);
+        });
+        let started = Instant::now();
+        assert!(wait_for_os_picture(&done, Duration::from_secs(60)));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        restore.join().expect("the thread ends");
+        // A restore that does not end: the wait is over at the bound, and says so.
+        let (hold, done) = crossbeam_channel::bounded::<()>(0);
+        assert!(!wait_for_os_picture(&done, Duration::from_millis(50)));
+        drop(hold);
+        const { assert!(OS_PICTURE_EXIT_WAIT.as_secs() >= 1 && OS_PICTURE_EXIT_WAIT.as_secs() <= 10) };
+
+        // The loop does not exit while the hold is there, also on a route that has nothing else to wait for.
+        assert!(!exit_work_done(true, None, true), "Quit, the renderers ended");
+        assert!(exit_work_done(true, None, false));
+        let closing = Closing::new(0, false);
+        assert!(closing.done(), "no renderer and no Portal to close");
+        assert!(!exit_work_done(false, Some(&closing), true), "Close Applications");
+        assert!(exit_work_done(false, Some(&closing), false));
     }
 }
