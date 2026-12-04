@@ -24,7 +24,7 @@
 "Service.Condition.Console": "החלפת משתמש"
 "Service.Condition.Graphic": "שימוש בכרטיס מסך"
 "Service.Condition.Network": "שימוש ברשת"
-"Service.Condition.Session": "התנתקות"
+"Service.Condition.Session": "התנתק"
 "Service.Condition.Virtual": "וירטואליזציה"
 "Service.Condition.Processor": "שימוש במעבד"
 "Service.Condition.FullScreen": "מצב מסך מלא"

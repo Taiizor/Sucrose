@@ -1354,6 +1354,65 @@ mod tests {
         }
     }
 
+    /// The tray names the rule that holds a wallpaper with `Service.Condition.<X>` (the service's own file), the Portal's
+    /// card tooltip and rule banner with the title of its Performance row, the legacy `Portal.PerformanceSettingPage.<X>`.
+    /// Both name one rule, so in every language with a service file they are the same words, apart from case, a hyphen or a
+    /// space inside a compound and the Arabic and Hebrew vowel marks the machine translations leave out. Each exception
+    /// is named with its reason.
+    #[test]
+    fn the_tray_names_a_rule_with_the_title_of_its_performance_row() {
+        const EXCEPTIONS: &[(&str, &str, &str)] = &[
+            // The legacy titles of Sleep and Battery Saver are both "Energiesparmodus"; the tray tells the two apart.
+            ("DE", "BatterySaver", "Akkusparmodus"),
+            // The legacy title "Λειτουργία Πλήρης Οθόνης" has the nominative where Greek needs the genitive.
+            ("EL", "FullScreen", "Λειτουργία πλήρους οθόνης"),
+        ];
+        fn plain(text: &str) -> String {
+            text.chars()
+                .filter(|c| {
+                    !matches!(
+                        *c,
+                        '\u{0591}'..='\u{05C7}' | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}'
+                    )
+                })
+                .map(|c| if c == '-' { ' ' } else { c })
+                .collect::<String>()
+                .to_lowercase()
+        }
+        let root = workspace_root();
+        let mut compared = 0;
+        for language in language::ALL {
+            let code = language.code();
+            let Some(service) = read_rust_only(&root, &SERVICE, code).unwrap() else {
+                continue;
+            };
+            let legacy = parse_flat(&fs::read_to_string(legacy_path(&root, &PORTAL, code)).unwrap());
+            for (key, name) in &service {
+                let Some(condition) = key.strip_prefix("Service.Condition.") else {
+                    continue;
+                };
+                let title = legacy
+                    .get(&format!("Portal.PerformanceSettingPage.{condition}"))
+                    .unwrap_or_else(|| panic!("{code}: {condition} has no Performance row"));
+                match EXCEPTIONS
+                    .iter()
+                    .find(|(lang, rule, _)| *lang == code && *rule == condition)
+                {
+                    Some((_, _, kept)) => {
+                        assert_eq!(name, kept, "{code} {condition}: the exception names another text")
+                    }
+                    None => assert_eq!(
+                        plain(name),
+                        plain(title),
+                        "{code} {condition}: the tray says {name:?}, the Performance row {title:?}"
+                    ),
+                }
+                compared += 1;
+            }
+        }
+        assert!(compared >= 15, "English alone has 15 conditions");
+    }
+
     /// The generated files of every target, the Portal's and the service's, are the ones the task writes now: a file that
     /// was edited by hand, or not generated again after its source changed, fails here and so in `cargo test` and CI.
     #[test]

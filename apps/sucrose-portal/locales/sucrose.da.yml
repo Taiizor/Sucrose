@@ -199,7 +199,7 @@
 "Portal.PerformanceSettingPage.Counter.CounterHint": "Bemærk: Ingen af ydeevnereglerne nedenfor virker."
 "Portal.PerformanceSettingPage.Pause.Hint": "Let sætter afspilningen på pause og genoptager den med det samme. Tung frigør også hukommelse og grafikressourcer, så genoptagelse kan tage et øjeblik."
 "Portal.PerformanceSettingPage.FullScreen.Scope": "Gælder for"
-"Portal.PerformanceSettingPage.FullScreen.Scope.Description": "Hvilke skærme et fuldskærmsprogram påvirker. Dette gælder kun for fuldskærmstilstand."
+"Portal.PerformanceSettingPage.FullScreen.Scope.Description": "Hvilke skærme et fuldskærmsprogram påvirker. Dette gælder kun for fuldskærmsmodus."
 "Portal.PerformanceSettingPage.FullScreen.Scope.Screen": "Kun den skærm"
 "Portal.PerformanceSettingPage.FullScreen.Scope.All": "Alle skærme"
 "Portal.Enum.StorageType.Bit": "Bit"
