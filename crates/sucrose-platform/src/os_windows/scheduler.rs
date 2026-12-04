@@ -2,8 +2,10 @@
 //! current user through the Task Scheduler COM interfaces. The task starts the service's own executable with no
 //! arguments, with its folder as working directory, when this user signs in; it runs at the limited run level with an
 //! interactive token and no stored password, so it never asks for administrator permission. The task of the C# app
-//! (`\Sucrose\Autorun for Sucrose`) and the `\Sucrose` folder are never changed or removed: only the one task name a
-//! caller passes is written or deleted, and that name can never be the C# one (see [`scheduler_task_parts`]).
+//! (`\Sucrose\Autorun for Sucrose`) and the `\Sucrose` folder are never changed or removed: every function here turns
+//! the name it is given into a [`TaskName`] before it opens a session, a `TaskName` exists only for a name
+//! [`scheduler_task_parts`] accepts (Sucrose's own task, never the C# one in any spelling), and the calls that name a
+//! folder or a task take the name from it.
 
 use std::path::Path;
 
@@ -13,9 +15,9 @@ use windows::{
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
             TaskScheduler::{
-                IExecAction, ILogonTrigger, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE,
-                TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA, TASK_TRIGGER_LOGON,
-                TaskScheduler,
+                IExecAction, ILogonTrigger, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC,
+                TASK_CREATE_OR_UPDATE, TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA,
+                TASK_TRIGGER_LOGON, TaskScheduler,
             },
             Variant::VARIANT,
         },
@@ -23,16 +25,46 @@ use windows::{
     core::{BSTR, HRESULT, Interface},
 };
 
+use self::name::TaskName;
 use super::os_error;
 use crate::{
     PlatformError,
-    autostart::{
-        AutostartState, SCHEDULER_TASK_DESCRIPTION, scheduler_action_matches, scheduler_exe_text, scheduler_task_parts,
-    },
+    autostart::{AutostartState, SCHEDULER_TASK_DESCRIPTION, scheduler_action_matches, scheduler_exe_text},
 };
 
 /// The root folder of the Task Scheduler.
 const ROOT: &str = "\\";
+
+/// The checked task name, in a module of its own so that its fields cannot be filled in from outside it.
+mod name {
+    use crate::{PlatformError, autostart::scheduler_task_parts};
+
+    /// A task name that passed [`scheduler_task_parts`]: the folder and the name of a task Sucrose owns. [`Self::parse`]
+    /// is the only way to get one, and the calls that name a folder or a task take a `&TaskName`, so the Task Scheduler
+    /// is never asked about a name that was not checked. The check needs no session, so its test touches no task.
+    pub(super) struct TaskName<'a> {
+        folder: &'a str,
+        leaf: &'a str,
+    }
+
+    impl<'a> TaskName<'a> {
+        /// The checked form of `name`, or why it is refused.
+        pub(super) fn parse(name: &'a str) -> Result<Self, PlatformError> {
+            let (folder, leaf) = scheduler_task_parts(name)?;
+            Ok(Self { folder, leaf })
+        }
+
+        /// The folder of the task, for example `\Sucrose`.
+        pub(super) fn folder(&self) -> &'a str {
+            self.folder
+        }
+
+        /// The name of the task inside its folder.
+        pub(super) fn leaf(&self) -> &'a str {
+            self.leaf
+        }
+    }
+}
 
 /// COM on the calling thread for the length of one call, paired with the connection to the Task Scheduler. A thread that
 /// is a multi-threaded apartment already keeps it: the Task Scheduler interfaces work in either.
@@ -84,14 +116,34 @@ impl Session {
         Ok(Self { service, _com: com })
     }
 
-    /// The folder `path` (for example `\Sucrose`), `None` when it does not exist.
-    fn folder(&self, path: &str) -> Result<Option<ITaskFolder>, PlatformError> {
+    /// The folder of the task `name` (for example `\Sucrose`), `None` when it does not exist.
+    fn folder(&self, name: &TaskName<'_>) -> Result<Option<ITaskFolder>, PlatformError> {
         // SAFETY: `service` is a live interface and the argument is an owned BSTR that outlives the call.
-        match unsafe { self.service.GetFolder(&BSTR::from(path)) } {
+        match unsafe { self.service.GetFolder(&BSTR::from(name.folder())) } {
             Ok(folder) => Ok(Some(folder)),
             Err(error) if is_missing(error.code()) => Ok(None),
             Err(error) => Err(os_error("opening the task folder", &error)),
         }
+    }
+
+    /// The folder of the task `name`, created under the root when it is missing. It is never removed.
+    fn folder_or_create(&self, name: &TaskName<'_>) -> Result<ITaskFolder, PlatformError> {
+        if let Some(folder) = self.folder(name)? {
+            return Ok(folder);
+        }
+        // SAFETY: `service` is a live interface and the argument is an owned BSTR that outlives the call.
+        let root = match unsafe { self.service.GetFolder(&BSTR::from(ROOT)) } {
+            Ok(root) => root,
+            Err(error) if is_missing(error.code()) => {
+                return Err(PlatformError::Unsupported("the Task Scheduler root folder"));
+            }
+            Err(error) => return Err(os_error("opening the task folder", &error)),
+        };
+        let sub = name.folder().trim_start_matches('\\');
+        // SAFETY: `root` is a live interface; the name is an owned BSTR and an empty variant asks for the default
+        // security descriptor of the folder.
+        unsafe { root.CreateFolder(&BSTR::from(sub), &VARIANT::default()) }
+            .map_err(|error| os_error("creating the task folder", &error))
     }
 
     /// The current user as `DOMAIN\user`, as the Task Scheduler itself names the connected user.
@@ -112,6 +164,16 @@ fn is_missing(code: HRESULT) -> bool {
     code == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) || code == HRESULT::from_win32(ERROR_PATH_NOT_FOUND.0)
 }
 
+/// The task `name` in its `folder`, `None` when it does not exist.
+fn task_in(folder: &ITaskFolder, name: &TaskName<'_>) -> Result<Option<IRegisteredTask>, PlatformError> {
+    // SAFETY: `folder` is a live interface and the name is an owned BSTR that outlives the call.
+    match unsafe { folder.GetTask(&BSTR::from(name.leaf())) } {
+        Ok(task) => Ok(Some(task)),
+        Err(error) if is_missing(error.code()) => Ok(None),
+        Err(error) => Err(os_error("reading the startup task", &error)),
+    }
+}
+
 /// The Task Scheduler's boolean for `value`.
 fn variant_bool(value: bool) -> VARIANT_BOOL {
     VARIANT_BOOL::from(value)
@@ -119,7 +181,8 @@ fn variant_bool(value: bool) -> VARIANT_BOOL {
 
 /// Writes the task `name` for `exe` (create or update).
 pub(super) fn register(name: &str, exe: &Path) -> Result<(), PlatformError> {
-    let (folder_path, leaf) = scheduler_task_parts(name)?;
+    // The check of the name comes before the session and everything else.
+    let name = TaskName::parse(name)?;
     if !exe.is_absolute() {
         return Err(PlatformError::Failed {
             context: "startup task",
@@ -132,19 +195,7 @@ pub(super) fn register(name: &str, exe: &Path) -> Result<(), PlatformError> {
     let user = session.user()?;
 
     // The folder is created only when it is missing, and never removed.
-    let folder = match session.folder(folder_path)? {
-        Some(folder) => folder,
-        None => {
-            let root = session
-                .folder(ROOT)?
-                .ok_or(PlatformError::Unsupported("the Task Scheduler root folder"))?;
-            let sub = folder_path.trim_start_matches('\\');
-            // SAFETY: `root` is a live interface; the name is an owned BSTR and an empty variant asks for the default
-            // security descriptor of the folder.
-            unsafe { root.CreateFolder(&BSTR::from(sub), &VARIANT::default()) }
-                .map_err(|error| os_error("creating the task folder", &error))?
-        }
-    };
+    let folder = session.folder_or_create(&name)?;
 
     // SAFETY: `service` is a live interface; flags are 0 as the documentation requires.
     let definition = unsafe { session.service.NewTask(0) }.map_err(|error| os_error("creating a task", &error))?;
@@ -214,7 +265,7 @@ pub(super) fn register(name: &str, exe: &Path) -> Result<(), PlatformError> {
         let user_id = VARIANT::from(BSTR::from(user.as_str()));
         folder
             .RegisterTaskDefinition(
-                &BSTR::from(leaf),
+                &BSTR::from(name.leaf()),
                 &definition,
                 TASK_CREATE_OR_UPDATE.0,
                 &user_id,
@@ -229,13 +280,14 @@ pub(super) fn register(name: &str, exe: &Path) -> Result<(), PlatformError> {
 
 /// Removes the task `name`; a missing task or folder is success.
 pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
-    let (folder_path, leaf) = scheduler_task_parts(name)?;
+    // The check of the name comes before the session.
+    let name = TaskName::parse(name)?;
     let session = Session::open()?;
-    let Some(folder) = session.folder(folder_path)? else {
+    let Some(folder) = session.folder(&name)? else {
         return Ok(());
     };
     // SAFETY: `folder` is a live interface; the name is an owned BSTR and the flags are 0.
-    match unsafe { folder.DeleteTask(&BSTR::from(leaf), 0) } {
+    match unsafe { folder.DeleteTask(&BSTR::from(name.leaf()), 0) } {
         Ok(()) => Ok(()),
         Err(error) if is_missing(error.code()) => Ok(()),
         Err(error) => Err(os_error("removing the startup task", &error)),
@@ -245,17 +297,12 @@ pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
 /// Whether a task named `name` exists, whatever it starts: a missing task or folder is `Ok(false)`, and anything the
 /// Task Scheduler cannot answer is an error, never "absent".
 pub(super) fn exists(name: &str) -> Result<bool, PlatformError> {
-    let (folder_path, leaf) = scheduler_task_parts(name)?;
+    let name = TaskName::parse(name)?;
     let session = Session::open()?;
-    let Some(folder) = session.folder(folder_path)? else {
+    let Some(folder) = session.folder(&name)? else {
         return Ok(false);
     };
-    // SAFETY: `folder` is a live interface and the name is an owned BSTR that outlives the call.
-    match unsafe { folder.GetTask(&BSTR::from(leaf)) } {
-        Ok(_) => Ok(true),
-        Err(error) if is_missing(error.code()) => Ok(false),
-        Err(error) => Err(os_error("reading the startup task", &error)),
-    }
+    Ok(task_in(&folder, &name)?.is_some())
 }
 
 /// What the Task Scheduler says about the task `name` for `exe`: present when its first action starts `exe`, disabled
@@ -271,16 +318,13 @@ pub(super) fn state(name: &str, exe: &Path) -> AutostartState {
 }
 
 fn read_state(name: &str, exe: &Path) -> Result<AutostartState, PlatformError> {
-    let (folder_path, leaf) = scheduler_task_parts(name)?;
+    let name = TaskName::parse(name)?;
     let session = Session::open()?;
-    let Some(folder) = session.folder(folder_path)? else {
+    let Some(folder) = session.folder(&name)? else {
         return Ok(AutostartState::default());
     };
-    // SAFETY: `folder` is a live interface and the name is an owned BSTR that outlives the call.
-    let task = match unsafe { folder.GetTask(&BSTR::from(leaf)) } {
-        Ok(task) => task,
-        Err(error) if is_missing(error.code()) => return Ok(AutostartState::default()),
-        Err(error) => return Err(os_error("reading the startup task", &error)),
+    let Some(task) = task_in(&folder, &name)? else {
+        return Ok(AutostartState::default());
     };
     // SAFETY: `task` is a live interface; the collection and the action come from it and are released here.
     let (enabled, path) = unsafe {
@@ -316,4 +360,52 @@ fn read_state(name: &str, exe: &Path) -> Result<AutostartState, PlatformError> {
         disabled_by_os: !enabled,
         legacy_entry: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name::TaskName;
+    use crate::autostart::{LEGACY_SCHEDULER_TASK, SCHEDULER_TASK};
+
+    // These tests open no session: only the check runs. A check that stops refusing fails here and touches no task,
+    // which is why no test hands the name of the C# task to `register`, `remove` or the reads.
+    #[test]
+    fn scheduler_task_name_of_the_csharp_app_is_refused_in_every_spelling() {
+        for name in [
+            LEGACY_SCHEDULER_TASK,
+            r"\SUCROSE\AUTORUN FOR SUCROSE",
+            r"\sucrose\autorun for sucrose",
+            r"\Sucrose\Autorun for Sucrose ",
+            r"\Sucrose\Autorun for Sucrose.",
+            r"\Sucrose\\Autorun for Sucrose",
+            r"\\Sucrose\Autorun for Sucrose",
+            "/Sucrose/Autorun for Sucrose",
+            r"\Sucrose/Autorun for Sucrose",
+            r"Sucrose\Autorun for Sucrose",
+            r"\Sucrose\Sucrose.Service\..\Autorun for Sucrose",
+        ] {
+            assert!(TaskName::parse(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn scheduler_task_name_is_only_the_task_of_sucrose_and_the_names_of_its_test() {
+        let own = TaskName::parse(SCHEDULER_TASK).expect("Sucrose's own task is accepted");
+        assert_eq!((own.folder(), own.leaf()), (r"\Sucrose", "Sucrose.Service"));
+        let test = format!("{SCHEDULER_TASK}.Test-4711");
+        let test = TaskName::parse(&test).expect("the task of the real-machine test is accepted");
+        assert_eq!((test.folder(), test.leaf()), (r"\Sucrose", "Sucrose.Service.Test-4711"));
+        for name in [
+            r"\Sucrose\Other",
+            r"\Other\Sucrose.Service",
+            r"\sucrose\sucrose.service",
+            r"\Sucrose\Sucrose.Service ",
+            r"\Sucrose\Sucrose.Service.",
+            r"\Sucrose\Sucrose.Service.Test-",
+            r"\Sucrose\Sucrose.Service.Test-12a",
+            r"\Sucrose\Sucrose.Service.Test-1\Autorun for Sucrose",
+        ] {
+            assert!(TaskName::parse(name).is_err(), "{name:?}");
+        }
+    }
 }

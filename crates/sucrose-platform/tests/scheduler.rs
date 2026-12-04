@@ -1,6 +1,8 @@
 //! Scheduler startup (TRAY-04, D-35): the name rules and the path checks run on every OS, and the real Task Scheduler runs
 //! only in the ignored Windows test, which uses a task name of its own and compares the XML of the C# task before and
-//! after.
+//! after. No test hands the name of the C# task to the platform's write, removal or reads: that the name is refused is
+//! proved by the checks of `scheduler_task_parts` here and by the unit test of the checked name next to the COM code,
+//! and neither opens a Task Scheduler session, so a check that stops refusing fails a test and touches no task.
 
 use std::path::Path;
 
@@ -30,12 +32,41 @@ fn scheduler_task_parts_split_the_folder_and_the_name() {
 
 #[test]
 fn scheduler_task_parts_refuse_the_task_of_the_csharp_app() {
+    // Its name, and what the Task Scheduler might take for the same task: another case, a trailing space or dot, a
+    // doubled or a forward slash, no leading slash, a path that climbs out of a folder.
     for name in [
         LEGACY_SCHEDULER_TASK,
         r"\SUCROSE\AUTORUN FOR SUCROSE",
         r"\sucrose\autorun for sucrose",
+        r"\Sucrose\Autorun for Sucrose ",
+        r"\Sucrose\Autorun for Sucrose.",
+        r"\Sucrose\\Autorun for Sucrose",
+        r"\\Sucrose\Autorun for Sucrose",
+        "/Sucrose/Autorun for Sucrose",
+        r"\Sucrose/Autorun for Sucrose",
+        r"Sucrose\Autorun for Sucrose",
+        r"\Sucrose\Sucrose.Service\..\Autorun for Sucrose",
     ] {
-        assert!(scheduler_task_parts(name).is_err(), "{name}");
+        assert!(scheduler_task_parts(name).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn scheduler_task_parts_refuse_every_name_that_is_not_the_task_of_sucrose_or_of_its_test() {
+    for name in [
+        r"\Sucrose\Other",
+        r"\Other\Sucrose.Service",
+        r"\sucrose\sucrose.service",
+        r"\Sucrose\Sucrose.Service ",
+        r"\Sucrose\Sucrose.Service.",
+        r"\Sucrose\Sucrose.Service.Test-",
+        r"\Sucrose\Sucrose.Service.Test-12a",
+        r"\Sucrose\Sucrose.Service.Test--1",
+        r"\Sucrose\Sucrose.Service.Test-1 ",
+        r"\Sucrose\Sucrose.Service.Test-1\Autorun for Sucrose",
+        r"\Sucrose\Sucrose.Service.Other-1",
+    ] {
+        assert!(scheduler_task_parts(name).is_err(), "{name:?}");
     }
 }
 
@@ -91,16 +122,6 @@ fn scheduler_startup_is_a_capability_only_where_the_os_has_a_task_scheduler() {
         sucrose_platform::current().capabilities().scheduler_startup,
         cfg!(windows)
     );
-}
-
-#[test]
-fn scheduler_task_of_the_csharp_app_cannot_be_written_or_removed_through_the_platform() {
-    let platform = sucrose_platform::current();
-    let exe = std::env::current_exe().expect("the test executable");
-
-    assert!(platform.enable_scheduler_task(LEGACY_SCHEDULER_TASK, &exe).is_err());
-    assert!(platform.disable_scheduler_task(LEGACY_SCHEDULER_TASK).is_err());
-    assert!(!platform.scheduler_task_state(LEGACY_SCHEDULER_TASK, &exe).entry_present);
 }
 
 #[cfg(not(windows))]

@@ -586,8 +586,9 @@ pub trait Platform: Send + Sync {
 
     /// Registers the scheduled task `name` (a folder and a name, see [`autostart::SCHEDULER_TASK`]) for the current user:
     /// it starts `exe` with no arguments, with the folder of `exe` as working directory, when the user signs in, at the
-    /// limited run level and with no stored password. Writing it again updates it. The task of the C# app is refused as
-    /// a name. Fails with [`PlatformError::Unsupported`] where [`Capabilities::scheduler_startup`] is false.
+    /// limited run level and with no stored password. Writing it again updates it. Every name but Sucrose's own is
+    /// refused before the Task Scheduler is asked ([`autostart::scheduler_task_parts`]), the task of the C# app in any
+    /// spelling included. Fails with [`PlatformError::Unsupported`] where [`Capabilities::scheduler_startup`] is false.
     fn enable_scheduler_task(&self, name: &str, exe: &Path) -> Result<(), PlatformError> {
         let _ = (name, exe);
         Err(PlatformError::Unsupported("scheduler startup"))

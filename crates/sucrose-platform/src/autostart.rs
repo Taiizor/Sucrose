@@ -18,8 +18,11 @@ pub const RUN_VALUE_NAME: &str = "Sucrose.Service";
 /// The Windows scheduled task Scheduler startup registers (D-35). The C# app's own task is [`LEGACY_SCHEDULER_TASK`];
 /// it is never written, changed or removed.
 pub const SCHEDULER_TASK: &str = r"\Sucrose\Sucrose.Service";
-/// The task of the C# app (Scheduler startup of the classic app). Only queried, and refused as a name to write.
+/// The task of the C# app (Scheduler startup of the classic app). Only looked up by the check for C# start entries;
+/// the task calls of this crate refuse it, like every name that is not Sucrose's own ([`scheduler_task_parts`]).
 pub const LEGACY_SCHEDULER_TASK: &str = r"\Sucrose\Autorun for Sucrose";
+/// What a test puts after [`SCHEDULER_TASK`], followed by its process id, to get a task of its own next to the real one.
+const SCHEDULER_TEST_MARK: &str = ".Test-";
 /// The description Sucrose's task carries, the legacy one.
 pub const SCHEDULER_TASK_DESCRIPTION: &str = "Sucrose Wallpaper Engine";
 /// The label of the macOS LaunchAgent (D-034).
@@ -80,24 +83,24 @@ fn without_verbatim_prefix(text: &str) -> &str {
     }
 }
 
-/// The folder and the task name of a task path such as `\Sucrose\Sucrose.Service`: a folder under the root, and a
-/// name. The task of the C# app is refused here, so no call of this crate can write, change or remove it (D-35).
+/// The folder and the task name of a task path this crate may write, read or remove. Exactly two shapes pass:
+/// [`SCHEDULER_TASK`] itself, character for character, and that name followed by `.Test-` and digits (the task the
+/// real-machine test registers under its process id). Every other name is refused, so the task of the C# app cannot
+/// be reached in any spelling the Task Scheduler might take for it (another case, a trailing space or dot, a doubled or
+/// a forward slash, a path that climbs out of a folder): nothing has to be known about how the Task Scheduler
+/// normalises names, because no name but Sucrose's own gets to it (D-35, T-05-16).
 pub fn scheduler_task_parts(name: &str) -> Result<(&str, &str), PlatformError> {
-    if name.chars().any(char::is_control) {
-        return Err(unusable("the task name has a control character"));
+    let test_id = name
+        .strip_prefix(SCHEDULER_TASK)
+        .and_then(|rest| rest.strip_prefix(SCHEDULER_TEST_MARK));
+    let own = name == SCHEDULER_TASK
+        || test_id.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+    if !own {
+        return Err(unusable("only Sucrose's own startup task is written, read or removed"));
     }
-    if name.eq_ignore_ascii_case(LEGACY_SCHEDULER_TASK) {
-        return Err(unusable("the task of the C# app is never written or removed"));
-    }
-    let Some(rest) = name.strip_prefix('\\') else {
-        return Err(unusable("the task name has no folder"));
-    };
-    match rest.split_once('\\') {
-        Some((folder, leaf)) if !folder.is_empty() && !leaf.is_empty() && !leaf.contains('\\') => {
-            Ok((&name[..=folder.len()], leaf))
-        }
-        _ => Err(unusable("the task name is not a folder and a name")),
-    }
+    // An accepted name is the constant with at most a suffix that holds no backslash: the last one ends the folder.
+    name.rsplit_once('\\')
+        .ok_or_else(|| unusable("the task name has no folder"))
 }
 
 /// The path of `exe` as the task's action holds it: valid Unicode, not empty, free of control characters, without the
@@ -316,9 +319,11 @@ pub fn autostart_state(exe: &Path) -> AutostartState {
     crate::imp::autostart_state(exe)
 }
 
-/// Registers the scheduled task `name` (see [`SCHEDULER_TASK`]) for the current user: it starts `exe`, with no arguments
-/// and its folder as working directory, when the user signs in. Writing it again updates it. Where the OS has no
-/// Task Scheduler this fails with [`PlatformError::Unsupported`] (see [`crate::Capabilities::scheduler_startup`]).
+/// Registers the scheduled task `name` for the current user: it starts `exe`, with no arguments and its folder as
+/// working directory, when the user signs in. Writing it again updates it. `name` is [`SCHEDULER_TASK`]; any name
+/// [`scheduler_task_parts`] refuses fails here, in the removal and in the reads before the Task Scheduler is asked.
+/// Where the OS has no Task Scheduler this fails with [`PlatformError::Unsupported`] (see
+/// [`crate::Capabilities::scheduler_startup`]).
 pub fn enable_scheduler_task(name: &str, exe: &Path) -> Result<(), PlatformError> {
     crate::current().enable_scheduler_task(name, exe)
 }
