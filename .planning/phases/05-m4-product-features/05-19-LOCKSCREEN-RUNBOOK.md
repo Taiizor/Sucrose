@@ -42,12 +42,12 @@ If Windows spotlight or a policy owns the lock screen, the call may succeed and 
 
 ## 4. S1 in the VM (the hook proof)
 
-1. Revert nothing yet; first confirm the checkpoint exists (Hyper-V Manager, Checkpoints).
+1. Before you change anything, confirm the clean checkpoint from section 2 exists (Hyper-V Manager, Checkpoints).
 2. Copy the package folder into the VM. In the VM check the files: `certutil -hashfile sucrose_lockscreen_spike.dll SHA256` and the same for `spike.exe`, and compare with `SHA256SUMS.txt`.
 3. Open an **elevated** terminal (Run as administrator) in the package folder and run `spike.exe status` (read-only): the spike CLSID must be absent.
 4. `spike.exe install`. It checks elevation (exit 5 without it), makes `%ProgramData%\Sucrose\LockScreenSpike` with the protected ACL, removes a stale legacy registration only when its DLL file is missing (after backing it up), copies the DLL to `%ProgramFiles%\Sucrose\LockScreenSpike`, writes the config with `valid_until` = now + 30 minutes and registers the provider. Read its output.
 5. Press Win+L. Watch the lock screen for 10 seconds: a moving gradient behind the clock means the hook works. Then unlock with the password.
-6. Copy the logs out: `%ProgramData%\Sucrose\LockScreenSpike\Logs` to the host (the log is readable by Users). A good run shows, in order: `SetUsageScenario: decision=Armed in_logonui=true`, `worker: started`, `worker: found the LogonUI Logon Window`, `hook: installed`, `swap: found LockLogonImage`, `swap: found SwapLockLogonImage`, `swap: first frame`, `fps: ... frames in 5 s` and at the end `restore: ...`. A line `fail-safe: ...` names why the spike stopped and restored the original picture.
+6. Copy the logs out: `%ProgramData%\Sucrose\LockScreenSpike\Logs` to the host (the log is readable by Users). A good run shows, in order: `SetUsageScenario: decision=Armed in_logonui=true`, `SetUsageScenario: worker started=true`, `hook: worker started`, `hook: installed on thread ...`, `hook: first tick on the UI thread; bitmap 960x540`, `hook: swapped LockLogonImage`, `hook: swapped SwapLockLogonImage`, `hook: ... frames in ... ms = ... fps (target 30)` (once, after 5 s) and at the end `hook: restored ... (...)`, `hook: session stopped (...)`, `hook: worker finished, unhook=...`. `hook: error ...` or `hook: panic ...` names why the spike stopped and restored the original picture; `hook: no LogonUI window within 30 s` or `hook: no lock screen image found within 30 s` means it never swapped anything.
 7. To try again after 30 minutes: elevated `spike.exe arm`.
 8. Clean up: elevated `spike.exe uninstall --purge` (copy the logs out first), then revert the checkpoint.
 

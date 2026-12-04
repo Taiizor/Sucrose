@@ -30,6 +30,17 @@ gen-xaml = ["dep:windows-bindgen"]
 [dependencies]
 windows = { version = "=0.62.2", features = [
     "Foundation",
+    "Foundation_Collections",
+    "Foundation_Numerics",
+    "Media_Casting",
+    "Media_PlayTo",
+    "ApplicationModel_DataTransfer",
+    "Media",
+    "ApplicationModel",
+    "UI_Input",
+    "UI_Composition",
+    "UI_Core",
+    "UI",
     "Storage",
     "Storage_Streams",
     "System_UserProfile",

@@ -15,7 +15,29 @@
 //! https://github.com/grn15RenS/lock-screen-live-wallpaper; modified: ported from C++/Windhawk to Rust
 //! (the LogonUI host check and the crash guard around every entry point), D-19.
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::panic::catch_unwind;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Storage::Streams::IBuffer;
+use windows::Win32::Foundation::{E_FAIL, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::WinRT::IBufferByteAccess;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, EnumWindows, GetClassNameW, GetWindowThreadProcessId, HHOOK, IsWindow, MSG, PM_REMOVE,
+    PostMessageW, RegisterWindowMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
+};
+use windows::core::{BOOL, Interface, PCWSTR, w};
+
+use crate::xaml::Windows::UI::Xaml::Controls::Image;
+use crate::xaml::Windows::UI::Xaml::Media::Imaging::WriteableBitmap;
+use crate::xaml::Windows::UI::Xaml::Media::{ImageSource, Stretch, VisualTreeHelper};
+use crate::xaml::Windows::UI::Xaml::{DependencyObject, FrameworkElement, Window};
+use crate::{config, log, paths};
 
 /// The width of the generated frame in pixels.
 pub const FRAME_WIDTH: u32 = 960;
@@ -31,6 +53,8 @@ pub const TARGET_NAMES: [&str; 2] = ["LockLogonImage", "SwapLockLogonImage"];
 pub const GIVE_UP_MS: u64 = 30_000;
 /// The fps meter reports once after this long.
 pub const FPS_WINDOW_MS: u64 = 5_000;
+/// The class of the LogonUI window that owns the XAML island.
+const LOGON_WINDOW_CLASS: &str = "LogonUI Logon Window";
 
 /// Why a frame could not be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,27 +68,82 @@ pub enum FrameError {
     },
 }
 
-/// Writes the frame at time `t` (seconds) as BGRA into `out`.
-pub fn frame(_t: f64, _width: u32, _height: u32, _out: &mut [u8]) -> Result<(), FrameError> {
-    unimplemented!("the frame generator")
+/// The fractional part of `value` (0 inclusive to 1 exclusive).
+fn fract(value: f64) -> f64 {
+    value - value.floor()
+}
+
+/// Writes the frame at time `t` (seconds) as BGRA into `out`: a gradient that moves with `t`, fully opaque.
+pub fn frame(t: f64, width: u32, height: u32, out: &mut [u8]) -> Result<(), FrameError> {
+    let expected = (width as usize) * (height as usize) * 4;
+    if expected == 0 || out.len() != expected {
+        return Err(FrameError::WrongSize {
+            expected,
+            got: out.len(),
+        });
+    }
+    let (w, h) = (f64::from(width), f64::from(height));
+    let blue = ((0.5 + 0.5 * (t * 1.3).sin()) * 255.0) as u8;
+    let reds: Vec<u8> = (0..width)
+        .map(|x| (fract(f64::from(x) / w + t * 0.25) * 255.0) as u8)
+        .collect();
+    for (y, row) in out.chunks_exact_mut(width as usize * 4).enumerate() {
+        let green = (fract(y as f64 / h + t * 0.4) * 255.0) as u8;
+        let (pixels, _) = row.as_chunks_mut::<4>();
+        for (pixel, red) in pixels.iter_mut().zip(&reds) {
+            *pixel = [blue, green, *red, 255];
+        }
+    }
+    Ok(())
 }
 
 /// A node of a tree to search: a name and its children (a XAML element, or plain data in tests).
-pub trait TreeNode: Sized {
+pub trait TreeNode: Sized + Clone {
     /// The `x:Name` of the node (empty when it has none).
     fn name(&self) -> String;
     /// The direct children.
     fn children(&self) -> Vec<Self>;
 }
 
-/// Depth-first search for the first node of each name; the result has one entry per name, in order.
-pub fn find_named<N: TreeNode>(_root: &N, _names: &[&str]) -> Vec<Option<N>> {
-    unimplemented!("the tree search")
+fn search<N: TreeNode>(node: &N, depth: usize, names: &[&str], found: &mut [Option<N>]) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let name = node.name();
+    if !name.is_empty() {
+        for (slot, wanted) in found.iter_mut().zip(names) {
+            if slot.is_none() && name == *wanted {
+                *slot = Some(node.clone());
+            }
+        }
+        if found.iter().all(Option::is_some) {
+            return true;
+        }
+    }
+    for child in node.children() {
+        if search(&child, depth + 1, names, found) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Depth-first search for the first node of each name; the result has one entry per name, in order. Nodes deeper than
+/// [`MAX_DEPTH`] are not visited.
+pub fn find_named<N: TreeNode>(root: &N, names: &[&str]) -> Vec<Option<N>> {
+    let mut found: Vec<Option<N>> = names.iter().map(|_| None).collect();
+    search(root, 0, names, &mut found);
+    found
 }
 
 /// The names of `names` that were found (the entries of `found` that are `Some`).
-pub fn found_names<'a, N>(_names: &[&'a str], _found: &[Option<N>]) -> Vec<&'a str> {
-    unimplemented!("the found names")
+pub fn found_names<'a, N>(names: &[&'a str], found: &[Option<N>]) -> Vec<&'a str> {
+    names
+        .iter()
+        .zip(found)
+        .filter(|(_, node)| node.is_some())
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 /// The phase of a session.
@@ -102,33 +181,53 @@ impl Session {
     /// A session that has not started.
     #[must_use]
     pub fn new() -> Self {
-        unimplemented!("a new session")
+        Self {
+            phase: Phase::Idle,
+            swapped: Vec::new(),
+        }
     }
+
     /// The current phase.
     #[must_use]
     pub fn phase(&self) -> Phase {
         self.phase
     }
+
     /// The names swapped so far, oldest first.
     #[must_use]
     pub fn swapped(&self) -> &[String] {
         &self.swapped
     }
+
     /// Starts when armed and not running or finished.
-    pub fn start(&mut self, _armed: bool) -> StartResult {
-        unimplemented!("start")
+    pub fn start(&mut self, armed: bool) -> StartResult {
+        match self.phase {
+            Phase::Stopped => StartResult::Finished,
+            Phase::Running => StartResult::AlreadyRunning,
+            Phase::Idle if !armed => StartResult::Disarmed,
+            Phase::Idle => {
+                self.phase = Phase::Running;
+                StartResult::Started
+            }
+        }
     }
-    /// Remembers that `name` was swapped (only while running).
-    pub fn record_swap(&mut self, _name: &str) {
-        unimplemented!("record_swap")
+
+    /// Remembers that `name` was swapped (only while running, once per name).
+    pub fn record_swap(&mut self, name: &str) {
+        if self.phase == Phase::Running && !self.swapped.iter().any(|known| known == name) {
+            self.swapped.push(name.to_owned());
+        }
     }
+
     /// An error: returns the names to restore, newest first, and stops for good.
     pub fn on_error(&mut self) -> Vec<String> {
-        unimplemented!("on_error")
+        self.phase = Phase::Stopped;
+        self.swapped.drain(..).rev().collect()
     }
+
     /// A normal stop: same restore list as an error.
     pub fn stop(&mut self) -> Vec<String> {
-        unimplemented!("stop")
+        self.on_error()
     }
 }
 
@@ -140,8 +239,8 @@ impl Default for Session {
 
 /// True when no image was ever found and `elapsed_ms` reached [`GIVE_UP_MS`].
 #[must_use]
-pub fn should_give_up(_elapsed_ms: u64, _ever_found: bool) -> bool {
-    unimplemented!("should_give_up")
+pub fn should_give_up(elapsed_ms: u64, ever_found: bool) -> bool {
+    !ever_found && elapsed_ms >= GIVE_UP_MS
 }
 
 /// One fps report.
@@ -172,12 +271,26 @@ pub struct FpsMeter {
 impl FpsMeter {
     /// A meter that started at `start_ms`.
     #[must_use]
-    pub fn new(_start_ms: u64) -> Self {
-        unimplemented!("a new meter")
+    pub fn new(start_ms: u64) -> Self {
+        Self {
+            start_ms,
+            frames: 0,
+            reported: false,
+        }
     }
+
     /// Counts one frame at `now_ms`; returns the report when the window has just passed.
-    pub fn tick(&mut self, _now_ms: u64) -> Option<FpsReport> {
-        unimplemented!("tick")
+    pub fn tick(&mut self, now_ms: u64) -> Option<FpsReport> {
+        self.frames += 1;
+        let elapsed = now_ms.saturating_sub(self.start_ms);
+        if self.reported || elapsed < FPS_WINDOW_MS {
+            return None;
+        }
+        self.reported = true;
+        Some(FpsReport {
+            frames: self.frames,
+            millis: elapsed,
+        })
     }
 }
 
@@ -185,6 +298,380 @@ impl FpsMeter {
 #[must_use]
 pub fn tick_interval() -> Duration {
     Duration::from_millis(1000 / FRAME_RATE)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The XAML side (runs on LogonUI's XAML UI thread, inside the message hook)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A XAML element as a [`TreeNode`].
+#[derive(Clone)]
+struct XamlNode(DependencyObject);
+
+impl TreeNode for XamlNode {
+    fn name(&self) -> String {
+        self.0
+            .cast::<FrameworkElement>()
+            .and_then(|element| element.Name())
+            .map(|name| name.to_string())
+            .unwrap_or_default()
+    }
+
+    fn children(&self) -> Vec<Self> {
+        let count = VisualTreeHelper::GetChildrenCount(&self.0).unwrap_or(0);
+        (0..count)
+            .filter_map(|index| VisualTreeHelper::GetChild(&self.0, index).ok())
+            .map(Self)
+            .collect()
+    }
+}
+
+/// What the UI thread keeps of one swapped image: the element and what it showed before.
+struct Swapped {
+    name: &'static str,
+    image: Image,
+    original: Option<ImageSource>,
+    stretch: Stretch,
+}
+
+/// Everything the hook keeps on the XAML UI thread.
+struct Ui {
+    session: Session,
+    bitmap: WriteableBitmap,
+    pixels: IBuffer,
+    swapped: Vec<Swapped>,
+    meter: FpsMeter,
+    started: Instant,
+    ticks: u64,
+    ever_found: bool,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// The registered window message the worker posts (0 until registered).
+static TICK_MESSAGE: AtomicU32 = AtomicU32::new(0);
+/// Set by the worker: restore and stop.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// Set by the UI thread when the session has stopped (restored or never started): the worker ends.
+static UI_DONE: AtomicBool = AtomicBool::new(false);
+/// Set once the worker thread was started in this process.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn armed_now() -> bool {
+    paths::config_file()
+        .and_then(|path| config::load(&path))
+        .is_some_and(|config| config.is_armed(config::now()))
+}
+
+/// Puts every swapped image back (newest first) and stops the session for good.
+fn restore_all(ui: &mut Ui, why: &str) {
+    let names = ui.session.on_error();
+    for name in names {
+        if let Some(position) = ui.swapped.iter().position(|swapped| swapped.name == name) {
+            let swapped = ui.swapped.remove(position);
+            let source = swapped.image.SetSource(swapped.original.as_ref());
+            let stretch = swapped.image.SetStretch(swapped.stretch);
+            log(&format!(
+                "hook: restored {name} ({why}): source={source:?} stretch={stretch:?}"
+            ));
+        }
+    }
+    log(&format!("hook: session stopped ({why})"));
+    UI_DONE.store(true, Ordering::SeqCst);
+}
+
+/// Looks for the images that are not swapped yet and swaps them.
+fn find_and_swap(ui: &mut Ui) -> windows::core::Result<()> {
+    let root = Window::Current()?.Content()?.cast::<DependencyObject>()?;
+    let found = find_named(&XamlNode(root), &TARGET_NAMES);
+    for (name, node) in TARGET_NAMES.iter().zip(found) {
+        let Some(node) = node else { continue };
+        if ui.swapped.iter().any(|swapped| swapped.name == *name) {
+            continue;
+        }
+        let image = node.0.cast::<Image>()?;
+        let original = image.Source().ok();
+        let stretch = image.Stretch()?;
+        image.SetSource(&ui.bitmap.cast::<ImageSource>()?)?;
+        image.SetStretch(Stretch::UniformToFill)?;
+        ui.session.record_swap(name);
+        ui.swapped.push(Swapped {
+            name,
+            image,
+            original,
+            stretch,
+        });
+        ui.ever_found = true;
+        log(&format!("hook: swapped {name}"));
+    }
+    Ok(())
+}
+
+/// Writes the next frame into the bitmap's pixel buffer.
+fn write_frame(ui: &Ui) -> windows::core::Result<()> {
+    let access = ui.pixels.cast::<IBufferByteAccess>()?;
+    let length = ui.pixels.Length()? as usize;
+    // SAFETY: the buffer belongs to `ui.bitmap`, which `ui` keeps alive; it has `length` bytes and nobody else touches
+    // it while this thread, the XAML UI thread, runs the hook.
+    let pixels = unsafe { std::slice::from_raw_parts_mut(access.Buffer()?, length) };
+    let seconds = ui.started.elapsed().as_secs_f64();
+    frame(seconds, FRAME_WIDTH, FRAME_HEIGHT, pixels).map_err(|_| windows::core::Error::from(E_FAIL))?;
+    ui.bitmap.Invalidate()
+}
+
+fn tick(slot: &mut Option<Ui>, stop: bool) -> windows::core::Result<()> {
+    if slot.is_none() {
+        if stop || STOP.load(Ordering::SeqCst) {
+            UI_DONE.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut session = Session::new();
+        if session.start(armed_now()) != StartResult::Started {
+            log("hook: config not armed on the UI thread; nothing swapped");
+            UI_DONE.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        let bitmap = WriteableBitmap::CreateInstanceWithDimensions(FRAME_WIDTH as i32, FRAME_HEIGHT as i32)?;
+        let pixels = bitmap.PixelBuffer()?;
+        let started = Instant::now();
+        log(&format!(
+            "hook: first tick on the UI thread; bitmap {FRAME_WIDTH}x{FRAME_HEIGHT}"
+        ));
+        *slot = Some(Ui {
+            session,
+            bitmap,
+            pixels,
+            swapped: Vec::new(),
+            meter: FpsMeter::new(0),
+            started,
+            ticks: 0,
+            ever_found: false,
+        });
+    }
+    let Some(ui) = slot.as_mut() else { return Ok(()) };
+    if ui.session.phase() == Phase::Stopped {
+        UI_DONE.store(true, Ordering::SeqCst);
+        return Ok(());
+    }
+    if stop {
+        restore_all(ui, "stop requested");
+        return Ok(());
+    }
+    if ui.swapped.len() < TARGET_NAMES.len() && ui.ticks.is_multiple_of(FRAME_RATE) {
+        find_and_swap(ui)?;
+    }
+    if should_give_up(elapsed_ms(ui.started), ui.ever_found) {
+        log("hook: no lock screen image found within 30 s");
+        restore_all(ui, "nothing found");
+        return Ok(());
+    }
+    ui.ticks += 1;
+    if ui.swapped.is_empty() {
+        return Ok(());
+    }
+    write_frame(ui)?;
+    if let Some(report) = ui.meter.tick(elapsed_ms(ui.started)) {
+        log(&format!(
+            "hook: {} frames in {} ms = {:.1} fps (target {FRAME_RATE})",
+            report.frames,
+            report.millis,
+            report.per_second()
+        ));
+    }
+    Ok(())
+}
+
+/// Restores whatever is swapped after an error or a panic; never panics itself.
+fn fail_safe(why: &str) {
+    let _ = catch_unwind(|| {
+        UI.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && let Some(ui) = slot.as_mut()
+            {
+                restore_all(ui, why);
+                return;
+            }
+            UI_DONE.store(true, Ordering::SeqCst);
+        });
+    });
+}
+
+fn on_tick(stop: bool) {
+    let outcome = catch_unwind(|| UI.with(|cell| tick(&mut cell.borrow_mut(), stop)));
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            log(&format!("hook: error {error}"));
+            fail_safe("error");
+        }
+        Err(_) => {
+            log("hook: panic in the tick");
+            fail_safe("panic");
+        }
+    }
+}
+
+/// The `WH_GETMESSAGE` hook procedure: runs on the XAML UI thread for every message that thread retrieves.
+unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let message = TICK_MESSAGE.load(Ordering::SeqCst);
+    if code >= 0 && message != 0 && wparam.0 == PM_REMOVE.0 as usize && lparam.0 != 0 {
+        // SAFETY: for WH_GETMESSAGE with code >= 0, lparam points to the MSG the system is about to return.
+        let msg = unsafe { &*(lparam.0 as *const MSG) };
+        if msg.message == message {
+            on_tick(msg.wParam.0 == 1);
+        }
+    }
+    // SAFETY: passes the unchanged arguments on to the next hook, as the contract requires.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let mut class = [0u16; 64];
+    // SAFETY: the buffer is valid for writes of its length.
+    let length = unsafe { GetClassNameW(hwnd, &mut class) };
+    let mut process = 0u32;
+    // SAFETY: `process` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    // SAFETY: no arguments.
+    let ours = process == unsafe { GetCurrentProcessId() };
+    if ours && length > 0 && String::from_utf16_lossy(&class[..length as usize]) == LOGON_WINDOW_CLASS {
+        // SAFETY: lparam is the address of the `Option<HWND>` that `find_logon_window` passed and keeps alive.
+        unsafe { *(lparam.0 as *mut Option<HWND>) = Some(hwnd) };
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+fn find_logon_window() -> Option<HWND> {
+    let mut found: Option<HWND> = None;
+    // SAFETY: `enum_proc` only writes through the pointer while this call runs, and `found` outlives it. EnumWindows
+    // reports an error when the callback stops the enumeration, which is the success path here.
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&raw mut found as isize)) };
+    found
+}
+
+fn own_module() -> windows::core::Result<HMODULE> {
+    let mut module = HMODULE::default();
+    // SAFETY: FROM_ADDRESS makes the second argument an address inside the module; UNCHANGED_REFCOUNT means no handle to
+    // release; `module` is a valid out pointer.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(hook_proc as *const () as *const u16),
+            &mut module,
+        )?;
+    }
+    Ok(module)
+}
+
+fn worker() {
+    log("hook: worker started");
+    let begin = Instant::now();
+    // SAFETY: the name is a valid null-terminated wide string.
+    let message = unsafe { RegisterWindowMessageW(w!("SucroseLockScreenSpikeTick")) };
+    if message == 0 {
+        log("hook: RegisterWindowMessageW failed");
+        return;
+    }
+    TICK_MESSAGE.store(message, Ordering::SeqCst);
+    let window = loop {
+        if let Some(window) = find_logon_window() {
+            break window;
+        }
+        if should_give_up(elapsed_ms(begin), false) {
+            log("hook: no LogonUI window within 30 s");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // SAFETY: `window` is a handle from EnumWindows; a null process pointer is allowed.
+    let thread = unsafe { GetWindowThreadProcessId(window, None) };
+    let module = match own_module() {
+        Ok(module) => module,
+        Err(error) => {
+            log(&format!("hook: module handle failed: {error}"));
+            return;
+        }
+    };
+    // SAFETY: `hook_proc` lives in this DLL, which stays loaded (DllCanUnloadNow is always S_FALSE), and the thread id is
+    // the one of the LogonUI window.
+    let hook: HHOOK =
+        match unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(hook_proc), Some(HINSTANCE(module.0)), thread) } {
+            Ok(hook) => hook,
+            Err(error) => {
+                log(&format!("hook: SetWindowsHookExW failed: {error}"));
+                return;
+            }
+        };
+    log(&format!(
+        "hook: installed on thread {thread}, {FRAME_RATE} ticks per second"
+    ));
+    let mut ticks = 0u64;
+    loop {
+        if STOP.load(Ordering::SeqCst) || UI_DONE.load(Ordering::SeqCst) {
+            break;
+        }
+        // SAFETY: plain query on a window handle.
+        if !unsafe { IsWindow(Some(window)) }.as_bool() {
+            log("hook: the LogonUI window is gone");
+            break;
+        }
+        if ticks.is_multiple_of(FRAME_RATE * 5) && !armed_now() {
+            log("hook: the config is no longer armed");
+            break;
+        }
+        // SAFETY: posting a registered message to a window handle that was just checked.
+        let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
+        ticks += 1;
+        std::thread::sleep(tick_interval());
+    }
+    STOP.store(true, Ordering::SeqCst);
+    // SAFETY: plain query on a window handle.
+    if unsafe { IsWindow(Some(window)) }.as_bool() && !UI_DONE.load(Ordering::SeqCst) {
+        // SAFETY: the same window and message as above; wparam 1 asks the hook to restore.
+        let _ = unsafe { PostMessageW(Some(window), message, WPARAM(1), LPARAM(0)) };
+        for _ in 0..30 {
+            if UI_DONE.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    // SAFETY: `hook` came from SetWindowsHookExW above and is unhooked once.
+    let unhooked = unsafe { UnhookWindowsHookEx(hook) };
+    log(&format!("hook: worker finished, unhook={unhooked:?}"));
+}
+
+/// Starts the worker thread once per process; returns whether this call started it. Called from `SetUsageScenario` and
+/// only when LogonUI hosts the DLL and the config is armed.
+pub fn start_worker() -> bool {
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("sucrose-lockscreen-spike".into())
+        .spawn(|| {
+            if catch_unwind(worker).is_err() {
+                log("hook: panic in the worker");
+                STOP.store(true, Ordering::SeqCst);
+            }
+        });
+    if spawned.is_err() {
+        log("hook: could not spawn the worker thread");
+    }
+    spawned.is_ok()
+}
+
+/// Whether a worker was started in this process.
+#[must_use]
+pub fn worker_started() -> bool {
+    STARTED.load(Ordering::SeqCst)
 }
 
 #[cfg(test)]

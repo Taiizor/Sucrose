@@ -24,6 +24,8 @@ pub mod config;
 pub mod hook;
 pub mod paths;
 pub mod registry;
+#[allow(warnings, clippy::all, clippy::pedantic, unsafe_op_in_unsafe_fn)]
+mod xaml;
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -189,6 +191,10 @@ fn on_usage_scenario() {
     log(&format!(
         "SetUsageScenario: decision={decision:?} in_logonui={in_logonui}"
     ));
+    if decision == Decision::Armed {
+        let started = hook::start_worker();
+        log(&format!("SetUsageScenario: worker started={started}"));
+    }
 }
 
 /// The dummy credential provider: no tile, ever.
@@ -326,6 +332,23 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
 mod tests {
     use super::*;
     use crate::config::SpikeConfig;
+
+    #[test]
+    fn no_worker_starts_outside_logonui_even_with_an_armed_config() {
+        // The test process is not LogonUI.exe: whatever the config says, SetUsageScenario must not start the worker.
+        on_usage_scenario();
+        assert!(!hook::worker_started());
+        assert_eq!(last_decision(), Decision::NotLogonUi);
+        let armed = SpikeConfig {
+            enabled: true,
+            valid_until: config::now() + 600,
+        };
+        assert_eq!(
+            decide("C:\\Users\\x\\app.exe", Some(&armed), config::now()),
+            Decision::NotLogonUi
+        );
+        assert!(!hook::worker_started());
+    }
 
     #[test]
     fn the_clsid_text_and_the_guid_agree_and_it_is_not_the_legacy_one() {
