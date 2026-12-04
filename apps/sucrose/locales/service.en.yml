@@ -3,7 +3,7 @@
 # generates; only the keys that are new in the rewrite are defined here. The service has its own small locale set and never
 # embeds the Portal's strings. Placeholders: %{title} theme title, %{reason} and %{hint} a Service.Reason.* or Service.Hint.*
 # text below or the English sentence of the theme gate or a renderer, %{monitor} monitor name, %{playing} and %{configured}
-# engine names, %{action} Closed or Paused, %{condition} a Service.Condition.* name (the rule that holds the wallpaper), %{number} the
+# engine names (a product name, or the Service.Engine.* text of a built-in engine), %{action} Closed or Paused, %{condition} a Service.Condition.* name (the rule that holds the wallpaper), %{number} the
 # number a monitor shows.
 "Launcher.WallCloseAll": "Close All Wallpapers"
 "Launcher.WallReloadAll": "Reload All Wallpapers"
@@ -21,6 +21,9 @@
 "Service.Reason.WallpaperClosed": "the wallpaper was closed"
 "Service.Reason.NoRendererStarted": "no renderer could be started for the theme"
 "Service.Hint.CheckTheLog": "Check the log for details."
+"Service.Engine.BuiltInGif": "the built-in GIF renderer"
+"Service.Engine.BuiltInVideo": "the built-in video player"
+"Service.Engine.AppEmbedder": "the application embedder"
 "Service.Condition.Lock": "Session Lock"
 "Service.Condition.Focus": "Focus Mode"
 "Service.Condition.Sleep": "Sleep Mode"

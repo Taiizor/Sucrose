@@ -145,6 +145,9 @@ mod tests {
         "Service.Reason.WallpaperClosed",
         "Service.Reason.NoRendererStarted",
         "Service.Hint.CheckTheLog",
+        "Service.Engine.BuiltInGif",
+        "Service.Engine.BuiltInVideo",
+        "Service.Engine.AppEmbedder",
     ];
 
     #[test]

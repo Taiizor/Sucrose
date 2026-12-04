@@ -47,7 +47,7 @@ const CEF_FILES: [&str; 5] = [
 /// The folders CEF needs next to the executable.
 const CEF_DIRS: [&str; 1] = ["locales"];
 
-/// The name the user knows an engine by, for the tray and the log.
+/// The name the user knows an engine by, for the log (the tray tooltip uses [`tray_label`]).
 pub fn label(engine: EngineId) -> &'static str {
     match engine {
         EngineId::Mpv => "mpv",
@@ -57,6 +57,17 @@ pub fn label(engine: EngineId) -> &'static str {
         EngineId::BuiltInGif => "the built-in GIF renderer",
         EngineId::BuiltInVideo => "the built-in video player",
         EngineId::AppEmbedder => "the application embedder",
+    }
+}
+
+/// The name the tray tooltip gives an engine, in the service's language: the built-in engines are words each language
+/// translates (the `Service.Engine.*` keys), the others are product names and read as [`label`] gives them.
+pub fn tray_label(engine: EngineId) -> String {
+    match engine {
+        EngineId::BuiltInGif => crate::i18n::tr("Service.Engine.BuiltInGif"),
+        EngineId::BuiltInVideo => crate::i18n::tr("Service.Engine.BuiltInVideo"),
+        EngineId::AppEmbedder => crate::i18n::tr("Service.Engine.AppEmbedder"),
+        EngineId::Mpv | EngineId::Vlc | EngineId::Cef | EngineId::WebView2 => label(engine).to_owned(),
     }
 }
 

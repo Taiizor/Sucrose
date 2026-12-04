@@ -1511,8 +1511,8 @@ impl Status {
             } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.Fallback",
                 &[
-                    ("playing", engines::label(note.playing)),
-                    ("configured", engines::label(note.configured)),
+                    ("playing", &engines::tray_label(note.playing)),
+                    ("configured", &engines::tray_label(note.configured)),
                 ],
             )),
             // The sentence of the log, in the service's language: a reason or hint the service words itself reads from
@@ -7976,6 +7976,55 @@ mod tests {
         assert_eq!(playing.tooltip(), "Playing with CEF (WebView2 isn't available)");
         assert!(playing.tooltip().chars().count() <= 127);
         assert_eq!(playing.text(), "Sucrose — playing Cyber Samurai");
+    }
+
+    #[test]
+    fn the_tooltip_of_a_fallback_names_a_built_in_engine_in_the_language_applied() {
+        struct English;
+        impl Drop for English {
+            fn drop(&mut self) {
+                i18n::apply(sucrose_core::language::ENGLISH, sucrose_core::language::Source::Default);
+            }
+        }
+        let _english = English;
+        let tooltip = |playing: EngineId, configured: EngineId| {
+            Status::Playing {
+                title: "Cyber Samurai".to_owned(),
+                fallback: Some(FallbackNote {
+                    kind: WallpaperType::Gif,
+                    configured,
+                    playing,
+                    reason: "x".to_owned(),
+                }),
+            }
+            .tooltip()
+        };
+        assert_eq!(
+            tooltip(EngineId::BuiltInGif, EngineId::Mpv),
+            "Playing with the built-in GIF renderer (mpv isn't available)"
+        );
+        // The built-in engines are words, which a language with service texts of its own translates; the product names
+        // stay as they are.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let english = ["built-in", "the application embedder"];
+        for language in sucrose_core::language::ALL {
+            let locale = language.locale();
+            if locale == "en" || !folder.join(format!("service.{locale}.yml")).is_file() {
+                continue;
+            }
+            i18n::apply(language, sucrose_core::language::Source::Settings);
+            for (playing, configured) in [
+                (EngineId::BuiltInGif, EngineId::Mpv),
+                (EngineId::Mpv, EngineId::BuiltInVideo),
+                (EngineId::Cef, EngineId::AppEmbedder),
+            ] {
+                let text = tooltip(playing, configured);
+                assert!(!english.iter().any(|phrase| text.contains(phrase)), "{locale}: {text}");
+                for engine in [playing, configured] {
+                    assert!(text.contains(&engines::tray_label(engine)), "{locale}: {text}");
+                }
+            }
+        }
     }
 
     #[test]
