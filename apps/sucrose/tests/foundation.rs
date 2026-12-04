@@ -137,8 +137,11 @@ fn a_culture_change_relabels_the_tray_within_a_second() {
 const SYSTEM_AND_DISPLAY: u32 = 0x3;
 
 /// Stay Awake holds the system and the display awake while a wallpaper plays and lets go when the setting goes off (DESK-11,
-/// D-008). It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on purpose. It prints the
-/// execution state of the system with the setting on and with it off for the plan's summary.
+/// D-008). It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on purpose. The execution
+/// state it reads is the sum of every program's request, so it reads a baseline before the wallpaper plays and fails when
+/// another program already holds the system or the display awake: only on a quiet machine does the state with the
+/// setting on prove the service's request and the state with it off prove the release. It prints the three states for
+/// the plan's summary.
 #[test]
 #[ignore = "plays a video on the desktop from a scratch data folder; plan 05-18 runs it"]
 #[allow(clippy::print_stderr)]
@@ -176,6 +179,17 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         !service_log(&service).contains("keep awake held"),
         "nothing is held before a wallpaper plays"
     );
+    // The baseline: with both bits clear now, a bit that is set later is the service's own request.
+    let before = platform
+        .system_execution_state()
+        .expect("the system execution state can be read");
+    eprintln!("{NAME}: setting on, nothing playing: system execution state 0x{before:x}");
+    assert_eq!(
+        before & SYSTEM_AND_DISPLAY,
+        0,
+        "another program already holds the system or the display awake (0x{before:x}): the check cannot tell its \
+         request from the service's; close it and run again"
+    );
 
     assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
     wait_for_service_log(&service, "keep awake held", 30);
@@ -197,8 +211,13 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         .system_execution_state()
         .expect("the system execution state can be read");
     eprintln!("{NAME}: setting off, wallpaper playing: system execution state 0x{off:x}");
-    // Other programs on a machine can hold the same bits (a video player, a meeting), so this only says what this
-    // service stopped asking for: its own request is gone from the log and the state is printed for the summary.
+    // The bits were clear before the wallpaper played, so they are clear again once the service let go: the video that
+    // still plays asks the OS for nothing itself.
+    assert_eq!(
+        off & SYSTEM_AND_DISPLAY,
+        0,
+        "the system and the display are released when the setting goes off: 0x{off:x}"
+    );
     assert_eq!(
         service.settings_file()["Engine"]["StayAwake"],
         false,
