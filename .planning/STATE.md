@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-12-PLAN.md
-last_updated: "2026-12-04T10:06:30.214Z"
+stopped_at: Completed 05-13-PLAN.md
+last_updated: "2026-12-04T13:00:35.496Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 29b7c7023bf665c3252b4fceff7afbd23a371b2b
+state_head: 016f8f0864f31f701244766cbd56e2c08458ddfe
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 182
+  completed_plans: 183
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 13 of 20
+Plan: 14 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -238,6 +238,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P10 | 23min | 2 tasks | 37 files |
 | Phase 05 P11 | 85min | 2 tasks | 19 files |
 | Phase 05 P12 | 60min | 2 tasks | 17 files |
+| Phase 05 P13 | 17 min | 2 tasks | 38 files |
 
 ## Accumulated Context
 
@@ -535,6 +536,7 @@ Recent decisions affecting current work:
 - [Phase 05]: Slideshow detection reads the BackgroundType registry value first and IDesktopWallpaper GetStatus second, as the legacy GetModeRegistry does (05-12)
 - [Phase 05]: Every OS picture and slideshow write goes through the OsWallpaperOps trait with a recording fake; no test or scratch run writes the real desktop picture (05-12)
 - [Phase 05]: A failed Background Image apply turns the setting off and puts the saved picture back where a Sucrose picture is still on show; while the setting is on, a wallpaper that stops (tray Close, a rule that closes every wallpaper, the exit) puts the saved picture back, as the legacy Kill.Stop does (05-12)
+- [Phase 05]: 05-13: SETTING_ROWS keys are the legacy localization keys of a row's own text; the table and each page's KEYS are cfg(test); the Internet Agent row shows the agent Sucrose sends (stored value if it matches the server pattern, else the legacy default), cut to 100 characters for display
 
 ### Pending Todos
 
@@ -611,6 +613,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T10:06:05.187Z
-Stopped at: Completed 05-12-PLAN.md
+Last session: 2026-12-04T13:00:06.965Z
+Stopped at: Completed 05-13-PLAN.md
 Resume file: None
