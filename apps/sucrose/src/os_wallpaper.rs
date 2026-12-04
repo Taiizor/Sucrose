@@ -32,8 +32,13 @@ pub const CACHE_FOLDER: &str = "Wallpaper";
 /// The pictures the OS takes as they are; every other thumbnail type is converted to PNG first.
 const NATIVE: [&str; 4] = ["png", "jpg", "jpeg", "bmp"];
 
-/// The picture types a saved path may name when it is restored.
-const IMAGE_TYPES: [&str; 8] = ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"];
+/// The picture types a saved path may name when it is restored: the ones Windows takes as a desktop picture (a browser
+/// saves many JPEGs as `.jfif`). A stored path of another type, or without one, is not handed to the OS (T-05-26); a
+/// type of this list the OS refuses is its own error.
+const IMAGE_TYPES: [&str; 16] = [
+    "png", "jpg", "jpeg", "jpe", "jfif", "bmp", "dib", "gif", "webp", "tif", "tiff", "wdp", "jxr", "heic", "heif",
+    "avif",
+];
 
 /// The largest side and memory a thumbnail may need to be decoded: a theme is untrusted input (T-05-25).
 const MAX_SIDE: u32 = 16_384;
@@ -1764,12 +1769,37 @@ mod tests {
         fs::write(&text, "x").expect("a text file");
         assert_eq!(restore_background(&mut ops, &text.to_string_lossy(), &rule), Ok(false));
         assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        // A file without a type is not handed to the OS either.
+        let untyped = scratch.0.join("mine");
+        fs::write(&untyped, "x").expect("a file without a type");
+        assert_eq!(
+            restore_background(&mut ops, &untyped.to_string_lossy(), &rule),
+            Ok(false)
+        );
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
         // An existing image goes to the monitor that shows the picture of ours.
         let picture = scratch.0.join("mine.png");
         let saved = picture_file(&picture);
         assert_eq!(restore_background(&mut ops, &saved, &rule), Ok(true));
         assert_eq!(*log.borrow(), vec!["monitors", "set m-a"]);
         assert_eq!(ops.pictures(), [picture]);
+        // So does every other type Windows takes as a desktop picture, whatever the case of its ending (only the name
+        // and the existence of the file are looked at).
+        for ending in [
+            "jpg", "jpeg", "jpe", "jfif", "JFIF", "bmp", "dib", "gif", "webp", "tif", "tiff", "wdp", "jxr", "heic",
+            "heif", "avif",
+        ] {
+            let picture = scratch.0.join(format!("mine.{ending}"));
+            fs::write(&picture, "x").expect("a picture file");
+            let log = new_log();
+            let mut ops = Fake::new(&log, &[("m-a", &thumbnail.to_string_lossy())]);
+            assert_eq!(
+                restore_background(&mut ops, &picture.to_string_lossy(), &rule),
+                Ok(true),
+                "{ending}"
+            );
+            assert_eq!(*log.borrow(), vec!["monitors", "set m-a"], "{ending}");
+        }
     }
 
     #[test]
