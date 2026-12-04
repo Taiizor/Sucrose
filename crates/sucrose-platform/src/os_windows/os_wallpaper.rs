@@ -15,7 +15,7 @@ use windows::{
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         },
         UI::{
-            Shell::{DSS_ENABLED, DSS_SLIDESHOW, DWPOS_FILL, DesktopWallpaper, IDesktopWallpaper},
+            Shell::{DSS_SLIDESHOW, DWPOS_FILL, DesktopWallpaper, IDesktopWallpaper},
             WindowsAndMessaging::{
                 SPI_SETDESKWALLPAPER, SPIF_SENDWININICHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
             },
@@ -181,6 +181,18 @@ fn background_type() -> Option<u32> {
     (status == ERROR_SUCCESS).then_some(value)
 }
 
+/// Whether a `GetStatus` answer says that a slideshow is set. Only `DSS_SLIDESHOW` does: `DSS_ENABLED` says that
+/// slideshows are allowed, which a desktop with a static picture reports too.
+fn status_is_slideshow(state: i32) -> bool {
+    state & DSS_SLIDESHOW.0 != 0
+}
+
+/// Whether [`disable_slideshow`] has a slideshow to turn off: only one that is known to be active. A state that cannot be
+/// read writes nothing, as the legacy app writes nothing then.
+fn slideshow_to_disable(active: Option<bool>) -> bool {
+    active == Some(true)
+}
+
 /// Whether the desktop background is a slideshow now. The registry value decides (the legacy `GetModeRegistry`); when it
 /// cannot be read, `IDesktopWallpaper::GetStatus` does. `None` when neither can be read. Reads only.
 pub(super) fn slideshow_active() -> Option<bool> {
@@ -191,13 +203,13 @@ pub(super) fn slideshow_active() -> Option<bool> {
     let desktop = desktop().ok()?;
     // SAFETY: plain COM call on a live interface.
     let state = unsafe { desktop.GetStatus() }.ok()?;
-    Some(state.0 & (DSS_ENABLED.0 | DSS_SLIDESHOW.0) != 0)
+    Some(status_is_slideshow(state.0))
 }
 
 /// Turns the slideshow off by setting each monitor's current picture again as a static one, and reports whether
-/// anything was changed (`false` when no slideshow was active: nothing is written then).
+/// anything was changed (`false` when no slideshow is active or its state cannot be read: nothing is written then).
 pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
-    if slideshow_active() == Some(false) {
+    if !slideshow_to_disable(slideshow_active()) {
         return Ok(false);
     }
     let _com = Com::enter()?;
@@ -212,11 +224,35 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
             .map_err(|error| os_error("setting the current desktop wallpaper as a static picture", &error))?;
         changed = true;
     }
-    if slideshow_active() == Some(true) {
+    if slideshow_to_disable(slideshow_active()) {
         return Err(PlatformError::Failed {
             context: "disabling the Windows slideshow",
             message: "the desktop background is still a slideshow".to_owned(),
         });
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slideshow_to_disable, status_is_slideshow};
+
+    #[test]
+    fn only_the_slideshow_bit_of_the_status_says_a_slideshow_is_set() {
+        // 1 is DSS_ENABLED (slideshows are allowed), 4 is DSS_DISABLED_BY_REMOTE_SESSION: a static desktop reports them.
+        for state in [0, 1, 4, 5] {
+            assert!(!status_is_slideshow(state), "{state}");
+        }
+        // 2 is DSS_SLIDESHOW: a slideshow is set.
+        for state in [2, 3] {
+            assert!(status_is_slideshow(state), "{state}");
+        }
+    }
+
+    #[test]
+    fn only_a_slideshow_that_is_known_to_be_active_is_turned_off() {
+        assert!(slideshow_to_disable(Some(true)));
+        assert!(!slideshow_to_disable(Some(false)));
+        assert!(!slideshow_to_disable(None), "an unknown state writes nothing");
+    }
 }

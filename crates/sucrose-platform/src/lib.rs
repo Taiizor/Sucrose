@@ -875,7 +875,7 @@ pub trait Platform: Send + Sync {
 
     /// Turns the OS slideshow off by setting each monitor's current picture again as a static one (the legacy
     /// `DisableSlideshow`) and returns whether anything was changed: `false`, with nothing written, when no slideshow is
-    /// active.
+    /// active or its state cannot be read.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] where [`Capabilities::os_wallpaper`] is false; an error when the OS refused a
