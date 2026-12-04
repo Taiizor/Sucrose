@@ -544,7 +544,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-14: a locale file that is added or edited rebuilds the Portal and the service (both build.rs print `cargo::rerun-if-changed=locales`, 05-14 review RP-1); no touch of main.rs is needed
 - [Phase 05]: 05-15: machine translations for ES, FR, HI, ID, IT, JA use the legacy glossary; a monitor is named with each language's legacy word for screen or display, and Japanese quotes legacy option labels in corner brackets
 - [Phase 05]: 05-15: two tray condition names differ from a wrong legacy Performance title (FR Full Screen accent typo, JA Graphic Italian text) and are named exceptions in the xtask test
-- [Phase 05]: Machine translations of the Rust-only strings into KO, MS, NB, NL, PL and PT: every key marked for review; Service.Condition names, the Wallpaper group heading and the Appearance and Library headings come from the legacy file of the language; the Portal type-name test names exceptions for MS Url, NL Application and PT Video
+- [Phase 05]: Machine translations of the Rust-only strings into KO, MS, NB, NL, PL and PT: every key marked for review; Service.Condition names, the Wallpaper group heading and the Appearance and Library headings come from the legacy file of the language; the Portal type-name test names exceptions for MS Url and NL Application (the PT Video exception was removed by the 05-16 review: the texts match)
 - [Phase 05]: Startup and Use labels are quoted exactly as the legacy file of each language draws them (KO in curly quotes); Malay Use is "Guna"
 - [Phase 05]: Polish names the bin as "folderu Kosz" and counts with "liczba: N" so neither the bin name nor the numeral needs declining
 
