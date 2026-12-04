@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Forbereder dit bibliotek…"
 "Portal.LibraryPage.CorruptMoved": "%{count} defekte temaer blev flyttet til %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "1 defekt tema blev flyttet til %{bin}."
+"Portal.Bin.RecycleBin": "Papirkurv"
+"Portal.Bin.Trash": "Papirkurv"
 "Portal.Connection.Connecting": "Opretter forbindelse til Sucrose…"
 "Portal.Connection.Lost": "Forbindelsen til Sucrose blev afbrudt. Opretter forbindelse igen…"
 "Portal.Connection.Failed": "Sucrose kan ikke nå sin baggrundstjeneste. Prøv igen, eller genstart Sucrose."

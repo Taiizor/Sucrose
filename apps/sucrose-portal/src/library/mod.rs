@@ -70,14 +70,19 @@ struct LibrarySettings {
     engines: EngineChoices,
 }
 
-/// What the OS calls the place deleted items wait in (UI-SPEC: "Recycle Bin" on Windows, "Trash" on macOS and Linux).
-pub fn bin_name() -> &'static str {
-    bin_name_for(std::env::consts::OS)
+/// What the OS calls the place deleted items wait in, in the language of the texts (UI-SPEC: "Recycle Bin" on Windows,
+/// "Trash" on macOS and Linux in English; each language names it as the OS does in that language).
+pub fn bin_name() -> String {
+    crate::i18n::tr_plain(bin_key_for(std::env::consts::OS))
 }
 
-/// [`bin_name`] for the OS named like `std::env::consts::OS`.
-fn bin_name_for(os: &str) -> &'static str {
-    if os == "windows" { "Recycle Bin" } else { "Trash" }
+/// The key of [`bin_name`] for the OS named like `std::env::consts::OS`.
+fn bin_key_for(os: &str) -> &'static str {
+    if os == "windows" {
+        "Portal.Bin.RecycleBin"
+    } else {
+        "Portal.Bin.Trash"
+    }
 }
 
 /// The library folder the service reported: its configured location, or the default folder when none is set.
@@ -1077,13 +1082,16 @@ fn page_after_settings_change(old: &LibrarySettings, new: &LibrarySettings, page
 mod tests {
     use std::path::PathBuf;
 
-    use super::bin_name_for;
+    use super::bin_key_for;
 
     #[test]
     fn the_bin_is_the_recycle_bin_on_windows_and_the_trash_elsewhere() {
-        assert_eq!(bin_name_for("windows"), "Recycle Bin");
-        assert_eq!(bin_name_for("macos"), "Trash");
-        assert_eq!(bin_name_for("linux"), "Trash");
+        assert_eq!(bin_key_for("windows"), "Portal.Bin.RecycleBin");
+        assert_eq!(bin_key_for("macos"), "Portal.Bin.Trash");
+        assert_eq!(bin_key_for("linux"), "Portal.Bin.Trash");
+        let english = |os: &str| rust_i18n::t!(bin_key_for(os), locale = "en").into_owned();
+        assert_eq!(english("windows"), "Recycle Bin");
+        assert_eq!(english("linux"), "Trash");
     }
 
     use sucrose_core::settings::{DisplayScreenType, SortKind, SortMode};

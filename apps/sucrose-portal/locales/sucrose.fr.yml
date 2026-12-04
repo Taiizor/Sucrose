@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Préparation de votre bibliothèque…"
 "Portal.LibraryPage.CorruptMoved": "%{count} thèmes corrompus ont été déplacés vers la %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "1 thème corrompu a été déplacé vers la %{bin}."
+"Portal.Bin.RecycleBin": "Corbeille"
+"Portal.Bin.Trash": "Corbeille"
 "Portal.Connection.Connecting": "Connexion à Sucrose…"
 "Portal.Connection.Lost": "La connexion à Sucrose a été perdue. Reconnexion…"
 "Portal.Connection.Failed": "Sucrose ne parvient pas à joindre son service en arrière-plan. Réessayez ou redémarrez Sucrose."

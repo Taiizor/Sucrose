@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "جارٍ تجهيز مكتبتك…"
 "Portal.LibraryPage.CorruptMoved": "نُقلت %{count} من السمات التالفة إلى %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "نُقلت سمة تالفة واحدة إلى %{bin}."
+"Portal.Bin.RecycleBin": "سلة المحذوفات"
+"Portal.Bin.Trash": "سلة المهملات"
 "Portal.Connection.Connecting": "جارٍ الاتصال بـ Sucrose…"
 "Portal.Connection.Lost": "فُقد الاتصال بـ Sucrose. جارٍ إعادة الاتصال…"
 "Portal.Connection.Failed": "يتعذّر على Sucrose الوصول إلى خدمته الخلفية. حاول مرة أخرى أو أعد تشغيل Sucrose."

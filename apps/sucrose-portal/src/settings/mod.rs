@@ -94,9 +94,9 @@ impl Mode {
 /// The widest the settings column grows (UI-SPEC: settings content column).
 pub const COLUMN_MAX_WIDTH: f32 = 960.0;
 
-/// The name of the place deleted themes go to, for the texts that say so (D-09).
-pub fn bin_name() -> &'static str {
-    if cfg!(windows) { "Recycle Bin" } else { "Trash" }
+/// The name of the place deleted themes go to, for the texts that say so (D-09), in the language of the texts.
+pub fn bin_name() -> String {
+    crate::library::bin_name()
 }
 
 /// A group of rows under its heading: 8 px between the rows (UI-SPEC: sm).
@@ -211,6 +211,7 @@ mod tests {
 
     #[test]
     fn settings_bin_is_named_for_the_os() {
+        crate::i18n::test_log::set_locale("en");
         let bin = super::bin_name();
         assert!(bin == "Recycle Bin" || bin == "Trash");
     }

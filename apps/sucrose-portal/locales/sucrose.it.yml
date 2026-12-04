@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Preparazione della tua libreria…"
 "Portal.LibraryPage.CorruptMoved": "%{count} temi danneggiati sono stati spostati nel %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "1 tema danneggiato è stato spostato nel %{bin}."
+"Portal.Bin.RecycleBin": "Cestino"
+"Portal.Bin.Trash": "Cestino"
 "Portal.Connection.Connecting": "Connessione a Sucrose…"
 "Portal.Connection.Lost": "La connessione a Sucrose è stata persa. Riconnessione…"
 "Portal.Connection.Failed": "Sucrose non riesce a raggiungere il suo servizio in background. Riprova o riavvia Sucrose."

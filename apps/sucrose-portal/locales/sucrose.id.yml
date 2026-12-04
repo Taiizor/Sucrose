@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Menyiapkan perpustakaan Anda…"
 "Portal.LibraryPage.CorruptMoved": "%{count} tema rusak dipindahkan ke %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "1 tema rusak dipindahkan ke %{bin}."
+"Portal.Bin.RecycleBin": "Keranjang Sampah"
+"Portal.Bin.Trash": "Tong Sampah"
 "Portal.Connection.Connecting": "Menghubungkan ke Sucrose…"
 "Portal.Connection.Lost": "Koneksi ke Sucrose terputus. Menyambungkan kembali…"
 "Portal.Connection.Failed": "Sucrose tidak dapat menjangkau layanan latar belakangnya. Coba lagi atau mulai ulang Sucrose."

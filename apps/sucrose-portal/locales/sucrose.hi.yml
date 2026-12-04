@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "आपकी लाइब्रेरी तैयार की जा रही है…"
 "Portal.LibraryPage.CorruptMoved": "%{count} दोषित थीम को %{bin} में ले जाया गया।"
 "Portal.LibraryPage.CorruptMovedOne": "1 दोषित थीम को %{bin} में ले जाया गया।"
+"Portal.Bin.RecycleBin": "रीसायकल बिन"
+"Portal.Bin.Trash": "ट्रैश"
 "Portal.Connection.Connecting": "Sucrose से कनेक्ट हो रहा है…"
 "Portal.Connection.Lost": "Sucrose से कनेक्शन टूट गया। फिर से कनेक्ट हो रहा है…"
 "Portal.Connection.Failed": "Sucrose अपनी बैकग्राउंड सेवा तक नहीं पहुँच पा रहा है। दोबारा प्रयास करें या Sucrose को पुनः आरंभ करें।"

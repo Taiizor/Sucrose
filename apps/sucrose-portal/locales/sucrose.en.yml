@@ -1,7 +1,8 @@
 # Hand-written English strings for the keys new in Phase 3 (flat dotted keys, merged with legacy.en.yml into locale "en").
 # Keys that exist in the legacy resources belong to legacy.en.yml, which `cargo xtask localize` generates; the two legacy
 # keys Phase 3 rewords for the bin are left out of that file (REPLACED_KEYS in xtask/src/localize.rs) and defined here.
-# Placeholders: %{bin} Recycle Bin / Trash, %{os} operating system, %{path} folder, %{mode} startup mode, %{count}, %{seconds}.
+# Placeholders: %{bin} the name of the bin (Portal.Bin.RecycleBin on Windows, Portal.Bin.Trash elsewhere), %{os} operating
+# system, %{path} folder, %{mode} startup mode, %{count}, %{seconds}.
 "Portal.LibraryPage.LoadError.Title": "We couldn't read your library"
 "Portal.LibraryPage.LoadError.Body": "Check that the library folder exists and that Sucrose can open it, then try again."
 "Portal.LibraryPage.TryAgain": "Try Again"
@@ -11,6 +12,8 @@
 "Portal.LibraryPage.Preparing": "Preparing your library…"
 "Portal.LibraryPage.CorruptMoved": "%{count} corrupt themes were moved to the %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "1 corrupt theme was moved to the %{bin}."
+"Portal.Bin.RecycleBin": "Recycle Bin"
+"Portal.Bin.Trash": "Trash"
 "Portal.Connection.Connecting": "Connecting to Sucrose…"
 "Portal.Connection.Lost": "Connection to Sucrose was lost. Reconnecting…"
 "Portal.Connection.Failed": "Sucrose can't reach its background service. Try again or restart Sucrose."

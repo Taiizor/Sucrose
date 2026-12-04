@@ -261,7 +261,7 @@ impl Render for PersonalPage {
             tr("Portal.PersonalSettingPage.Delete"),
             Some(tr_with(
                 "Portal.PersonalSettingPage.Delete.Description",
-                &[("bin", bin)],
+                &[("bin", &bin)],
             )),
         )
         .control(
@@ -275,12 +275,10 @@ impl Render for PersonalPage {
             ),
             40.,
         )
-        .footer(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(tr_with("Portal.PersonalSettingPage.Delete.DeleteHint", &[("bin", bin)])),
-        )
+        .footer(div().text_xs().text_color(cx.theme().muted_foreground).child(tr_with(
+            "Portal.PersonalSettingPage.Delete.DeleteHint",
+            &[("bin", &bin)],
+        )))
         .state(state)
         .build(cx);
 

@@ -674,7 +674,7 @@ impl PortalApp {
                             tr_count_with(
                                 "Portal.LibraryPage.CorruptMoved",
                                 report.corrupt_moved as usize,
-                                &[("bin", bin_name())],
+                                &[("bin", &bin_name())],
                             ),
                             window,
                             cx,

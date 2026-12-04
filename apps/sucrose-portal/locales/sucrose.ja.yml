@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "ライブラリを準備しています…"
 "Portal.LibraryPage.CorruptMoved": "破損したテーマ %{count} 件を%{bin}に移動しました。"
 "Portal.LibraryPage.CorruptMovedOne": "破損したテーマ 1 件を%{bin}に移動しました。"
+"Portal.Bin.RecycleBin": "ごみ箱"
+"Portal.Bin.Trash": "ゴミ箱"
 "Portal.Connection.Connecting": "Sucrose に接続しています…"
 "Portal.Connection.Lost": "Sucrose との接続が失われました。再接続しています…"
 "Portal.Connection.Failed": "Sucrose がバックグラウンド サービスに接続できません。もう一度お試しいただくか、Sucrose を再起動してください。"

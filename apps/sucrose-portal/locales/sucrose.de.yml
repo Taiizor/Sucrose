@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Ihre Bibliothek wird vorbereitet…"
 "Portal.LibraryPage.CorruptMoved": "%{count} beschädigte Themes wurden in den %{bin} verschoben."
 "Portal.LibraryPage.CorruptMovedOne": "1 beschädigtes Theme wurde in den %{bin} verschoben."
+"Portal.Bin.RecycleBin": "Papierkorb"
+"Portal.Bin.Trash": "Papierkorb"
 "Portal.Connection.Connecting": "Verbindung mit Sucrose wird hergestellt…"
 "Portal.Connection.Lost": "Die Verbindung mit Sucrose wurde unterbrochen. Verbindung wird erneut hergestellt…"
 "Portal.Connection.Failed": "Sucrose kann seinen Hintergrunddienst nicht erreichen. Versuchen Sie es erneut oder starten Sie Sucrose neu."

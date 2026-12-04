@@ -439,6 +439,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.LibraryPage.Preparing",
     "Portal.LibraryPage.CorruptMoved",
     "Portal.LibraryPage.CorruptMovedOne",
+    "Portal.Bin.RecycleBin",
+    "Portal.Bin.Trash",
     "Portal.Connection.Connecting",
     "Portal.Connection.Lost",
     "Portal.Connection.Failed",
@@ -1177,6 +1179,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sentence_that_names_the_bin_names_it_in_its_own_language() {
+        // The Delete row and the toast of moved corrupt themes name the bin through %{bin}; a language with Rust-only texts
+        // fills in its own name for it (the OS's own, Windows and the other systems alike), so no English name stands
+        // inside a translated sentence.
+        for locale in locales_with_rust_only_texts()
+            .into_iter()
+            .filter(|locale| *locale != "en")
+        {
+            test_log::set_locale(locale);
+            let names = [
+                crate::library::bin_name(),
+                rust_i18n::t!("Portal.Bin.RecycleBin", locale = locale).into_owned(),
+                rust_i18n::t!("Portal.Bin.Trash", locale = locale).into_owned(),
+            ];
+            for bin in &names {
+                let args = [("bin", bin.as_str())];
+                let texts = [
+                    tr_with("Portal.PersonalSettingPage.Delete.Description", &args),
+                    tr_with("Portal.PersonalSettingPage.Delete.DeleteHint", &args),
+                    tr_count_with("Portal.LibraryPage.CorruptMoved", 3, &args),
+                    tr_count_with("Portal.LibraryPage.CorruptMoved", 1, &args),
+                ];
+                for text in texts {
+                    assert!(
+                        !text.contains("Recycle Bin") && !text.contains("Trash"),
+                        "{locale}: {text}"
+                    );
+                }
+            }
+        }
+        test_log::set_locale("en");
     }
 
     #[test]

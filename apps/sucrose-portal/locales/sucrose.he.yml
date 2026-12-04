@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "מכין את הספרייה שלך…"
 "Portal.LibraryPage.CorruptMoved": "%{count} נושאים פגומים הועברו אל %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "נושא פגום אחד הועבר אל %{bin}."
+"Portal.Bin.RecycleBin": "סל המיחזור"
+"Portal.Bin.Trash": "פח האשפה"
 "Portal.Connection.Connecting": "מתחבר ל-Sucrose…"
 "Portal.Connection.Lost": "החיבור ל-Sucrose אבד. מתחבר מחדש…"
 "Portal.Connection.Failed": "Sucrose לא מצליח להגיע לשירות הרקע שלו. נסה שוב או הפעל מחדש את Sucrose."

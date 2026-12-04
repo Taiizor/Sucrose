@@ -2,6 +2,8 @@
 # (--review-mark <xx>, --review-clear <xx>, --review-check). No app reads this file. A language code at column 0 lists
 # its keys with the SHA-256 of the text each was written with; 'same-as-english:' lists the keys that may stay English.
 ar:
+  "Portal.Bin.RecycleBin": "96ac55d021effc30b8dcdffff8c9c25ef9b2f6728a06dd26c535c0743a347bee"
+  "Portal.Bin.Trash": "5b8f1b20f8f2bd62c32993de20237fc481e46c14a22c0dc0e46829d6aeeb0f72"
   "Portal.Connection.Connecting": "259c72dabfb82da4bac6c728407b411f4953347d0bf73ca9789bcd773c397871"
   "Portal.Connection.Failed": "ddad57a7555d20f789b4baf733970e210f1985b4bcc77c5760dee898570791bf"
   "Portal.Connection.Lost": "a2a571b442d00db217a3357bdc8e4cd4563c2d77510eabc8a20c4022e835ddcd"
@@ -217,6 +219,8 @@ ar:
   "Property.Type.NotSupport": "3e4b63c5940b3ae3ff5969e36e21617347fe2fad219d0d9d338cd09f053d8427"
   "Property.Unreadable": "ad6d0cb9154d3424587ab3b2cdbd8b29fb9d25031abf9f904c9ef4f4500f4de5"
 cs:
+  "Portal.Bin.RecycleBin": "8832251ba392e2d7e8ed5575703203de0768b0c074bc1d98ad51d9f0109b42f1"
+  "Portal.Bin.Trash": "8832251ba392e2d7e8ed5575703203de0768b0c074bc1d98ad51d9f0109b42f1"
   "Portal.Connection.Connecting": "a3ab349782e3e3969b1969c34e38601ee213ca39e72f9135e7d02d1e02a29dcc"
   "Portal.Connection.Failed": "dc0160d9f1828c31462823a32c96c71eec0caf6a5ab56109c90f9276f91cb97a"
   "Portal.Connection.Lost": "2978629f5298715b92e9f5ca96b1b1fdf5819a9c12df0823107b75acdadd0c1b"
@@ -321,8 +325,8 @@ cs:
   "Portal.LibraryCard.UnsupportedType": "75eb6ae9e0721b55f76895976c5bcafb58aa1ff9b586ad70cfc1e56b1b478fe4"
   "Portal.LibraryCard.UseFailed": "bc55831d6ce43a081dd4538f182326ed49c6ecd0831591d3864173ff3b0b7e73"
   "Portal.LibraryPage.ChangeLocation": "66732107358ca0206b155f915dcde2f342973193679225bc8a943e23510aa6d1"
-  "Portal.LibraryPage.CorruptMoved": "45ed3ffbd5578b4da39e782a95ecd4c0822ec2a2258e24ff5996399dbace91aa"
-  "Portal.LibraryPage.CorruptMovedOne": "60ef0365a418d79fd9074858fb6d2abfb92905d3a59ff04215fb1a0a6d4dc1d6"
+  "Portal.LibraryPage.CorruptMoved": "b73bc2c0146426be059ee3252a22505b4c9e97a1df90e77aab5ccf45abf06a68"
+  "Portal.LibraryPage.CorruptMovedOne": "a89f4f75791707c6b60a52f2ba7e48012e1474d8cc5e58d6d073631a64f45c0e"
   "Portal.LibraryPage.LoadError.Body": "c3e5e1aba9b3cb7869fde6ddaaaba51224e2cd99e942102938a90836a09baf92"
   "Portal.LibraryPage.LoadError.Title": "5c70e4f6da5386bdccba7de8241d31836304373ae1e3c4e56f1670f68febed70"
   "Portal.LibraryPage.Preparing": "c44c6d0c65109a49d225e105b129df9b0bf490dbfc09d01e7bd5678af121ba8e"
@@ -341,8 +345,8 @@ cs:
   "Portal.PerformanceSettingPage.FullScreen.Scope.Description": "cd8a36814c58effc3ba17c660916d2deaa45791e0ad507ac6101e69073203084"
   "Portal.PerformanceSettingPage.FullScreen.Scope.Screen": "94e15e0b508313b24c8e3716e8d3c2e9df4f0a002253f127e32d5f7c1fcfecea"
   "Portal.PerformanceSettingPage.Pause.Hint": "8eb205586e4b9ccecfa20abf40f0afe0554ce10f5e7d18efe4b4ba597fe52384"
-  "Portal.PersonalSettingPage.Delete.DeleteHint": "1d44d87c00bec05384a4149927c1cf33467b26c07a80c0d148b274f891575605"
-  "Portal.PersonalSettingPage.Delete.Description": "27ad19fcf0e1dba1cee2f0251ad366888a43ab496b4eb6b3bc269fd2ece92b3e"
+  "Portal.PersonalSettingPage.Delete.DeleteHint": "cf32c1e5076a1fe213e34b2d402872fd0c5dbbc3065599dba05b91166a206f12"
+  "Portal.PersonalSettingPage.Delete.Description": "48177e1442d94609c7cb100c784ea29e32648ebafa7e907ff352ad5e81d3305e"
   "Portal.RestartPrompt.Body": "fad7291f685135381a14ed6aa68b0d1156dc3f8b2c932298e7ed25672db141f4"
   "Portal.RestartPrompt.Engines.Both": "8bdad5a5171f95fc8e8e60f04e694b79bca172214db9c4afab9bf3e6b409c287"
   "Portal.RestartPrompt.Failed": "4f30a54b224f247205bb52328ad998e6693d47a6c5485fd7b7cb5170265ea3b9"
@@ -432,6 +436,8 @@ cs:
   "Property.Type.NotSupport": "e25cffc84e24f9c4b1c08ab472586103058cf9d36b4b4dfe64082de9a7263bbb"
   "Property.Unreadable": "c848c5d5635a163153cfe7b198e9c72263d242e17cdfdda959b8806fcc1a2f3c"
 da:
+  "Portal.Bin.RecycleBin": "b19c6e6f1931e4a892247573be81ab20df3fac2544161440474a62f4ddd85e0e"
+  "Portal.Bin.Trash": "b19c6e6f1931e4a892247573be81ab20df3fac2544161440474a62f4ddd85e0e"
   "Portal.Connection.Connecting": "b0d8e2f73dc33f42e05f7a21c40f6159829efcc452d005ec413d7e6c72ecfea9"
   "Portal.Connection.Failed": "9ea12cbf0259939e33e1902c3cbffe3b24cebf485b7ecf3662604a4472df1906"
   "Portal.Connection.Lost": "fc184feffca8d1638e89f6037ede08965ff02284f3f0b09f31d43f29bace4955"
@@ -647,6 +653,8 @@ da:
   "Property.Type.NotSupport": "e4f48607b32b7dbbe20b73e7d2979dd4a91b2a0911ba03d7e6e1066b94971254"
   "Property.Unreadable": "d92be320a4dfeb098756fee42a45b1860594b01aba138aa842ae0318609ef9b6"
 de:
+  "Portal.Bin.RecycleBin": "76cad43f95314f63b12fa49ad38b5b917e4a25344d47792d0d957d67d9d00a6c"
+  "Portal.Bin.Trash": "76cad43f95314f63b12fa49ad38b5b917e4a25344d47792d0d957d67d9d00a6c"
   "Portal.Connection.Connecting": "536efc67af0ec42e9d4d00ed7f0d4e876d1f3ee3138340742cbf97a3957516d8"
   "Portal.Connection.Failed": "f0b2fa345af689c95ec69da8589f8c32b4d754fc5c0454eee79a0ff880ee1d3c"
   "Portal.Connection.Lost": "914ee95a83605140b4fcec9373f4393a3c83217fb78cb728b39f8ff39468f4e9"
@@ -862,6 +870,8 @@ de:
   "Property.Type.NotSupport": "c8afb463b6ecb327ab71124f16044258f1482a82c783fcb7e8ad53d983311b31"
   "Property.Unreadable": "c86030a53d79efeaf7dd5d023f61d6feb2c194877d3ae8ad47752b710c5d5624"
 el:
+  "Portal.Bin.RecycleBin": "205420af14cba77ec15b39841faecaf7fd969020cbae4c1defb9836eb1d27ec7"
+  "Portal.Bin.Trash": "4f77febc796dd44dd3690fb04018172b47831a69171e5f214912a5db54bb1719"
   "Portal.Connection.Connecting": "bb9ef6cd12a215c95390ae69e024615eeecd52244790252abe576ff69c0ce457"
   "Portal.Connection.Failed": "5bfc47b34b15a8baa6f81c70b92cbcd42c8ce01ce34e77c985973a37503f41f8"
   "Portal.Connection.Lost": "aaad325e8b0795f120060d5838d9f6f3ce2ecd64bef6925e6ac0147ff27b92fc"
@@ -1077,6 +1087,8 @@ el:
   "Property.Type.NotSupport": "e470c12cb111d578c8cfe6a215acfc60d0e9fbc771de78e208b16da40879af9a"
   "Property.Unreadable": "c2d5bfbfc9091cfd07308b65f750aa8807eb30ce1a01e97dd8ba3971dfc98ebb"
 es:
+  "Portal.Bin.RecycleBin": "80f8cf46be88f67cba6e48546b1c4511919a52b6aff59d6d1a0f4a3cdd637600"
+  "Portal.Bin.Trash": "c5181f94537ec94349d9dd6659cad8828b9a1ca4a6639452d60c681fa9b77a95"
   "Portal.Connection.Connecting": "9b68f24b8b7edaa8477b3175b92c3444e3f1c5c79af77645be4c67658de1667b"
   "Portal.Connection.Failed": "a2c43f4e509a5b22e2463597e11bc0428441dfa1f8e1db178060c4db027bb349"
   "Portal.Connection.Lost": "252d31331402fb256b49335bb821d9c977937def1d719bf33a63fb3d8ab64469"
@@ -1292,6 +1304,8 @@ es:
   "Property.Type.NotSupport": "644b5e9f3f462c10f57221b0c941da415e1e8310dfcdefdb85f4729fc4d3d02f"
   "Property.Unreadable": "4ad37b6be8ce09226612a0783a3acea9d2ea47d753397e2f05fb3bc538e7cbed"
 fr:
+  "Portal.Bin.RecycleBin": "b4f03b3716f57122a4b644a31ea8400357eb29380ebf96fc013e31e0f567df48"
+  "Portal.Bin.Trash": "b4f03b3716f57122a4b644a31ea8400357eb29380ebf96fc013e31e0f567df48"
   "Portal.Connection.Connecting": "d9e6880146d2c93768142023057fd636919720740ca2074e2cd1c68b49eff5b4"
   "Portal.Connection.Failed": "28328d3d3a31b90e840622152c32085743df32c855a5ba4d6031c2d30a251f66"
   "Portal.Connection.Lost": "2c6593ee057a2e169f13af9571499caefc87d854d4cef7b491a69a58c7e6d608"
@@ -1507,6 +1521,8 @@ fr:
   "Property.Type.NotSupport": "96e47d6fa93929fe21b6690ddc4610d879312ac8f445a1701d0c6fa53f5ebb76"
   "Property.Unreadable": "0a87f42d12d0efe84e579a7520644a5480849f6c9c2ded23925d29b080988b0e"
 he:
+  "Portal.Bin.RecycleBin": "a3e66f396c0d1bbb73b78bbe1b3d057276655bd984c3e065f16a6086134ec4f7"
+  "Portal.Bin.Trash": "0fb58fae99e68debf68f54c75e856eeddfc798de45088c53db41a77c371af3e4"
   "Portal.Connection.Connecting": "c5e0b2b5125d5e5bbdc3d7259dec328a2bb43f9572ec047d371f969e10bea794"
   "Portal.Connection.Failed": "2b5a63efb127b6f505fa90e48acfb353b5671c24ad30a14ea5d55ba588ec52f8"
   "Portal.Connection.Lost": "5db120bab7c8e915079b3f7bff07e70fc0d15f59d7eb0cd7a60e909a0ce4fd08"
@@ -1722,6 +1738,8 @@ he:
   "Property.Type.NotSupport": "f74b3c58945719d421e827d5cb538dbdd852498708c0abea605c0cc1a46f7aa0"
   "Property.Unreadable": "b7a445e6d6e89a9f9b6332e800170a7f4751d2d521a6161217963c210a735788"
 hi:
+  "Portal.Bin.RecycleBin": "e5fcbfaf84c0c64abe4f7427def58b1e0d98156db38bce17df434b9c5fb060b7"
+  "Portal.Bin.Trash": "0cda3c0b488f3092daff1368474922949f1e0f55e25071eb4bc9983a3b0974f3"
   "Portal.Connection.Connecting": "b2a91b29fdffa8759794662da04e5cce8aaf7373118dc9f215272f5076954ef7"
   "Portal.Connection.Failed": "13c62658cd45e8195b403e345ba40a1a24a4a980fd204e826de3719410950d82"
   "Portal.Connection.Lost": "cbd3f66cea4befb1578b8398f1581bb00eb075946aba846b4b36c195b6bce08b"
@@ -1937,6 +1955,8 @@ hi:
   "Property.Type.NotSupport": "d18ebaa09d0fedd50c50f596854b46035bffe62203f7a9cbca40f16f4e5fe3dc"
   "Property.Unreadable": "48b8fc316d55add68956d83e9a23f812569082450e1db33d8c7c9f1b283cb36d"
 id:
+  "Portal.Bin.RecycleBin": "b8cd3fcf73815fd88a30e9b1186d8d845e3e104771bb9c87ff756aa300868fd0"
+  "Portal.Bin.Trash": "137e3911a4c5cd0d6c5679a33043e5d6dc929bb9b0e2f698df3b04e1639508c3"
   "Portal.Connection.Connecting": "6948440d8a6064c5d3d8e1c96151e7b08ec1caac5e2babd8bed73f049445dda4"
   "Portal.Connection.Failed": "1fdf9e4046fdaa1c7a7559a3bcb62ce49b807c9bd291fd66070dad00a5137cb7"
   "Portal.Connection.Lost": "f6d8aabe119947a6488a5af17f3258680e3dffb9829cef4b54c1219d57fd69a3"
@@ -2152,6 +2172,8 @@ id:
   "Property.Type.NotSupport": "c3a28492f4847298026c885544257dd6a527a08b6753b48acf25927811c72685"
   "Property.Unreadable": "b723997ca82d7a743205be78b23ccb107dad4ad00db333c39a9ccf36a0e2a86a"
 it:
+  "Portal.Bin.RecycleBin": "9a3a36d5fa150f4af4e373ab3d9274982a222dadbc63dfb26c42d0c0f82ebe60"
+  "Portal.Bin.Trash": "9a3a36d5fa150f4af4e373ab3d9274982a222dadbc63dfb26c42d0c0f82ebe60"
   "Portal.Connection.Connecting": "db94d82f76036624caf4c645eff24f812cdcc7e7a53f8f69316193d122d31581"
   "Portal.Connection.Failed": "1617d9289ff143af67cb3ada2240d162c074d342573eab7fe05320c549ea61f4"
   "Portal.Connection.Lost": "d15a35e4f9ec65bc5d66e44a614c0afcccbadefdd1f0c4023ae4599d81e3ca71"
@@ -2367,6 +2389,8 @@ it:
   "Property.Type.NotSupport": "d2071ed7a6590105c4a543f19f42db93432fa9708a348e01af3f53742558f5a7"
   "Property.Unreadable": "23b2cfdc3848ea4060d316627ea6608db0bdf152448dbf754c5df7285dec50b2"
 ja:
+  "Portal.Bin.RecycleBin": "bfc0867eb15e6e67d05eb4a9d85f98dd5ab0a570a1fd7cef7edb9930c1dd0d04"
+  "Portal.Bin.Trash": "7b1191d1662844216d99435bde5ec1442500feb714f1a0454591f048be71d58e"
   "Portal.Connection.Connecting": "bca900d8adc3f215ba7ed1f1aed3109770403571b3e048b64a8a9e5d33f7b637"
   "Portal.Connection.Failed": "99f9d142d467643ca94f3485bd37f83b9eba1ee6b5db9cc00c69ed6bb47e6a6b"
   "Portal.Connection.Lost": "80e4ff8623885bb627067f45271af09e6598c9738e56a4f36b093d7a0df65650"

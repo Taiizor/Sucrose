@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Preparando su biblioteca…"
 "Portal.LibraryPage.CorruptMoved": "Se movieron %{count} temas corruptos a la %{bin}."
 "Portal.LibraryPage.CorruptMovedOne": "Se movió 1 tema corrupto a la %{bin}."
+"Portal.Bin.RecycleBin": "Papelera de reciclaje"
+"Portal.Bin.Trash": "Papelera"
 "Portal.Connection.Connecting": "Conectando con Sucrose…"
 "Portal.Connection.Lost": "Se perdió la conexión con Sucrose. Reconectando…"
 "Portal.Connection.Failed": "Sucrose no puede comunicarse con su servicio en segundo plano. Inténtelo de nuevo o reinicie Sucrose."

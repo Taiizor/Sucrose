@@ -8,6 +8,8 @@
 "Portal.LibraryPage.Preparing": "Προετοιμασία της βιβλιοθήκης σας…"
 "Portal.LibraryPage.CorruptMoved": "%{count} κατεστραμμένα θέματα μεταφέρθηκαν (%{bin})."
 "Portal.LibraryPage.CorruptMovedOne": "1 κατεστραμμένο θέμα μεταφέρθηκε (%{bin})."
+"Portal.Bin.RecycleBin": "Κάδος Ανακύκλωσης"
+"Portal.Bin.Trash": "Κάδος απορριμμάτων"
 "Portal.Connection.Connecting": "Σύνδεση με το Sucrose…"
 "Portal.Connection.Lost": "Χάθηκε η σύνδεση με το Sucrose. Επανασύνδεση…"
 "Portal.Connection.Failed": "Το Sucrose δεν μπορεί να φτάσει στην υπηρεσία παρασκηνίου του. Δοκιμάστε ξανά ή επανεκκινήστε το Sucrose."
