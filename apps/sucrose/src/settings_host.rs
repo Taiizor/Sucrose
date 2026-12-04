@@ -446,6 +446,9 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::VolumeSilentSensitivity(value) => settings.engine.volume_silent_sensitivity = *value,
         SettingChange::Culture(value) => settings.general.culture.clone_from(value),
         SettingChange::StayAwake(value) => settings.engine.stay_awake = *value,
+        SettingChange::WallpaperBackgroundImage(value) => settings.engine.background_image = *value,
+        SettingChange::DisableSlideshow(value) => settings.engine.disable_slideshow = *value,
+        SettingChange::DisableSlideshowLive(value) => settings.engine.disable_slideshow_live = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -558,6 +561,9 @@ fn view_of(settings: &Settings) -> PortalSettings {
             .and_then(Language::from_code)
             .map(|language| language.code().to_owned()),
         stay_awake: settings.engine.stay_awake,
+        wallpaper_background_image: settings.engine.background_image,
+        disable_slideshow: settings.engine.disable_slideshow,
+        disable_slideshow_live: settings.engine.disable_slideshow_live,
     }
 }
 
@@ -778,6 +784,41 @@ mod tests {
             Ok(SettingChange::StayAwake(false))
         );
         assert!(!host.view().stay_awake);
+    }
+
+    #[test]
+    fn the_background_image_and_slideshow_changes_are_stored_under_their_own_legacy_keys() {
+        let scratch = Scratch::new("background-slideshow");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert!(!shown.wallpaper_background_image && !shown.disable_slideshow && !shown.disable_slideshow_live);
+        let keys = [
+            (SettingChange::WallpaperBackgroundImage(true), "BackgroundImage"),
+            (SettingChange::DisableSlideshow(true), "DisableSlideshow"),
+            (SettingChange::DisableSlideshowLive(true), "DisableSlideshowLive"),
+        ];
+        for (index, (change, key)) in keys.iter().enumerate() {
+            assert_eq!(validate(change.clone()), Ok(change.clone()));
+            assert_eq!(host.apply(change.clone()), Ok(change.clone()));
+            let file =
+                fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+            let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+            assert_eq!(json["Engine"][*key], true, "{key}");
+            // A change writes its own key only: the keys after it in the list are still off.
+            for (_, other) in &keys[index + 1..] {
+                assert_ne!(json["Engine"][*other], true, "{key} must not write {other}");
+            }
+        }
+        let shown = host.view();
+        assert!(shown.wallpaper_background_image && shown.disable_slideshow && shown.disable_slideshow_live);
+        // The Portal window's own background image is another key and stays untouched.
+        assert!(host.settings().portal.background_image.is_empty());
+        assert_eq!(
+            host.apply(SettingChange::DisableSlideshow(false)),
+            Ok(SettingChange::DisableSlideshow(false))
+        );
+        let shown = host.view();
+        assert!(shown.wallpaper_background_image && !shown.disable_slideshow && shown.disable_slideshow_live);
     }
 
     #[test]

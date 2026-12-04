@@ -295,6 +295,21 @@ pub struct Capabilities {
     /// Windows only until Phases 6 and 7 add their own call; where this is `false` the row is shown turned off with the
     /// reason, never faked (D-002).
     pub keep_awake: bool,
+    /// The OS desktop picture can be set from the theme's thumbnail and the OS slideshow turned off
+    /// ([`Platform::set_os_wallpaper`], [`Platform::disable_slideshow`]): the Windows Slideshow and Background Image rows
+    /// (DESK-09). Windows only until Phases 6 and 7 add their own calls ("partial" there); where this is `false` the rows
+    /// are shown turned off with the reason, never faked (D-002).
+    pub os_wallpaper: bool,
+}
+
+/// One monitor of the OS desktop picture: the path the shell names it by and the picture it shows now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsWallpaper {
+    /// The monitor's device path as the shell's desktop wallpaper object names it; it equals [`MonitorInfo::device_path`]
+    /// of the same display.
+    pub monitor_path: String,
+    /// The picture the monitor shows now; empty when it shows none (a colour).
+    pub file: std::path::PathBuf,
 }
 
 /// A processor architecture Sucrose is built for, as the prerequisites of the engines name it.
@@ -832,6 +847,41 @@ pub trait Platform: Send + Sync {
     /// where there is none: what a test reads to see that a request of this process reached the OS. Needs no elevation.
     fn system_execution_state(&self) -> Option<u32> {
         None
+    }
+
+    /// The monitors of the OS desktop picture in the shell's index order, each with the picture it shows now. Reads only;
+    /// empty where [`Capabilities::os_wallpaper`] is false or the shell cannot be read.
+    fn os_wallpapers(&self) -> Vec<OsWallpaper> {
+        Vec::new()
+    }
+
+    /// Sets `file` as the OS desktop picture of the monitor `monitor_path` (as [`OsWallpaper::monitor_path`] names it), or
+    /// of every monitor with `None`, filled to the monitor. This writes the user's desktop picture: it is called only for
+    /// a theme's thumbnail the user asked for, or to restore the picture saved before (DESK-09).
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Capabilities::os_wallpaper`] is false; [`PlatformError::Os`] when the OS
+    /// refused the picture.
+    fn set_os_wallpaper(&self, monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+        let _ = (monitor_path, file);
+        Err(PlatformError::Unsupported("setting the OS wallpaper"))
+    }
+
+    /// Whether the OS desktop background is a slideshow now, or `None` where there is no such state or it cannot be read.
+    /// Reads only.
+    fn slideshow_active(&self) -> Option<bool> {
+        None
+    }
+
+    /// Turns the OS slideshow off by setting each monitor's current picture again as a static one (the legacy
+    /// `DisableSlideshow`) and returns whether anything was changed: `false`, with nothing written, when no slideshow is
+    /// active.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Capabilities::os_wallpaper`] is false; an error when the OS refused a
+    /// picture or the background still is a slideshow afterwards.
+    fn disable_slideshow(&self) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unsupported("turning the OS slideshow off"))
     }
 }
 

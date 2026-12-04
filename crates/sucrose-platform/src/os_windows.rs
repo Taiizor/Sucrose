@@ -14,6 +14,7 @@ mod installer;
 mod job;
 mod language;
 mod memory;
+mod os_wallpaper;
 mod prereq;
 mod press;
 mod raw_input;
@@ -106,6 +107,7 @@ impl Platform for Current {
             performance_signals: true,
             desktop_icons: true,
             keep_awake: true,
+            os_wallpaper: true,
         }
     }
 
@@ -223,6 +225,22 @@ impl Platform for Current {
 
     fn system_execution_state(&self) -> Option<u32> {
         awake::system_execution_state()
+    }
+
+    fn os_wallpapers(&self) -> Vec<crate::OsWallpaper> {
+        os_wallpaper::wallpapers()
+    }
+
+    fn set_os_wallpaper(&self, monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+        os_wallpaper::set_wallpaper(monitor_path, file)
+    }
+
+    fn slideshow_active(&self) -> Option<bool> {
+        os_wallpaper::slideshow_active()
+    }
+
+    fn disable_slideshow(&self) -> Result<bool, PlatformError> {
+        os_wallpaper::disable_slideshow()
     }
 }
 

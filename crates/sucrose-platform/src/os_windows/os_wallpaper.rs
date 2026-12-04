@@ -1,0 +1,222 @@
+//! The Windows desktop picture and the Windows slideshow (DESK-09): `IDesktopWallpaper` lists the monitors with their
+//! pictures, sets a picture for one monitor or for all of them, and the slideshow is turned off by setting each monitor's
+//! current picture again as a static one (the legacy `DisableSlideshow`). It replaces the legacy registry style writes.
+//!
+//! Reading (the monitor list, the pictures, the slideshow state) changes nothing. Every write goes through
+//! [`set_wallpaper`] or [`disable_slideshow`]; nothing here runs at start-up or on its own.
+
+use std::{ffi::c_void, path::Path};
+
+use windows::{
+    Win32::{
+        Foundation::{ERROR_SUCCESS, RPC_E_CHANGED_MODE},
+        System::{
+            Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        },
+        UI::{
+            Shell::{DSS_ENABLED, DSS_SLIDESHOW, DWPOS_FILL, DesktopWallpaper, IDesktopWallpaper},
+            WindowsAndMessaging::{
+                SPI_SETDESKWALLPAPER, SPIF_SENDWININICHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+            },
+        },
+    },
+    core::{PCWSTR, PWSTR},
+};
+
+use super::{autostart::wide, os_error};
+use crate::{OsWallpaper, PlatformError};
+
+/// The key and value the shell keeps the kind of the desktop background in (0 picture, 1 colour, 2 slideshow, 3 Spotlight).
+const WALLPAPERS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
+const BACKGROUND_TYPE: &str = "BackgroundType";
+/// The value of `BackgroundType` for a slideshow.
+const SLIDESHOW_TYPE: u32 = 2;
+
+/// COM on the calling thread for the length of one call; a thread that already is a single-threaded apartment keeps it.
+struct Com {
+    owned: bool,
+}
+
+impl Com {
+    fn enter() -> Result<Self, PlatformError> {
+        // SAFETY: no pointer is passed; a success (S_OK or S_FALSE) is paired with the CoUninitialize in Drop.
+        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if result.is_ok() {
+            Ok(Self { owned: true })
+        } else if result == RPC_E_CHANGED_MODE {
+            Ok(Self { owned: false })
+        } else {
+            Err(os_error(
+                "initialising COM for the desktop wallpaper",
+                &windows::core::Error::from(result),
+            ))
+        }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.owned {
+            // SAFETY: pairs the successful CoInitializeEx of `enter` on this thread; every COM object of the call was dropped
+            // before, because the guard is the first local of the caller.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn desktop() -> Result<IDesktopWallpaper, PlatformError> {
+    // SAFETY: no outer object is passed; the call returns an owned interface pointer the wrapper releases on drop.
+    unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+        .map_err(|error| os_error("creating IDesktopWallpaper", &error))
+}
+
+/// The text of a string the shell allocated with `CoTaskMemAlloc`, which is freed here.
+fn take(text: PWSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: `text` is a NUL-terminated UTF-16 string the shell returned; it is read once and freed once, here.
+    unsafe {
+        let owned = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0.cast::<c_void>().cast_const()));
+        owned
+    }
+}
+
+/// The monitors in the order of `IDesktopWallpaper`'s index, each with its device path and the picture it shows now
+/// (empty when it shows none).
+fn listed(desktop: &IDesktopWallpaper) -> Result<Vec<OsWallpaper>, PlatformError> {
+    // SAFETY: plain COM calls on a live interface.
+    let count = unsafe { desktop.GetMonitorDevicePathCount() }
+        .map_err(|error| os_error("counting the monitors of the desktop wallpaper", &error))?;
+    let mut monitors = Vec::new();
+    for index in 0..count {
+        // SAFETY: the index is below the count just read.
+        let path = match unsafe { desktop.GetMonitorDevicePathAt(index) } {
+            Ok(path) => take(path),
+            Err(error) => return Err(os_error("reading a monitor path of the desktop wallpaper", &error)),
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let wide_path = wide(&path);
+        // SAFETY: `wide_path` is NUL-terminated and outlives the call.
+        let file = unsafe { desktop.GetWallpaper(PCWSTR(wide_path.as_ptr())) }
+            .map(take)
+            .unwrap_or_default();
+        monitors.push(OsWallpaper {
+            monitor_path: path,
+            file: file.into(),
+        });
+    }
+    Ok(monitors)
+}
+
+/// The monitors and their pictures; empty when the shell object cannot be created. Reads only.
+pub(super) fn wallpapers() -> Vec<OsWallpaper> {
+    let Ok(_com) = Com::enter() else {
+        return Vec::new();
+    };
+    let Ok(desktop) = desktop() else {
+        return Vec::new();
+    };
+    listed(&desktop).unwrap_or_default()
+}
+
+/// Sets `file` as the picture of the monitor `monitor_path`, or of every monitor with `None`, and fills it.
+pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+    let com = Com::enter();
+    let desktop = com.as_ref().ok().map(|_| desktop());
+    match desktop {
+        Some(Ok(desktop)) => {
+            let picture = wide(&file.to_string_lossy());
+            let monitor = monitor_path.map(wide);
+            let monitor_id = monitor.as_ref().map_or_else(PCWSTR::null, |text| PCWSTR(text.as_ptr()));
+            // SAFETY: both strings are NUL-terminated and outlive the calls; a null monitor id means every monitor.
+            unsafe { desktop.SetWallpaper(monitor_id, PCWSTR(picture.as_ptr())) }
+                .map_err(|error| os_error("setting the desktop wallpaper", &error))?;
+            // SAFETY: plain COM call on a live interface.
+            unsafe { desktop.SetPosition(DWPOS_FILL) }
+                .map_err(|error| os_error("setting the desktop wallpaper position", &error))
+        }
+        // The shell object cannot be created (an unusual shell): the old call sets the picture of every monitor.
+        _ => set_with_parameters(file),
+    }
+}
+
+/// The fallback of [`set_wallpaper`]: `SystemParametersInfoW(SPI_SETDESKWALLPAPER)`, which sets one picture for all monitors.
+fn set_with_parameters(file: &Path) -> Result<(), PlatformError> {
+    let mut picture = wide(&file.to_string_lossy());
+    // SAFETY: `picture` is a writable NUL-terminated buffer that outlives the call, which only reads it.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(picture.as_mut_ptr().cast::<c_void>()),
+            SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE,
+        )
+    }
+    .map_err(|error| os_error("setting the desktop wallpaper", &error))
+}
+
+/// The kind of the desktop background as the registry stores it; `None` when the value cannot be read.
+fn background_type() -> Option<u32> {
+    let key = wide(WALLPAPERS_KEY);
+    let name = wide(BACKGROUND_TYPE);
+    let mut value: u32 = 0;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: both strings are NUL-terminated and outlive the call; the output is one u32 and its size is passed.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast::<c_void>()),
+            Some(&raw mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then_some(value)
+}
+
+/// Whether the desktop background is a slideshow now. The registry value decides (the legacy `GetModeRegistry`); when it
+/// cannot be read, `IDesktopWallpaper::GetStatus` does. `None` when neither can be read. Reads only.
+pub(super) fn slideshow_active() -> Option<bool> {
+    if let Some(kind) = background_type() {
+        return Some(kind == SLIDESHOW_TYPE);
+    }
+    let _com = Com::enter().ok()?;
+    let desktop = desktop().ok()?;
+    // SAFETY: plain COM call on a live interface.
+    let state = unsafe { desktop.GetStatus() }.ok()?;
+    Some(state.0 & (DSS_ENABLED.0 | DSS_SLIDESHOW.0) != 0)
+}
+
+/// Turns the slideshow off by setting each monitor's current picture again as a static one, and reports whether
+/// anything was changed (`false` when no slideshow was active: nothing is written then).
+pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
+    if slideshow_active() == Some(false) {
+        return Ok(false);
+    }
+    let _com = Com::enter()?;
+    let desktop = desktop()?;
+    let monitors = listed(&desktop)?;
+    let mut changed = false;
+    for monitor in monitors.iter().filter(|monitor| !monitor.file.as_os_str().is_empty()) {
+        let monitor_id = wide(&monitor.monitor_path);
+        let picture = wide(&monitor.file.to_string_lossy());
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        unsafe { desktop.SetWallpaper(PCWSTR(monitor_id.as_ptr()), PCWSTR(picture.as_ptr())) }
+            .map_err(|error| os_error("setting the current desktop wallpaper as a static picture", &error))?;
+        changed = true;
+    }
+    if slideshow_active() == Some(true) {
+        return Err(PlatformError::Failed {
+            context: "disabling the Windows slideshow",
+            message: "the desktop background is still a slideshow".to_owned(),
+        });
+    }
+    Ok(changed)
+}

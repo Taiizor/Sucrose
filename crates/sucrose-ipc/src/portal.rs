@@ -396,6 +396,10 @@ pub enum PortalEvent {
         /// tells the user the setting was not saved.
         failed: bool,
     },
+    /// The Windows desktop picture could not be set from the theme's thumbnail, so the service turned Background Image
+    /// off (DESK-09); it comes right after the `Changed(WallpaperBackgroundImage(false))` of that. The Portal tells the
+    /// user the setting was turned off. Appended after [`PortalEvent::DesktopIcons`].
+    BackgroundImageFailed,
 }
 
 /// The most adapter names one [`PortalEvent::Adapters`] carries per list; a machine has a handful.
@@ -769,6 +773,16 @@ pub enum SettingChange {
     /// Whether the system is kept awake while a wallpaper plays (`Engine.StayAwake`, DESK-11): saved and applied at once
     /// by the keep-awake module, which exists only while this is on. Appended after [`SettingChange::Culture`].
     StayAwake(bool),
+    /// Whether the Windows desktop picture follows the theme's thumbnail (`Engine.BackgroundImage`, DESK-09). Appended
+    /// after [`SettingChange::StayAwake`].
+    WallpaperBackgroundImage(bool),
+    /// Whether turning the picture on also turns the Windows slideshow off (`Engine.DisableSlideshow`, DESK-09): the
+    /// footer checkbox of Background Image, a key of its own. Appended after [`SettingChange::WallpaperBackgroundImage`].
+    DisableSlideshow(bool),
+    /// Whether applying a wallpaper turns the Windows slideshow off (`Engine.DisableSlideshowLive`, DESK-09). Turning it
+    /// on while a wallpaper is applied and the slideshow is active turns the slideshow off first; when that fails the
+    /// change is answered with [`PortalEvent::Rejected`]. Appended after [`SettingChange::DisableSlideshow`].
+    DisableSlideshowLive(bool),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -982,6 +996,12 @@ pub struct PortalSettings {
     pub culture: Option<String>,
     /// Whether the system is kept awake while a wallpaper plays (DESK-11).
     pub stay_awake: bool,
+    /// Whether the Windows desktop picture follows the theme's thumbnail (`Engine.BackgroundImage`, DESK-09).
+    pub wallpaper_background_image: bool,
+    /// Whether turning that picture on also turns the Windows slideshow off (`Engine.DisableSlideshow`, DESK-09).
+    pub disable_slideshow: bool,
+    /// Whether applying a wallpaper turns the Windows slideshow off (`Engine.DisableSlideshowLive`, DESK-09).
+    pub disable_slideshow_live: bool,
 }
 
 impl Default for PortalSettings {
@@ -1031,6 +1051,9 @@ impl Default for PortalSettings {
             sound: SoundView::default(),
             culture: None,
             stay_awake: false,
+            wallpaper_background_image: false,
+            disable_slideshow: false,
+            disable_slideshow_live: false,
         }
     }
 }
@@ -1080,6 +1103,9 @@ impl PortalSettings {
             SettingChange::StretchType(value) => self.stretch = *value,
             SettingChange::Culture(value) => self.culture.clone_from(value),
             SettingChange::StayAwake(value) => self.stay_awake = *value,
+            SettingChange::WallpaperBackgroundImage(value) => self.wallpaper_background_image = *value,
+            SettingChange::DisableSlideshow(value) => self.disable_slideshow = *value,
+            SettingChange::DisableSlideshowLive(value) => self.disable_slideshow_live = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -1381,6 +1407,53 @@ mod tests {
             );
         }
         assert!(!view().stay_awake, "Stay Awake is off until the user turns it on");
+    }
+
+    #[test]
+    fn the_three_slideshow_and_background_changes_round_trip_and_change_only_their_own_field() {
+        for on in [true, false] {
+            let from = PortalSettings {
+                wallpaper_background_image: !on,
+                disable_slideshow: !on,
+                disable_slideshow_live: !on,
+                ..view()
+            };
+            let cases = [
+                (
+                    SettingChange::WallpaperBackgroundImage(on),
+                    PortalSettings {
+                        wallpaper_background_image: on,
+                        ..from.clone()
+                    },
+                ),
+                (
+                    SettingChange::DisableSlideshow(on),
+                    PortalSettings {
+                        disable_slideshow: on,
+                        ..from.clone()
+                    },
+                ),
+                (
+                    SettingChange::DisableSlideshowLive(on),
+                    PortalSettings {
+                        disable_slideshow_live: on,
+                        ..from.clone()
+                    },
+                ),
+            ];
+            for (change, expected) in cases {
+                let bytes = postcard::to_stdvec(&change).expect("encode");
+                assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+                let mut shown = from.clone();
+                shown.apply(&change);
+                assert_eq!(shown, expected, "{change:?} changes only its own field");
+            }
+        }
+        let event = PortalEvent::BackgroundImageFailed;
+        let bytes = postcard::to_stdvec(&event).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        let fresh = view();
+        assert!(!fresh.wallpaper_background_image && !fresh.disable_slideshow && !fresh.disable_slideshow_live);
     }
 
     #[test]
@@ -1689,6 +1762,7 @@ mod tests {
                 visible: None,
                 failed: false,
             },
+            PortalEvent::BackgroundImageFailed,
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -1913,6 +1987,9 @@ mod tests {
             SettingChange::VolumeSilentSensitivity(0),
             SettingChange::Culture(None),
             SettingChange::StayAwake(false),
+            SettingChange::WallpaperBackgroundImage(false),
+            SettingChange::DisableSlideshow(false),
+            SettingChange::DisableSlideshowLive(false),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");
