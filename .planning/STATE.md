@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
-status: executing
-stopped_at: Completed 05-19-PLAN.md
-last_updated: "2026-12-04T21:03:20.014Z"
+status: verifying
+stopped_at: Completed 05-20-PLAN.md
+last_updated: "2026-12-04T23:49:19.173Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: d6efb865f8d331207572ac7d3c7fe6873fe05b70
+state_head: aeebd90f045ed1420219e68bce74ff5b02d4e19f
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 189
+  completed_plans: 190
   percent: 50
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 20 of 20
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. Windows CI on develop-rust is red again at 39c1aa24 (run 47389014646, 05-18 F2, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
 
@@ -245,6 +245,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P17 | 16 min | 2 tasks | 16 files |
 | Phase 05 P18 | 37 min | 3 tasks | 5 files |
 | Phase 05 P19 | unmeasured | 2 tasks | 16 files |
+| Phase 05 P20 | n/a (checkpoint plan) | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -553,6 +554,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-17: sentences naming a Startup option or the Use button quote the legacy label inside quotation marks in RO, RU, SV, TR, UK and ZH; the Portal type-name test got a COMPOUNDS list for row titles that write the type inside a longer word (SV, ZH)
 - [Phase 05]: 05-18: requirements marked cell by cell by the Complete rule: SEC-01, TRAY-04, DESK-08 and DESK-11 Complete; DESK-09 stays open (W2: the Windows slideshow is not turned off), UI-06 stays open (R1 waits for the RTL glyph-order limit 1)
 - [Phase 05]: 05-19: the Windows.UI.Xaml bindings are generated into the spike (src/xaml.rs, gen-xaml bin) because the windows crate 0.62 has no Xaml namespace; the XAML half of the hook is proven only by 05-20's LogonUI run
+- [Phase 05]: D-055: lock screen spike outcome: S0 and SB0 passed, S1 in Windows Sandbox showed live frames (30.1 fps) on build 10.0.26300.9974, unlock not checked; Round F starts with the unlock check, still image is the fallback
 
 ### Pending Todos
 
@@ -631,6 +633,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T21:02:47.125Z
-Stopped at: Completed 05-19-PLAN.md
+Last session: 2026-12-04T23:48:42.705Z
+Stopped at: Completed 05-20-PLAN.md
 Resume file: None
