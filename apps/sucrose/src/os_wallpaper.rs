@@ -785,7 +785,9 @@ pub enum Hold {
 ///   none while nothing is owed, and never by a timer. A newer request replaces the owed one.
 /// - *Failed* (a thumbnail, the save, a write): that Background Image is to be turned off ([Next::turn_off]), when the
 ///   request still is what is asked, and the request itself, which is not tried again while the same is asked, whether
-///   or not the off value could be stored. Any other request forgets it. No restore follows.
+///   or not the off value could be stored. Any other request forgets it. One restore starts at once ([Next::job]): off
+///   means the user's own picture is back, so the saved picture goes where a thumbnail of an earlier apply is still on
+///   show, and nothing is written where none is. The look at the stored off value starts no second restore.
 #[derive(Debug)]
 pub struct Driver {
     /// Whether this OS can set the picture ([sucrose_platform::Capabilities::os_wallpaper]).
@@ -823,7 +825,7 @@ fn remember(list: &mut Vec<PathBuf>, path: &Path) {
 /// What the end of a job leaves to do.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Next {
-    /// The job that waited and starts now.
+    /// The job that starts now: the one that waited, or the restore that follows a failed apply.
     pub job: Option<(u64, Job)>,
     /// Background Image is to be turned off (the apply failed and nothing newer was asked).
     pub turn_off: bool,
@@ -879,12 +881,7 @@ impl Driver {
         {
             remember(&mut self.earlier_libraries, &last.library);
         }
-        let ours = Ours {
-            library: wanted.library.clone(),
-            cache: wanted.cache.clone(),
-            earlier_libraries: self.earlier_libraries.clone(),
-            set: self.set.clone(),
-        };
+        let ours = self.ours(&wanted);
         let was_on = self.last.as_ref().is_some_and(|last| last.background);
         let placed = !wanted.targets.is_empty();
         let mut job = Job {
@@ -919,6 +916,16 @@ impl Driver {
         Some(self.start(job))
     }
 
+    /// What tells a picture of ours for a job of `wanted` that starts now ([Ours]).
+    fn ours(&self, wanted: &Wanted) -> Ours {
+        Ours {
+            library: wanted.library.clone(),
+            cache: wanted.cache.clone(),
+            earlier_libraries: self.earlier_libraries.clone(),
+            set: self.set.clone(),
+        }
+    }
+
     fn start(&mut self, job: Job) -> (u64, Job) {
         self.generation += 1;
         self.running = Some(self.generation);
@@ -936,9 +943,11 @@ impl Driver {
     /// A job ended. The files it set are remembered as ours. A failed apply turns Background Image off only when it still
     /// is what was asked: a result that comes after a newer request (a job waiting, or the setting changed meanwhile)
     /// changes nothing (05-08 review N-1). The request that failed is remembered as it was asked, so the same request
-    /// is not tried again ([Driver::follow]). An apply the shell was not ready for is owed when it still is what is
-    /// asked: nothing is turned off. The job that waited starts now, with `saved` as stored now and the files that were
-    /// set until now.
+    /// is not tried again ([Driver::follow]), and one restore starts at once: the setting is off from now on, so the
+    /// saved picture goes back where a picture of ours is still on show, which is the thumbnail of an earlier apply
+    /// (the failed apply itself left the pictures alone or put back what it had changed). An apply the shell was not
+    /// ready for is owed when it still is what is asked: nothing is turned off. The job that waited starts now, with
+    /// `saved` as stored now and the files that were set until now.
     pub fn done(&mut self, finished: &Finished, saved: &str) -> Next {
         for file in &finished.set {
             remember(&mut self.set, file);
@@ -955,9 +964,17 @@ impl Driver {
         self.owed = finished.not_ready && waiting.is_none() && self.last.as_ref().is_some_and(Wanted::applies);
         let still_asked =
             finished.failed.is_some() && waiting.is_none() && self.last.as_ref().is_some_and(|last| last.background);
+        // The restore of a failed apply. It touches only monitors that show a picture of ours ([Ours]), so it writes
+        // nothing when the failed apply was the first one.
+        let restore = self.last.as_ref().filter(|_| still_asked).map(|last| Job {
+            restore: true,
+            apply: None,
+            live: false,
+            saved: saved.to_owned(),
+            ours: self.ours(last),
+        });
         if still_asked && let Some(last) = self.last.as_mut() {
-            // The setting goes off and no restore follows: an apply that failed before its first write left the pictures
-            // alone, and one that failed later put back what it had changed (apply_background).
+            // The setting goes off. The off value is remembered, so the look at it starts no second restore.
             self.failed_for = Some(last.clone());
             last.background = false;
         } else if let Some(reason) = &finished.failed {
@@ -969,6 +986,7 @@ impl Driver {
                 job.ours.set.clone_from(&self.set);
                 job
             })
+            .or(restore)
             .map(|job| self.start(job));
         Next {
             job,
@@ -1715,13 +1733,23 @@ mod tests {
         let next = driver.done(&reported(generation, &ran), &stored);
 
         assert!(ran.failed.is_some() && ran.set.is_empty());
-        assert!(next.turn_off && next.job.is_none());
+        assert!(next.turn_off);
         assert_eq!(ops.pictures(), before.map(|(_, file)| PathBuf::from(file)));
         assert_eq!(
             stored, r"C:\Pictures\first.jpg",
             "the picture was saved before the first set"
         );
-        // The stored value follows as off: no restore starts, and none is needed.
+        // The restore that follows the failure finds the pictures put back already: it writes nothing more.
+        let (restore, job) = next.job.expect("the restore after the failure");
+        assert!(job.restore && job.apply.is_none());
+        let written = writes(&log).len();
+        assert_eq!(
+            run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore")),
+            Ran::default()
+        );
+        assert_eq!(writes(&log).len(), written);
+        assert!(driver.done(&finished(restore, Vec::new()), &stored).job.is_none());
+        // The stored value follows as off: no second restore starts.
         let off = Wanted {
             background: false,
             ..wanted
@@ -2366,24 +2394,96 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_apply_turns_the_setting_off_only_when_nothing_newer_was_asked_and_never_restores() {
+    fn a_failed_apply_turns_the_setting_off_and_one_restore_follows_only_when_nothing_newer_was_asked() {
+        let scratch = Scratch::new("failed-restore");
+        // Theme A has its thumbnail, theme B names one that is missing: a Use of B fails before any write.
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", None);
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let mine = scratch.0.join("mine.png");
+        let saved = picture_file(&mine);
+        let other = PathBuf::from(r"C:\Pictures\other.jpg");
+        let wanted = |theme: &str| Wanted {
+            library: scratch.library(),
+            cache: scratch.cache(),
+            ..asking(true, false, vec![target(Some("m-a"), theme)])
+        };
+        let off = Wanted {
+            background: false,
+            ..wanted("B")
+        };
+
+        // The first apply of all fails: the shell shows only pictures of the user's own.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &saved), ("m-b", &other.to_string_lossy())]);
+        let mut driver = Driver::new(true);
+        let (generation, job) = driver.follow(wanted("B"), &saved).expect("an apply");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved"));
+        assert!(ran.failed.is_some());
+        let next = driver.done(&reported(generation, &ran), &saved);
+        // The setting goes off and exactly one job follows: a restore with no apply.
+        assert!(next.turn_off);
+        let (restore, job) = next.job.expect("the restore after the failure");
+        assert!(job.restore && job.apply.is_none() && !job.live);
+        assert_eq!(job.saved, saved);
+        assert_eq!(
+            run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore")),
+            Ran::default()
+        );
+        assert_eq!(*log.borrow(), vec!["monitors"], "the restore reads the shell");
+        assert!(
+            writes(&log).is_empty(),
+            "no picture of ours is on show: nothing is written"
+        );
+        // The look at the stored off value starts no second restore, while the first runs and after it ended, and
+        // the request that failed is not tried again.
+        assert!(driver.follow(off.clone(), &saved).is_none());
+        let next = driver.done(&finished(restore, Vec::new()), &saved);
+        assert!(!next.turn_off && next.job.is_none());
+        assert!(driver.follow(off.clone(), &saved).is_none());
+
+        // The thumbnail of an earlier apply is on show on the first monitor when the Use of B fails: the restore
+        // sets the saved picture on that monitor and on no other.
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[("m-a", &saved), ("m-b", &other.to_string_lossy())]);
+        let mut driver = Driver::new(true);
+        let mut stored = String::new();
+        let (generation, job) = driver.follow(wanted("A"), "").expect("an apply");
+        let ran = run_job(&mut ops, &job, &mut |path| {
+            stored = path.to_owned();
+            Ok(())
+        });
+        assert_eq!(stored, saved, "the user's picture was saved at the first apply");
+        assert_eq!(ops.pictures(), [thumbnail, other.clone()]);
+        assert!(driver.done(&reported(generation, &ran), &stored).job.is_none());
+        let (generation, job) = driver.follow(wanted("B"), &stored).expect("the Use of B");
+        let ran = run_job(&mut ops, &job, &mut |_| panic!("nothing is saved"));
+        assert!(ran.failed.is_some());
+        assert_eq!(writes(&log), vec!["set m-a"], "the failed apply wrote nothing");
+        let next = driver.done(&reported(generation, &ran), &stored);
+        assert!(next.turn_off);
+        let (restore, job) = next.job.expect("the restore after the failure");
+        assert!(job.restore && job.apply.is_none());
+        assert_eq!(
+            run_job(&mut ops, &job, &mut |_| panic!("nothing is saved by a restore")),
+            Ran::default()
+        );
+        assert_eq!(
+            writes(&log),
+            vec!["set m-a", "set m-a"],
+            "one set, on the monitor of ours"
+        );
+        assert_eq!(ops.pictures(), [mine, other], "off: the user's own picture is back");
+        assert!(driver.done(&finished(restore, Vec::new()), &stored).job.is_none());
+        assert!(driver.follow(off, &stored).is_none(), "no second restore");
+
         let placed = vec![target(Some("m-a"), "A")];
         let failed = |generation| Finished {
             failed: Some("no thumbnail".to_owned()),
             ..finished(generation, Vec::new())
         };
-        // Nothing newer: the setting goes off, and the next look at the stored off value starts no restore.
-        let mut driver = Driver::new(true);
-        let (generation, _) = driver
-            .follow(asking(true, false, placed.clone()), "")
-            .expect("an apply");
-        let next = driver.done(&failed(generation), "");
-        assert!(next.turn_off && next.job.is_none());
-        assert!(
-            driver.follow(asking(false, false, placed.clone()), "kept").is_none(),
-            "no restore after a failure"
-        );
-        // A newer request waits: the failure of the older one changes nothing.
+        // A newer request waits: the failure of the older one changes nothing, and the job that starts is the one
+        // that waited, not a restore.
         let mut driver = Driver::new(true);
         let (generation, _) = driver
             .follow(asking(true, false, placed.clone()), "")
@@ -2395,7 +2495,8 @@ mod tests {
         );
         let next = driver.done(&failed(generation), "");
         assert!(!next.turn_off, "a stale result does not turn the newer request off");
-        assert!(next.job.is_some());
+        let (_, job) = next.job.expect("the waiting job");
+        assert!(job.apply.is_some() && !job.restore);
         // A result of a job that is not the running one is ignored.
         let mut driver = Driver::new(true);
         let (generation, _) = driver.follow(asking(true, false, placed), "").expect("an apply");
@@ -2418,9 +2519,17 @@ mod tests {
         let asked = |host: &SettingsHost, targets: &[PlanTarget]| {
             asking(host.settings().engine.background_image, false, targets.to_vec())
         };
+        // The running job fails; the restore that follows the failure runs to its end.
+        let fail = |driver: &mut Driver, generation: u64| {
+            let next = driver.done(&failed(generation), "");
+            assert!(next.turn_off);
+            let (restore, job) = next.job.expect("the restore after the failure");
+            assert!(job.restore && job.apply.is_none());
+            assert!(driver.done(&finished(restore, Vec::new()), "").job.is_none());
+        };
         let mut driver = Driver::new(true);
         let (generation, _) = driver.follow(asked(&host, &placed), "").expect("an apply");
-        assert!(driver.done(&failed(generation), "").turn_off);
+        fail(&mut driver, generation);
         let events = background_failed(&mut host);
         assert_eq!(events.len(), 2, "the Portal is told once");
         assert!(
@@ -2437,20 +2546,26 @@ mod tests {
             .expect("another theme is a new request");
         assert_eq!(job.apply.expect("an apply").targets, other);
         // That one fails too and is not tried again either; the first request is new again (the theme changed back).
-        assert!(driver.done(&failed(generation), "").turn_off);
+        fail(&mut driver, generation);
         assert!(driver.follow(asked(&host, &other), "").is_none());
         assert!(driver.follow(asked(&host, &placed), "").is_some());
 
-        // The off value was stored: the look at it starts no restore, and off then on again tries once more.
+        // The off value was stored: the look at it starts no second restore, and off then on again tries once more.
         let mut driver = Driver::new(true);
         let (generation, _) = driver
             .follow(asking(true, false, placed.clone()), "")
             .expect("an apply");
-        assert!(driver.done(&failed(generation), "").turn_off);
+        // Also while the restore of the failure still runs.
+        let (restore, _) = driver
+            .done(&failed(generation), "")
+            .job
+            .expect("the restore after the failure");
+        assert!(driver.follow(asking(true, false, placed.clone()), "").is_none());
+        assert!(driver.done(&finished(restore, Vec::new()), "").job.is_none());
         assert!(driver.follow(asking(true, false, placed.clone()), "").is_none());
         assert!(
             driver.follow(asking(false, false, placed.clone()), "kept").is_none(),
-            "no restore"
+            "no second restore"
         );
         assert!(
             driver.follow(asking(false, false, placed.clone()), "kept").is_none(),
