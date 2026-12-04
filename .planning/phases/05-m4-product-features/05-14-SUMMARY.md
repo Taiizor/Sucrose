@@ -143,6 +143,8 @@ Independent reviewers found the defects below after the run; each fix is its own
 
 Checks after the fixes: `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; `cargo test -p xtask` 181 passed, 0 failed; `cargo test -p sucrose-portal` 576 passed, 0 failed; `cargo test -p sucrose` 932 passed, 0 failed (including the fake-backed proofs that the default settings write nothing to the Windows picture). No app was started.
 
+**05-15 review round** (`dba8ac30`, `0f944a5f`, `e3d200fc`; see 05-15-SUMMARY.md): AR, HE, CS, DA, DE and EL got the new Rust-only keys Portal.Bin.RecycleBin and Portal.Bin.Trash (the OS's own bin name, so %{bin} is no longer English; the Czech bin sentences now say "do složky %{bin}") and the service keys Service.Engine.BuiltInGif, BuiltInVideo and AppEmbedder (the built-in engines in the fallback tooltip; CS and DE reword Service.Tooltip.Fallback so both engine slots take the nominative). Type.Video is now "Video" in AR, HE and EL and Type.Application "Application" in all six, the Latin names their legacy engine rows keep; this supersedes the native Video and Application words of the glossary list above and the TA-4 note that they keep them (Arabic Web stays "ويب"). Review marks of the six refreshed.
+
 ## Self-Check: PASSED
 
 - The 12 locale files and both review lists exist and show `i/lf w/lf`; commits 3e2fe6c7, 3f63c79f and c722034a are ancestors of HEAD.
