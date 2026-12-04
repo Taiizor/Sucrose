@@ -212,6 +212,20 @@ pub fn move_effect(outcome: &MoveOutcome) -> MoveEffect {
     }
 }
 
+/// The error toast for `info`, the service's answer about startup, `None` when there is nothing to say. `asked` is the
+/// mode of the request the answer belongs to; an answer that belongs to no request of this page (a refresh, the answer
+/// to another Portal) is `None` and never shows a toast. A refusal has its own text, which names the stored mode, also
+/// when the mode asked for is the stored one; without a refusal an answer in another mode than the one asked for means
+/// the setting was not saved.
+pub fn startup_answer_toast(asked: Option<StartupMode>, info: &StartupInfo) -> Option<SharedString> {
+    let asked = asked?;
+    match info.refusal {
+        Some(refusal) => Some(startup_refusal_text(refusal, info.mode)),
+        None if asked != info.mode => Some(tr("Portal.Setting.SaveFailed")),
+        None => None,
+    }
+}
+
 /// How long the sentence about a turned-away folder stays under the row (legacy: 3 s).
 const NOTE_TIME: Duration = Duration::from_secs(3);
 
@@ -789,13 +803,9 @@ impl GeneralPage {
     /// The service answered with how Sucrose starts with the OS: the select shows the stored mode, and a request that
     /// did not end in the mode it asked for says so.
     pub fn on_startup(&mut self, info: &StartupInfo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(asked) = self.pending_startup.take() {
-            if let Some(refusal) = info.refusal {
-                // The service says why; the select returns to the stored mode below.
-                toast::show_error(startup_refusal_text(refusal, info.mode), window, cx);
-            } else if asked != info.mode {
-                toast::show_error(tr("Portal.Setting.SaveFailed"), window, cx);
-            }
+        if let Some(text) = startup_answer_toast(self.pending_startup.take(), info) {
+            // The toast says why; the select returns to the stored mode below.
+            toast::show_error(text, window, cx);
         }
         self.startup_info = Some(*info);
         show_choice(&self.startup, &info.mode, window, cx);
@@ -1256,12 +1266,12 @@ mod tests {
 
     use sucrose_core::settings::Backdrop;
 
-    use sucrose_ipc::portal::{MoveOutcome, MoveRefusal, StartupMode, StartupRefusal};
+    use sucrose_ipc::portal::{MoveOutcome, MoveRefusal, StartupInfo, StartupMode, StartupRefusal};
 
     use super::{
         BackdropReason, LocationProblem, MoveEffect, Picked, backdrop_options, image_choice, move_effect,
-        precheck_destination, reason_text, startup_description, startup_note, startup_options, startup_refusal_text,
-        truncate_path,
+        precheck_destination, reason_text, startup_answer_toast, startup_description, startup_note, startup_options,
+        startup_refusal_text, truncate_path,
     };
     use crate::{background::BackgroundError, i18n::tr};
 
@@ -1508,6 +1518,94 @@ mod tests {
         assert_eq!(startup_note(StartupMode::Scheduler, true, false, false), "");
     }
 
+    /// The service's answer with `mode` stored and `refusal`; the entry flags play no part in the toast.
+    fn startup_answer(mode: StartupMode, refusal: Option<StartupRefusal>) -> StartupInfo {
+        StartupInfo {
+            mode,
+            entry_present: mode != StartupMode::None,
+            disabled_by_os: false,
+            legacy_entry: false,
+            refusal,
+        }
+    }
+
+    #[test]
+    fn settings_startup_a_refused_request_shows_the_refusal_with_the_stored_mode_named() {
+        let info = startup_answer(StartupMode::Normal, Some(StartupRefusal::SchedulerFailed));
+
+        let toast = startup_answer_toast(Some(StartupMode::Scheduler), &info);
+
+        assert_eq!(
+            toast.as_deref(),
+            Some("The startup task couldn't be created, so startup stays Normal. Try again, or choose Normal.")
+        );
+    }
+
+    #[test]
+    fn settings_startup_a_refusal_shows_its_text_also_when_the_mode_asked_for_is_the_stored_one() {
+        // Scheduler was chosen again while it was stored, and its task could not be written: the mode did not change,
+        // and the user still has to learn that nothing was written.
+        let info = startup_answer(StartupMode::Scheduler, Some(StartupRefusal::SchedulerFailed));
+
+        let toast = startup_answer_toast(Some(StartupMode::Scheduler), &info);
+
+        assert_eq!(
+            toast,
+            Some(startup_refusal_text(
+                StartupRefusal::SchedulerFailed,
+                StartupMode::Scheduler
+            ))
+        );
+        let info = startup_answer(StartupMode::Normal, Some(StartupRefusal::EntryNotKept));
+        assert_eq!(
+            startup_answer_toast(Some(StartupMode::Normal), &info),
+            Some(startup_refusal_text(StartupRefusal::EntryNotKept, StartupMode::Normal))
+        );
+    }
+
+    #[test]
+    fn settings_startup_an_answer_in_another_mode_with_no_refusal_says_the_setting_was_not_saved() {
+        let info = startup_answer(StartupMode::Normal, None);
+
+        let toast = startup_answer_toast(Some(StartupMode::Scheduler), &info);
+
+        assert_eq!(toast, Some(tr("Portal.Setting.SaveFailed")));
+        assert_eq!(toast.as_deref(), Some("Your setting couldn't be saved. Try again."));
+    }
+
+    #[test]
+    fn settings_startup_an_answer_in_the_mode_asked_for_shows_no_toast() {
+        for mode in [
+            StartupMode::None,
+            StartupMode::Normal,
+            StartupMode::Priority,
+            StartupMode::Scheduler,
+        ] {
+            assert_eq!(
+                startup_answer_toast(Some(mode), &startup_answer(mode, None)),
+                None,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_startup_an_answer_to_no_request_of_this_page_shows_no_toast() {
+        // A refresh, or the answer to a request of another Portal: even a refusal in it is not this page's to show.
+        for refusal in [
+            None,
+            Some(StartupRefusal::SchedulerFailed),
+            Some(StartupRefusal::EntryNotKept),
+            Some(StartupRefusal::UacRefused),
+        ] {
+            assert_eq!(
+                startup_answer_toast(None, &startup_answer(StartupMode::Normal, refusal)),
+                None,
+                "{refusal:?}"
+            );
+        }
+    }
+
     #[test]
     fn settings_startup_every_refusal_has_its_text_with_the_stored_mode_named() {
         assert_eq!(
@@ -1638,9 +1736,11 @@ mod tests {
 #[cfg(test)]
 mod sound_tests {
     use gpui_kit::{AppContext as _, TestAppContext};
-    use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange, SoundView};
+    use sucrose_ipc::portal::{
+        PortalRequest, PortalSettings, SettingChange, SoundView, StartupInfo, StartupMode, StartupRefusal,
+    };
 
-    use gpui_kit::component::select::SelectEvent;
+    use gpui_kit::component::{WindowExt as _, select::SelectEvent};
 
     use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, volume_icon};
     use crate::{background::BackgroundImage, ipc::ServiceLink};
@@ -1894,5 +1994,99 @@ mod sound_tests {
         window.run_until_parked();
 
         assert!(requests(&queue).is_empty());
+    }
+
+    /// A connected page the service reported its settings to, inside a Root as in the real window: the toast layer
+    /// lives there.
+    fn rooted_page(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<GeneralPage>,
+        &mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<GeneralPage>>>> = std::rc::Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let background = cx.new(|cx| BackgroundImage::new(window, cx));
+            let page = cx.new(|cx| GeneralPage::new(link, true, true, background, window, cx));
+            *handed.borrow_mut() = Some(page.clone());
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        let page = slot.borrow().clone().expect("the page was built with the window");
+        page.update_in(window, |page, window, cx| {
+            page.set_connected(true, cx);
+            page.load(&settings(), window, cx);
+        });
+        window.run_until_parked();
+        (page, window, queue)
+    }
+
+    #[gpui_kit::test]
+    fn settings_startup_a_refused_request_shows_one_toast_and_the_select_returns_to_the_stored_mode(
+        cx: &mut TestAppContext,
+    ) {
+        let (page, window, queue) = rooted_page(cx);
+        let select = page.read_with(window, |page, _| page.startup.clone());
+        let answer = |mode, refusal| StartupInfo {
+            mode,
+            entry_present: true,
+            disabled_by_os: false,
+            legacy_entry: false,
+            refusal,
+        };
+        let toasts =
+            |window: &mut gpui_kit::VisualTestContext| window.update(|window, cx| window.notifications(cx).len());
+
+        // The service reports Normal while no request is open: the select shows it and nothing is said.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(&answer(StartupMode::Normal, None), window, cx);
+        });
+        window.run_until_parked();
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(StartupMode::Normal)
+        );
+        assert_eq!(toasts(window), 0);
+        let _ = requests(&queue);
+
+        // The user picks Scheduler: the request goes out, and the select shows the pick until the service answers.
+        select.update(window, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(StartupMode::Scheduler)));
+        });
+        window.run_until_parked();
+        assert_eq!(requests(&queue), [PortalRequest::SetStartup(StartupMode::Scheduler)]);
+        select.update_in(window, |state, window, cx| {
+            state.set_selected_value(&StartupMode::Scheduler, window, cx);
+        });
+
+        // The service could not write the task: one toast, and the select is back on the stored mode.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(
+                &answer(StartupMode::Normal, Some(StartupRefusal::SchedulerFailed)),
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        assert_eq!(
+            select.read_with(window, |select, _| select.selected_value().copied()),
+            Some(StartupMode::Normal),
+            "the select returns to the stored mode"
+        );
+        assert_eq!(toasts(window), 1, "the refusal is said once");
+
+        // The same answer again belongs to no request of this page: no second toast.
+        page.update_in(window, |page, window, cx| {
+            page.on_startup(
+                &answer(StartupMode::Normal, Some(StartupRefusal::SchedulerFailed)),
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        assert_eq!(toasts(window), 1);
     }
 }
