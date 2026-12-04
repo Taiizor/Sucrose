@@ -1323,6 +1323,28 @@ mod tests {
     }
 
     #[test]
+    fn malay_names_the_light_theme_and_the_debugging_port_with_the_labels_the_portal_draws() {
+        // The Application Theme description sits above its options, whose Light is "Terang" (legacy MenuLightTip "Tema
+        // Terang"), and the restart prompt names the row the user just changed, whose legacy label is "Port Debugging:".
+        let text = |key: &str| rust_i18n::t!(key, locale = "ms").to_lowercase();
+        let description = text("Portal.GeneralSettingPage.ThemeMode.Description");
+        for key in [
+            "Portal.GeneralSettingPage.ThemeMode.Light",
+            "Portal.GeneralSettingPage.ThemeMode.Dark",
+        ] {
+            let label = text(key);
+            assert!(
+                holds_word(&description, &label),
+                "ms {description:?} does not name {label:?}"
+            );
+        }
+        let label = text("Portal.OtherSettingPage.Developer.DeveloperPort");
+        let port = label.trim_end_matches(':');
+        let setting = text("Portal.RestartPrompt.Setting.DeveloperPort");
+        assert!(setting.contains(port), "ms {setting:?} does not name {port:?}");
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
