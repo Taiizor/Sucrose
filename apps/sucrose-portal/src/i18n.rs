@@ -1239,6 +1239,20 @@ mod tests {
     }
 
     #[test]
+    fn a_translated_startup_note_names_the_task_manager_as_windows_does_in_that_language() {
+        // The user looks for the tool by the name their Windows shows, so no translation keeps the English name.
+        let key = "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs";
+        assert!(english(key).contains("Task Manager"));
+        for locale in locales_with_rust_only_texts()
+            .into_iter()
+            .filter(|locale| *locale != "en")
+        {
+            let text = rust_i18n::t!(key, locale = locale).into_owned();
+            assert!(!text.contains("Task Manager"), "{locale}: {text}");
+        }
+    }
+
+    #[test]
     fn japanese_names_a_screen_a_default_and_a_corrupt_theme_with_the_legacy_words() {
         // The legacy Japanese texts call a monitor ディスプレイ (the Display Preferences dialog), a default デフォルト (the
         // editor's Restore Default) and a corrupt theme 壊れた (the Personal row), and the Rust-only texts drawn next to
