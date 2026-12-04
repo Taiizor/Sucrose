@@ -32,7 +32,7 @@ use sucrose_ipc::{
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
         MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, UseOutcome, UseRefusal,
+        RuleState, RuntimeState, SettingChange, StartupMode, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -41,8 +41,8 @@ use sucrose_ipc::{
     service_endpoint,
 };
 use sucrose_platform::{
-    EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers, MonitorInfo,
-    PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry,
+    AutostartState, EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers,
+    MonitorInfo, PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry,
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
@@ -73,7 +73,7 @@ use crate::{
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
-    startup::{SystemStartup, set_startup, startup_info, startup_refusal_of},
+    startup::{self, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -135,8 +135,10 @@ enum Event {
     LibraryOps(LibraryDone),
     /// The library-ops worker finished a step of the library move.
     LibraryMove(MoveStep),
-    /// The startup worker found out whether the C# app has a start entry.
-    StartupLegacy(bool),
+    /// The `startup-legacy` worker read the stored startup mode's own entry and whether the C# app has a start entry.
+    StartupLegacy(StartupRead),
+    /// The `startup-change` worker finished the OS steps of a startup request.
+    StartupChange(StartupDone),
     /// The install worker reached a stage of the install the Portal asked for.
     Install(InstallStage),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
@@ -260,22 +262,57 @@ fn start_library_ops(input: MaintainInput, notifier: &Notifier) -> bool {
     }
 }
 
-/// Starts the `startup-legacy` thread that looks for a start entry of the C# app (it may start a short-lived process, so
-/// it never runs on the main thread). The answer comes back as `Event::StartupLegacy`. `false` when the thread cannot
-/// start.
-fn start_legacy_check(notifier: &Notifier) -> bool {
+/// Starts the `startup-legacy` thread that reads Sucrose's own start entry of the `stored` mode and looks for a start
+/// entry of the C# app. Neither runs on the main thread: the first asks the Task Scheduler, which has no time limit,
+/// and the second may start a short-lived process. The answer comes back as `Event::StartupLegacy`. `false` when the
+/// thread cannot start.
+fn start_legacy_check(stored: StartupMode, exe: &Path, notifier: &Notifier) -> bool {
     let notifier = notifier.clone();
+    let exe = exe.to_path_buf();
     let started = thread::Builder::new().name("startup-legacy".to_owned()).spawn(move || {
-        let legacy = std::panic::catch_unwind(sucrose_platform::legacy_entry).unwrap_or_else(|_| {
-            tracing::error!("the check for the C# start entry panicked");
-            false
+        let read = std::panic::catch_unwind(|| StartupRead {
+            stored,
+            state: SystemStartup.state(stored, &exe),
+            legacy: sucrose_platform::legacy_entry(),
+        })
+        .unwrap_or_else(|_| {
+            tracing::error!("the read of the start entries panicked");
+            StartupRead {
+                stored,
+                state: AutostartState::default(),
+                legacy: false,
+            }
         });
-        notifier.send(Event::StartupLegacy(legacy));
+        notifier.send(Event::StartupLegacy(read));
     });
     match started {
         Ok(_) => true,
         Err(error) => {
             tracing::warn!(%error, "cannot start the startup-legacy thread");
+            false
+        }
+    }
+}
+
+/// Starts the `startup-change` thread for the OS steps of a startup request (`startup::run`): writing, reading back and
+/// removing start entries asks the registry and the Task Scheduler, and a mode behind a permission prompt waits for the
+/// user, so none of it runs on the main thread. The outcome comes back as `Event::StartupChange`, also when the worker
+/// panics. `false` when the thread cannot start.
+fn start_startup_change(work: StartupWork, exe: &Path, notifier: &Notifier) -> bool {
+    let notifier = notifier.clone();
+    let exe = exe.to_path_buf();
+    let lost = work.lost();
+    let started = thread::Builder::new().name("startup-change".to_owned()).spawn(move || {
+        let done = std::panic::catch_unwind(|| startup::run(work, &exe, &SystemStartup)).unwrap_or_else(|_| {
+            tracing::error!("the startup change panicked");
+            lost
+        });
+        notifier.send(Event::StartupChange(done));
+    });
+    match started {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%error, "cannot start the startup-change thread");
             false
         }
     }
@@ -400,20 +437,25 @@ fn quitting_answer(request: &PortalRequest) -> Option<PortalEvent> {
     }
 }
 
-/// Whether the service may exit: what it waits for is over and no library move runs. Leaving in the middle of a move
-/// could leave the library split between two folders.
-fn may_exit(done: bool, moving: bool) -> bool {
-    done && !moving
+/// Whether the service may exit: what it waits for is over, no library move runs and no startup request is on its
+/// worker. Leaving in the middle of a move could leave the library split between two folders; leaving while the worker
+/// writes a start entry would leave the entry without its setting.
+fn may_exit(done: bool, moving: bool, startup_running: bool) -> bool {
+    done && !moving && !startup_running
 }
 
-/// The exit check of the main loop: [`may_exit`], saying once that the exit waits for a library move.
-fn settle_exit(done: bool, moving: bool, held: &mut bool) -> bool {
-    if may_exit(done, moving) {
+/// The exit check of the main loop: [`may_exit`], saying once what the exit waits for.
+fn settle_exit(done: bool, moving: bool, startup_running: bool, held: &mut bool) -> bool {
+    if may_exit(done, moving, startup_running) {
         return true;
     }
     if done && !*held {
         *held = true;
-        tracing::info!("the service waits for the library move before it exits");
+        tracing::info!(
+            moving,
+            startup_running,
+            "the service waits for the library move or the startup request before it exits"
+        );
     }
     false
 }
@@ -2016,10 +2058,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     );
     // The rule the tray shows, so that only a change of it touches the icon.
     let mut tray_rule: ActiveRule = None;
-    // Startup with the OS: the entry is always this executable's own, and the C# entry is looked up only when the
-    // Portal asks (the General page opens), so the last answer is kept for the other replies.
+    // Startup with the OS: the entry is always this executable's own. Whatever asks the OS about the entries runs on a
+    // worker (`start_startup_change`, `start_legacy_check`), never on this thread; `startup` keeps which request runs
+    // and what the workers last read. The C# entry is looked up only when the Portal asks (the General page opens).
     let startup_exe = std::env::current_exe().unwrap_or_default();
-    let mut legacy_startup = false;
+    let mut startup = StartupRequests::default();
     if status.is_failure() {
         tracing::warn!(status = %status.text(), "no wallpaper, the service waits in the tray");
     }
@@ -2690,25 +2733,23 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     env.begin(&destination, library_job);
                                 }
                                 PortalRequest::SetStartup(mode) => {
-                                    let change = set_startup(mode, &startup_exe, &SystemStartup, &mut host);
-                                    portals.send(PortalEvent::Startup(startup_info(
-                                        &host,
-                                        &startup_exe,
-                                        &SystemStartup,
-                                        legacy_startup,
-                                        startup_refusal_of(change),
-                                    )));
+                                    // The answer comes with `Event::StartupChange`; a request that starts no worker
+                                    // (another one runs, or no thread) changes nothing and is answered here.
+                                    let now = startup.request(mode, &host, |work| {
+                                        start_startup_change(work, &startup_exe, &notifier)
+                                    });
+                                    if let Some(info) = now {
+                                        portals.send(PortalEvent::Startup(info));
+                                    }
                                 }
                                 PortalRequest::RefreshStartup => {
-                                    // The answer comes with the C# lookup; without a thread the last one is used.
-                                    if !start_legacy_check(&notifier) {
-                                        portals.send(PortalEvent::Startup(startup_info(
-                                            &host,
-                                            &startup_exe,
-                                            &SystemStartup,
-                                            legacy_startup,
-                                            None,
-                                        )));
+                                    // The answer comes with `Event::StartupLegacy`, or with the answer of the request
+                                    // that runs; without a thread the last read is used.
+                                    let now = startup.refresh(&host, |stored| {
+                                        start_legacy_check(stored, &startup_exe, &notifier)
+                                    });
+                                    if let Some(info) = now {
+                                        portals.send(PortalEvent::Startup(info));
                                     }
                                 }
                                 PortalRequest::GetAdapters => {
@@ -2836,15 +2877,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             install_stage = Some(stage);
                         }
                     }
-                    Event::StartupLegacy(legacy) => {
-                        legacy_startup = legacy;
-                        portals.send(PortalEvent::Startup(startup_info(
-                            &host,
-                            &startup_exe,
-                            &SystemStartup,
-                            legacy_startup,
-                            None,
-                        )));
+                    Event::StartupLegacy(read) => {
+                        if let Some(info) = startup.on_read(read, &host) {
+                            portals.send(PortalEvent::Startup(info));
+                        }
+                    }
+                    Event::StartupChange(done) => {
+                        // The setting is saved here, on this thread; the answer goes to whichever Portal is connected
+                        // now, and the outcome is in the settings also when none is.
+                        let ended = startup.on_done(done, &mut host, |work| {
+                            start_startup_change(work, &startup_exe, &notifier)
+                        });
+                        if let Some((_, info)) = ended {
+                            portals.send(PortalEvent::Startup(info));
+                        }
                     }
                     Event::SoundOthers(playing) => {
                         sound.set_others(playing);
@@ -3190,7 +3236,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }
             settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
             let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
-            if settle_exit(finished, fleet.library_move.is_some(), &mut exit_held) {
+            if settle_exit(finished, fleet.library_move.is_some(), startup.running(), &mut exit_held) {
                 tracing::info!("the renderers ended and the Portal is gone, the service exits");
                 return Flow::Exit;
             }
@@ -3263,7 +3309,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     // waited for, and one that was ended is gone.
                     closing.portal_gone();
                 }
-                if settle_exit(closing.done(), fleet.library_move.is_some(), &mut exit_held) {
+                if settle_exit(closing.done(), fleet.library_move.is_some(), startup.running(), &mut exit_held) {
                     tracing::info!("Close Applications is done, the service exits");
                     return Flow::Exit;
                 }
@@ -11411,11 +11457,11 @@ mod tests {
             "every renderer ended, the move can leave Closing and the service can exit"
         );
         assert!(
-            !may_exit(true, true),
+            !may_exit(true, true, false),
             "the exit still waits until the move itself has ended"
         );
         fleet.library_move = None;
-        assert!(may_exit(true, false));
+        assert!(may_exit(true, false, false));
     }
 
     #[test]
@@ -13849,7 +13895,7 @@ mod tests {
         let moved = PortalRequest::MoveLibrary {
             destination: "C:/Library".to_owned(),
         };
-        let startup = PortalRequest::SetStartup(sucrose_ipc::portal::StartupMode::Normal);
+        let startup = PortalRequest::SetStartup(StartupMode::Normal);
         for request in [change, used, PortalRequest::MaintainLibrary, moved, startup] {
             assert!(
                 !acts_while_quitting(&request),
@@ -13882,10 +13928,27 @@ mod tests {
 
     #[test]
     fn quitting_waits_for_the_library_move_before_exit() {
-        assert!(!may_exit(true, true), "a move that runs holds the exit");
-        assert!(may_exit(true, false));
-        assert!(!may_exit(false, false), "nothing is done yet");
-        assert!(!may_exit(false, true));
+        assert!(!may_exit(true, true, false), "a move that runs holds the exit");
+        assert!(may_exit(true, false, false));
+        assert!(!may_exit(false, false, false), "nothing is done yet");
+        assert!(!may_exit(false, true, false));
+    }
+
+    #[test]
+    fn quitting_waits_for_a_startup_request_on_its_worker_before_exit() {
+        assert!(
+            !may_exit(true, false, true),
+            "the entries the worker writes must not be left without their setting"
+        );
+        assert!(!may_exit(true, true, true));
+        assert!(!may_exit(false, false, true));
+        let mut held = false;
+        assert!(!settle_exit(true, false, true, &mut held));
+        assert!(held, "the wait is logged once");
+        assert!(
+            settle_exit(true, false, false, &mut held),
+            "the exit follows the answer"
+        );
     }
 
     #[test]

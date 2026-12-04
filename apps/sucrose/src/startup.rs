@@ -6,6 +6,12 @@
 //! the other modes' entries are removed after, so a failure never leaves the machine without the stored mode's entry.
 //! The entries are always the service's own executable, never text from a client (T-03-54), and the C# entries (the
 //! Run value `Sucrose` and the task `\Sucrose\Autorun for Sucrose`) are never touched (T-03-55, T-05-16).
+//!
+//! Nothing here asks the OS on the service's loop thread: a Task Scheduler call has no time limit, and a mode behind a
+//! permission prompt waits for the user. A request is three steps on two threads. The loop ([`StartupRequests`]) hands
+//! the OS steps to a short-lived worker ([`StartupWork`], carried out by [`run`]); the worker reports them done
+//! ([`StartupDone`]); the loop saves the setting, and when the save fails the worker takes the OS steps back. One
+//! request runs at a time, and the loop answers from what the workers read.
 
 use std::path::Path;
 
@@ -18,7 +24,8 @@ use crate::settings_host::SettingsHost;
 const OWNED_MODES: [StartupMode; 2] = [StartupMode::Normal, StartupMode::Scheduler];
 
 /// What the OS side of startup does. The service uses [`SystemStartup`]; the tests use a fake, so the decisions are
-/// checked without touching the registry or the Task Scheduler.
+/// checked without touching the registry or the Task Scheduler. Every call can block, so the service makes them on a
+/// worker thread only ([`run`]).
 pub trait StartupOs {
     /// Writes Sucrose's own entry of `mode` for `exe` (create or update).
     fn enable(&self, mode: StartupMode, exe: &Path) -> Result<(), PlatformError>;
@@ -126,6 +133,11 @@ fn run_startup_of(mode: StartupMode) -> u8 {
     }
 }
 
+/// The stored startup mode.
+fn stored_mode(host: &SettingsHost) -> StartupMode {
+    StartupMode::from_run_startup(host.settings().general.run_startup)
+}
+
 /// Whether Sucrose's own entry of `mode` is there: what a request asks before it changes anything and after a removal
 /// that reported an error (such a call can fail half-way, so what the OS says decides, not the error). When the OS
 /// cannot say, `stored` decides: the stored mode's own entry is expected to be there, so "cannot tell" never counts as
@@ -151,23 +163,125 @@ fn restore(os: &dyn StartupOs, exe: &Path, removed: &[StartupMode]) {
     }
 }
 
-/// Applies a request for `mode`. A mode with an entry writes it first, reads it back, removes the other modes' entries
-/// and only then saves the setting; every failure on the way takes back what the request did, so the entries and the
-/// setting never disagree.
-pub fn set_startup(mode: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
-    let stored = StartupMode::from_run_startup(host.settings().general.run_startup);
-    match mode {
-        StartupMode::Priority => {
-            tracing::info!(?mode, "startup mode is not available yet, nothing changed");
-            StartupChange::Refused
-        }
-        StartupMode::None => remove_all(stored, exe, os, host),
-        StartupMode::Normal | StartupMode::Scheduler => choose(mode, stored, exe, os, host),
+/// Removes the entry a request created, when the request cannot end in it; an entry that was there before the request
+/// is not `created` and stays (best effort: the caller already failed).
+fn remove_created(os: &dyn StartupOs, created: Option<StartupMode>) {
+    if let Some(mode) = created
+        && let Err(error) = os.disable(mode)
+    {
+        tracing::warn!(%error, ?mode, "the new startup entry could not be taken back");
     }
 }
 
-/// None: every entry of Sucrose's own goes, then the setting is 0.
-fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
+/// A piece of work for the `startup-change` worker: the steps of a request that ask the OS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupWork {
+    /// The OS steps of a request for `mode` while `stored` is the stored mode.
+    Apply {
+        /// The mode the request asks for.
+        mode: StartupMode,
+        /// The mode the settings hold.
+        stored: StartupMode,
+    },
+    /// Takes the OS steps of a request back, because its setting could not be saved.
+    TakeBack {
+        /// What the request did.
+        applied: Applied,
+        /// The mode the settings still hold.
+        stored: StartupMode,
+    },
+}
+
+impl StartupWork {
+    /// What the loop is told when the worker of this work died: the request ends as failed, with nothing known about
+    /// the entries until the next read.
+    pub fn lost(&self) -> StartupDone {
+        let (Self::Apply { stored, .. } | Self::TakeBack { stored, .. }) = self;
+        StartupDone::Unchanged {
+            change: StartupChange::Failed,
+            stored: *stored,
+            state: AutostartState::default(),
+        }
+    }
+}
+
+/// The OS steps of a request, done: what they changed, so the loop can save the setting and, when that fails, the
+/// worker can take them back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// The mode the entries are in now.
+    mode: StartupMode,
+    /// The entry the request created: the chosen mode's, unless it was there before the request.
+    created: Option<StartupMode>,
+    /// The other modes' entries the request removed and that were there before it.
+    removed: Vec<StartupMode>,
+    /// What the OS says about the chosen mode's entry after the write (the read-back).
+    state: AutostartState,
+}
+
+/// What the `startup-change` worker reports to the loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupDone {
+    /// The entries are as the request wants them; the loop saves the setting next.
+    Applied(Applied),
+    /// The request changed nothing, or what it changed was taken back.
+    Unchanged {
+        /// Why.
+        change: StartupChange,
+        /// The mode the request found stored, which stays.
+        stored: StartupMode,
+        /// What the OS says about the entry of `stored` now.
+        state: AutostartState,
+    },
+}
+
+/// What the `startup-legacy` worker read for a `RefreshStartup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupRead {
+    /// The stored mode the entry was read for.
+    pub stored: StartupMode,
+    /// What the OS says about Sucrose's own entry of that mode.
+    pub state: AutostartState,
+    /// Whether the C# app has a start entry.
+    pub legacy: bool,
+}
+
+/// Carries out one piece of work against the OS. The service calls it on the `startup-change` worker, never on its
+/// loop thread: every call of `os` can block. A mode with an entry writes it first, reads it back and removes the other
+/// modes' entries; every failure on the way takes back what the request did, so the entries and the setting never
+/// disagree.
+pub fn run(work: StartupWork, exe: &Path, os: &dyn StartupOs) -> StartupDone {
+    let (outcome, stored) = match work {
+        StartupWork::Apply { mode, stored } => {
+            let outcome = match mode {
+                StartupMode::Priority => {
+                    tracing::info!(?mode, "startup mode is not available yet, nothing changed");
+                    Err(StartupChange::Refused)
+                }
+                StartupMode::None => remove_all(stored, exe, os),
+                StartupMode::Normal | StartupMode::Scheduler => choose(mode, stored, exe, os),
+            };
+            (outcome, stored)
+        }
+        StartupWork::TakeBack { applied, stored } => {
+            // The order of a failed request: what it removed comes back first, then what it created goes.
+            restore(os, exe, &applied.removed);
+            remove_created(os, applied.created);
+            (Err(StartupChange::Failed), stored)
+        }
+    };
+    match outcome {
+        Ok(applied) => StartupDone::Applied(applied),
+        Err(change) => StartupDone::Unchanged {
+            change,
+            stored,
+            state: os.state(stored, exe),
+        },
+    }
+}
+
+/// None: every entry of Sucrose's own goes; the setting becomes 0 on the loop.
+fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs) -> Result<Applied, StartupChange> {
     let before: Vec<(StartupMode, bool)> = OWNED_MODES
         .iter()
         .map(|owned| (*owned, present(os, *owned, exe, stored)))
@@ -178,7 +292,7 @@ fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut Se
             if present(os, *owned, exe, stored) {
                 tracing::warn!(%error, mode = ?owned, "the startup entry could not be removed");
                 restore(os, exe, &removed);
-                return StartupChange::Failed;
+                return Err(StartupChange::Failed);
             }
             tracing::warn!(%error, mode = ?owned, "the OS reported an error but the startup entry is gone, so the setting follows it");
         }
@@ -186,29 +300,23 @@ fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut Se
             removed.push(*owned);
         }
     }
-    if let Err(reason) = host.update(|settings| settings.general.run_startup = 0) {
-        tracing::warn!(%reason, "the startup setting could not be saved");
-        restore(os, exe, &removed);
-        return StartupChange::Failed;
-    }
-    tracing::info!("startup entries removed");
-    StartupChange::Disabled
+    Ok(Applied {
+        mode: StartupMode::None,
+        created: None,
+        removed,
+        state: AutostartState::default(),
+    })
 }
 
-/// Normal or Scheduler: the chosen mode's entry first.
-fn choose(
-    mode: StartupMode,
-    stored: StartupMode,
-    exe: &Path,
-    os: &dyn StartupOs,
-    host: &mut SettingsHost,
-) -> StartupChange {
+/// Normal or Scheduler: the chosen mode's entry first; the setting follows on the loop.
+fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs) -> Result<Applied, StartupChange> {
     let failed = if mode == StartupMode::Scheduler {
         StartupChange::SchedulerFailed
     } else {
         StartupChange::Failed
     };
-    let was_present = present(os, mode, exe, stored);
+    // The entry this request creates goes again when the request cannot end in it; one that was there stays.
+    let created = (!present(os, mode, exe, stored)).then_some(mode);
     let others: Vec<(StartupMode, bool)> = OWNED_MODES
         .iter()
         .filter(|owned| **owned != mode)
@@ -220,24 +328,17 @@ fn choose(
     if let Err(error) = os.enable(mode, exe) {
         if !os.state(mode, exe).entry_present {
             tracing::warn!(%error, ?mode, "the startup entry could not be written");
-            return failed;
+            return Err(failed);
         }
         tracing::warn!(%error, ?mode, "the OS reported an error but the startup entry is there, so the setting follows it");
     }
-
-    // The entry this request created goes again when the request cannot end in it; one that was there stays.
-    let take_back = |os: &dyn StartupOs| {
-        if !was_present && let Err(error) = os.disable(mode) {
-            tracing::warn!(%error, ?mode, "the new startup entry could not be taken back");
-        }
-    };
 
     // 2. The read-back: what the OS keeps is what counts.
     let after = os.state(mode, exe);
     if !after.entry_present || after.disabled_by_os {
         tracing::warn!(?mode, ?after, "the OS did not keep the new startup entry");
-        take_back(os);
-        return StartupChange::EntryNotKept;
+        remove_created(os, created);
+        return Err(StartupChange::EntryNotKept);
     }
 
     // 3. The other modes' entries go.
@@ -247,8 +348,8 @@ fn choose(
             if present(os, *other, exe, stored) {
                 tracing::warn!(%error, mode = ?other, "the previous startup entry could not be removed");
                 restore(os, exe, &removed);
-                take_back(os);
-                return StartupChange::Failed;
+                remove_created(os, created);
+                return Err(StartupChange::Failed);
             }
             tracing::warn!(%error, mode = ?other, "the OS reported an error but the startup entry is gone, so the setting follows it");
         }
@@ -257,47 +358,163 @@ fn choose(
         }
     }
 
-    // 4. The setting.
-    if let Err(reason) = host.update(|settings| settings.general.run_startup = run_startup_of(mode)) {
-        tracing::warn!(%reason, "the startup setting could not be saved");
-        restore(os, exe, &removed);
-        take_back(os);
-        return StartupChange::Failed;
-    }
-    tracing::info!(?mode, "startup entry written");
-    if mode == StartupMode::Scheduler {
-        StartupChange::Scheduled
-    } else {
-        StartupChange::Enabled
-    }
+    // 4. The setting: saved by the loop ([`StartupRequests::on_done`]), which sends the request back here as
+    // [`StartupWork::TakeBack`] when the save fails.
+    Ok(Applied {
+        mode,
+        created,
+        removed,
+        state: after,
+    })
 }
 
-/// What the Portal is told: the stored mode with what the OS says about Sucrose's own entry of that mode, `legacy_entry`,
-/// the last answer about the C# entry (it is looked up only when the General page opens, never polled), and `refusal`,
-/// why the request this answers did not take effect.
-pub fn startup_info(
-    host: &SettingsHost,
-    exe: &Path,
-    os: &dyn StartupOs,
-    legacy_entry: bool,
-    refusal: Option<StartupRefusal>,
-) -> StartupInfo {
-    let mode = StartupMode::from_run_startup(host.settings().general.run_startup);
-    let state = os.state(mode, exe);
-    StartupInfo {
-        mode,
-        entry_present: state.entry_present,
-        disabled_by_os: state.disabled_by_os,
-        legacy_entry,
-        refusal,
+/// The loop's side of startup with the OS: which request is on a worker, and what the workers last read. The loop
+/// thread itself never asks the OS, so nothing here blocks it.
+#[derive(Debug, Default)]
+pub struct StartupRequests {
+    /// The last answer about the C# entry (it is looked up only when the General page opens, never polled).
+    legacy: bool,
+    /// What a worker last read about the stored mode's own entry, with the mode it read it for.
+    entry: Option<(StartupMode, AutostartState)>,
+    /// Whether the OS steps of a request are on a worker.
+    running: bool,
+}
+
+impl StartupRequests {
+    /// Whether the OS steps of a request are on a worker. The service does not exit meanwhile: the entries the worker
+    /// writes would be left without their setting.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// A `SetStartup` request for `mode`. `start` hands its OS steps to a worker and says whether the worker started;
+    /// the answer then follows from [`Self::on_done`]. While another request runs, and when no worker can start, the
+    /// request changes nothing and the answer, the stored mode, is returned here.
+    pub fn request(
+        &mut self,
+        mode: StartupMode,
+        host: &SettingsHost,
+        start: impl FnOnce(StartupWork) -> bool,
+    ) -> Option<StartupInfo> {
+        if self.running {
+            tracing::info!(?mode, "a startup request is running, this one changes nothing");
+            return Some(self.info(host, None));
+        }
+        let stored = stored_mode(host);
+        if start(StartupWork::Apply { mode, stored }) {
+            self.running = true;
+            None
+        } else {
+            tracing::warn!(?mode, "no worker for the startup request, nothing changed");
+            Some(self.info(host, None))
+        }
+    }
+
+    /// A `RefreshStartup` request. `start` hands the read of the stored mode's entry and of the C# entry to a worker
+    /// and says whether it started; the answer then follows from [`Self::on_read`]. While a request runs its answer is
+    /// the answer (one sent now would be taken for the request's). Without a worker the last read is returned here.
+    pub fn refresh(&mut self, host: &SettingsHost, start: impl FnOnce(StartupMode) -> bool) -> Option<StartupInfo> {
+        if self.running || start(stored_mode(host)) {
+            None
+        } else {
+            Some(self.info(host, None))
+        }
+    }
+
+    /// A worker read the entries for a refresh. The answer, unless a request runs: then its answer carries what was
+    /// read here.
+    pub fn on_read(&mut self, read: StartupRead, host: &SettingsHost) -> Option<StartupInfo> {
+        self.legacy = read.legacy;
+        self.remember(read.stored, read.state, host);
+        (!self.running).then(|| self.info(host, None))
+    }
+
+    /// The worker reported the OS steps of the request done. When they changed the entries the setting is saved here,
+    /// on the loop; when the save fails `start` hands the request back to a worker to be taken back, and the answer
+    /// follows from the next call. Returns what the request came to and what the Portal is told, once it has ended.
+    pub fn on_done(
+        &mut self,
+        done: StartupDone,
+        host: &mut SettingsHost,
+        start: impl FnOnce(StartupWork) -> bool,
+    ) -> Option<(StartupChange, StartupInfo)> {
+        let change = match done {
+            StartupDone::Unchanged { change, stored, state } => {
+                self.remember(stored, state, host);
+                change
+            }
+            StartupDone::Applied(applied) => {
+                let stored = stored_mode(host);
+                let mode = applied.mode;
+                if let Err(reason) = host.update(|settings| settings.general.run_startup = run_startup_of(mode)) {
+                    tracing::warn!(%reason, "the startup setting could not be saved");
+                    if start(StartupWork::TakeBack { applied, stored }) {
+                        // Still running: the answer follows when the entries are back as they were.
+                        return None;
+                    }
+                    tracing::error!(
+                        ?mode,
+                        "no worker to take the startup entries back: they stay as the request left them"
+                    );
+                    StartupChange::Failed
+                } else {
+                    self.entry = Some((mode, applied.state));
+                    match mode {
+                        StartupMode::None => {
+                            tracing::info!("startup entries removed");
+                            StartupChange::Disabled
+                        }
+                        StartupMode::Scheduler => {
+                            tracing::info!(?mode, "startup entry written");
+                            StartupChange::Scheduled
+                        }
+                        StartupMode::Normal | StartupMode::Priority => {
+                            tracing::info!(?mode, "startup entry written");
+                            StartupChange::Enabled
+                        }
+                    }
+                }
+            }
+        };
+        self.running = false;
+        Some((change, self.info(host, startup_refusal_of(change))))
+    }
+
+    /// Keeps what a worker read about the entry of `mode`. A read for a mode that is no longer the stored one (the mode
+    /// changed while the worker read) says nothing about the stored mode's entry and is dropped.
+    fn remember(&mut self, mode: StartupMode, state: AutostartState, host: &SettingsHost) {
+        if mode == stored_mode(host) {
+            self.entry = Some((mode, state));
+        }
+    }
+
+    /// What the Portal is told: the stored mode with what a worker last read about Sucrose's own entry of that mode,
+    /// the last answer about the C# entry, and `refusal`, why the request this answers did not take effect.
+    fn info(&self, host: &SettingsHost, refusal: Option<StartupRefusal>) -> StartupInfo {
+        let mode = stored_mode(host);
+        let state = self
+            .entry
+            .filter(|(read_for, _)| *read_for == mode)
+            .map(|(_, state)| state)
+            .unwrap_or_default();
+        StartupInfo {
+            mode,
+            entry_present: state.entry_present,
+            disabled_by_os: state.disabled_by_os,
+            legacy_entry: self.legacy,
+            refusal,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, fs, path::PathBuf};
+    use std::{cell::RefCell, fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
     use super::*;
+
+    /// How long a test waits for its worker thread.
+    const WAIT: Duration = Duration::from_secs(10);
 
     /// A settings folder of its own, removed when the test ends.
     struct Scratch(PathBuf);
@@ -437,6 +654,87 @@ mod tests {
         host.settings().general.run_startup
     }
 
+    /// A request carried out at once, in the steps the service takes: the OS steps of [`run`] (the worker's part), the
+    /// save in [`StartupRequests::on_done`] (the loop's part) and, when the save fails, the take-back on the worker.
+    fn answer(
+        requests: &mut StartupRequests,
+        mode: StartupMode,
+        exe: &Path,
+        os: &dyn StartupOs,
+        host: &mut SettingsHost,
+    ) -> (StartupChange, StartupInfo) {
+        let mut queue: Vec<StartupWork> = Vec::new();
+        let now = requests.request(mode, host, |work| {
+            queue.push(work);
+            true
+        });
+        assert_eq!(now, None, "the answer follows the worker");
+        loop {
+            let work = queue
+                .pop()
+                .expect("a request that is not answered has work for its worker");
+            let done = run(work, exe, os);
+            let ended = requests.on_done(done, host, |work| {
+                queue.push(work);
+                true
+            });
+            if let Some(ended) = ended {
+                assert!(!requests.running(), "an answered request no longer runs");
+                return ended;
+            }
+        }
+    }
+
+    /// What a request for `mode` comes to.
+    fn set_startup(mode: StartupMode, exe: &Path, os: &dyn StartupOs, host: &mut SettingsHost) -> StartupChange {
+        answer(&mut StartupRequests::default(), mode, exe, os, host).0
+    }
+
+    /// What a refresh tells the Portal: the worker's read, then the loop's answer.
+    fn startup_info(host: &SettingsHost, exe: &Path, os: &dyn StartupOs, legacy: bool) -> StartupInfo {
+        let mut requests = StartupRequests::default();
+        let mut asked = None;
+        let now = requests.refresh(host, |stored| {
+            asked = Some(stored);
+            true
+        });
+        assert_eq!(now, None, "the answer follows the read");
+        let stored = asked.expect("the read was started");
+        let read = StartupRead {
+            stored,
+            state: os.state(stored, exe),
+            legacy,
+        };
+        requests.on_read(read, host).expect("a refresh is answered by its read")
+    }
+
+    /// A fake whose write waits until the test lets it go on.
+    struct BlockingOs {
+        inner: FakeOs,
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl StartupOs for BlockingOs {
+        fn enable(&self, mode: StartupMode, exe: &Path) -> Result<(), PlatformError> {
+            let _ = self.entered.send(());
+            let _ = self.release.recv();
+            self.inner.enable(mode, exe)
+        }
+
+        fn disable(&self, mode: StartupMode) -> Result<(), PlatformError> {
+            self.inner.disable(mode)
+        }
+
+        fn state(&self, mode: StartupMode, exe: &Path) -> AutostartState {
+            self.inner.state(mode, exe)
+        }
+
+        fn exists(&self, mode: StartupMode, exe: &Path) -> Result<bool, PlatformError> {
+            self.inner.exists(mode, exe)
+        }
+    }
+
     #[test]
     fn normal_writes_the_entry_and_stores_one() {
         let scratch = Scratch::new("normal");
@@ -447,7 +745,7 @@ mod tests {
 
         assert_eq!(stored(&host), 1);
         assert_eq!(os.calls(), [("enable", NORMAL), ("disable", SCHEDULER)]);
-        assert!(startup_info(&host, exe(), &os, false, None).entry_present);
+        assert!(startup_info(&host, exe(), &os, false).entry_present);
     }
 
     #[test]
@@ -460,7 +758,7 @@ mod tests {
 
         assert_eq!(stored(&host), 3);
         assert!(os.has(SCHEDULER) && !os.has(NORMAL));
-        let info = startup_info(&host, exe(), &os, false, None);
+        let info = startup_info(&host, exe(), &os, false);
         assert_eq!(info.mode, SCHEDULER);
         assert!(info.entry_present);
     }
@@ -507,7 +805,7 @@ mod tests {
 
         assert_eq!(stored(&host), 0);
         assert_eq!(os.calls(), [("disable", NORMAL), ("disable", SCHEDULER)]);
-        assert!(!startup_info(&host, exe(), &os, false, None).entry_present);
+        assert!(!startup_info(&host, exe(), &os, false).entry_present);
     }
 
     #[test]
@@ -699,7 +997,7 @@ mod tests {
         );
 
         assert_eq!(stored(&host), 0, "the setting follows the entry that is gone");
-        assert!(!startup_info(&host, exe(), &os, false, None).entry_present);
+        assert!(!startup_info(&host, exe(), &os, false).entry_present);
     }
 
     #[test]
@@ -927,23 +1225,38 @@ mod tests {
     #[test]
     fn the_info_carries_the_stored_mode_the_os_flags_the_legacy_answer_and_the_refusal() {
         let scratch = Scratch::new("info");
-        let host = saved_host(&scratch, 3);
+        let mut host = saved_host(&scratch, 3);
+        // The task is there and turned off, and stays turned off when it is written again.
         let os = FakeOs {
             disabled: vec![SCHEDULER],
-            ..FakeOs::default()
+            ..FakeOs::with(&[SCHEDULER])
         };
+        let mut requests = StartupRequests::default();
+        // The General page opened: the worker found the C# entry.
+        let read = StartupRead {
+            stored: SCHEDULER,
+            state: os.state(SCHEDULER, exe()),
+            legacy: true,
+        };
+        let opened = StartupInfo {
+            mode: SCHEDULER,
+            entry_present: true,
+            disabled_by_os: true,
+            legacy_entry: true,
+            refusal: None,
+        };
+        assert_eq!(requests.on_read(read, &host), Some(opened));
 
-        let info = startup_info(&host, exe(), &os, true, Some(StartupRefusal::SchedulerFailed));
+        let (change, info) = answer(&mut requests, SCHEDULER, exe(), &os, &mut host);
 
+        assert_eq!(change, StartupChange::EntryNotKept);
         assert_eq!(
             info,
             StartupInfo {
-                mode: SCHEDULER,
-                entry_present: false,
-                disabled_by_os: true,
-                legacy_entry: true,
-                refusal: Some(StartupRefusal::SchedulerFailed),
-            }
+                refusal: Some(StartupRefusal::EntryNotKept),
+                ..opened
+            },
+            "the answer to a request keeps the last answer about the C# entry"
         );
     }
 
@@ -956,7 +1269,7 @@ mod tests {
             ..FakeOs::with(&[SCHEDULER])
         };
 
-        let info = startup_info(&host, exe(), &os, false, None);
+        let info = startup_info(&host, exe(), &os, false);
 
         assert_eq!(
             info,
@@ -977,11 +1290,277 @@ mod tests {
         // The Run value of Normal is there, the task is not: only the stored mode's entry counts.
         let os = FakeOs::with(&[NORMAL]);
 
-        let info = startup_info(&host, exe(), &os, false, None);
+        let info = startup_info(&host, exe(), &os, false);
 
         assert_eq!(info.mode, SCHEDULER);
         assert!(!info.entry_present, "{info:?}");
         assert!(!info.disabled_by_os, "{info:?}");
+    }
+
+    #[test]
+    fn a_request_returns_at_once_and_is_answered_only_when_its_worker_is_done() {
+        let scratch = Scratch::new("blocking-write");
+        let mut host = saved_host(&scratch, 0);
+        let (entered_sender, entered) = mpsc::channel();
+        let (release, release_receiver) = mpsc::channel();
+        let (done_sender, done) = mpsc::channel();
+        let mut requests = StartupRequests::default();
+
+        // The worker is a thread, like the service's, with an OS whose write blocks.
+        let now = requests.request(SCHEDULER, &host, |work| {
+            thread::spawn(move || {
+                let os = BlockingOs {
+                    inner: FakeOs::default(),
+                    entered: entered_sender,
+                    release: release_receiver,
+                };
+                let _ = done_sender.send(run(work, exe(), &os));
+            });
+            true
+        });
+
+        assert_eq!(now, None, "the loop's side returns without the answer");
+        assert!(requests.running());
+        entered.recv_timeout(WAIT).expect("the worker reached the write");
+        assert!(done.try_recv().is_err(), "nothing is reported while the write blocks");
+        assert_eq!(stored(&host), 0, "nothing is saved before the OS steps are done");
+
+        // A second request while the first runs is answered with the stored mode, and starts no second worker.
+        let second = requests.request(NORMAL, &host, |_| panic!("no second worker while a request runs"));
+        assert_eq!(
+            second.map(|info| (info.mode, info.refusal)),
+            Some((StartupMode::None, None))
+        );
+        // A refresh starts no read either: the answer of the request is its answer.
+        assert_eq!(
+            requests.refresh(&host, |_| panic!("no read while a request runs")),
+            None
+        );
+        assert!(requests.running());
+
+        release.send(()).expect("the worker waits for the release");
+        let reported = done.recv_timeout(WAIT).expect("the worker reports");
+        let (change, info) = requests
+            .on_done(reported, &mut host, |_| panic!("nothing to take back"))
+            .expect("the request ended");
+
+        assert_eq!(change, StartupChange::Scheduled);
+        assert_eq!(
+            info,
+            StartupInfo {
+                mode: SCHEDULER,
+                entry_present: true,
+                disabled_by_os: false,
+                legacy_entry: false,
+                refusal: None,
+            }
+        );
+        assert_eq!(stored(&host), 3);
+        assert!(!requests.running());
+    }
+
+    #[test]
+    fn a_request_without_a_worker_changes_nothing_and_is_answered_at_once() {
+        let scratch = Scratch::new("no-worker");
+        let host = saved_host(&scratch, 1);
+        let mut requests = StartupRequests::default();
+
+        let now = requests.request(SCHEDULER, &host, |_| false);
+
+        assert_eq!(now.map(|info| (info.mode, info.refusal)), Some((NORMAL, None)));
+        assert!(!requests.running());
+        assert_eq!(stored(&host), 1);
+    }
+
+    #[test]
+    fn a_refresh_without_a_worker_is_answered_from_the_last_read() {
+        let scratch = Scratch::new("no-read-worker");
+        let host = saved_host(&scratch, 3);
+        let mut requests = StartupRequests::default();
+        let read = StartupRead {
+            stored: SCHEDULER,
+            state: AutostartState {
+                entry_present: true,
+                ..AutostartState::default()
+            },
+            legacy: true,
+        };
+        let first = requests.on_read(read, &host);
+
+        let again = requests.refresh(&host, |_| false);
+
+        assert_eq!(again, first, "the last read is the answer");
+        assert_eq!(
+            again.map(|info| (info.mode, info.entry_present, info.legacy_entry)),
+            Some((SCHEDULER, true, true))
+        );
+    }
+
+    #[test]
+    fn a_read_that_arrives_while_a_request_runs_waits_for_the_answer_of_the_request() {
+        let scratch = Scratch::new("read-while-running");
+        let mut host = saved_host(&scratch, 1);
+        let os = FakeOs::with(&[NORMAL]);
+        let mut requests = StartupRequests::default();
+        let mut work = None;
+        let now = requests.request(SCHEDULER, &host, |asked| {
+            work = Some(asked);
+            true
+        });
+        assert_eq!(now, None);
+
+        // The read of an earlier refresh comes back first. Sent now, the Portal would take it for the answer to its
+        // request (the stored mode is still Normal) and report a failed save.
+        let read = StartupRead {
+            stored: NORMAL,
+            state: os.state(NORMAL, exe()),
+            legacy: true,
+        };
+        assert_eq!(requests.on_read(read, &host), None);
+
+        let done = run(work.expect("the work of the request"), exe(), &os);
+        let (change, info) = requests
+            .on_done(done, &mut host, |_| panic!("nothing to take back"))
+            .expect("the request ended");
+
+        assert_eq!(change, StartupChange::Scheduled);
+        assert_eq!(
+            info,
+            StartupInfo {
+                mode: SCHEDULER,
+                entry_present: true,
+                disabled_by_os: false,
+                legacy_entry: true,
+                refusal: None,
+            },
+            "the answer of the request carries what the read found about the C# entry"
+        );
+    }
+
+    #[test]
+    fn a_read_for_a_mode_that_is_no_longer_stored_says_nothing_about_the_stored_mode() {
+        let scratch = Scratch::new("stale-read");
+        let mut host = saved_host(&scratch, 1);
+        // The Run value is there and turned off; the task the request writes is not turned off.
+        let os = FakeOs {
+            disabled: vec![NORMAL],
+            ..FakeOs::with(&[NORMAL])
+        };
+        let mut requests = StartupRequests::default();
+        // A refresh read the Run value while Normal was stored ...
+        let stale = StartupRead {
+            stored: NORMAL,
+            state: os.state(NORMAL, exe()),
+            legacy: false,
+        };
+        assert!(stale.state.disabled_by_os);
+        // ... and comes back after a request made Scheduler the stored mode.
+        assert_eq!(
+            answer(&mut requests, SCHEDULER, exe(), &os, &mut host).0,
+            StartupChange::Scheduled
+        );
+
+        let info = requests
+            .on_read(stale, &host)
+            .expect("a read is answered when no request runs");
+
+        assert_eq!(
+            (info.mode, info.entry_present, info.disabled_by_os),
+            (SCHEDULER, true, false),
+            "what the request read back about the task stands"
+        );
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_request_running_until_its_entries_are_taken_back() {
+        let mut host = unsaved_host();
+        let os = FakeOs::default();
+        let mut requests = StartupRequests::default();
+        let mut queue: Vec<StartupWork> = Vec::new();
+        let now = requests.request(NORMAL, &host, |work| {
+            queue.push(work);
+            true
+        });
+        assert_eq!(now, None);
+        let applied = run(queue.remove(0), exe(), &os);
+        assert!(os.has(NORMAL), "the entry is written before the setting is saved");
+
+        // The loop cannot save: the request goes back to the worker and is not answered yet.
+        let ended = requests.on_done(applied, &mut host, |work| {
+            queue.push(work);
+            true
+        });
+
+        assert_eq!(ended, None);
+        assert!(
+            requests.running(),
+            "no other request starts and the service does not exit meanwhile"
+        );
+        assert!(matches!(queue.as_slice(), [StartupWork::TakeBack { .. }]), "{queue:?}");
+        let taken_back = run(queue.remove(0), exe(), &os);
+        let (change, info) = requests
+            .on_done(taken_back, &mut host, |_| panic!("nothing more to take back"))
+            .expect("the request ended");
+        assert_eq!(change, StartupChange::Failed);
+        assert_eq!(
+            (info.mode, info.entry_present, info.refusal),
+            (StartupMode::None, false, None)
+        );
+        assert!(!os.has(NORMAL), "no entry without the setting");
+        assert!(!requests.running());
+    }
+
+    #[test]
+    fn a_save_that_fails_with_no_worker_to_take_it_back_ends_the_request_as_failed() {
+        let mut host = unsaved_host();
+        let os = FakeOs::default();
+        let mut requests = StartupRequests::default();
+        let mut work = None;
+        let now = requests.request(NORMAL, &host, |asked| {
+            work = Some(asked);
+            true
+        });
+        assert_eq!(now, None);
+        let applied = run(work.expect("the work of the request"), exe(), &os);
+
+        let ended = requests.on_done(applied, &mut host, |_| false);
+
+        assert_eq!(
+            ended.map(|(change, info)| (change, info.mode)),
+            Some((StartupChange::Failed, StartupMode::None))
+        );
+        assert!(!requests.running(), "the request is over, so the next one can start");
+    }
+
+    #[test]
+    fn a_worker_that_died_ends_its_request_as_failed_and_frees_the_next_one() {
+        let scratch = Scratch::new("worker-died");
+        let mut host = saved_host(&scratch, 1);
+        let mut requests = StartupRequests::default();
+        let mut work = None;
+        let now = requests.request(SCHEDULER, &host, |asked| {
+            work = Some(asked);
+            true
+        });
+        assert_eq!(now, None);
+        let lost = work.expect("the work of the request").lost();
+        assert_eq!(
+            lost,
+            StartupDone::Unchanged {
+                change: StartupChange::Failed,
+                stored: NORMAL,
+                state: AutostartState::default(),
+            }
+        );
+
+        let ended = requests.on_done(lost, &mut host, |_| panic!("nothing to take back"));
+
+        assert_eq!(
+            ended.map(|(change, info)| (change, info.mode)),
+            Some((StartupChange::Failed, NORMAL))
+        );
+        assert_eq!(stored(&host), 1);
+        assert!(!requests.running());
     }
 
     #[test]
