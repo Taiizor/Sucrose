@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use tray_icon::{
     Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
-    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
+    menu::{ContextMenu, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 use windows::Win32::UI::{
     HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi},
-    WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR, SM_CXSMICON},
+    WindowsAndMessaging::{CreateIconFromResourceEx, HMENU, LR_DEFAULTCOLOR, SM_CXSMICON, SetMenuDefaultItem},
 };
 
 use super::os_error;
@@ -131,8 +131,36 @@ impl MenuBook {
                 TrayEntry::Separator => {}
             }
         }
+        if arranged {
+            // The rows are new, so none of them is the default item yet. A new text or flag leaves the mark alone.
+            self.mark_default(entries);
+        }
         self.shown = entries.to_vec();
         Ok(arranged)
+    }
+
+    /// Makes the Open item of `entries`, the rows the menu was just filled with, the menu's default item: Windows draws
+    /// it bold, the sign for what a double-click on the icon does (the focal point of the tray menu in the UI-SPEC). A
+    /// menu without an Open item has no default item. A failure costs the bold text only and is logged.
+    fn mark_default(&self, entries: &[TrayEntry]) {
+        let open = entries.iter().position(|entry| {
+            matches!(
+                entry,
+                TrayEntry::Item {
+                    action: TrayAction::Open,
+                    ..
+                }
+            )
+        });
+        let Some(position) = open.and_then(|position| u32::try_from(position).ok()) else {
+            return;
+        };
+        let popup = HMENU(self.menu.hpopupmenu() as _);
+        // SAFETY: `popup` is the popup menu of `self.menu`, which is alive here and only used on this thread; the call
+        // takes a row position (the 1 says so) and no pointer.
+        if let Err(error) = unsafe { SetMenuDefaultItem(popup, position, 1) } {
+            tracing::warn!(%error, "cannot make Open the default item of the tray menu");
+        }
     }
 
     /// The item of `action` with this text and flag: the one the action has, or a new one the first time.
@@ -286,8 +314,9 @@ impl Drop for Tray {
 
 #[cfg(test)]
 mod tests {
-    use tray_icon::menu::ContextMenu;
-    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, HMENU};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GMDI_USEDISABLED, GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID,
+    };
 
     use super::*;
 
@@ -355,6 +384,13 @@ mod tests {
                 TrayEntry::Separator => None,
             })
             .collect()
+    }
+
+    /// The row Windows draws bold as the menu's default item, `None` when the menu has none. A disabled row counts.
+    fn default_row(book: &MenuBook) -> Option<u32> {
+        // SAFETY: as in `rows`; the 1 asks for a row position.
+        let row = unsafe { GetMenuDefaultItem(popup(book), 1, GMDI_USEDISABLED) };
+        (row != u32::MAX).then_some(row)
     }
 
     fn of(pairs: &[(TrayAction, u32)], action: TrayAction) -> Option<u32> {
@@ -472,5 +508,49 @@ mod tests {
         assert_eq!(texts(&book), expected(&running()));
         let close = book.menu.items()[2].as_menuitem().cloned().expect("an item");
         assert!(close.is_enabled());
+    }
+
+    #[test]
+    fn open_is_the_default_item_of_the_menu_and_a_menu_without_it_has_none() {
+        let mut book = MenuBook::new();
+        assert_eq!(default_row(&book), None, "an empty menu has no default item");
+        let small = vec![
+            item(TrayAction::Open, "Open Sucrose"),
+            TrayEntry::Separator,
+            item(TrayAction::Settings, "Settings"),
+            item(TrayAction::Exit, "Exit"),
+        ];
+
+        book.apply(&small).expect("the menu is filled");
+        assert_eq!(default_row(&book), Some(0), "Open is drawn bold");
+
+        // The Portal is open: Open is disabled and gets another text in place. It stays the default item.
+        let mut portal_open = small.clone();
+        portal_open[0] = TrayEntry::Item {
+            action: TrayAction::Open,
+            text: "Open Sucrose (running)".to_owned(),
+            enabled: false,
+        };
+        assert!(!book.apply(&portal_open).expect("the item changes"));
+        assert_eq!(default_row(&book), Some(0));
+
+        // The mark follows Open to wherever the new sequence puts it, and is set again after every refill.
+        let moved = vec![
+            item(TrayAction::Settings, "Settings"),
+            TrayEntry::Separator,
+            item(TrayAction::Open, "Open Sucrose"),
+        ];
+        book.apply(&moved).expect("the menu is filled again");
+        assert_eq!(default_row(&book), Some(2), "a separator is a row too");
+        book.apply(&running()).expect("the menu is filled again");
+        assert_eq!(default_row(&book), Some(0));
+
+        let without = vec![
+            item(TrayAction::Settings, "Settings"),
+            TrayEntry::Separator,
+            item(TrayAction::Exit, "Exit"),
+        ];
+        book.apply(&without).expect("the menu is filled again");
+        assert_eq!(default_row(&book), None, "no other item takes the mark");
     }
 }
