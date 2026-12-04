@@ -11,7 +11,9 @@
 //! permission prompt waits for the user. A request is three steps on two threads. The loop ([`StartupRequests`]) hands
 //! the OS steps to a short-lived worker ([`StartupWork`], carried out by [`run`]); the worker reports them done
 //! ([`StartupDone`]); the loop saves the setting, and when the save fails the worker takes the OS steps back. One
-//! request runs at a time, and the loop answers from what the workers read.
+//! request runs at a time, and the loop answers from what the workers read. A read that was ordered before a request
+//! started or ended is older than what that request read back, so what it says about the entry is dropped
+//! ([`ReadStamp`]).
 
 use std::path::Path;
 
@@ -235,11 +237,19 @@ pub enum StartupDone {
     },
 }
 
+/// When a read of the entries was ordered, counted in startup requests: [`StartupRequests`] advances it when a request
+/// starts and when it ends, and hands the current one to every read it orders. A read with an older stamp was ordered
+/// before a request changed the entries, so what that request read back is newer than what the read saw.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadStamp(u64);
+
 /// What the `startup-legacy` worker read for a `RefreshStartup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartupRead {
     /// The stored mode the entry was read for.
     pub stored: StartupMode,
+    /// When the read was ordered: the stamp [`StartupRequests::refresh`] handed to the worker with `stored`.
+    pub stamp: ReadStamp,
     /// What the OS says about Sucrose's own entry of that mode.
     pub state: AutostartState,
     /// Whether the C# app has a start entry.
@@ -378,6 +388,8 @@ pub struct StartupRequests {
     entry: Option<(StartupMode, AutostartState)>,
     /// Whether the OS steps of a request are on a worker.
     running: bool,
+    /// The stamp of the reads ordered now. It advances when a request starts and when it ends.
+    stamp: ReadStamp,
 }
 
 impl StartupRequests {
@@ -403,6 +415,7 @@ impl StartupRequests {
         let stored = stored_mode(host);
         if start(StartupWork::Apply { mode, stored }) {
             self.running = true;
+            self.advance();
             None
         } else {
             tracing::warn!(?mode, "no worker for the startup request, nothing changed");
@@ -410,11 +423,16 @@ impl StartupRequests {
         }
     }
 
-    /// A `RefreshStartup` request. `start` hands the read of the stored mode's entry and of the C# entry to a worker
-    /// and says whether it started; the answer then follows from [`Self::on_read`]. While a request runs its answer is
-    /// the answer (one sent now would be taken for the request's). Without a worker the last read is returned here.
-    pub fn refresh(&mut self, host: &SettingsHost, start: impl FnOnce(StartupMode) -> bool) -> Option<StartupInfo> {
-        if self.running || start(stored_mode(host)) {
+    /// A `RefreshStartup` request. `start` hands the read of the stored mode's entry and of the C# entry to a worker,
+    /// with the stamp the worker puts into its [`StartupRead`], and says whether it started; the answer then follows
+    /// from [`Self::on_read`]. While a request runs its answer is the answer (one sent now would be taken for the
+    /// request's). Without a worker the last read is returned here.
+    pub fn refresh(
+        &mut self,
+        host: &SettingsHost,
+        start: impl FnOnce(StartupMode, ReadStamp) -> bool,
+    ) -> Option<StartupInfo> {
+        if self.running || start(stored_mode(host), self.stamp) {
             None
         } else {
             Some(self.info(host, None))
@@ -422,10 +440,21 @@ impl StartupRequests {
     }
 
     /// A worker read the entries for a refresh. The answer, unless a request runs: then its answer carries what was
-    /// read here.
+    /// read here. What the read says about Sucrose's own entry counts only when no request started or ended since the
+    /// read was ordered. Otherwise the request read the entry back after the read saw it (the user chose the stored
+    /// mode again to repair an entry that was turned off or missing, and the read still says so): the older state is
+    /// dropped and the answer carries what the request read back. No request changes the C# entry, so that part of the
+    /// read is kept.
     pub fn on_read(&mut self, read: StartupRead, host: &SettingsHost) -> Option<StartupInfo> {
         self.legacy = read.legacy;
-        self.remember(read.stored, read.state, host);
+        if read.stamp == self.stamp {
+            self.remember(read.stored, read.state, host);
+        } else {
+            tracing::debug!(
+                mode = ?read.stored,
+                "a read of the startup entry is older than the last startup request, what the request read back stands"
+            );
+        }
         (!self.running).then(|| self.info(host, None))
     }
 
@@ -477,7 +506,13 @@ impl StartupRequests {
             }
         };
         self.running = false;
+        self.advance();
         Some((change, self.info(host, startup_refusal_of(change))))
+    }
+
+    /// A request started or ended: every read ordered before now is older than what the request reads back.
+    fn advance(&mut self) {
+        self.stamp.0 += 1;
     }
 
     /// Keeps what a worker read about the entry of `mode`. A read for a mode that is no longer the stored one (the mode
@@ -690,18 +725,24 @@ mod tests {
         answer(&mut StartupRequests::default(), mode, exe, os, host).0
     }
 
-    /// What a refresh tells the Portal: the worker's read, then the loop's answer.
-    fn startup_info(host: &SettingsHost, exe: &Path, os: &dyn StartupOs, legacy: bool) -> StartupInfo {
-        let mut requests = StartupRequests::default();
+    /// The read a refresh orders now: the stored mode and the stamp the worker is given.
+    fn ordered(requests: &mut StartupRequests, host: &SettingsHost) -> (StartupMode, ReadStamp) {
         let mut asked = None;
-        let now = requests.refresh(host, |stored| {
-            asked = Some(stored);
+        let now = requests.refresh(host, |stored, stamp| {
+            asked = Some((stored, stamp));
             true
         });
         assert_eq!(now, None, "the answer follows the read");
-        let stored = asked.expect("the read was started");
+        asked.expect("the read was started")
+    }
+
+    /// What a refresh tells the Portal: the worker's read, then the loop's answer.
+    fn startup_info(host: &SettingsHost, exe: &Path, os: &dyn StartupOs, legacy: bool) -> StartupInfo {
+        let mut requests = StartupRequests::default();
+        let (stored, stamp) = ordered(&mut requests, host);
         let read = StartupRead {
             stored,
+            stamp,
             state: os.state(stored, exe),
             legacy,
         };
@@ -1235,6 +1276,7 @@ mod tests {
         // The General page opened: the worker found the C# entry.
         let read = StartupRead {
             stored: SCHEDULER,
+            stamp: ReadStamp::default(),
             state: os.state(SCHEDULER, exe()),
             legacy: true,
         };
@@ -1333,7 +1375,7 @@ mod tests {
         );
         // A refresh starts no read either: the answer of the request is its answer.
         assert_eq!(
-            requests.refresh(&host, |_| panic!("no read while a request runs")),
+            requests.refresh(&host, |_, _| panic!("no read while a request runs")),
             None
         );
         assert!(requests.running());
@@ -1379,6 +1421,7 @@ mod tests {
         let mut requests = StartupRequests::default();
         let read = StartupRead {
             stored: SCHEDULER,
+            stamp: ReadStamp::default(),
             state: AutostartState {
                 entry_present: true,
                 ..AutostartState::default()
@@ -1387,7 +1430,7 @@ mod tests {
         };
         let first = requests.on_read(read, &host);
 
-        let again = requests.refresh(&host, |_| false);
+        let again = requests.refresh(&host, |_, _| false);
 
         assert_eq!(again, first, "the last read is the answer");
         assert_eq!(
@@ -1402,6 +1445,7 @@ mod tests {
         let mut host = saved_host(&scratch, 1);
         let os = FakeOs::with(&[NORMAL]);
         let mut requests = StartupRequests::default();
+        let (read_for, stamp) = ordered(&mut requests, &host);
         let mut work = None;
         let now = requests.request(SCHEDULER, &host, |asked| {
             work = Some(asked);
@@ -1409,13 +1453,15 @@ mod tests {
         });
         assert_eq!(now, None);
 
-        // The read of an earlier refresh comes back first. Sent now, the Portal would take it for the answer to its
+        // The read of the earlier refresh comes back first. Sent now, the Portal would take it for the answer to its
         // request (the stored mode is still Normal) and report a failed save.
         let read = StartupRead {
-            stored: NORMAL,
+            stored: read_for,
+            stamp,
             state: os.state(NORMAL, exe()),
             legacy: true,
         };
+        assert_eq!(read_for, NORMAL);
         assert_eq!(requests.on_read(read, &host), None);
 
         let done = run(work.expect("the work of the request"), exe(), &os);
@@ -1448,11 +1494,14 @@ mod tests {
         };
         let mut requests = StartupRequests::default();
         // A refresh read the Run value while Normal was stored ...
+        let (read_for, stamp) = ordered(&mut requests, &host);
         let stale = StartupRead {
-            stored: NORMAL,
+            stored: read_for,
+            stamp,
             state: os.state(NORMAL, exe()),
             legacy: false,
         };
+        assert_eq!(read_for, NORMAL);
         assert!(stale.state.disabled_by_os);
         // ... and comes back after a request made Scheduler the stored mode.
         assert_eq!(
@@ -1468,6 +1517,92 @@ mod tests {
             (info.mode, info.entry_present, info.disabled_by_os),
             (SCHEDULER, true, false),
             "what the request read back about the task stands"
+        );
+    }
+
+    #[test]
+    fn a_read_ordered_before_a_request_for_the_stored_mode_does_not_replace_what_the_request_read_back() {
+        let scratch = Scratch::new("stale-read-same-mode");
+        let mut host = saved_host(&scratch, 1);
+        let mut requests = StartupRequests::default();
+        // The General page opened while the Run value was turned off, and the worker read that ...
+        let (read_for, stamp) = ordered(&mut requests, &host);
+        let stale = StartupRead {
+            stored: read_for,
+            stamp,
+            state: AutostartState {
+                entry_present: true,
+                disabled_by_os: true,
+                ..AutostartState::default()
+            },
+            legacy: true,
+        };
+        assert_eq!(read_for, NORMAL);
+        // ... but before it reports, the user chooses Normal again, as the note says: the write turns the entry on.
+        let os = FakeOs::with(&[NORMAL]);
+        let healthy = StartupInfo {
+            mode: NORMAL,
+            entry_present: true,
+            disabled_by_os: false,
+            legacy_entry: false,
+            refusal: None,
+        };
+        assert_eq!(
+            answer(&mut requests, NORMAL, exe(), &os, &mut host),
+            (StartupChange::Enabled, healthy)
+        );
+
+        // The old read arrives after the request ended. The stored mode is the one it was read for.
+        let info = requests
+            .on_read(stale, &host)
+            .expect("a read is answered when no request runs");
+
+        assert_eq!(
+            info,
+            StartupInfo {
+                legacy_entry: true,
+                ..healthy
+            },
+            "what the request read back stands, with what the read found about the C# entry"
+        );
+        assert_eq!(
+            requests.refresh(&host, |_, _| false),
+            Some(info),
+            "and it is what later answers are made from"
+        );
+    }
+
+    #[test]
+    fn a_read_ordered_after_a_request_ended_replaces_what_the_request_read_back() {
+        let scratch = Scratch::new("fresh-read-after-request");
+        let mut host = saved_host(&scratch, 1);
+        let mut requests = StartupRequests::default();
+        let os = FakeOs::with(&[NORMAL]);
+        assert_eq!(
+            answer(&mut requests, NORMAL, exe(), &os, &mut host).0,
+            StartupChange::Enabled
+        );
+
+        // The entry is turned off in Task Manager after the request, and the General page is opened again.
+        let (read_for, stamp) = ordered(&mut requests, &host);
+        let fresh = StartupRead {
+            stored: read_for,
+            stamp,
+            state: AutostartState {
+                entry_present: true,
+                disabled_by_os: true,
+                ..AutostartState::default()
+            },
+            legacy: false,
+        };
+        let info = requests
+            .on_read(fresh, &host)
+            .expect("a read is answered when no request runs");
+
+        assert_eq!(
+            (info.mode, info.entry_present, info.disabled_by_os),
+            (NORMAL, true, true),
+            "a read that is newer than the request is the answer"
         );
     }
 

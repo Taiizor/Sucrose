@@ -73,7 +73,7 @@ use crate::{
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
-    startup::{self, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
+    startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -264,14 +264,16 @@ fn start_library_ops(input: MaintainInput, notifier: &Notifier) -> bool {
 
 /// Starts the `startup-legacy` thread that reads Sucrose's own start entry of the `stored` mode and looks for a start
 /// entry of the C# app. Neither runs on the main thread: the first asks the Task Scheduler, which has no time limit,
-/// and the second may start a short-lived process. The answer comes back as `Event::StartupLegacy`. `false` when the
-/// thread cannot start.
-fn start_legacy_check(stored: StartupMode, exe: &Path, notifier: &Notifier) -> bool {
+/// and the second may start a short-lived process. The answer comes back as `Event::StartupLegacy` and carries `stamp`,
+/// which says when the read was ordered: one that a startup request overtook is not used for the entry. `false` when
+/// the thread cannot start.
+fn start_legacy_check(stored: StartupMode, stamp: ReadStamp, exe: &Path, notifier: &Notifier) -> bool {
     let notifier = notifier.clone();
     let exe = exe.to_path_buf();
     let started = thread::Builder::new().name("startup-legacy".to_owned()).spawn(move || {
         let read = std::panic::catch_unwind(|| StartupRead {
             stored,
+            stamp,
             state: SystemStartup.state(stored, &exe),
             legacy: sucrose_platform::legacy_entry(),
         })
@@ -279,6 +281,7 @@ fn start_legacy_check(stored: StartupMode, exe: &Path, notifier: &Notifier) -> b
             tracing::error!("the read of the start entries panicked");
             StartupRead {
                 stored,
+                stamp,
                 state: AutostartState::default(),
                 legacy: false,
             }
@@ -2745,8 +2748,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::RefreshStartup => {
                                     // The answer comes with `Event::StartupLegacy`, or with the answer of the request
                                     // that runs; without a thread the last read is used.
-                                    let now = startup.refresh(&host, |stored| {
-                                        start_legacy_check(stored, &startup_exe, &notifier)
+                                    let now = startup.refresh(&host, |stored, stamp| {
+                                        start_legacy_check(stored, stamp, &startup_exe, &notifier)
                                     });
                                     if let Some(info) = now {
                                         portals.send(PortalEvent::Startup(info));
