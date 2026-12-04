@@ -1366,6 +1366,8 @@ mod tests {
             ("DE", "BatterySaver", "Akkusparmodus"),
             // The legacy title "Λειτουργία Πλήρης Οθόνης" has the nominative where Greek needs the genitive.
             ("EL", "FullScreen", "Λειτουργία πλήρους οθόνης"),
+            // The legacy French title reads "Mode Plein Ècran" (a grave accent on the capital E, a typo); the tray spells it.
+            ("FR", "FullScreen", "Mode Plein Écran"),
         ];
         fn plain(text: &str) -> String {
             text.chars()
