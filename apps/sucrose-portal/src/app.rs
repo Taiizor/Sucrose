@@ -282,6 +282,19 @@ impl PortalApp {
         editor::open_editor(folder, &title, &self.link, window, cx);
     }
 
+    /// Customize Wallpaper of the tray for the monitor `monitor`: the same editor the card and Display Preferences open.
+    /// The theme comes from this Portal's own view of what the monitors show; nothing the event carries is a path. A
+    /// monitor that shows no theme here gives the "no properties" toast.
+    fn on_tray_customize(&mut self, monitor: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = theme_on(self.runtime.as_ref(), monitor) {
+            tracing::info!("the tray asked for the properties editor");
+            self.open_editor(&folder, window, cx);
+        } else {
+            tracing::info!("the tray asked for the properties editor of a monitor that shows no theme");
+            toast::show_error(tr("Property.Empty.Body"), window, cx);
+        }
+    }
+
     /// Shows `mode`. Leaving the library stops its hover preview; the library itself (page, scroll position, search text)
     /// is not rebuilt, so Back finds it as it was.
     pub fn set_mode(&mut self, mode: Mode, _window: &mut Window, cx: &mut Context<Self>) {
@@ -705,15 +718,13 @@ impl PortalApp {
                     window.activate_window();
                 }
                 PortalEvent::OpenEditor { monitor_id } => {
-                    // Customize Wallpaper of the tray: the same editor the card and Display Preferences open. The theme comes
-                    // from this Portal's own view of what the monitors show; nothing the event carries is a path.
-                    if let Some(folder) = theme_on(self.runtime.as_ref(), &monitor_id) {
-                        tracing::info!("the tray asked for the properties editor");
-                        self.open_editor(&folder, window, cx);
-                    } else {
-                        tracing::info!("the tray asked for the properties editor of a monitor that shows no theme");
-                        toast::show_error(tr("Property.Empty.Body"), window, cx);
-                    }
+                    // Customize Wallpaper of the tray. The service sends it right after the Welcome of a Portal it started
+                    // for the click, so it can be among the events applied inside the constructor, where the window has no
+                    // Root yet (the toast needs one, docs/GPUI.md "Root surface"): nothing of it runs before the current
+                    // effect cycle ends.
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.on_tray_customize(&monitor_id, window, cx)
+                    });
                 }
                 PortalEvent::Close => {
                     tracing::info!("the service is stopping, closing the Portal");
@@ -777,16 +788,17 @@ impl PortalApp {
                                 link.send(PortalRequest::SnoozeFallback { engine });
                             },
                         ));
-                        toast::show_warning(
-                            tr_with("Portal.FallbackToast.Title", &[("engine", &engine_name)]),
-                            tr_with(
-                                "Portal.FallbackToast.Body",
-                                &[("fallback", &tr(engine_label_key(fallback.playing)))],
-                            ),
-                            actions,
-                            window,
-                            cx,
+                        let title = tr_with("Portal.FallbackToast.Title", &[("engine", &engine_name)]);
+                        let body = tr_with(
+                            "Portal.FallbackToast.Body",
+                            &[("fallback", &tr(engine_label_key(fallback.playing)))],
                         );
+                        // The report follows the Welcome in the same pass of the service, so it can be among the events
+                        // applied inside the constructor, where the window has no Root for the toast yet: it is raised
+                        // when the current effect cycle ends.
+                        cx.defer_in(window, move |_, window, cx| {
+                            toast::show_warning(title, body, actions, window, cx);
+                        });
                     }
                     self.engines = Some(report);
                 }
@@ -863,9 +875,17 @@ fn theme_on(runtime: Option<&RuntimeState>, monitor: &str) -> Option<String> {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
-    use sucrose_core::language::{Language, Source};
-    use sucrose_ipc::portal::{PortalEvent, PortalPage, PortalSettings, RuleState, RuntimeState};
+    use sucrose_core::{
+        language::{Language, Source},
+        settings::EngineType,
+        theme::WallpaperType,
+    };
+    use sucrose_ipc::portal::{
+        DisplayView, EngineReportView, FallbackView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState,
+        RuntimeState,
+    };
     use sucrose_platform::PlatformError;
 
     use super::{PortalApp, dwm_result_text, theme_on};
@@ -1023,6 +1043,151 @@ mod tests {
         );
         assert_eq!(theme_on(Some(&runtime), ""), None);
         assert_eq!(theme_on(None, "\\\\.\\DISPLAY1"), None, "no state yet");
+    }
+
+    const D1: &str = "\\\\.\\DISPLAY1";
+
+    /// The Welcome of a service whose library is at `location` and whose monitors show `displays`. The stored language is
+    /// English, so the run does not depend on the OS language of the machine.
+    fn welcome(location: &str, displays: Vec<DisplayView>) -> LinkEvent {
+        let settings = PortalSettings {
+            library_location: location.to_owned(),
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        let runtime = RuntimeState {
+            selected: None,
+            running: true,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: true,
+            running_engines: Vec::new(),
+            displays,
+        };
+        LinkEvent::Event(PortalEvent::Welcome { settings, runtime })
+    }
+
+    /// Customize Wallpaper of the tray for the monitor `monitor`, as the service sends it.
+    fn tray_customize(monitor: &str) -> LinkEvent {
+        LinkEvent::Event(PortalEvent::OpenEditor {
+            monitor_id: monitor.to_owned(),
+        })
+    }
+
+    /// The Portal window opened the way `main` opens it: the view is built inside the build closure of the window, where
+    /// `early` (the events that were ready before the window existed) is applied, and the Root is put around it only
+    /// afterwards. Returns the app, its window, the sender of later link events and the requests the Portal sends.
+    fn portal_started_with(
+        early: Vec<LinkEvent>,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<PortalApp>,
+        &mut VisualTestContext,
+        async_channel::Sender<LinkEvent>,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        let (link, requests) = ServiceLink::recording();
+        let (sender, events) = async_channel::unbounded();
+        let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
+            *handed.borrow_mut() = Some(app.clone());
+            gpui_kit::base::Root::new(app, window, cx)
+        });
+        let app = slot.borrow().clone().expect("the app was built with the window");
+        window.run_until_parked();
+        (app, window, sender, requests)
+    }
+
+    /// The toasts the window shows.
+    fn toasts(window: &mut VisualTestContext) -> usize {
+        window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    /// The folders the Portal asked the service to open the properties of.
+    fn opened(requests: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<String> {
+        requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::OpenProperties { folder } => Some(folder),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The tray started the Portal for Customize: the service sends OpenEditor right after the Welcome, so both are among
+    /// the events applied inside the constructor, before the window has its Root. A monitor this Portal knows no theme on
+    /// (the id is not one of its displays) gives the "no properties" toast once the Root exists, never a panic.
+    #[gpui_kit::test]
+    fn a_tray_customize_that_arrives_with_the_welcome_for_an_unknown_monitor_gives_the_toast_and_no_panic(
+        cx: &mut TestAppContext,
+    ) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize("span:all"),
+        ];
+
+        let (_app, window, _events, requests) = portal_started_with(early, cx);
+
+        assert_eq!(toasts(window), 1, "one toast says the monitor has nothing to customize");
+        assert!(opened(&requests).is_empty(), "no editor was opened");
+        assert_eq!(window.windows().len(), 1, "the Portal window is the only one");
+    }
+
+    /// The same start for a monitor that shows a theme: the editor window opens for it.
+    #[gpui_kit::test]
+    fn a_tray_customize_that_arrives_with_the_welcome_opens_the_editor_for_the_theme_of_the_monitor(
+        cx: &mut TestAppContext,
+    ) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, requests) = portal_started_with(early, cx);
+
+        assert_eq!(
+            opened(&requests),
+            ["rain"],
+            "the editor asks for the document of the theme"
+        );
+        assert_eq!(window.windows().len(), 2, "the Portal window and the editor window");
+        assert_eq!(toasts(window), 0);
+    }
+
+    /// The engine report follows the Welcome in the same pass of the service, so it is among the early events too: the
+    /// fallback toast it raises waits for the Root as well.
+    #[gpui_kit::test]
+    fn an_engine_report_that_arrives_with_the_welcome_raises_its_fallback_toast_once_the_root_exists(
+        cx: &mut TestAppContext,
+    ) {
+        let report = EngineReportView {
+            engines: Vec::new(),
+            supported: Vec::new(),
+            playable: Vec::new(),
+            offered: Vec::new(),
+            fallbacks: vec![FallbackView {
+                kind: WallpaperType::Web,
+                configured: EngineType::WebViewLive,
+                playing: EngineType::CefSharpLive,
+                notify: true,
+            }],
+        };
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", Vec::new()),
+            LinkEvent::Event(PortalEvent::Engines(report)),
+        ];
+
+        let (_app, window, _events, _requests) = portal_started_with(early, cx);
+
+        assert_eq!(toasts(window), 1, "the fallback is announced once");
     }
 
     #[gpui_kit::test]
