@@ -300,6 +300,115 @@ pub fn tick_interval() -> Duration {
     Duration::from_millis(1000 / FRAME_RATE)
 }
 
+/// One lock screen image as the swap logic sees it: the XAML `Image` inside LogonUI, plain data in the tests.
+pub trait ImageElement: Clone {
+    /// What the image shows (`ImageSource` in XAML).
+    type Source: Clone;
+    /// How the image scales its source (`Stretch` in XAML).
+    type Stretch: Copy;
+    /// The current source; `None` when the image has none.
+    fn source(&self) -> windows::core::Result<Option<Self::Source>>;
+    /// Sets the source; `None` clears it.
+    fn set_source(&self, source: Option<&Self::Source>) -> windows::core::Result<()>;
+    /// The current stretch.
+    fn stretch(&self) -> windows::core::Result<Self::Stretch>;
+    /// Sets the stretch.
+    fn set_stretch(&self, stretch: Self::Stretch) -> windows::core::Result<()>;
+}
+
+/// What the fail-safe did with one image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restore {
+    /// The original source and stretch are back.
+    Restored,
+    /// A restore call failed.
+    Failed,
+}
+
+/// One swapped image: the element and what it showed before.
+struct Swapped<I: ImageElement> {
+    name: &'static str,
+    image: I,
+    original: Option<I::Source>,
+    stretch: I::Stretch,
+}
+
+/// The images the spike has swapped and the session that decides when they go back: the fail-safe's whole state.
+pub struct Swaps<I: ImageElement> {
+    session: Session,
+    entries: Vec<Swapped<I>>,
+}
+
+impl<I: ImageElement> Swaps<I> {
+    /// No swaps yet, under `session` (normally one that has just started).
+    #[must_use]
+    pub fn new(session: Session) -> Self {
+        Self {
+            session,
+            entries: Vec::new(),
+        }
+    }
+
+    /// The session.
+    #[must_use]
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// True when an image named `name` was swapped.
+    #[must_use]
+    pub fn has(&self, name: &str) -> bool {
+        self.entries.iter().any(|entry| entry.name == name)
+    }
+
+    /// True when at least one image was swapped.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Shows `ours` on `image`, scaled with `fill`. The swap is recorded before the element changes, so a call that
+    /// fails half-way (the source set, the stretch refused) still leaves the fail-safe the original to put back.
+    pub fn attach(
+        &mut self,
+        name: &'static str,
+        image: I,
+        ours: &I::Source,
+        fill: I::Stretch,
+    ) -> windows::core::Result<()> {
+        let original = image.source()?;
+        let stretch = image.stretch()?;
+        self.session.record_swap(name);
+        self.entries.push(Swapped {
+            name,
+            image: image.clone(),
+            original,
+            stretch,
+        });
+        image.set_source(Some(ours))?;
+        image.set_stretch(fill)
+    }
+
+    /// Stops the session for good and puts every swapped image back, newest first; returns what happened to each.
+    pub fn restore_all(&mut self) -> Vec<(&'static str, Restore)> {
+        self.session.on_error();
+        self.entries
+            .drain(..)
+            .rev()
+            .map(|entry| {
+                let source = entry.image.set_source(entry.original.as_ref());
+                let stretch = entry.image.set_stretch(entry.stretch);
+                let outcome = if source.is_ok() && stretch.is_ok() {
+                    Restore::Restored
+                } else {
+                    Restore::Failed
+                };
+                (entry.name, outcome)
+            })
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The XAML side (runs on LogonUI's XAML UI thread, inside the message hook)
 // ---------------------------------------------------------------------------------------------------------------
@@ -326,24 +435,41 @@ impl TreeNode for XamlNode {
     }
 }
 
-/// What the UI thread keeps of one swapped image: the element and what it showed before.
-struct Swapped {
-    name: &'static str,
-    image: Image,
-    original: Option<ImageSource>,
-    stretch: Stretch,
+/// The XAML `Image` as an [`ImageElement`].
+#[derive(Clone)]
+struct XamlImage(Image);
+
+impl ImageElement for XamlImage {
+    type Source = ImageSource;
+    type Stretch = Stretch;
+
+    fn source(&self) -> windows::core::Result<Option<ImageSource>> {
+        Ok(self.0.Source().ok())
+    }
+
+    fn set_source(&self, source: Option<&ImageSource>) -> windows::core::Result<()> {
+        self.0.SetSource(source)
+    }
+
+    fn stretch(&self) -> windows::core::Result<Stretch> {
+        self.0.Stretch()
+    }
+
+    fn set_stretch(&self, stretch: Stretch) -> windows::core::Result<()> {
+        self.0.SetStretch(stretch)
+    }
 }
 
 /// Everything the hook keeps on the XAML UI thread.
 struct Ui {
-    session: Session,
+    swaps: Swaps<XamlImage>,
     bitmap: WriteableBitmap,
+    /// The bitmap as the source the images show.
+    source: ImageSource,
     pixels: IBuffer,
-    swapped: Vec<Swapped>,
     meter: FpsMeter,
     started: Instant,
     ticks: u64,
-    ever_found: bool,
 }
 
 thread_local! {
@@ -371,15 +497,10 @@ fn armed_now() -> bool {
 
 /// Puts every swapped image back (newest first) and stops the session for good.
 fn restore_all(ui: &mut Ui, why: &str) {
-    let names = ui.session.on_error();
-    for name in names {
-        if let Some(position) = ui.swapped.iter().position(|swapped| swapped.name == name) {
-            let swapped = ui.swapped.remove(position);
-            let source = swapped.image.SetSource(swapped.original.as_ref());
-            let stretch = swapped.image.SetStretch(swapped.stretch);
-            log(&format!(
-                "hook: restored {name} ({why}): source={source:?} stretch={stretch:?}"
-            ));
+    for (name, outcome) in ui.swaps.restore_all() {
+        match outcome {
+            Restore::Restored => log(&format!("hook: restored {name} ({why})")),
+            Restore::Failed => log(&format!("hook: could not restore {name} ({why})")),
         }
     }
     log(&format!("hook: session stopped ({why})"));
@@ -392,22 +513,11 @@ fn find_and_swap(ui: &mut Ui) -> windows::core::Result<()> {
     let found = find_named(&XamlNode(root), &TARGET_NAMES);
     for (name, node) in TARGET_NAMES.iter().zip(found) {
         let Some(node) = node else { continue };
-        if ui.swapped.iter().any(|swapped| swapped.name == *name) {
+        if ui.swaps.has(name) {
             continue;
         }
-        let image = node.0.cast::<Image>()?;
-        let original = image.Source().ok();
-        let stretch = image.Stretch()?;
-        image.SetSource(&ui.bitmap.cast::<ImageSource>()?)?;
-        image.SetStretch(Stretch::UniformToFill)?;
-        ui.session.record_swap(name);
-        ui.swapped.push(Swapped {
-            name,
-            image,
-            original,
-            stretch,
-        });
-        ui.ever_found = true;
+        let image = XamlImage(node.0.cast::<Image>()?);
+        ui.swaps.attach(name, image, &ui.source, Stretch::UniformToFill)?;
         log(&format!("hook: swapped {name}"));
     }
     Ok(())
@@ -438,24 +548,24 @@ fn tick(slot: &mut Option<Ui>, stop: bool) -> windows::core::Result<()> {
             return Ok(());
         }
         let bitmap = WriteableBitmap::CreateInstanceWithDimensions(FRAME_WIDTH as i32, FRAME_HEIGHT as i32)?;
+        let source = bitmap.cast::<ImageSource>()?;
         let pixels = bitmap.PixelBuffer()?;
         let started = Instant::now();
         log(&format!(
             "hook: first tick on the UI thread; bitmap {FRAME_WIDTH}x{FRAME_HEIGHT}"
         ));
         *slot = Some(Ui {
-            session,
+            swaps: Swaps::new(session),
             bitmap,
+            source,
             pixels,
-            swapped: Vec::new(),
             meter: FpsMeter::new(0),
             started,
             ticks: 0,
-            ever_found: false,
         });
     }
     let Some(ui) = slot.as_mut() else { return Ok(()) };
-    if ui.session.phase() == Phase::Stopped {
+    if ui.swaps.session().phase() == Phase::Stopped {
         UI_DONE.store(true, Ordering::SeqCst);
         return Ok(());
     }
@@ -463,16 +573,16 @@ fn tick(slot: &mut Option<Ui>, stop: bool) -> windows::core::Result<()> {
         restore_all(ui, "stop requested");
         return Ok(());
     }
-    if ui.swapped.len() < TARGET_NAMES.len() && ui.ticks.is_multiple_of(FRAME_RATE) {
+    if TARGET_NAMES.iter().any(|name| !ui.swaps.has(name)) && ui.ticks.is_multiple_of(FRAME_RATE) {
         find_and_swap(ui)?;
     }
-    if should_give_up(elapsed_ms(ui.started), ui.ever_found) {
+    if should_give_up(elapsed_ms(ui.started), ui.swaps.any()) {
         log("hook: no lock screen image found within 30 s");
         restore_all(ui, "nothing found");
         return Ok(());
     }
     ui.ticks += 1;
-    if ui.swapped.is_empty() {
+    if !ui.swaps.any() {
         return Ok(());
     }
     write_frame(ui)?;
@@ -680,6 +790,11 @@ pub fn worker_started() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use windows::Win32::Foundation::E_FAIL;
+
     use super::*;
 
     /// A fake XAML tree: names and children as plain data.
@@ -870,6 +985,110 @@ mod tests {
         session.start(true);
         assert!(session.on_error().is_empty());
         assert_eq!(session.phase(), Phase::Stopped);
+    }
+
+    /// A fake image: its source and stretch as plain numbers, and a switch that makes `set_stretch` fail.
+    #[derive(Clone, Default)]
+    struct FakeImage(Rc<FakeState>);
+
+    #[derive(Default)]
+    struct FakeState {
+        source: Cell<Option<u32>>,
+        stretch: Cell<u8>,
+        refuse_stretch: Cell<bool>,
+    }
+
+    impl FakeImage {
+        fn showing(source: Option<u32>, stretch: u8) -> Self {
+            let image = Self::default();
+            image.0.source.set(source);
+            image.0.stretch.set(stretch);
+            image
+        }
+
+        fn now(&self) -> (Option<u32>, u8) {
+            (self.0.source.get(), self.0.stretch.get())
+        }
+    }
+
+    impl ImageElement for FakeImage {
+        type Source = u32;
+        type Stretch = u8;
+
+        fn source(&self) -> windows::core::Result<Option<u32>> {
+            Ok(self.0.source.get())
+        }
+
+        fn set_source(&self, source: Option<&u32>) -> windows::core::Result<()> {
+            self.0.source.set(source.copied());
+            Ok(())
+        }
+
+        fn stretch(&self) -> windows::core::Result<u8> {
+            Ok(self.0.stretch.get())
+        }
+
+        fn set_stretch(&self, stretch: u8) -> windows::core::Result<()> {
+            if self.0.refuse_stretch.get() {
+                return Err(E_FAIL.into());
+            }
+            self.0.stretch.set(stretch);
+            Ok(())
+        }
+    }
+
+    /// The spike's bitmap and the stretch it sets, as the fake's plain numbers.
+    const OURS: u32 = 99;
+    const FILL: u8 = 3;
+
+    fn running_swaps() -> Swaps<FakeImage> {
+        let mut session = Session::new();
+        session.start(true);
+        Swaps::new(session)
+    }
+
+    #[test]
+    fn a_swap_that_fails_after_the_source_was_set_is_still_restored() {
+        let image = FakeImage::showing(Some(7), 1);
+        image.0.refuse_stretch.set(true);
+        let mut swaps = running_swaps();
+        assert!(swaps.attach("LockLogonImage", image.clone(), &OURS, FILL).is_err());
+        assert_eq!(
+            image.now(),
+            (Some(OURS), 1),
+            "the source changed before the stretch failed"
+        );
+        assert!(
+            swaps.has("LockLogonImage"),
+            "the half-done swap is known to the fail-safe"
+        );
+        image.0.refuse_stretch.set(false);
+        assert_eq!(swaps.restore_all(), vec![("LockLogonImage", Restore::Restored)]);
+        assert_eq!(image.now(), (Some(7), 1), "the original picture is back");
+        assert_eq!(swaps.session().phase(), Phase::Stopped);
+    }
+
+    #[test]
+    fn restore_puts_every_original_back_newest_first_and_an_empty_source_stays_empty() {
+        let first = FakeImage::showing(Some(7), 1);
+        let second = FakeImage::showing(None, 2);
+        let mut swaps = running_swaps();
+        swaps
+            .attach("LockLogonImage", first.clone(), &OURS, FILL)
+            .expect("attach");
+        swaps
+            .attach("SwapLockLogonImage", second.clone(), &OURS, FILL)
+            .expect("attach");
+        assert_eq!((first.now(), second.now()), ((Some(OURS), FILL), (Some(OURS), FILL)));
+        assert_eq!(
+            swaps.restore_all(),
+            vec![
+                ("SwapLockLogonImage", Restore::Restored),
+                ("LockLogonImage", Restore::Restored)
+            ]
+        );
+        assert_eq!((first.now(), second.now()), ((Some(7), 1), (None, 2)));
+        assert!(swaps.restore_all().is_empty(), "nothing is restored twice");
     }
 
     #[test]
