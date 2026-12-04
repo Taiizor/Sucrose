@@ -511,6 +511,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.PersonalSettingPage.Delete.Description",
     "Portal.PersonalSettingPage.Delete.DeleteHint",
     "Portal.Setting.SaveFailed",
+    "Portal.WallpaperSettingPage.NotSupported",
     "Portal.SettingsPage.GroupBehavior",
     "Portal.SettingsPage.GroupAppearance",
     "Portal.SettingsPage.GroupLibrary",

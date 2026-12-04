@@ -3,6 +3,7 @@
 mod app;
 mod audio_session;
 mod autostart;
+mod awake;
 mod display;
 mod elevate;
 mod event_loop;
@@ -102,6 +103,7 @@ impl Platform for Current {
             audio_session_volume: true,
             other_audio_detection: true,
             performance_signals: true,
+            keep_awake: true,
         }
     }
 
@@ -203,6 +205,14 @@ impl Platform for Current {
 
     fn other_audio_playing(&self, own_root: u32) -> Result<bool, PlatformError> {
         audio_session::other_audio_playing(own_root)
+    }
+
+    fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
+        awake::set_thread_awake(on)
+    }
+
+    fn system_execution_state(&self) -> Option<u32> {
+        awake::system_execution_state()
     }
 }
 

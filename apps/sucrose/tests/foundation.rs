@@ -5,9 +5,13 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{PortalClient, TestService, service_log, service_runs};
+use common::{
+    PortalClient, TestService, engine_ready, service_log, service_runs, skipped, tone_video_file, use_theme,
+    wait_for_engines, wait_for_service_log, write_video_theme,
+};
 use serde_json::json;
-use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange};
+use sucrose_core::{settings::EngineType, theme::WallpaperType};
+use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, UseOutcome};
 
 #[test]
 fn a_culture_change_is_saved_and_broadcast() {
@@ -126,6 +130,79 @@ fn a_culture_change_relabels_the_tray_within_a_second() {
     assert!(
         apart < 1_000_000,
         "the menu was relabelled {apart} microseconds after the language changed"
+    );
+}
+
+/// What the OS says the whole system holds: bit 0x1 is "system required" and bit 0x2 "display required".
+const SYSTEM_AND_DISPLAY: u32 = 0x3;
+
+/// Stay Awake holds the system and the display awake while a wallpaper plays and lets go when the setting goes off (DESK-11,
+/// D-008). It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on purpose. It prints the
+/// execution state of the system with the setting on and with it off for the plan's summary.
+#[test]
+#[ignore = "plays a video on the desktop from a scratch data folder; plan 05-18 runs it"]
+#[allow(clippy::print_stderr)]
+fn stay_awake_holds_while_a_wallpaper_plays() {
+    const NAME: &str = "stay_awake_holds_while_a_wallpaper_plays";
+    if !service_runs(NAME) {
+        return;
+    }
+    let Some(video) = tone_video_file() else {
+        skipped(
+            NAME,
+            "no tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force first",
+        );
+        return;
+    };
+    let platform = sucrose_platform::current();
+    if !platform.capabilities().keep_awake {
+        skipped(NAME, "this OS has no keep awake request");
+        return;
+    }
+    let service = TestService::start(
+        "stay-awake",
+        &json!({ "Engine": { "Video": "MpvPlayerLive", "StayAwake": true, "WallpaperLoop": true } }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Video) || !engine_ready(&report, EngineType::MpvPlayerLive) {
+        skipped(NAME, "libmpv is not installed next to the executable");
+        return;
+    }
+    // Nothing plays yet: the module exists (the setting is on) and holds nothing.
+    wait_for_service_log(&service, "module started name=\"keep awake\"", 20);
+    assert!(
+        !service_log(&service).contains("keep awake held"),
+        "nothing is held before a wallpaper plays"
+    );
+
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    wait_for_service_log(&service, "keep awake held", 30);
+    let on = platform
+        .system_execution_state()
+        .expect("the system execution state can be read");
+    eprintln!("{NAME}: setting on, wallpaper playing: system execution state 0x{on:x}");
+    assert_eq!(
+        on & SYSTEM_AND_DISPLAY,
+        SYSTEM_AND_DISPLAY,
+        "the system and the display are held while the wallpaper plays: 0x{on:x}"
+    );
+
+    // The setting goes off: the module is dropped and its request with it.
+    portal.request(&PortalRequest::Change(SettingChange::StayAwake(false)));
+    wait_for_service_log(&service, "module off name=\"keep awake\"", 20);
+    wait_for_service_log(&service, "keep awake released", 20);
+    let off = platform
+        .system_execution_state()
+        .expect("the system execution state can be read");
+    eprintln!("{NAME}: setting off, wallpaper playing: system execution state 0x{off:x}");
+    // Other programs on a machine can hold the same bits (a video player, a meeting), so this only says what this
+    // service stopped asking for: its own request is gone from the log and the state is printed for the summary.
+    assert_eq!(
+        service.settings_file()["Engine"]["StayAwake"],
+        false,
+        "the stored setting follows the change"
     );
 }
 

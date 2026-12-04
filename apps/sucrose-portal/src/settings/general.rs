@@ -24,8 +24,8 @@ use sucrose_ipc::portal::{
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, on_choice, select_box, select_box_visible, set_choices,
-    show_choice, slider_percent,
+    choice_select, control_state, footer_line, label_text, not_supported_text, on_choice, select_box,
+    select_box_visible, set_choices, show_choice, slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -72,7 +72,7 @@ pub fn backdrop_options(supported: bool, os: &str) -> Vec<BackdropOption> {
 }
 
 /// The display name of an `std::env::consts::OS` value.
-fn os_display(os: &str) -> String {
+pub(super) fn os_display(os: &str) -> String {
     match os {
         "windows" => "Windows".to_owned(),
         "macos" => "macOS".to_owned(),
@@ -276,8 +276,8 @@ pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
 /// Scheduler, or no Userinit value for Priority, the option stays visible and says so (D-002); an option with a reason
 /// cannot be chosen, so it opens no dialog and sends nothing.
 pub fn startup_options(scheduler_startup: bool, priority_startup: bool) -> Vec<Choice<StartupMode>> {
-    // The sentence a backdrop this OS lacks carries, until 05-11 adds the general key.
-    let unavailable = || reason_text(&BackdropReason::UnavailableOn(os_display(std::env::consts::OS)));
+    // The shared sentence of a feature this OS lacks (the Wallpaper page rows use it too).
+    let unavailable = not_supported_text;
     [
         (
             StartupMode::None,

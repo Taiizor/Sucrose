@@ -67,6 +67,13 @@ pub fn label_text(key: &str) -> SharedString {
     tr_label(key)
 }
 
+/// The sentence a feature this OS lacks carries ("Not available on Windows"): the startup options and the Wallpaper page rows
+/// say it the same way when the platform's capability is false (D-002).
+pub fn not_supported_text() -> SharedString {
+    let os = super::general::os_display(std::env::consts::OS);
+    crate::i18n::tr_with("Portal.WallpaperSettingPage.NotSupported", &[("os", &os)])
+}
+
 /// What a row's controls can do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlState {

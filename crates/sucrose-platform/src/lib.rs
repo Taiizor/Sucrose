@@ -287,6 +287,10 @@ pub struct Capabilities {
     /// [`Platform::screen_saver_running`], [`LoopSignals`]): the lock, sleep, user switch, log out and screen saver
     /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
     pub performance_signals: bool,
+    /// The system can be kept awake while a wallpaper plays ([`Platform::set_thread_awake`]): the Stay Awake row (DESK-11).
+    /// Windows only until Phases 6 and 7 add their own call; where this is `false` the row is shown turned off with the
+    /// reason, never faked (D-002).
+    pub keep_awake: bool,
 }
 
 /// A processor architecture Sucrose is built for, as the prerequisites of the engines name it.
@@ -788,6 +792,24 @@ pub trait Platform: Send + Sync {
     fn userinit_exists(&self, exe: &Path) -> Result<bool, PlatformError> {
         let _ = exe;
         Ok(false)
+    }
+
+    /// Asks the OS, for the calling thread, to keep the system and the display awake (`true`) or withdraws that request
+    /// (`false`). The request belongs to the thread that made it and ends with it, so the caller keeps one thread for it
+    /// (the keep-awake module, DESK-11). No elevation is involved.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Capabilities::keep_awake`] is false; [`PlatformError::Failed`] when the OS
+    /// refused the request.
+    fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
+        let _ = on;
+        Err(PlatformError::Unsupported("keeping the system awake"))
+    }
+
+    /// The execution state the whole system holds now (the `ES_*` bits that every program's request adds up to), or `None`
+    /// where there is none: what a test reads to see that a request of this process reached the OS. Needs no elevation.
+    fn system_execution_state(&self) -> Option<u32> {
+        None
     }
 }
 

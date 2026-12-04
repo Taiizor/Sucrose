@@ -59,6 +59,7 @@ use crate::{
     governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
     i18n,
     install::{InstallStage, InstallWorker, Prerequisite, SystemSteps},
+    keep_awake::{self, KeepAwake},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
     lifecycle::{Closing, should_exit, start_actions},
     modules::{
@@ -432,6 +433,14 @@ fn parse_destination(text: &str) -> Result<PathBuf, MoveOutcome> {
     } else {
         Err(MoveOutcome::Refused(MoveRefusal::Missing))
     }
+}
+
+/// Brings the keep-awake module in step with the state of the service (DESK-11): the setting, the wallpapers that show a
+/// frame and play, and what a performance rule does to them. The one place that starts, holds, releases or drops it; a
+/// service that is closing wants nothing held.
+fn refresh_keep_awake(module: &mut Option<KeepAwake>, host: &SettingsHost, fleet: &Fleet, quitting: bool) {
+    let stay_awake = host.settings().engine.stay_awake && !quitting;
+    keep_awake::follow(module, stay_awake, fleet.playing.len(), fleet.rule_state());
 }
 
 /// Whether the service acts on a Portal request once it is closing (WR-02): only the startup read, which changes nothing.
@@ -2180,6 +2189,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The memory report exists only while a Portal is connected (D-19): nothing runs until one registers.
     let mut memory = MemoryModule::default();
     module_off("memory");
+    // The keep-awake thread exists only while Stay Awake is on (D-008): with the setting off nothing is created, and the
+    // module says so once.
+    let mut keep_awake: Option<KeepAwake> = None;
+    if host.settings().engine.stay_awake {
+        refresh_keep_awake(&mut keep_awake, &host, &fleet, false);
+    } else {
+        module_off(keep_awake::MODULE);
+    }
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
@@ -3616,6 +3633,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             &network_adapters,
         );
         inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
+        // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
+        // first frame, an exit and a rule all reach the one place that holds or releases the request.
+        refresh_keep_awake(&mut keep_awake, &host, &fleet, quitting);
         flow
     });
     drop(tray);

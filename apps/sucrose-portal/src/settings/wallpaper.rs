@@ -23,7 +23,7 @@ use sucrose_ipc::portal::{
 use super::arguments::{ArgumentsEditor, saved_list};
 use super::row::{
     Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, control_state, footer_line,
-    label_text, on_choice, select_box, set_choices, show_choice,
+    label_text, not_supported_text, on_choice, select_box, set_choices, show_choice,
 };
 use crate::{
     dialogs::{
@@ -615,6 +615,8 @@ pub struct WallpaperPage {
     screen_layout: ChoiceSelect<ScreenArea>,
     /// The Stretch Mode select.
     stretch: ChoiceSelect<Stretch>,
+    /// Whether this OS can keep the system awake (`Capabilities::keep_awake`).
+    awake_supported: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -634,6 +636,8 @@ impl WallpaperPage {
         let input_module = choice_select(input_module_choices(), None, window, cx);
         let screen_layout = choice_select(screen_layout_choices(), None, window, cx);
         let stretch = choice_select(stretch_choices(), None, window, cx);
+        // Read once, like the other capabilities: where this OS cannot do a thing, its row says so (D-002).
+        let capabilities = sucrose_platform::current().capabilities();
         let mut subscriptions: Vec<Subscription> = EngineRow::ALL
             .into_iter()
             .map(|row| {
@@ -667,6 +671,7 @@ impl WallpaperPage {
             input_module,
             screen_layout,
             stretch,
+            awake_supported: capabilities.keep_awake,
             _subscriptions: subscriptions,
         }
     }
@@ -924,7 +929,8 @@ impl WallpaperPage {
         .control(select_box(&self.stretch, state.disabled()), SELECT_WIDTH)
         .state(state)
         .build(cx);
-        let mut rows = vec![interaction, screen_layout, stretch];
+        let stay_awake = self.stay_awake_row(state, cx);
+        let mut rows = vec![interaction, screen_layout, stretch, stay_awake];
         for flag in Flag::ALL {
             let (_, title, description) = flag.keys();
             let on = settings.as_ref().is_some_and(|s| flag.value(s));
@@ -936,6 +942,30 @@ impl WallpaperPage {
             );
         }
         super::group(tr("Portal.SettingsPage.GroupWallpaper"), rows)
+    }
+
+    /// The Stay Awake row: a switch that saves at once. Where this OS cannot keep the system awake the switch is off and
+    /// the row says so.
+    fn stay_awake_row(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.as_ref().is_some_and(|s| s.stay_awake);
+        let title = "Portal.WallpaperSettingPage.StayAwake";
+        let switch = Switch::new("wallpaper-stay-awake")
+            .checked(on && self.awake_supported)
+            .disabled(state.disabled() || !self.awake_supported)
+            .accessibility_label(label_text(title))
+            .on_click(cx.listener(|this, value: &bool, _, _| this.send(SettingChange::StayAwake(*value))));
+        let mut row = SettingRow::new(tr(title), Some(tr("Portal.WallpaperSettingPage.StayAwake.Description")))
+            .control(switch, 40.)
+            .state(state);
+        if !self.awake_supported {
+            row = row.status(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(not_supported_text()),
+            );
+        }
+        row.build(cx)
     }
 
     /// The row of `row`: title, description and the engine select; when the chosen engine cannot be used the footer

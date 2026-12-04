@@ -445,6 +445,7 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::VolumeSilent(value) => settings.engine.volume_silent = *value,
         SettingChange::VolumeSilentSensitivity(value) => settings.engine.volume_silent_sensitivity = *value,
         SettingChange::Culture(value) => settings.general.culture.clone_from(value),
+        SettingChange::StayAwake(value) => settings.engine.stay_awake = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -556,6 +557,7 @@ fn view_of(settings: &Settings) -> PortalSettings {
             .as_deref()
             .and_then(Language::from_code)
             .map(|language| language.code().to_owned()),
+        stay_awake: settings.engine.stay_awake,
     }
 }
 
@@ -749,6 +751,33 @@ mod tests {
         assert_eq!(json["Engine"]["InputType"], "OnlyKeyboard");
         assert_eq!(json["Engine"]["InputModuleType"], "RawInput");
         assert_eq!(json["Engine"]["InputDesktop"], true);
+    }
+
+    #[test]
+    fn a_stay_awake_change_is_stored_under_its_legacy_key_and_shown() {
+        let scratch = Scratch::new("stay-awake");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        assert!(!host.view().stay_awake, "Stay Awake is off until it is turned on");
+        assert_eq!(
+            validate(SettingChange::StayAwake(true)),
+            Ok(SettingChange::StayAwake(true))
+        );
+
+        assert_eq!(
+            host.apply(SettingChange::StayAwake(true)),
+            Ok(SettingChange::StayAwake(true))
+        );
+
+        assert!(host.view().stay_awake);
+        assert!(host.settings().engine.stay_awake);
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Engine"]["StayAwake"], true);
+        assert_eq!(
+            host.apply(SettingChange::StayAwake(false)),
+            Ok(SettingChange::StayAwake(false))
+        );
+        assert!(!host.view().stay_awake);
     }
 
     #[test]

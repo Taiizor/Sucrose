@@ -15,6 +15,7 @@ mod fullscreen;
 mod governor;
 mod i18n;
 mod install;
+mod keep_awake;
 mod library_ops;
 mod lifecycle;
 mod modules;

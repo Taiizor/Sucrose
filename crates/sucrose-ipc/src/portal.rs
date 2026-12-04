@@ -749,6 +749,9 @@ pub enum SettingChange {
     /// one of the 25 two-letter codes. The service accepts only those, stores the code in capitals as the legacy file does
     /// and tells every Portal; each Portal applies it at once. Appended after [`SettingChange::VolumeSilentSensitivity`].
     Culture(Option<String>),
+    /// Whether the system is kept awake while a wallpaper plays (`Engine.StayAwake`, DESK-11): saved and applied at once
+    /// by the keep-awake module, which exists only while this is on. Appended after [`SettingChange::Culture`].
+    StayAwake(bool),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -960,6 +963,8 @@ pub struct PortalSettings {
     pub sound: SoundView,
     /// The stored language code (`General.Culture`, two capital letters), `None` when the OS language is followed (UI-06).
     pub culture: Option<String>,
+    /// Whether the system is kept awake while a wallpaper plays (DESK-11).
+    pub stay_awake: bool,
 }
 
 impl Default for PortalSettings {
@@ -1008,6 +1013,7 @@ impl Default for PortalSettings {
             performance: Box::default(),
             sound: SoundView::default(),
             culture: None,
+            stay_awake: false,
         }
     }
 }
@@ -1056,6 +1062,7 @@ impl PortalSettings {
             SettingChange::ScreenType(value) => self.screen_type = *value,
             SettingChange::StretchType(value) => self.stretch = *value,
             SettingChange::Culture(value) => self.culture.clone_from(value),
+            SettingChange::StayAwake(value) => self.stay_awake = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -1335,6 +1342,28 @@ mod tests {
             shown.apply(&change);
             assert_eq!(shown, PortalSettings { culture, ..view() });
         }
+    }
+
+    #[test]
+    fn a_stay_awake_change_round_trips_and_changes_only_that_field_of_the_view() {
+        for on in [true, false] {
+            let change = SettingChange::StayAwake(on);
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let mut shown = PortalSettings {
+                stay_awake: !on,
+                ..view()
+            };
+            shown.apply(&change);
+            assert_eq!(
+                shown,
+                PortalSettings {
+                    stay_awake: on,
+                    ..view()
+                }
+            );
+        }
+        assert!(!view().stay_awake, "Stay Awake is off until the user turns it on");
     }
 
     #[test]
@@ -1847,6 +1876,7 @@ mod tests {
             SettingChange::VolumeSilent(false),
             SettingChange::VolumeSilentSensitivity(0),
             SettingChange::Culture(None),
+            SettingChange::StayAwake(false),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");
