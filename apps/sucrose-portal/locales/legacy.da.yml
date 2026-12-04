@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Prioritet"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Planlagt"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Jeg Forstår"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Du skal have administrative rettigheder for at ændre opstartstilstanden."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Adgangsrettigheder Advarsel"
 "Portal.GeneralSettingPage.EngineVolume": "Lydjustering"

@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Prioriterad"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Planerad"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Förstått"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Du behöver administratörsbehörighet för att ändra startstatus."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Administratörsbehörighetsvarning"
 "Portal.GeneralSettingPage.EngineVolume": "Ljudvolym"

@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "일반"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "우선 순위"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "스케줄러"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "알겠습니다"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "시작 상태를 변경하려면 관리자 권한이 필요합니다."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "관리자 권한 경고"
 "Portal.GeneralSettingPage.EngineVolume": "음량"

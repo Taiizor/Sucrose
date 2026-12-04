@@ -132,6 +132,7 @@
 "Portal.GeneralSettingPage.PrivateLibrary.Busy": "Another change is still running. Try again in a moment."
 "Portal.GeneralSettingPage.PrivateLibrary.MoveFailed": "The library couldn't be moved. Your previous location is unchanged."
 "Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry": "The classic Sucrose app is also set to start at sign-in. Both apps will start together."
+"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Keep Current Startup"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirmTitle": "Turn on Priority startup?"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirmBody": "Priority startup changes a Windows sign-in setting that applies to every user of this computer. Windows will ask for administrator permission. You can switch back to Normal startup at any time."
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Turn On Priority Startup"

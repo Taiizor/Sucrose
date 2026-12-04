@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "通常"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "優先"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "スケジューラ"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "了解しました"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "起動時の状態を変更するには、管理者権限が必要です。"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "管理者権限警告"
 "Portal.GeneralSettingPage.EngineVolume": "音量"

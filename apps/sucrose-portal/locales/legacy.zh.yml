@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "普通"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "优先"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "计划任务"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "明白"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "您需要管理员权限才能更改启动状态。"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "管理员权限警告"
 "Portal.GeneralSettingPage.EngineVolume": "音量"

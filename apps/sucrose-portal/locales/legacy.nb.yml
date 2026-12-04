@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Prioritet"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Planlegger"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Forstått"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Du trenger administratorrettigheter for å endre oppstartsstatusen."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Administratorrettigheter Advarsel"
 "Portal.GeneralSettingPage.EngineVolume": "Lydvolum"

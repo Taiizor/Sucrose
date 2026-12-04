@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Звичайний"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "З високим пріоритетом"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "За розкладом"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Зрозуміло"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Щоб змінити статус запуску, вам потрібні права адміністратора."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Попередження Прав Aдміністратора"
 "Portal.GeneralSettingPage.EngineVolume": "Рівень звуку"

@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Prioridade"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Agendador"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Entendi"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Você precisa de direitos de administrador para alterar o status de inicialização."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Aviso de Direitos de Administrador"
 "Portal.GeneralSettingPage.EngineVolume": "Volume do Motor"

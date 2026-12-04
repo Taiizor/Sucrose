@@ -492,6 +492,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.PrivateLibrary.Busy",
     "Portal.GeneralSettingPage.PrivateLibrary.MoveFailed",
     "Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry",
+    "Portal.GeneralSettingPage.ApplicationStartup.Warning.Close",
     "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirmTitle",
     "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirmBody",
     "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm",
@@ -1071,6 +1072,15 @@ mod tests {
         assert_eq!(&*three, "3 corrupt themes were moved to the Trash.");
         let zero = tr_count("Portal.LibraryPage.CorruptMoved", 0);
         assert!(zero.starts_with("0 corrupt themes were moved to the "), "{zero}");
+    }
+
+    #[test]
+    fn keep_button_reads_keep_current_startup() {
+        // The legacy "Understood" is replaced by the button of the Priority confirmation that sends nothing.
+        assert_eq!(
+            &*tr("Portal.GeneralSettingPage.ApplicationStartup.Warning.Close"),
+            "Keep Current Startup"
+        );
     }
 
     #[test]

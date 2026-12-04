@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normale"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Priorità"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Schedulatore"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Capito"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "È necessario disporre di diritti amministrativi per modificare lo stato di avvio."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Avviso Diritti Amministrativi"
 "Portal.GeneralSettingPage.EngineVolume": "Volume dell'Audio"

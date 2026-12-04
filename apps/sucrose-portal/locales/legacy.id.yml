@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Prioritas"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Penjadwal"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Dimengerti"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Anda memerlukan hak administrator untuk mengubah status startup."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Peringatan Hak Administrator"
 "Portal.GeneralSettingPage.EngineVolume": "Volume Suara"

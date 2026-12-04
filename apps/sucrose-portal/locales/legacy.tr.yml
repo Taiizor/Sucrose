@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Öncelikli"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Zamanlayıcı"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Anladım"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Başlangıçta çalıştır durumunu değiştirmeniz için yönetici haklarına sahip olmanız gerekmekte."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Yönetici Hakları Uyarısı"
 "Portal.GeneralSettingPage.EngineVolume": "Ses Seviyesi"

@@ -79,6 +79,9 @@ const REPLACED_KEYS: &[&str] = &[
     "Property.ColorPicker.Cancel",
     "Property.ColorPicker.Confirm",
     "Property.Type.NotSupport",
+    // The generic "Understood" becomes "Keep Current Startup", the button of the Priority confirmation that sends
+    // nothing (UI-SPEC forced-generic rule).
+    "Portal.GeneralSettingPage.ApplicationStartup.Warning.Close",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -927,6 +930,25 @@ mod tests {
         assert!(keep_key(&PORTAL, "Portal.PerformanceSettingPage.Processor"));
         assert!(keep_key(&PORTAL, "Portal.PerformanceSettingPage.Counter.Description"));
         assert!(!keep_key(&PORTAL, "Portal.PerformanceSettingPage.Counter.CounterHint"));
+    }
+
+    #[test]
+    fn keep_key_drops_the_startup_warning_close_label_phase_5_rewords() {
+        assert!(!keep_key(
+            &PORTAL,
+            "Portal.GeneralSettingPage.ApplicationStartup.Warning.Close"
+        ));
+        // The other two keys of the warning stay as the legacy resources have them.
+        assert!(keep_key(
+            &PORTAL,
+            "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message"
+        ));
+        assert!(keep_key(
+            &PORTAL,
+            "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title"
+        ));
+        // The service target has no replaced keys, so the name is Portal's alone.
+        assert!(keep_key(&SERVICE, "Launcher.CloseText"));
     }
 
     #[test]

@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Priorité"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Planificateur"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Compris"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Vous devez avoir des droits d'administrateur pour modifier l'état de démarrage."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Avertissement des Droits Administratifs"
 "Portal.GeneralSettingPage.EngineVolume": "Volume du Moteur"

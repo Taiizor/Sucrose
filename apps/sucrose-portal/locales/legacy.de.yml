@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Priorität"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Zeitplan"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Verstanden"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Um den Startmodus zu ändern, benötigen Sie Administratorrechte."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Administratorrechte Warnung"
 "Portal.GeneralSettingPage.EngineVolume": "Motorenlautstärke"

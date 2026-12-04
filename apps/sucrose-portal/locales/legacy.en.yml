@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Normal"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Priority"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Scheduler"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Understood"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "You need administrator rights to change the startup status."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Administrator Rights Warning"
 "Portal.GeneralSettingPage.EngineVolume": "Engine Volume"

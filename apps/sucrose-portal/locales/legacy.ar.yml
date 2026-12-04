@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "عادي"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "أولوية"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "المجدوِل"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "حسنًا"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "تحتاج إلى صلاحيات المسؤول لتغيير حالة بدء التشغيل."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "تحذير صلاحيات المسؤول"
 "Portal.GeneralSettingPage.EngineVolume": "مستوى صوت المحرّك"

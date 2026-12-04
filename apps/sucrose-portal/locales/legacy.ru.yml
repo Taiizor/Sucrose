@@ -159,7 +159,6 @@
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal": "Обычные"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority": "Приоритетные"
 "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler": "Планировщик"
-"Portal.GeneralSettingPage.ApplicationStartup.Warning.Close": "Понял"
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Message": "Вам нужны права администратора для изменения состояния запуска."
 "Portal.GeneralSettingPage.ApplicationStartup.Warning.Title": "Предупреждение о Правах Администратора"
 "Portal.GeneralSettingPage.EngineVolume": "Громкость звука"
