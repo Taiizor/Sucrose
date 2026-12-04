@@ -1,0 +1,585 @@
+//! The pure side of Priority startup (TRAY-04, D-36): Sucrose's path in the Winlogon `Userinit` value.
+//!
+//! `Userinit` is a machine-wide, comma-separated list of programs Windows starts at every sign-in, and the first one
+//! must be `userinit.exe`: a wrong value can keep every user from signing in. So every change goes through the
+//! transforms and the sequence here, which run (and are tested) on every OS, and the registry code behind
+//! `os_windows/userinit.rs` only implements [`UserinitStore`]:
+//!
+//! - the value is read and changed as text token by token, every token and its order kept, the trailing comma kept;
+//! - nothing is written when no token is `userinit.exe`, when the value is not a plain string, or when the change
+//!   would leave the value as it is;
+//! - the previous value is saved before it is replaced, read back after, and written again when the read-back differs;
+//! - the work of the elevated process ([`ElevatedVerb`]) takes no path and no text from its command line: Sucrose's
+//!   own path is the one the elevated process runs from.
+
+use std::path::Path;
+
+/// The elevated process finished the verb (or had nothing to change).
+pub const EXIT_DONE: u8 = 0;
+/// The elevated process refused to write: no `userinit.exe` token, a value that is not a plain string, or a path that
+/// cannot go into the value.
+pub const EXIT_REFUSED: u8 = 2;
+/// The value read back after the write was not the one written; the original was written again.
+pub const EXIT_NOT_KEPT: u8 = 3;
+/// A registry call failed, or the original could not be written again.
+pub const EXIT_REGISTRY: u8 = 4;
+/// The process is not elevated, so it wrote nothing.
+pub const EXIT_NOT_ELEVATED: u8 = 5;
+
+/// What the elevated process of Sucrose can be asked to do. The set is closed: the elevated command line is
+/// `--elevated <verb>` and nothing else, so no path or free text ever reaches the process that holds the rights (T-05-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevatedVerb {
+    /// Appends Sucrose's own path to the Userinit value.
+    UserinitAdd,
+    /// Removes Sucrose's own path from the Userinit value.
+    UserinitRemove,
+}
+
+impl ElevatedVerb {
+    /// The argument that names the verb on the elevated command line.
+    #[must_use]
+    pub const fn as_arg(self) -> &'static str {
+        match self {
+            Self::UserinitAdd => "userinit-add",
+            Self::UserinitRemove => "userinit-remove",
+        }
+    }
+
+    /// The verb an argument names; nothing else is a verb, so a path or any other text is refused.
+    #[must_use]
+    pub fn parse(arg: &str) -> Option<Self> {
+        [Self::UserinitAdd, Self::UserinitRemove]
+            .into_iter()
+            .find(|verb| verb.as_arg() == arg)
+    }
+}
+
+/// Why the Userinit value was not read, changed or written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UserinitError {
+    /// No token of the value is `userinit.exe`: the value is not the one Windows ships, so nothing is written.
+    #[error("the Userinit value has no userinit.exe token")]
+    NoUserinit,
+    /// The value is missing or is not a plain string (REG_SZ).
+    #[error("the Userinit value is missing or is not a plain string")]
+    NotPlainString,
+    /// The path cannot be a token: it is empty, names no folder, or holds a comma, a double quote or a control character.
+    #[error("the path cannot go into the Userinit value")]
+    BadPath,
+    /// A registry call failed.
+    #[error("{context} failed with OS error {code}")]
+    Registry {
+        /// What was being done.
+        context: &'static str,
+        /// The OS error code.
+        code: i32,
+    },
+    /// The value read back after the write was not the one written.
+    #[error("the Userinit value read back differs from the one written")]
+    NotKept {
+        /// Whether the original value was written again.
+        restored: bool,
+    },
+}
+
+/// What [`apply_with`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// The value already was as wanted: nothing, not even the backup, was written.
+    Unchanged,
+    /// The value was changed and reads back as wanted.
+    Written,
+}
+
+/// The Userinit value and the backup key, as [`apply_with`] uses them. The registry implements it on Windows; the tests
+/// use an in-memory store.
+pub trait UserinitStore {
+    /// The current value.
+    ///
+    /// # Errors
+    /// [`UserinitError::NotPlainString`] when it is missing or not a string, [`UserinitError::Registry`] otherwise.
+    fn read(&mut self) -> Result<String, UserinitError>;
+    /// Saves `original` (and when) before the value is replaced.
+    ///
+    /// # Errors
+    /// [`UserinitError::Registry`] when the backup cannot be written; the value is then left alone.
+    fn write_backup(&mut self, original: &str) -> Result<(), UserinitError>;
+    /// Replaces the value.
+    ///
+    /// # Errors
+    /// [`UserinitError::Registry`] when the value cannot be written.
+    fn write(&mut self, value: &str) -> Result<(), UserinitError>;
+}
+
+/// `text` without surrounding blanks and one pair of double quotes, and without the verbatim prefix Windows puts before
+/// a drive path.
+fn bare(text: &str) -> &str {
+    let text = text.trim();
+    let text = text
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(text)
+        .trim();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => text,
+    }
+}
+
+/// The tokens of a Userinit value: split on commas, blanks around a token dropped, empty tokens dropped.
+fn tokens(value: &str) -> Vec<&str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// The value made of `tokens`: comma separated, with the trailing comma Windows' own value has.
+fn join(tokens: &[&str]) -> String {
+    let mut value = tokens.join(",");
+    value.push(',');
+    value
+}
+
+/// Whether a token is `userinit.exe`: its file name, quotes ignored, ASCII case ignored.
+fn is_userinit(token: &str) -> bool {
+    bare(token)
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("userinit.exe"))
+}
+
+/// Whether some token of `value` is `userinit.exe`.
+#[must_use]
+pub fn has_userinit(value: &str) -> bool {
+    tokens(value).into_iter().any(is_userinit)
+}
+
+/// `path` as a comparison key: quotes and verbatim prefix dropped, ASCII lower case, and a `.dll` ending read as
+/// `.exe` (the C# app wrote its token with the extension forced to `.exe`, so its own removal never matched).
+fn key(path: &str) -> String {
+    let mut key = bare(path).to_ascii_lowercase();
+    if let Some(stem) = key.strip_suffix(".dll") {
+        key = format!("{stem}.exe");
+    }
+    key
+}
+
+/// Whether two paths name the same file as far as the Userinit value is concerned: quotes, ASCII case and the legacy
+/// `.dll`/`.exe` spelling are ignored.
+#[must_use]
+pub fn same_path(a: &str, b: &str) -> bool {
+    key(a) == key(b)
+}
+
+/// `path` as a token: in double quotes when it holds a blank (and is not quoted yet), as it is otherwise.
+#[must_use]
+pub fn quote_if_needed(path: &str) -> String {
+    let path = path.trim();
+    let quoted = path.len() > 1 && path.starts_with('"') && path.ends_with('"');
+    if !quoted && path.chars().any(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Checks `ours` can be a token: not empty, a path with a folder, and none of the characters that would split or
+/// break the value.
+fn checked(ours: &str) -> Result<&str, UserinitError> {
+    let path = bare(ours);
+    let usable =
+        !path.is_empty() && path.contains(['\\', '/']) && !path.chars().any(|c| c == ',' || c == '"' || c.is_control());
+    if usable { Ok(path) } else { Err(UserinitError::BadPath) }
+}
+
+/// Whether some token of `current` is `ours` (see [`same_path`]).
+#[must_use]
+pub fn has_token(current: &str, ours: &str) -> bool {
+    tokens(current).into_iter().any(|token| same_path(token, ours))
+}
+
+/// `current` with `ours` added: every token kept in order, `ours` last, the value ending with a comma. When a
+/// token already is `ours` the value is returned as it is, so nothing is written for it.
+///
+/// # Errors
+/// [`UserinitError::NoUserinit`] when no token is `userinit.exe`; [`UserinitError::BadPath`] when `ours` cannot be a token.
+pub fn add_token(current: &str, ours: &str) -> Result<String, UserinitError> {
+    let path = checked(ours)?;
+    let kept = tokens(current);
+    if !kept.iter().copied().any(is_userinit) {
+        return Err(UserinitError::NoUserinit);
+    }
+    if has_token(current, path) {
+        return Ok(current.to_owned());
+    }
+    let ours = quote_if_needed(path);
+    let mut all = kept;
+    all.push(&ours);
+    Ok(join(&all))
+}
+
+/// `current` without the tokens that are `ours` (see [`same_path`]); every other token, the C# Launcher's included,
+/// stays in order and the value ends with a comma. When no token is `ours` the value is returned as it is.
+#[must_use]
+pub fn remove_tokens(current: &str, ours: &str) -> String {
+    let all = tokens(current);
+    let kept: Vec<&str> = all.iter().copied().filter(|token| !same_path(token, ours)).collect();
+    if kept.len() == all.len() {
+        current.to_owned()
+    } else {
+        join(&kept)
+    }
+}
+
+/// The change of one value, written once for the registry and the tests: read, compute, return when nothing changes,
+/// save the original, write, read back, and write the original again when the read-back differs. The value written
+/// always has a `userinit.exe` token, whatever `transform` returns.
+///
+/// # Errors
+/// What the store or the transform report; [`UserinitError::NotKept`] when the read-back differs.
+pub fn apply_with(
+    store: &mut impl UserinitStore,
+    transform: impl FnOnce(&str) -> Result<String, UserinitError>,
+) -> Result<Applied, UserinitError> {
+    let original = store.read()?;
+    let wanted = transform(&original)?;
+    if wanted == original {
+        return Ok(Applied::Unchanged);
+    }
+    if !has_userinit(&wanted) {
+        return Err(UserinitError::NoUserinit);
+    }
+    store.write_backup(&original)?;
+    store.write(&wanted)?;
+    if store.read().is_ok_and(|kept| kept == wanted) {
+        return Ok(Applied::Written);
+    }
+    let restored = store.write(&original).is_ok();
+    Err(UserinitError::NotKept { restored })
+}
+
+/// The work of the elevated process: `verb` for `exe` (the process's own path) on `store`, and the exit code that tells
+/// the caller what came of it ([`EXIT_DONE`] and the others). A process that is not elevated touches nothing.
+pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut impl UserinitStore) -> u8 {
+    if !elevated {
+        return EXIT_NOT_ELEVATED;
+    }
+    let Some(ours) = exe.to_str() else {
+        return EXIT_REFUSED;
+    };
+    let outcome = apply_with(store, |current| match verb {
+        ElevatedVerb::UserinitAdd => add_token(current, ours),
+        ElevatedVerb::UserinitRemove => Ok(remove_tokens(current, ours)),
+    });
+    match outcome {
+        Ok(_) => EXIT_DONE,
+        Err(UserinitError::NoUserinit | UserinitError::NotPlainString | UserinitError::BadPath) => EXIT_REFUSED,
+        Err(UserinitError::NotKept { restored: true }) => EXIT_NOT_KEPT,
+        Err(UserinitError::NotKept { restored: false } | UserinitError::Registry { .. }) => EXIT_REGISTRY,
+    }
+}
+
+/// What an exit code of the elevated process means to the caller of [`crate::Platform::run_elevated`].
+///
+/// # Errors
+/// [`crate::ElevateError::Refused`] for 2, [`crate::ElevateError::NotKept`] for 3 and [`crate::ElevateError::Failed`] for
+/// every other code that is not [`EXIT_DONE`] (4 a registry error, 5 a process that was not elevated).
+pub fn elevate_result(code: u32) -> Result<(), crate::ElevateError> {
+    use crate::ElevateError;
+    match u8::try_from(code) {
+        Ok(EXIT_DONE) => Ok(()),
+        Ok(EXIT_REFUSED) => Err(ElevateError::Refused),
+        Ok(EXIT_NOT_KEPT) => Err(ElevateError::NotKept),
+        Ok(EXIT_REGISTRY) => Err(ElevateError::Failed("a registry call failed".to_owned())),
+        Ok(EXIT_NOT_ELEVATED) => Err(ElevateError::Failed("the process was not elevated".to_owned())),
+        _ => Err(ElevateError::Failed(format!(
+            "the elevated process ended with code {code}"
+        ))),
+    }
+}
+
+/// The Userinit value now, read-only; an error where there is none (every OS but Windows) or it cannot be read.
+///
+/// # Errors
+/// [`UserinitError::NotPlainString`] when the value is missing, not a string or not available on this OS.
+pub fn current_value() -> Result<String, UserinitError> {
+    crate::imp::userinit_value()
+}
+
+/// `secs` seconds after 1970-01-01 as an ISO 8601 UTC time (`2026-12-04T10:20:30Z`), for the time the backup was saved.
+#[must_use]
+pub fn iso_utc(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rest = secs % 86_400;
+    // The civil-from-days algorithm (days since 1970-01-01 to year, month, day).
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULT: &str = r"C:\WINDOWS\system32\userinit.exe,";
+    const OURS: &str = r"C:\Users\someone\AppData\Local\Sucrose\sucrose.exe";
+
+    /// A store in memory that records its calls, and can be told to read back something else.
+    struct Memory {
+        value: String,
+        backup: Option<String>,
+        calls: Vec<String>,
+        /// The value every read after the first write returns instead of the real one.
+        read_back: Option<String>,
+        wrote: bool,
+    }
+
+    impl Memory {
+        fn new(value: &str) -> Self {
+            Self {
+                value: value.to_owned(),
+                backup: None,
+                calls: Vec::new(),
+                read_back: None,
+                wrote: false,
+            }
+        }
+    }
+
+    impl UserinitStore for Memory {
+        fn read(&mut self) -> Result<String, UserinitError> {
+            self.calls.push("read".to_owned());
+            match (&self.read_back, self.wrote) {
+                (Some(other), true) => Ok(other.clone()),
+                _ => Ok(self.value.clone()),
+            }
+        }
+
+        fn write_backup(&mut self, original: &str) -> Result<(), UserinitError> {
+            self.calls.push("backup".to_owned());
+            self.backup = Some(original.to_owned());
+            Ok(())
+        }
+
+        fn write(&mut self, value: &str) -> Result<(), UserinitError> {
+            self.calls.push(format!("write {value}"));
+            self.value = value.to_owned();
+            // The read-back stays the other value only until the original is written again.
+            self.wrote = self.read_back.is_none() || value != DEFAULT;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn userinit_apply_backs_up_before_writing() {
+        let mut store = Memory::new(DEFAULT);
+
+        let applied = apply_with(&mut store, |current| add_token(current, OURS));
+
+        assert_eq!(applied, Ok(Applied::Written));
+        let wanted = format!("{DEFAULT}{OURS},");
+        assert_eq!(
+            store.calls,
+            [
+                "read".to_owned(),
+                "backup".to_owned(),
+                format!("write {wanted}"),
+                "read".to_owned()
+            ],
+            "read, backup, write, read back"
+        );
+        assert_eq!(
+            store.backup.as_deref(),
+            Some(DEFAULT),
+            "the backup holds the value before the change"
+        );
+        assert_eq!(store.value, wanted);
+    }
+
+    #[test]
+    fn userinit_apply_restores_the_original_on_a_read_back_mismatch() {
+        let mut store = Memory::new(DEFAULT);
+        store.read_back = Some(r"C:\other\userinit.exe,".to_owned());
+
+        let applied = apply_with(&mut store, |current| add_token(current, OURS));
+
+        assert_eq!(applied, Err(UserinitError::NotKept { restored: true }));
+        assert_eq!(store.value, DEFAULT, "the original was written again");
+        assert_eq!(
+            store.calls.last().map(String::as_str),
+            Some(format!("write {DEFAULT}").as_str())
+        );
+    }
+
+    #[test]
+    fn userinit_add_when_present_writes_nothing() {
+        let present = format!("{DEFAULT}{OURS},");
+        let mut store = Memory::new(&present);
+
+        let applied = apply_with(&mut store, |current| add_token(current, OURS));
+
+        assert_eq!(applied, Ok(Applied::Unchanged));
+        assert_eq!(store.calls, ["read"], "no backup and no write");
+        assert_eq!(store.backup, None);
+    }
+
+    #[test]
+    fn userinit_remove_when_absent_writes_nothing() {
+        let mut store = Memory::new(DEFAULT);
+
+        let applied = apply_with(&mut store, |current| Ok(remove_tokens(current, OURS)));
+
+        assert_eq!(applied, Ok(Applied::Unchanged));
+        assert_eq!(store.calls, ["read"], "no backup and no write");
+    }
+
+    #[test]
+    fn userinit_without_a_userinit_token_is_never_written() {
+        let mut store = Memory::new(r"C:\tools\other.exe,");
+
+        let applied = apply_with(&mut store, |current| add_token(current, OURS));
+
+        assert_eq!(applied, Err(UserinitError::NoUserinit));
+        assert_eq!(store.calls, ["read"]);
+        // A transform that would drop the token is refused before the write as well.
+        let mut store = Memory::new(DEFAULT);
+        let applied = apply_with(&mut store, |_| Ok("C:\\x\\y.exe,".to_owned()));
+        assert_eq!(applied, Err(UserinitError::NoUserinit));
+        assert_eq!(store.calls, ["read"], "nothing is written");
+    }
+
+    #[test]
+    fn userinit_a_failed_backup_leaves_the_value_alone() {
+        struct NoBackup(Memory);
+        impl UserinitStore for NoBackup {
+            fn read(&mut self) -> Result<String, UserinitError> {
+                self.0.read()
+            }
+            fn write_backup(&mut self, _: &str) -> Result<(), UserinitError> {
+                self.0.calls.push("backup".to_owned());
+                Err(UserinitError::Registry {
+                    context: "backup",
+                    code: 5,
+                })
+            }
+            fn write(&mut self, value: &str) -> Result<(), UserinitError> {
+                self.0.write(value)
+            }
+        }
+        let mut store = NoBackup(Memory::new(DEFAULT));
+
+        let applied = apply_with(&mut store, |current| add_token(current, OURS));
+
+        assert!(matches!(applied, Err(UserinitError::Registry { .. })));
+        assert_eq!(store.0.calls, ["read", "backup"], "no write without a backup");
+        assert_eq!(store.0.value, DEFAULT);
+    }
+
+    #[test]
+    fn userinit_a_process_that_is_not_elevated_touches_nothing() {
+        let mut store = Memory::new(DEFAULT);
+
+        for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+            assert_eq!(
+                run_verb_with(verb, false, Path::new(OURS), &mut store),
+                EXIT_NOT_ELEVATED
+            );
+        }
+
+        assert!(store.calls.is_empty(), "not even a read: {:?}", store.calls);
+    }
+
+    #[test]
+    fn userinit_verbs_map_their_outcome_to_the_documented_exit_codes() {
+        let exe = Path::new(OURS);
+        let mut store = Memory::new(DEFAULT);
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitAdd, true, exe, &mut store),
+            EXIT_DONE
+        );
+        assert!(has_token(&store.value, OURS));
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitAdd, true, exe, &mut store),
+            EXIT_DONE,
+            "twice"
+        );
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitRemove, true, exe, &mut store),
+            EXIT_DONE
+        );
+        assert_eq!(store.value, DEFAULT);
+
+        let mut no_userinit = Memory::new("C:\\a\\b.exe,");
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitAdd, true, exe, &mut no_userinit),
+            EXIT_REFUSED
+        );
+
+        let mut mismatch = Memory::new(DEFAULT);
+        mismatch.read_back = Some("C:\\a\\userinit.exe,".to_owned());
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitAdd, true, exe, &mut mismatch),
+            EXIT_NOT_KEPT
+        );
+        assert_eq!(mismatch.value, DEFAULT);
+    }
+
+    #[test]
+    fn userinit_exit_codes_map_to_elevate_errors() {
+        use crate::ElevateError;
+        assert_eq!(elevate_result(0), Ok(()));
+        assert_eq!(elevate_result(2), Err(ElevateError::Refused));
+        assert_eq!(elevate_result(3), Err(ElevateError::NotKept));
+        for code in [1, 4, 5, 64, 255, 256, 0x8000_0000] {
+            assert!(matches!(elevate_result(code), Err(ElevateError::Failed(_))), "{code}");
+        }
+    }
+
+    #[test]
+    fn userinit_the_closed_verb_set_takes_no_path() {
+        assert_eq!(ElevatedVerb::parse("userinit-add"), Some(ElevatedVerb::UserinitAdd));
+        assert_eq!(
+            ElevatedVerb::parse("userinit-remove"),
+            Some(ElevatedVerb::UserinitRemove)
+        );
+        for other in [
+            "",
+            "userinit-add ",
+            "USERINIT-ADD",
+            r"C:\x",
+            "userinit-add=C:\\x",
+            "--elevated",
+        ] {
+            assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
+        }
+        for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+            assert_eq!(ElevatedVerb::parse(verb.as_arg()), Some(verb));
+        }
+    }
+
+    #[test]
+    fn userinit_iso_time_is_utc_with_a_calendar() {
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_utc(951_782_400 + 86_399), "2000-02-29T23:59:59Z");
+        assert_eq!(iso_utc(1_796_378_430), "2026-12-04T10:00:30Z");
+    }
+}

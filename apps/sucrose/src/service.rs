@@ -331,6 +331,15 @@ const MOVE_CLOSE_GRACE_MS: u32 = 4000;
 /// The loop timer that ends the wait for a renderer's answer to Open DevTools (7; 1 to 6 are taken above).
 const DEVTOOLS_TIMER: u32 = 7;
 
+/// The loop timer that ends the exit's wait for a startup request (10; 9 is the sound module's): Priority startup runs
+/// behind the OS's elevation prompt, which waits for the user, so a service that is closing may not wait for it without a
+/// limit.
+const STARTUP_EXIT_TIMER: u32 = 10;
+
+/// How long a closing service waits for a startup request on its worker (a prompt left open, or an elevated step that
+/// hangs) before it exits anyway.
+const STARTUP_EXIT_WAIT_MS: u32 = 20_000;
+
 /// The loop timer of the property writes (8): the working copy of an edited theme is written at most every 300 ms.
 const PROPERTIES_TIMER: u32 = 8;
 
@@ -445,6 +454,23 @@ fn quitting_answer(request: &PortalRequest) -> Option<PortalEvent> {
 /// writes a start entry would leave the entry without its setting.
 fn may_exit(done: bool, moving: bool, startup_running: bool) -> bool {
     done && !moving && !startup_running
+}
+
+/// Whether a startup request on its worker still holds the exit: it does until it ends or the exit gave up waiting for
+/// it ([`STARTUP_EXIT_WAIT_MS`]). Giving up can leave an entry written without its setting (the elevated step of
+/// Priority finished after the service left); the user chooses the mode again to repair it.
+fn startup_holds_exit(running: bool, gave_up: bool) -> bool {
+    running && !gave_up
+}
+
+/// Whether the bounded wait for a startup request has to be armed now: once, when the service is ready to exit and only
+/// the startup request holds it back.
+fn arm_startup_exit_wait(done: bool, startup_holds: bool, armed: &mut bool) -> bool {
+    if done && startup_holds && !*armed {
+        *armed = true;
+        return true;
+    }
+    false
 }
 
 /// The exit check of the main loop: [`may_exit`], saying once what the exit waits for.
@@ -2080,6 +2106,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut quit_done = false;
     // Whether the exit waiting for a library move was logged already.
     let mut exit_held = false;
+    // The exit waits for a startup request on its worker for at most STARTUP_EXIT_WAIT_MS: whether that timer runs, and
+    // whether it ran out.
+    let mut startup_exit_armed = false;
+    let mut startup_exit_gave_up = false;
     // The one Portal that is open, if any; owned by this thread so two that connect together are decided here.
     let mut portals = PortalRegistry::default();
     // When this service last started a Portal that has not registered yet, so a launcher that comes in the meantime
@@ -2892,6 +2922,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             start_startup_change(work, &startup_exe, &notifier)
                         });
                         if let Some((_, info)) = ended {
+                            // The exit no longer waits for the request that just ended.
+                            timers.kill(STARTUP_EXIT_TIMER);
+                            startup_exit_armed = false;
                             portals.send(PortalEvent::Startup(info));
                         }
                     }
@@ -3239,9 +3272,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }
             settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
             let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
-            if settle_exit(finished, fleet.library_move.is_some(), startup.running(), &mut exit_held) {
+            let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
+            if settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
                 tracing::info!("the renderers ended and the Portal is gone, the service exits");
                 return Flow::Exit;
+            }
+            if arm_startup_exit_wait(finished, startup_holds, &mut startup_exit_armed) {
+                timers.set(STARTUP_EXIT_TIMER, STARTUP_EXIT_WAIT_MS);
             }
             if check_exit
                 && !quitting
@@ -3312,10 +3349,32 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     // waited for, and one that was ended is gone.
                     closing.portal_gone();
                 }
-                if settle_exit(closing.done(), fleet.library_move.is_some(), startup.running(), &mut exit_held) {
+                let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
+                if settle_exit(closing.done(), fleet.library_move.is_some(), startup_holds, &mut exit_held) {
                     tracing::info!("Close Applications is done, the service exits");
                     return Flow::Exit;
                 }
+                if arm_startup_exit_wait(closing.done(), startup_holds, &mut startup_exit_armed) {
+                    timers.set(STARTUP_EXIT_TIMER, STARTUP_EXIT_WAIT_MS);
+                }
+            }
+            Flow::Continue
+        }
+        // A closing service waited long enough for a startup request (an elevation prompt that stays open): it exits now.
+        LoopEvent::Timer(STARTUP_EXIT_TIMER) => {
+            timers.kill(STARTUP_EXIT_TIMER);
+            startup_exit_armed = false;
+            if startup.running() {
+                tracing::warn!(
+                    "the startup request did not end in time, the service exits without it; an entry it writes later has no setting until the mode is chosen again"
+                );
+                startup_exit_gave_up = true;
+            }
+            let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
+            let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
+            if quitting && settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
+                tracing::info!("the wait for the startup request is over, the service exits");
+                return Flow::Exit;
             }
             Flow::Continue
         }
@@ -13952,6 +14011,29 @@ mod tests {
             settle_exit(true, false, false, &mut held),
             "the exit follows the answer"
         );
+    }
+
+    #[test]
+    fn the_exit_waits_for_a_startup_request_only_for_a_bounded_time() {
+        // A request on its worker holds the exit, as before.
+        assert!(startup_holds_exit(true, false));
+        assert!(!may_exit(true, false, startup_holds_exit(true, false)));
+        // The wait is armed once, when the exit is ready and only the request holds it back.
+        let mut armed = false;
+        assert!(!arm_startup_exit_wait(false, true, &mut armed), "not ready to exit yet");
+        assert!(
+            !arm_startup_exit_wait(true, false, &mut armed),
+            "no request holds the exit"
+        );
+        assert!(arm_startup_exit_wait(true, true, &mut armed));
+        assert!(!arm_startup_exit_wait(true, true, &mut armed), "only once");
+        // When the wait ran out the request no longer holds the exit: a prompt left open cannot keep the service alive.
+        assert!(!startup_holds_exit(true, true));
+        assert!(may_exit(true, false, startup_holds_exit(true, true)));
+        // A library move still holds it.
+        assert!(!may_exit(true, true, startup_holds_exit(true, true)));
+        const { assert!(STARTUP_EXIT_WAIT_MS > 0 && STARTUP_EXIT_WAIT_MS <= 60_000) };
+        const { assert!(STARTUP_EXIT_TIMER != MOVE_TIMER && STARTUP_EXIT_TIMER != DEVTOOLS_TIMER) };
     }
 
     #[test]

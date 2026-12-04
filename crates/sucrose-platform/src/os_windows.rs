@@ -4,6 +4,7 @@ mod app;
 mod audio_session;
 mod autostart;
 mod display;
+mod elevate;
 mod event_loop;
 mod foreground;
 mod gpu;
@@ -21,6 +22,7 @@ mod surface;
 mod tray;
 mod trust;
 mod url;
+mod userinit;
 
 use std::{
     io,
@@ -60,8 +62,8 @@ use windows::{
 };
 
 use crate::{
-    Arch, AutostartState, Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo,
-    Platform, PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
+    Arch, AutostartState, Capabilities, ElevateError, ElevatedVerb, ForegroundWindow, GpuAdapter, GpuPreference,
+    GpuPreferenceChange, MonitorInfo, Platform, PlatformError, SessionSnapshot, SignerInfo, TrustError, VcRedist,
 };
 
 pub use app::AppProcess;
@@ -77,6 +79,7 @@ pub(crate) use raw_input::cursor_position;
 pub(crate) use refresh::refresh_desktop;
 pub use surface::DesktopSurface;
 pub use tray::Tray;
+pub(crate) use userinit::{run_verb, userinit_value};
 
 pub(crate) struct Current;
 
@@ -92,6 +95,7 @@ impl Platform for Current {
             fullscreen_detection: true,
             autostart: true,
             scheduler_startup: true,
+            priority_startup: true,
             gpu_preference: true,
             window_backdrop: backdrop_supported(windows_build()),
             recycle_bin: true,
@@ -179,6 +183,14 @@ impl Platform for Current {
 
     fn run_installer(&self, path: &Path, args: &str) -> Result<i32, PlatformError> {
         installer::run_installer(path, args)
+    }
+
+    fn run_elevated(&self, verb: ElevatedVerb) -> Result<(), ElevateError> {
+        elevate::run_elevated(verb)
+    }
+
+    fn userinit_state(&self, exe: &Path) -> AutostartState {
+        userinit::userinit_state(exe)
     }
 
     fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {

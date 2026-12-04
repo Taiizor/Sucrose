@@ -39,18 +39,20 @@ pub mod geometry;
 pub mod icon;
 pub mod input;
 pub mod layout;
+pub mod userinit;
 
 pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{
     AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
-    enable_scheduler_task, legacy_entry, scheduler_task_exists, scheduler_task_state,
+    enable_scheduler_task, legacy_entry, run_elevated, scheduler_task_exists, scheduler_task_state, userinit_state,
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
+pub use userinit::ElevatedVerb;
 
 /// What the user chose on the tray icon (D-14, TRAY-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +264,10 @@ pub struct Capabilities {
     /// the Windows Task Scheduler. Where this is `false` the Portal shows the Scheduler option turned off with the reason
     /// ("Not available on" and the OS name), and the service has no task to read or remove (D-002).
     pub scheduler_startup: bool,
+    /// Sucrose can start with the OS before the desktop does, through the machine-wide Winlogon `Userinit` value, behind
+    /// the OS's own elevation prompt ([`Platform::run_elevated`], D-36). Windows only; elsewhere the Portal shows the
+    /// Priority option turned off with the reason.
+    pub priority_startup: bool,
     /// The window backdrop materials (Mica, Acrylic, Tabbed) can be shown behind a window (Windows 11 22H2 and later).
     /// Where this is `false` a stored backdrop is applied as none without changing the setting (D-22).
     pub window_backdrop: bool,
@@ -365,6 +371,26 @@ pub enum PlatformError {
         /// What the library reported.
         message: String,
     },
+    /// An elevated step of the OS did not do its work.
+    #[error("{0}")]
+    Elevate(#[from] ElevateError),
+}
+
+/// Why a call of [`Platform::run_elevated`] did not do its work.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ElevateError {
+    /// The user refused the OS's elevation prompt (or it could not be shown): nothing was changed.
+    #[error("the elevation prompt was refused")]
+    UacRefused,
+    /// The elevated process wrote the value, the OS did not keep it, and the original was written again.
+    #[error("the OS did not keep the changed value")]
+    NotKept,
+    /// The elevated process refused to write: the value is not one it may change.
+    #[error("the elevated process refused to change the value")]
+    Refused,
+    /// The elevated process could not be started or finished, or a registry call failed.
+    #[error("the elevated step failed: {0}")]
+    Failed(String),
 }
 
 /// Who signed a file whose signature [`Platform::verify_microsoft_signature`] accepted.
@@ -728,6 +754,33 @@ pub trait Platform: Send + Sync {
         let _ = (path, args);
         Err(PlatformError::Unsupported("installer launch"))
     }
+
+    /// Runs the verb `verb` of Sucrose's own executable elevated, through the OS's own elevation prompt (Sucrose never
+    /// elevates itself otherwise), waits for it and maps what came of it. The command line of the elevated process is
+    /// `--elevated <verb>` and nothing else. Where [`Capabilities::priority_startup`] is false the call fails.
+    ///
+    /// # Errors
+    /// [`ElevateError::UacRefused`] for a refused prompt, [`ElevateError::NotKept`] and [`ElevateError::Refused`] for what
+    /// the elevated process reports, [`ElevateError::Failed`] otherwise.
+    fn run_elevated(&self, verb: ElevatedVerb) -> Result<(), ElevateError> {
+        let _ = verb;
+        Err(ElevateError::Failed(
+            "an elevated step is not supported on this OS".to_owned(),
+        ))
+    }
+
+    /// Whether Sucrose's own path (`exe`) is a token of the machine-wide Userinit value: read without elevation. A value
+    /// that cannot be read counts as absent, and so does every OS without such a value.
+    fn userinit_state(&self, exe: &Path) -> AutostartState {
+        let _ = exe;
+        AutostartState::default()
+    }
+}
+
+/// The work of the elevated Sucrose process for `verb` (`sucrose.exe --elevated <verb>`) and its exit code (see
+/// [`userinit::EXIT_DONE`] and the other `EXIT_` constants). Writes nothing unless the process is elevated.
+pub fn run_verb(verb: ElevatedVerb) -> u8 {
+    imp::run_verb(verb)
 }
 
 /// The implementation for the OS this binary was built for.

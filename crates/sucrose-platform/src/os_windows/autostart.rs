@@ -38,23 +38,23 @@ const LEGACY_TASK: &str = crate::autostart::LEGACY_SCHEDULER_TASK;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// NUL-terminated UTF-16 for a Win32 string argument.
-fn wide(text: &str) -> Vec<u16> {
+pub(super) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn win32_error(context: &'static str, error: WIN32_ERROR) -> PlatformError {
+pub(super) fn win32_error(context: &'static str, error: WIN32_ERROR) -> PlatformError {
     PlatformError::Os {
         context,
         code: HRESULT::from_win32(error.0).0,
     }
 }
 
-fn is_missing(status: WIN32_ERROR) -> bool {
+pub(super) fn is_missing(status: WIN32_ERROR) -> bool {
     status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND
 }
 
 /// Closes a registry key when dropped.
-struct Key(HKEY);
+pub(super) struct Key(pub(super) HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -113,7 +113,7 @@ fn open_or_create(subkey: &str) -> Result<Key, PlatformError> {
 }
 
 /// The type and bytes of the value `name` of `key`; `None` when it does not exist.
-fn read_value(key: &Key, name: &str) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, PlatformError> {
+pub(super) fn read_value(key: &Key, name: &str) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, PlatformError> {
     let name = wide(name);
     let mut kind = REG_VALUE_TYPE(0);
     let mut bytes = 0_u32;
@@ -174,7 +174,7 @@ fn read_text(key: &Key, name: &str) -> Result<Option<String>, PlatformError> {
 }
 
 /// Writes the string value `name` of `key`.
-fn write_text(key: &Key, name: &str, text: &str) -> Result<(), PlatformError> {
+pub(super) fn write_text(key: &Key, name: &str, text: &str) -> Result<(), PlatformError> {
     let name = wide(name);
     let data: Vec<u8> = wide(text).iter().flat_map(|unit| unit.to_le_bytes()).collect();
     // SAFETY: `name` is NUL-terminated and `data` is the NUL-terminated UTF-16 text REG_SZ expects; both outlive the call.

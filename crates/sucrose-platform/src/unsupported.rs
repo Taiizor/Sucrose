@@ -353,6 +353,17 @@ pub(crate) fn legacy_entry() -> bool {
     false
 }
 
+/// There is no Winlogon Userinit value on these OSes.
+pub(crate) fn userinit_value() -> Result<String, crate::userinit::UserinitError> {
+    Err(crate::userinit::UserinitError::NotPlainString)
+}
+
+/// There is no Userinit value to change on these OSes, so the elevated verb has nothing it may write: it answers as a
+/// process that is not elevated does.
+pub(crate) fn run_verb(_verb: crate::ElevatedVerb) -> u8 {
+    crate::userinit::EXIT_NOT_ELEVATED
+}
+
 /// Always fails on this OS: the audio sessions cannot be read.
 pub fn audio_session_levels(_processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
     Err(PlatformError::Unsupported("reading audio session levels"))

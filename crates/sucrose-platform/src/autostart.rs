@@ -347,6 +347,21 @@ pub fn scheduler_task_exists(name: &str) -> Result<bool, PlatformError> {
     crate::current().scheduler_task_exists(name)
 }
 
+/// Runs the verb of Sucrose's own executable elevated through the OS's own prompt (Priority startup, D-36); see
+/// [`crate::Platform::run_elevated`].
+///
+/// # Errors
+/// What [`crate::Platform::run_elevated`] reports.
+pub fn run_elevated(verb: crate::ElevatedVerb) -> Result<(), crate::ElevateError> {
+    crate::current().run_elevated(verb)
+}
+
+/// Whether Sucrose's own path is a token of the machine-wide Userinit value (Priority startup): read without elevation,
+/// absent when the value cannot be read and on every OS without one.
+pub fn userinit_state(exe: &Path) -> AutostartState {
+    crate::current().userinit_state(exe)
+}
+
 /// Whether the C# app has a start entry (the Run value "Sucrose" or its scheduled task) on Windows; false elsewhere.
 /// Read-only, and it may start a short-lived process, so the caller runs it off the UI thread and only when asked.
 pub fn legacy_entry() -> bool {

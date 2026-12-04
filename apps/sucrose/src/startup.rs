@@ -1,9 +1,13 @@
 //! Starting with the OS, the service's side (TRAY-03, TRAY-04, D-08, D-35): what a `SetStartup` request does to Sucrose's
 //! own start entries and the settings, and what the Portal is told afterwards.
 //!
-//! Normal (the Run value) and Scheduler (the task `\Sucrose\Sucrose.Service`) work; Priority waits for its own plan: asking
-//! for it changes nothing. Exactly one entry stays after a change, the chosen mode's: the new entry is written first,
-//! the other modes' entries are removed after, so a failure never leaves the machine without the stored mode's entry.
+//! Normal (the Run value), Scheduler (the task `\Sucrose\Sucrose.Service`) and Priority (Sucrose's path in the machine-wide
+//! Winlogon `Userinit` value, D-36) work. Exactly one entry stays after a change, the chosen mode's: the new entry is
+//! written first, the other modes' entries are removed after, so a failure never leaves the machine without the stored
+//! mode's entry. Priority is the one entry behind a permission prompt: writing or removing its token runs the typed
+//! elevated verb through the OS's own prompt, so it is only asked for when it matters (a token that is not there is
+//! never removed), a refused prompt changes nothing and ends as [`StartupChange::UacRefused`], and the cheap entries
+//! are changed before the one that asks.
 //! The entries are always the service's own executable, never text from a client (T-03-54), and the C# entries (the
 //! Run value `Sucrose` and the task `\Sucrose\Autorun for Sucrose`) are never touched (T-03-55, T-05-16).
 //!
@@ -18,12 +22,13 @@
 use std::path::Path;
 
 use sucrose_ipc::portal::{StartupInfo, StartupMode, StartupRefusal};
-use sucrose_platform::{AutostartState, PlatformError, autostart::SCHEDULER_TASK};
+use sucrose_platform::{AutostartState, ElevateError, ElevatedVerb, PlatformError, autostart::SCHEDULER_TASK};
 
 use crate::settings_host::SettingsHost;
 
-/// The modes that have an entry of Sucrose's own, in the order a change looks at them.
-const OWNED_MODES: [StartupMode; 2] = [StartupMode::Normal, StartupMode::Scheduler];
+/// The modes that have an entry of Sucrose's own, in the order a change looks at them. Priority is last: its removal
+/// asks the user, so the entries that do not are changed before it.
+const OWNED_MODES: [StartupMode; 3] = [StartupMode::Normal, StartupMode::Scheduler, StartupMode::Priority];
 
 /// What the OS side of startup does. The service uses [`SystemStartup`]; the tests use a fake, so the decisions are
 /// checked without touching the registry or the Task Scheduler. Every call can block, so the service makes them on a
@@ -49,7 +54,12 @@ impl StartupOs for SystemStartup {
         match mode {
             StartupMode::Normal => sucrose_platform::enable_autostart(exe),
             StartupMode::Scheduler => sucrose_platform::enable_scheduler_task(SCHEDULER_TASK, exe),
-            StartupMode::None | StartupMode::Priority => Err(PlatformError::Unsupported("this startup mode")),
+            // The elevated process adds its own path, which is `exe`: the service and the elevated helper are the same
+            // executable, and nothing is passed to it.
+            StartupMode::Priority => {
+                sucrose_platform::run_elevated(ElevatedVerb::UserinitAdd).map_err(PlatformError::from)
+            }
+            StartupMode::None => Err(PlatformError::Unsupported("this startup mode")),
         }
     }
 
@@ -59,7 +69,10 @@ impl StartupOs for SystemStartup {
             StartupMode::Scheduler => {
                 absent_where_unsupported(sucrose_platform::disable_scheduler_task(SCHEDULER_TASK))
             }
-            StartupMode::None | StartupMode::Priority => Ok(()),
+            StartupMode::Priority => {
+                sucrose_platform::run_elevated(ElevatedVerb::UserinitRemove).map_err(PlatformError::from)
+            }
+            StartupMode::None => Ok(()),
         }
     }
 
@@ -67,7 +80,8 @@ impl StartupOs for SystemStartup {
         match mode {
             StartupMode::Normal => sucrose_platform::autostart_state(exe),
             StartupMode::Scheduler => sucrose_platform::scheduler_task_state(SCHEDULER_TASK, exe),
-            StartupMode::None | StartupMode::Priority => AutostartState::default(),
+            StartupMode::Priority => sucrose_platform::userinit_state(exe),
+            StartupMode::None => AutostartState::default(),
         }
     }
 
@@ -77,7 +91,9 @@ impl StartupOs for SystemStartup {
             StartupMode::Normal => Ok(sucrose_platform::autostart_state(exe).entry_present),
             // A task of that name, whatever it starts; `Ok(false)` where there is no Task Scheduler.
             StartupMode::Scheduler => sucrose_platform::scheduler_task_exists(SCHEDULER_TASK),
-            StartupMode::None | StartupMode::Priority => Ok(false),
+            // The token in the Userinit value, read without elevation; a value that cannot be read counts as absent.
+            StartupMode::Priority => Ok(sucrose_platform::userinit_state(exe).entry_present),
+            StartupMode::None => Ok(false),
         }
     }
 }
@@ -101,8 +117,9 @@ pub enum StartupChange {
     Scheduled,
     /// None: the entries were removed and RunStartup is 0.
     Disabled,
-    /// Priority is not available yet: nothing changed (D-08).
-    Refused,
+    /// The user refused the OS's elevation prompt of Priority (adding or removing the token): nothing changed and the
+    /// previous state stays.
+    UacRefused,
     /// The entry or the settings could not be written; the previous state stays.
     Failed,
     /// The scheduled task could not be created or updated; the previous state stays.
@@ -115,13 +132,10 @@ pub enum StartupChange {
 /// What the Portal is told about a request that did not take effect, when it has a text of its own for it.
 pub fn startup_refusal_of(change: StartupChange) -> Option<StartupRefusal> {
     match change {
+        StartupChange::UacRefused => Some(StartupRefusal::UacRefused),
         StartupChange::SchedulerFailed => Some(StartupRefusal::SchedulerFailed),
         StartupChange::EntryNotKept => Some(StartupRefusal::EntryNotKept),
-        StartupChange::Enabled
-        | StartupChange::Scheduled
-        | StartupChange::Disabled
-        | StartupChange::Refused
-        | StartupChange::Failed => None,
+        StartupChange::Enabled | StartupChange::Scheduled | StartupChange::Disabled | StartupChange::Failed => None,
     }
 }
 
@@ -153,6 +167,22 @@ fn present(os: &dyn StartupOs, mode: StartupMode, exe: &Path, stored: StartupMod
             tracing::warn!(%error, ?mode, assumed, "the startup entry cannot be read, the stored mode says whether it counts as there");
             assumed
         }
+    }
+}
+
+/// Whether an entry of `mode` that was `was_present` before a request has to be removed by a call. Priority's entry costs
+/// a permission prompt, so it is only removed when it is there; the others are removed whether or not they were seen
+/// there, as a removal that finds nothing is free.
+fn needs_removal(mode: StartupMode, was_present: bool) -> bool {
+    mode != StartupMode::Priority || was_present
+}
+
+/// What a removal that failed (and left its entry in place) makes of the request: a refused permission prompt is not a
+/// failure of the OS, the user chose.
+fn removal_failure(error: &PlatformError) -> StartupChange {
+    match error {
+        PlatformError::Elevate(ElevateError::UacRefused) => StartupChange::UacRefused,
+        _ => StartupChange::Failed,
     }
 }
 
@@ -264,12 +294,8 @@ pub fn run(work: StartupWork, exe: &Path, os: &dyn StartupOs) -> StartupDone {
     let (outcome, stored) = match work {
         StartupWork::Apply { mode, stored } => {
             let outcome = match mode {
-                StartupMode::Priority => {
-                    tracing::info!(?mode, "startup mode is not available yet, nothing changed");
-                    Err(StartupChange::Refused)
-                }
                 StartupMode::None => remove_all(stored, exe, os),
-                StartupMode::Normal | StartupMode::Scheduler => choose(mode, stored, exe, os),
+                StartupMode::Normal | StartupMode::Scheduler | StartupMode::Priority => choose(mode, stored, exe, os),
             };
             (outcome, stored)
         }
@@ -298,11 +324,13 @@ fn remove_all(stored: StartupMode, exe: &Path, os: &dyn StartupOs) -> Result<App
         .collect();
     let mut removed: Vec<StartupMode> = Vec::new();
     for (owned, was_present) in &before {
-        if let Err(error) = os.disable(*owned) {
+        if needs_removal(*owned, *was_present)
+            && let Err(error) = os.disable(*owned)
+        {
             if present(os, *owned, exe, stored) {
                 tracing::warn!(%error, mode = ?owned, "the startup entry could not be removed");
                 restore(os, exe, &removed);
-                return Err(StartupChange::Failed);
+                return Err(removal_failure(&error));
             }
             tracing::warn!(%error, mode = ?owned, "the OS reported an error but the startup entry is gone, so the setting follows it");
         }
@@ -335,7 +363,26 @@ fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs
 
     // 1. The new entry, written again when it is already there (create or update, never a second one). A write can
     // fail half-way, so after an error the state the OS reports decides; an entry that cannot be read is not there.
-    if let Err(error) = os.enable(mode, exe) {
+    // Priority's entry is the token in the machine-wide value: when it is there already there is nothing to write, and the
+    // write would only ask the user again for the same result.
+    let write_needed = mode != StartupMode::Priority || created.is_some();
+    if write_needed && let Err(error) = os.enable(mode, exe) {
+        match &error {
+            // The user chose: nothing was written, so there is nothing to take back.
+            PlatformError::Elevate(ElevateError::UacRefused) => {
+                tracing::info!(?mode, "the elevation prompt was refused, nothing changed");
+                return Err(StartupChange::UacRefused);
+            }
+            // The elevated step wrote the entry, the OS did not keep it, and the original value was written again.
+            PlatformError::Elevate(ElevateError::NotKept) => {
+                tracing::warn!(
+                    ?mode,
+                    "the OS did not keep the new startup entry, the original was written again"
+                );
+                return Err(StartupChange::EntryNotKept);
+            }
+            _ => {}
+        }
         if !os.state(mode, exe).entry_present {
             tracing::warn!(%error, ?mode, "the startup entry could not be written");
             return Err(failed);
@@ -354,12 +401,14 @@ fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs
     // 3. The other modes' entries go.
     let mut removed: Vec<StartupMode> = Vec::new();
     for (other, other_was_present) in &others {
-        if let Err(error) = os.disable(*other) {
+        if needs_removal(*other, *other_was_present)
+            && let Err(error) = os.disable(*other)
+        {
             if present(os, *other, exe, stored) {
                 tracing::warn!(%error, mode = ?other, "the previous startup entry could not be removed");
                 restore(os, exe, &removed);
                 remove_created(os, created);
-                return Err(StartupChange::Failed);
+                return Err(removal_failure(&error));
             }
             tracing::warn!(%error, mode = ?other, "the OS reported an error but the startup entry is gone, so the setting follows it");
         }
@@ -876,21 +925,6 @@ mod tests {
         );
 
         assert_eq!(stored(&host), 0);
-    }
-
-    #[test]
-    fn priority_is_refused_and_changes_nothing() {
-        let scratch = Scratch::new("refused");
-        let mut host = saved_host(&scratch, 3);
-        let os = FakeOs::with(&[SCHEDULER]);
-
-        assert_eq!(
-            set_startup(StartupMode::Priority, exe(), &os, &mut host),
-            StartupChange::Refused
-        );
-
-        assert_eq!(stored(&host), 3);
-        assert!(os.calls().is_empty(), "no entry is written or removed");
     }
 
     #[test]
@@ -1712,10 +1746,13 @@ mod tests {
             StartupChange::Enabled,
             StartupChange::Scheduled,
             StartupChange::Disabled,
-            StartupChange::Refused,
             StartupChange::Failed,
         ] {
             assert_eq!(startup_refusal_of(change), None, "{change:?}");
         }
+        assert_eq!(
+            startup_refusal_of(StartupChange::UacRefused),
+            Some(StartupRefusal::UacRefused)
+        );
     }
 }

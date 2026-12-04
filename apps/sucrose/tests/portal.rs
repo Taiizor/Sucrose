@@ -2369,28 +2369,6 @@ fn refresh_startup_reports_a_missing_scheduler_task() {
     assert_eq!(info.refusal, None, "{info:?}");
 }
 
-#[test]
-fn set_startup_priority_is_refused_until_its_plan() {
-    if !service_runs("set_startup_priority_is_refused_until_its_plan") {
-        return;
-    }
-    // Priority writes nothing, so this test touches no real entry; a stored Scheduler only makes the service read the
-    // task, never write it.
-    let service = TestService::start("startup-refused", &json!({ "General": { "RunStartup": 3 } }));
-    let (mut portal, first) = PortalClient::hello(&service, None);
-    assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
-
-    portal.request(&PortalRequest::SetStartup(StartupMode::Priority));
-    let info = next_startup(&portal);
-
-    assert_eq!(
-        info.mode,
-        StartupMode::Scheduler,
-        "asked for Priority: the stored mode stays"
-    );
-    assert_eq!(service.settings_file()["General"]["RunStartup"], 3);
-}
-
 /// The XML of the task of the C# app as `schtasks.exe` prints it, with its exit status: compared before and after.
 #[cfg(windows)]
 fn csharp_task_xml() -> (bool, Vec<u8>) {
