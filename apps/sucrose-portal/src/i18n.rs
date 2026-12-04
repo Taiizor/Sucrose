@@ -1147,18 +1147,33 @@ mod tests {
         // names, so each language names the type the way its row title does. Named exceptions: Arabic writes the Web type
         // as "ويب" in all of its Rust-only texts (05-14); the legacy Malay row reads "Pemain Urll" (a typo of the legacy
         // file), so the Malay type is the word "URL"; the legacy Dutch row is the one word "Toepassingsmotor", whose first
-        // part "Toepassing" is the Dutch type word (05-16).
+        // part "Toepassing" is the Dutch type word (05-16). Compounds (05-17): the Swedish row titles write the type as the
+        // first part of one word ("Webbmotor", "Videospelare") and the Chinese ones attach the Latin type name to the
+        // Han characters ("Gif播放器"), so no letter-free boundary follows the type word there; the row title must still
+        // hold the type word.
         const TYPES: [&str; 6] = ["Gif", "Url", "Web", "Video", "YouTube", "Application"];
         const EXCEPTIONS: &[(&str, &str)] = &[("ar", "Web"), ("ms", "Url"), ("nl", "Application")];
+        const COMPOUNDS: &[(&str, &str)] = &[
+            ("sv", "Web"),
+            ("sv", "Video"),
+            ("zh", "Gif"),
+            ("zh", "Url"),
+            ("zh", "Web"),
+            ("zh", "Video"),
+            ("zh", "YouTube"),
+            ("zh", "Application"),
+        ];
         for locale in locales_with_rust_only_texts() {
             let text = |key: &str| rust_i18n::t!(key, locale = locale).to_lowercase();
             for kind in TYPES.into_iter().filter(|kind| !EXCEPTIONS.contains(&(locale, *kind))) {
                 let label = text(&format!("Portal.WallpaperSettingPage.Type.{kind}"));
                 let title = text(&format!("Portal.WallpaperSettingPage.{kind}Player"));
-                assert!(
-                    holds_word(&title, &label),
-                    "{locale}: the row {title:?} does not name the type {label:?}"
-                );
+                let named = if COMPOUNDS.contains(&(locale, kind)) {
+                    title.contains(&label)
+                } else {
+                    holds_word(&title, &label)
+                };
+                assert!(named, "{locale}: the row {title:?} does not name the type {label:?}");
             }
         }
     }
