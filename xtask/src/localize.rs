@@ -1368,6 +1368,8 @@ mod tests {
             ("EL", "FullScreen", "Λειτουργία πλήρους οθόνης"),
             // The legacy French title reads "Mode Plein Ècran" (a grave accent on the capital E, a typo); the tray spells it.
             ("FR", "FullScreen", "Mode Plein Écran"),
+            // The legacy Japanese file holds the Italian text "Utilizzo GPU" for this row (a defect of the legacy file).
+            ("JA", "Graphic", "GPU 使用率"),
         ];
         fn plain(text: &str) -> String {
             text.chars()
