@@ -1390,6 +1390,42 @@ mod tests {
     }
 
     #[test]
+    fn turkish_inflects_sucrose_as_the_legacy_turkish_texts_do() {
+        // The legacy Turkish texts read the name as ending in a vowel (the Startup row's "Sucrose'nin", the tray's
+        // "Sucrose'yi Aç"), and the Rust-only texts drawn next to them take the same suffixes, never the consonant-final
+        // "Sucrose'u", "Sucrose'a" or "Sucrose'un".
+        const SUFFIXES: [&str; 6] = ["yi", "ye", "nin", "de", "den", "yle"];
+        let legacy = rust_i18n::t!(
+            "Portal.GeneralSettingPage.ApplicationStartup.Description",
+            locale = "tr"
+        );
+        assert!(legacy.contains("Sucrose'nin"), "{legacy}");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut suffixed = 0;
+        for path in [
+            root.join("locales/sucrose.tr.yml"),
+            root.join("../sucrose/locales/service.tr.yml"),
+        ] {
+            let file = std::fs::read_to_string(&path).expect("the Turkish Rust-only file exists");
+            for name in ["Sucrose'", "Sucrose\u{2019}"] {
+                for (start, _) in file.match_indices(name) {
+                    let suffix: String = file[start + name.len()..]
+                        .chars()
+                        .take_while(|c| c.is_alphabetic())
+                        .collect();
+                    assert!(
+                        SUFFIXES.contains(&suffix.as_str()),
+                        "{}: {name}{suffix}",
+                        path.display()
+                    );
+                    suffixed += 1;
+                }
+            }
+        }
+        assert!(suffixed > 0, "the Turkish texts inflect the name somewhere");
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
