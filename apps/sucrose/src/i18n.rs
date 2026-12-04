@@ -251,6 +251,16 @@ mod tests {
     }
 
     #[test]
+    fn the_hebrew_items_for_every_wallpaper_keep_the_verb_of_the_items_for_one() {
+        // With more than one monitor running a wallpaper the tray shows these keys in place of Launcher.WallCloseText and
+        // Launcher.WallReloadText (tray_menu.rs), so the same item must not change its verb with the monitor count. The
+        // Hebrew items lead with their verb.
+        let verb = |key: &str| text(key, "he").split_whitespace().next().map(str::to_owned);
+        assert_eq!(verb("Launcher.WallCloseAll"), verb("Launcher.WallCloseText"));
+        assert_eq!(verb("Launcher.WallReloadAll"), verb("Launcher.WallReloadText"));
+    }
+
+    #[test]
     fn placeholders_are_filled_by_name_and_a_missing_value_stays_visible() {
         assert_eq!(
             fill("%{a} and %{b}".to_owned(), &[("a", "one"), ("b", "two")]),

@@ -1,6 +1,6 @@
 # Machine translation of sucrose.en.yml (D-22): every key is listed in translation-review.yml until a person reviews it.
 "Portal.LibraryPage.LoadError.Title": "לא הצלחנו לקרוא את הספרייה שלך"
-"Portal.LibraryPage.LoadError.Body": "ודא שתיקיית הספרייה קיימת ושב-Sucrose יכול לפתוח אותה, ואז נסה שוב."
+"Portal.LibraryPage.LoadError.Body": "ודא שתיקיית הספרייה קיימת וש-Sucrose יכול לפתוח אותה, ואז נסה שוב."
 "Portal.LibraryPage.TryAgain": "נסה שוב"
 "Portal.LibraryPage.ChangeLocation": "שינוי מיקום הספרייה"
 "Portal.Pagination.Previous": "העמוד הקודם"

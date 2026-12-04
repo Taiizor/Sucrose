@@ -1,6 +1,6 @@
 # Machine translation of service.en.yml (D-22): every key is listed in translation-review.yml until a person reviews it.
-"Launcher.WallCloseAll": "סגור את כל הטפטים"
-"Launcher.WallReloadAll": "טען מחדש את כל הטפטים"
+"Launcher.WallCloseAll": "כבה את כל הטפטים"
+"Launcher.WallReloadAll": "רענן את כל הטפטים"
 "Launcher.CustomizeMonitor": "מסך %{number}: %{title}"
 "Service.Tooltip.Playing": "Sucrose — מפעיל את %{title}"
 "Service.Tooltip.NoWallpaper": "Sucrose — אין טפט: %{reason}"

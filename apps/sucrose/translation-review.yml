@@ -163,8 +163,8 @@ el:
   "Service.Tooltip.Rule": "88eca33c671d0ed8e3926c663716361d8e562ff28192407357ca67151854833b"
 he:
   "Launcher.CustomizeMonitor": "89ac5683151098d1e2ec722829b5e8f9c9eab1f098c8bd941e51a464cd0b7ccb"
-  "Launcher.WallCloseAll": "ea23eb69301a6bf48a3d29db1a3886de1303245d99ecf5fda810497f67626586"
-  "Launcher.WallReloadAll": "9e43468dcbc9382c1089343d3e4d766a0d984d4c81289ad1f8a01b32e4350865"
+  "Launcher.WallCloseAll": "36bb6e9c771c9ba844e77e693ca7c2ccec5372e14206acfc48f1fc82792a8737"
+  "Launcher.WallReloadAll": "0fdf141becec45a77a1d9f89a4a99100251cce1c12bb0d91e655630cc1b70563"
   "Service.Condition.Battery": "1cae23c748102c6d52d42111c2887f97fef5956a2e49306e78e62ade63f24ed6"
   "Service.Condition.BatterySaver": "a1b8eb35bf0dc033878bedd38c450ba4636c97971de726b7f3cf144c8f2689ee"
   "Service.Condition.Console": "f98338a9fbf0f9651982cbc179d7174c468bd460955d0448401e02ef44d77b07"
