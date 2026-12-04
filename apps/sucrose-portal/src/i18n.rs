@@ -1273,6 +1273,23 @@ mod tests {
     }
 
     #[test]
+    fn portuguese_titles_a_delete_dialog_with_the_verb_of_the_button_that_opens_it() {
+        // The editor's Delete Copy button carries the legacy tooltip Property.DeleteTip and opens the dialog titled
+        // Property.DeleteCopy.Title; a file control's delete button carries Property.FileDropDown.DeleteTip and opens the
+        // one titled Property.FileDelete.Title. English writes each pair the same, and legacy Portuguese says "Eliminar"
+        // in both tooltips (its "Excluir" is the plain Delete of a library card), so the dialogs say "Eliminar" too.
+        let text = |key: &str| rust_i18n::t!(key, locale = "pt").to_lowercase();
+        assert_eq!(text("Property.DeleteCopy.Title"), text("Property.DeleteTip"));
+        assert_eq!(
+            text("Property.FileDelete.Title"),
+            text("Property.FileDropDown.DeleteTip")
+        );
+        for key in ["Property.DeleteCopy.Confirm", "Property.FileDelete.Confirm"] {
+            assert!(text(key).starts_with("eliminar "), "pt {key}: {}", text(key));
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file
