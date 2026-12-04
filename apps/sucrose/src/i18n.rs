@@ -264,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn the_norwegian_service_texts_name_a_wallpaper_with_the_noun_of_the_legacy_tray_items() {
+        // The legacy tray items say "Bakgrunn" (launcher.nb.yml), and with more than one monitor the items for every
+        // wallpaper take the place of two of them (tray_menu.rs), so the service texts use that noun and not the Portal's
+        // "bakgrunnsbilde", as the German service texts keep the "Hintergrund" of their tray items (05-14).
+        let noun = text("Launcher.WallCloseText", "nb")
+            .split_whitespace()
+            .last()
+            .map(str::to_lowercase);
+        assert_eq!(noun.as_deref(), Some("bakgrunn"));
+        for key in KEYS {
+            let found = text(key, "nb").to_lowercase();
+            assert!(!found.contains("bakgrunnsbild"), "nb {key}: {found}");
+        }
+        for key in ["Launcher.WallCloseAll", "Launcher.WallReloadAll"] {
+            let found = text(key, "nb").to_lowercase();
+            assert!(found.contains("bakgrunner"), "nb {key}: {found}");
+        }
+    }
+
+    #[test]
     fn placeholders_are_filled_by_name_and_a_missing_value_stays_visible() {
         assert_eq!(
             fill("%{a} and %{b}".to_owned(), &[("a", "one"), ("b", "two")]),
