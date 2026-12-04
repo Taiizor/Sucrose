@@ -59,6 +59,8 @@ Only after a clean VM run **and** the maintainer's explicit consent at that mome
 
 The legacy provider `{7C4B13B8-439D-4F18-A7F0-18DCEE32A001}` is registered in HKLM on the host with an InprocServer32 that points to a file that no longer exists. `spike.exe status` shows it. `spike.exe clean-legacy` (elevated, with consent at its step) backs both keys up with `reg.exe export` into `%ProgramData%\Sucrose\LockScreenSpike` and deletes them, and only when the DLL file is missing. `install` does the same as its first registry step.
 
+`spike.exe status` lists the backup files (`legacy-clsid-<stamp>.reg` and `legacy-provider-<stamp>.reg`) with their full paths, and `uninstall --purge` keeps them. To put the legacy registration back, run `reg import "<a file that status lists>"` in an elevated terminal, once per file.
+
 ## 7. Recovery
 
 In order of preference:

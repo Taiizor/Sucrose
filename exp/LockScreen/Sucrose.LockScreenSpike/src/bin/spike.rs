@@ -5,7 +5,7 @@
 //! spike.exe s0 <png>               S0: set the lock screen picture through LockScreen.SetImageFileAsync (no admin)
 //! spike.exe install                copy the DLL, make the data folder, arm the 30-minute timer, register the spike
 //! spike.exe arm                    renew the 30-minute timer
-//! spike.exe uninstall [--purge]    unregister, delete the DLL folder (and with --purge the data folder)
+//! spike.exe uninstall [--purge]    unregister, delete the DLL folder (and with --purge the logs and the config)
 //! spike.exe clean-legacy           back up and remove the stale legacy provider registration (only if its DLL is missing)
 //! ```
 //!
@@ -155,7 +155,8 @@ fn usage() -> String {
   s0 <png>               set the lock screen picture through LockScreen.SetImageFileAsync (no admin; S0)
   install                (elevated) copy the DLL, make the data folder, arm the 30-minute timer, register the spike
   arm                    (elevated) renew the 30-minute timer
-  uninstall [--purge]    (elevated) unregister and delete the DLL folder; --purge also deletes the data folder and logs
+  uninstall [--purge]    (elevated) unregister and delete the DLL folder; --purge also deletes the logs and the config
+                         (the legacy registration backups stay)
   clean-legacy           (elevated) back up and remove the stale legacy provider registration (only if its DLL file is missing)
 "
     .to_owned()
@@ -241,6 +242,7 @@ fn status() -> Result<(), String> {
             "  -> the legacy registration is STALE (its DLL is gone); clean-legacy would back it up and remove it"
         );
     }
+    report_legacy_backups();
     let config_path = paths::config_file();
     match config_path.as_deref().map(config::load) {
         Some(Some(found)) => println!(
@@ -645,11 +647,90 @@ fn uninstall(purge: bool) -> Result<(), String> {
     }
     if purge {
         if let Some(dir) = paths::data_dir().filter(|dir| dir.is_dir() && !is_reparse_point(dir)) {
-            std::fs::remove_dir_all(&dir).map_err(|error| format!("cannot delete {}: {error}", dir.display()))?;
-            println!("deleted {} (copy the logs out first next time)", dir.display());
+            purge_data_dir(&dir)?;
         }
     } else {
         println!("kept the data folder and its logs (use --purge to delete them)");
+    }
+    Ok(())
+}
+
+/// True for a backup of the legacy registration (`legacy-<label>-<stamp>.reg`, written by `clean-legacy` and `install`).
+fn is_legacy_backup(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("legacy-") && name.ends_with(".reg")
+}
+
+/// The entries of the data folder that `uninstall --purge` deletes: everything except the legacy registration backups,
+/// the only copy of what `clean-legacy` removed.
+fn purge_targets<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    names.iter().copied().filter(|name| !is_legacy_backup(name)).collect()
+}
+
+/// The legacy registration backups in the data folder, sorted by name.
+fn legacy_backups(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_legacy_backup(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// How to put a backed-up legacy registration back.
+const RESTORE_HINT: &str = "restore one in an elevated terminal with: reg import \"<the file>\"";
+
+/// Lists the legacy registration backups (read-only).
+fn report_legacy_backups() {
+    let backups = paths::data_dir().map(|dir| legacy_backups(&dir)).unwrap_or_default();
+    if backups.is_empty() {
+        println!("legacy registration backups: none");
+        return;
+    }
+    println!("legacy registration backups ({RESTORE_HINT}):");
+    for path in backups {
+        println!("  {}", path.display());
+    }
+}
+
+/// Deletes the logs, the config and everything else in the data folder except the legacy registration backups; the
+/// folder itself goes only when nothing is left.
+fn purge_data_dir(dir: &Path) -> Result<(), String> {
+    let entries: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|error| format!("cannot read {}: {error}", dir.display()))?
+        .flatten()
+        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path()))
+        .collect();
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let targets = purge_targets(&names);
+    for (name, path) in &entries {
+        if !targets.contains(&name.as_str()) {
+            continue;
+        }
+        // A link is removed itself, never followed: remove_dir_all does not follow links inside a folder, and a link
+        // entry is no directory to symlink_metadata.
+        let removed = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+        };
+        removed.map_err(|error| format!("cannot delete {}: {error}", path.display()))?;
+    }
+    let kept = legacy_backups(dir);
+    if kept.is_empty() {
+        std::fs::remove_dir(dir).map_err(|error| format!("cannot delete {}: {error}", dir.display()))?;
+        println!("deleted {} (copy the logs out first next time)", dir.display());
+    } else {
+        println!(
+            "deleted the logs and the config in {} and kept the legacy registration backups ({RESTORE_HINT}):",
+            dir.display()
+        );
+        for path in kept {
+            println!("  {}", path.display());
+        }
     }
     Ok(())
 }
@@ -699,6 +780,23 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "*S-1-5-32-544:(OI)(CI)F"));
         assert!(args.iter().any(|arg| arg == "*S-1-5-32-545:(OI)(CI)RX"));
         assert_eq!(args.iter().filter(|arg| arg.contains("S-1-5-32-545")).count(), 1);
+    }
+
+    #[test]
+    fn purge_keeps_the_legacy_backups_and_deletes_the_rest() {
+        let names = [
+            "legacy-clsid-1.reg",
+            "legacy-provider-1.reg",
+            "LEGACY-clsid-2.REG",
+            "config.json",
+            "Logs",
+            "legacy-notes.txt",
+            "my-legacy-1.reg",
+        ];
+        assert_eq!(
+            purge_targets(&names),
+            vec!["config.json", "Logs", "legacy-notes.txt", "my-legacy-1.reg"]
+        );
     }
 
     #[test]
