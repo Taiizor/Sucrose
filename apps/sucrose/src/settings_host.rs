@@ -649,7 +649,8 @@ mod tests {
         assert_eq!(view_of(&settings).user_agent, sucrose_http::DEFAULT_USER_AGENT);
         settings.general.user_agent = CUSTOM.to_owned();
         assert_eq!(view_of(&settings).user_agent, CUSTOM);
-        // A stored value the server's pattern refuses is never sent, so the row shows the default instead.
+        // A stored value the server's pattern refuses is never sent by Sucrose's own HTTP requests, so the row shows the
+        // default instead (web wallpapers still get the stored value as it is).
         for invalid in ["", "Mozilla/5.0 sample agent", "Sucrose/2.4 (Wallpaper Engine) Other"] {
             settings.general.user_agent = invalid.to_owned();
             assert_eq!(

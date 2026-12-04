@@ -1003,9 +1003,9 @@ pub struct PortalSettings {
     /// Whether applying a wallpaper turns the Windows slideshow off (`Engine.DisableSlideshowLive`, DESK-09).
     pub disable_slideshow_live: bool,
     /// The `User-Agent` of Sucrose's own HTTP requests: `General.UserAgent` when it matches the pattern the server checks,
-    /// else the legacy default (UI-04, 05-05). Web wallpapers are given `General.UserAgent` as it is, so a hand-edited value
-    /// outside the pattern is not what they send. Read-only: no `SettingChange` names it. Empty only in a default value
-    /// nothing was reported to.
+    /// else the legacy default (UI-04, 05-05). Web wallpapers are given `General.UserAgent` as it is, so for a hand-edited
+    /// value outside the pattern this field and what the web engines send differ. Read-only: no `SettingChange` names it.
+    /// Empty only in a default value nothing was reported to.
     pub user_agent: String,
 }
 
