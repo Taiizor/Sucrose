@@ -1,10 +1,13 @@
-//! Delay-loads libcef.dll into the sucrose binary and its test executable (D-32), and embeds the Windows application
-//! manifest of the sucrose binary.
+//! Delay-loads libcef.dll into the sucrose binary and its test executable (D-32), embeds the Windows application manifest
+//! of the sucrose binary, and rebuilds the crate when a locale file changes.
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    // rust-i18n embeds the files of `locales/` at compile time but tells cargo about none of them, so an added or edited
+    // file would leave the old texts in the binary. Cargo scans a folder recursively.
+    println!("cargo::rerun-if-changed=locales");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if os == "windows" {
