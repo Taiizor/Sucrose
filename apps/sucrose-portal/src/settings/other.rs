@@ -241,9 +241,18 @@ impl OtherPage {
         cx.notify();
     }
 
-    /// Whether the keyboard is in a select of this page (Escape then belongs to the select).
+    /// Whether the keyboard is in a select or a field of this page (Escape then belongs to it): the Screen select, the
+    /// Debugging Port field or the read-only Internet Agent field.
     pub fn field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.screens.read(cx).focus_handle(cx).contains_focused(window, cx) || self.port.focused(window, cx)
+        self.screens.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self.port.focused(window, cx)
+            || self.agent.read(cx).focus_handle(cx).contains_focused(window, cx)
+    }
+
+    /// The Internet Agent field, for the tests of the window's keys.
+    #[cfg(test)]
+    pub fn agent_field(&self) -> Entity<InputState> {
+        self.agent.clone()
     }
 
     fn state(&self) -> ControlState {

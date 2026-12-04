@@ -1323,6 +1323,47 @@ mod tests {
         assert_eq!(toasts(window), 2);
     }
 
+    /// Escape leaves the settings unless a field of the page has the keyboard (03-UI-SPEC: Back, and Escape when nothing is
+    /// focused in a field, returns). The read-only Internet Agent field of the Other page keeps Escape as its Debugging
+    /// Port field does: a user who clicked into the agent to select and copy it stays on the page. With the field left,
+    /// Escape returns to the Library.
+    #[gpui_kit::test]
+    fn escape_in_the_internet_agent_field_keeps_the_other_page(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+
+        use crate::settings::{Mode, SettingsTab};
+
+        let (app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        app.update_in(window, |app, window, cx| {
+            app.set_mode(Mode::Settings(SettingsTab::Other), window, cx);
+        });
+        draw(window);
+        let field = app.read_with(window, |app, cx| app.other.read(cx).agent_field());
+        window.update(|window, cx| {
+            let handle = field.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        draw(window);
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Settings(SettingsTab::Other),
+            "Escape in the Internet Agent field keeps the Other page"
+        );
+
+        window.update(|window, cx| window.blur(cx));
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Library,
+            "with no field focused Escape returns to the Library"
+        );
+    }
+
     /// The Windows Slideshow and Background Image rows of the Wallpaper page (DESK-09).
     mod wallpaper_rows {
         use sucrose_ipc::portal::SettingChange;
