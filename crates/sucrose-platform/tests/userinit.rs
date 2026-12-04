@@ -90,7 +90,8 @@ fn the_legacy_launcher_token_is_not_ours_and_stays() {
 
 #[test]
 fn the_legacy_dll_spelling_of_our_own_path_is_removed() {
-    // The C# app wrote its token with the extension forced to .exe while the entry named the .dll.
+    // The legacy helper forced the extension to .exe when it wrote the token and used the path as given when it removed
+    // it (the C# Launcher's path always ends in .exe, so that matched there). A .dll spelling of our own path is ours.
     let dll = r"C:\Users\someone\AppData\Local\Sucrose\sucrose.dll";
     let value = format!("{DEFAULT}{dll},");
 

@@ -181,7 +181,9 @@ pub fn has_userinit(value: &str) -> bool {
 }
 
 /// `path` as a comparison key: quotes and verbatim prefix dropped, ASCII lower case, and a `.dll` ending read as
-/// `.exe` (the C# app wrote its token with the extension forced to `.exe`, so its own removal never matched).
+/// `.exe`. The legacy helper (Skylark `WindowsStartupPriority`) wrote the path with the extension forced to `.exe` but
+/// looked for it and removed it as a substring of the path as given: that matched for the C# Launcher, whose path
+/// always ends in `.exe`, and for no caller with another ending. Here both spellings are one file.
 fn key(path: &str) -> String {
     let mut key = bare(path).to_ascii_lowercase();
     if let Some(stem) = key.strip_suffix(".dll") {
