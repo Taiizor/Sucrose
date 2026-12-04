@@ -532,20 +532,24 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let mut class = [0u16; 64];
-    // SAFETY: the buffer is valid for writes of its length.
-    let length = unsafe { GetClassNameW(hwnd, &mut class) };
-    let mut process = 0u32;
-    // SAFETY: `process` is a valid out pointer.
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
-    // SAFETY: no arguments.
-    let ours = process == unsafe { GetCurrentProcessId() };
-    if ours && length > 0 && String::from_utf16_lossy(&class[..length as usize]) == LOGON_WINDOW_CLASS {
-        // SAFETY: lparam is the address of the `Option<HWND>` that `find_logon_window` passed and keeps alive.
-        unsafe { *(lparam.0 as *mut Option<HWND>) = Some(hwnd) };
-        return BOOL(0);
-    }
-    BOOL(1)
+    // A panic here would unwind out of an `extern "system"` callback and abort LogonUI: it ends as "go on enumerating".
+    catch_unwind(move || {
+        let mut class = [0u16; 64];
+        // SAFETY: the buffer is valid for writes of its length.
+        let length = unsafe { GetClassNameW(hwnd, &mut class) };
+        let mut process = 0u32;
+        // SAFETY: `process` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+        // SAFETY: no arguments.
+        let ours = process == unsafe { GetCurrentProcessId() };
+        if ours && length > 0 && String::from_utf16_lossy(&class[..length as usize]) == LOGON_WINDOW_CLASS {
+            // SAFETY: lparam is the address of the `Option<HWND>` that `find_logon_window` passed and keeps alive.
+            unsafe { *(lparam.0 as *mut Option<HWND>) = Some(hwnd) };
+            return BOOL(0);
+        }
+        BOOL(1)
+    })
+    .unwrap_or(BOOL(1))
 }
 
 fn find_logon_window() -> Option<HWND> {
@@ -876,6 +880,22 @@ mod tests {
             !should_give_up(120_000, true),
             "once found, a later miss is not a give-up"
         );
+    }
+
+    #[test]
+    fn the_hook_procedure_and_the_window_callback_run_inside_catch_unwind() {
+        // Both are `extern "system"` callbacks that Windows calls inside LogonUI: a panic must not unwind out of them.
+        let source = include_str!("hook.rs");
+        for (start, guard) in [
+            ("unsafe extern \"system\" fn enum_proc(", "catch_unwind("),
+            ("fn on_tick(", "catch_unwind("),
+            ("unsafe extern \"system\" fn hook_proc(", "on_tick("),
+        ] {
+            let at = source.find(start).expect("the function");
+            let rest = &source[at..];
+            let body = &rest[..rest.find("\n}\n").expect("the end of the function")];
+            assert!(body.contains(guard), "{start} lacks {guard}");
+        }
     }
 
     #[test]

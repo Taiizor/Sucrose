@@ -210,23 +210,23 @@ impl ICredentialProvider_Impl for Provider_Impl {
     }
 
     fn SetSerialization(&self, _serialization: *const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION) -> Result<()> {
-        Err(E_NOTIMPL.into())
+        guard(|| Err(E_NOTIMPL.into()))
     }
 
     fn Advise(&self, _events: Ref<ICredentialProviderEvents>, _context: usize) -> Result<()> {
-        Ok(())
+        guard(|| Ok(()))
     }
 
     fn UnAdvise(&self) -> Result<()> {
-        Ok(())
+        guard(|| Ok(()))
     }
 
     fn GetFieldDescriptorCount(&self) -> Result<u32> {
-        Ok(0)
+        guard(|| Ok(0))
     }
 
     fn GetFieldDescriptorAt(&self, _index: u32) -> Result<*mut CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR> {
-        Err(E_INVALIDARG.into())
+        guard(|| Err(E_INVALIDARG.into()))
     }
 
     fn GetCredentialCount(&self, count: *mut u32, default: *mut u32, auto_logon_with_default: *mut BOOL) -> Result<()> {
@@ -245,7 +245,7 @@ impl ICredentialProvider_Impl for Provider_Impl {
     }
 
     fn GetCredentialAt(&self, _index: u32) -> Result<ICredentialProviderCredential> {
-        Err(E_INVALIDARG.into())
+        guard(|| Err(E_INVALIDARG.into()))
     }
 }
 
@@ -271,7 +271,7 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 
     fn LockServer(&self, _lock: BOOL) -> Result<()> {
-        Ok(())
+        guard(|| Ok(()))
     }
 }
 
@@ -305,7 +305,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 /// COM entry: the DLL stays resident in LogonUI, as the legacy one did.
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    S_FALSE
+    catch_unwind(|| S_FALSE).unwrap_or(S_FALSE)
 }
 
 /// COM entry: registers the spike for this DLL's own path (refused unless it lies under `%ProgramFiles%`).
@@ -419,11 +419,69 @@ mod tests {
             );
             assert!(provider.GetFieldDescriptorAt(0).is_err());
             assert!(provider.GetCredentialAt(0).is_err());
+            assert_eq!(
+                provider
+                    .SetSerialization(std::ptr::null())
+                    .map_err(|error| error.code()),
+                Err(E_NOTIMPL)
+            );
+            assert!(provider.Advise(None, 0).is_ok());
+            assert!(provider.UnAdvise().is_ok());
+            assert!(factory.LockServer(true).is_ok());
             provider
                 .SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO(1), 0)
                 .expect("scenario");
         }
         assert_eq!(last_decision(), Decision::NotLogonUi, "the test process is not LogonUI");
+    }
+
+    /// The text of the item that starts at `start` in `source`, up to its closing brace at the start of a line.
+    fn item_text<'a>(source: &'a str, start: &str) -> &'a str {
+        let at = source.find(start).expect("the item is in the source");
+        let rest = &source[at..];
+        &rest[..rest.find("\n}\n").expect("the end of the item")]
+    }
+
+    #[test]
+    fn every_com_entry_runs_inside_the_crash_guard() {
+        // A panic must never unwind out of an `extern "system"` entry (it would abort LogonUI): every provider and factory
+        // method starts with `guard(`, every export calls `catch_unwind`. Checked on the source, so a new entry without
+        // the guard fails here.
+        let source = include_str!("lib.rs");
+        for block in [
+            "impl ICredentialProvider_Impl for Provider_Impl {",
+            "impl IClassFactory_Impl for Factory_Impl {",
+        ] {
+            let lines: Vec<&str> = item_text(source, block).lines().collect();
+            let mut methods = 0;
+            for (index, line) in lines.iter().enumerate() {
+                if !line.trim_start().starts_with("fn ") {
+                    continue;
+                }
+                methods += 1;
+                let open = lines[index..]
+                    .iter()
+                    .position(|line| line.trim_end().ends_with('{'))
+                    .expect("the method body");
+                assert!(
+                    lines[index + open + 1].trim_start().starts_with("guard("),
+                    "{} does not start with guard(",
+                    line.trim()
+                );
+            }
+            assert!(methods >= 2, "{block} has its methods");
+        }
+        for export in [
+            "fn DllGetClassObject(",
+            "fn DllCanUnloadNow(",
+            "fn DllRegisterServer(",
+            "fn DllUnregisterServer(",
+        ] {
+            assert!(
+                item_text(source, export).contains("catch_unwind("),
+                "{export} runs outside catch_unwind"
+            );
+        }
     }
 
     #[test]
