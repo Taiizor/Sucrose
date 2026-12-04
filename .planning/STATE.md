@@ -529,7 +529,7 @@ Recent decisions affecting current work:
 - [Phase 05]: The Priority note is the Info alert in the row footer; startup_note returns no sentence for a present Priority
 - [Phase 05]: The Startup select rests for every mode while its request is open and recovers on disconnect
 - [Phase 05]: The service pid for the foreground grant comes from the pipe (Connection::peer_pid), no protocol change
-- [Phase 05]: 05-11: Stay Awake uses only the unelevated per-thread execution state; the legacy elevated powercfg /requestsoverride is not carried over until the 05-18 K1 measurement
+- [Phase 05]: 05-11: Stay Awake uses only the unelevated per-thread execution state; the legacy elevated powercfg /requestsoverride is not carried over unless a measurement shows that the Rust CEF or WebView2 engines keep the display on while Stay Awake is off (05-RESEARCH A10), which no Round A plan schedules (05-18 K1 is DESK-11's proof on libmpv)
 - [Phase 05]: 05-11: the Hide desktop icons checkbox is drawn only from the state the service read and is disabled while that state is unknown; the Portal never flips it on click
 
 ### Pending Todos

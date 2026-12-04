@@ -53,7 +53,7 @@ key-files:
     - .planning/phases/05-m4-product-features/05-UI-SPEC.md
 
 key-decisions:
-  - "Stay Awake uses the unelevated per-thread execution state only; the legacy elevated powercfg /requestsoverride is not carried over until the 05-18 K1 measurement shows a Rust engine that keeps the display on by itself"
+  - "Stay Awake uses the unelevated per-thread execution state only; the legacy elevated powercfg /requestsoverride is not carried over unless a measurement shows that the Rust CEF or WebView2 engines keep the display on by themselves while Stay Awake is off (05-RESEARCH A10). No Round A plan schedules that measurement: 05-18 K1 is the proof of DESK-11 on libmpv, not it (corrected by the post-execution review, RP-2)"
   - "With no wallpaper playing a running service holds nothing even with the setting on (flagged assumption of the plan, test keep_awake_wanted_only_while_a_wallpaper_plays_unpaused)"
   - "The checkbox shows the state the service read and is disabled while that state is unknown (no read, or the OS has no such state), so a click is never sent for a state nobody knows"
   - "NotSupported is one shared key with the UI-SPEC copy, Not available on {OS}. with its final period (corrected by the post-execution review, CO-7: the executor had taken the backdrop text without the period); the backdrop key stays with its Phase 3 text, so the backdrop row is untouched"
@@ -162,7 +162,7 @@ The service log of that run held both state lines: `keep awake held` about 2.6 s
 
 ## Decisions Made
 
-See key-decisions. The legacy elevated `powercfg /requestsoverride` (WebView2 and CefSharp processes when Stay Awake is off) is recorded in docs/FEATURES.md as not carried over, with the measurement that would have to show a need (05-18 K1, optional).
+See key-decisions. The legacy elevated `powercfg /requestsoverride` (WebView2 and CefSharp processes when Stay Awake is off) is recorded in docs/FEATURES.md as not carried over, with the measurement that would have to show a need: the Rust CEF or WebView2 engines keeping the display on by themselves while a page plays a video and Stay Awake is off (05-RESEARCH A10, read with `powercfg /requests` from an administrator terminal). As executed this line named "05-18 K1, optional" as that measurement, which is wrong twice (post-execution review, RP-2): K1 is DESK-11's real-machine proof and not optional (declined or not run, DESK-11 is case 2 of the Complete rule), and it plays tone-video on libmpv, so it says nothing about the web engines. No Round A plan schedules the A10 measurement; it stays open, and the orchestrator asks the maintainer at the 05-18 checkpoint whether to add that one reading to K1.
 
 ## Deviations from Plan
 
@@ -215,7 +215,7 @@ The Stay Awake foundation test is `#[ignore]` (it plays a video on the desktop),
 
 Ran (Windows toolchain, logs under `target/vlog/11-*.log`): `cargo test -p sucrose-platform desktop_icons` (10) and `awake` (2); `cargo test -p sucrose-ipc`; `cargo test -p sucrose settings_host` (47) and `keep_awake` (7); the four service desktop-icon tests; `cargo test -p sucrose-portal` (549, including `desktop_icons_failure_reverts_with_toast`, the `wallpaper_group_*` tests and the i18n tests); `cargo test -p sucrose --test foundation` (6 passed, the Stay Awake test ignored) and the Stay Awake test with `--ignored` (passed, the table above); `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo xtask ci`: exit 0, 3004 passed, 0 failed, 126 ignored, 77 suites. `git ls-files --eol` shows i/lf w/lf for the three new files and FEATURES.md.
 
-Not run: no Linux or macOS build (the new code outside `os_windows` is cfg-free, the Windows items are under `os_windows`); the real toggle of the desktop icons (05-18 step D1); no `powercfg` (K1 stays optional); no window of the Wallpaper page was captured or looked at; the ignored desktop tests of other plans were not run. FEATURES says that mpv keeps stop-screensaver=no because the service holds the request: that is read from the design, not measured.
+Not run: no Linux or macOS build (the new code outside `os_windows` is cfg-free, the Windows items are under `os_windows`); the real toggle of the desktop icons (05-18 step D1); no `powercfg` (it needs an administrator terminal: K1 of 05-18 is the maintainer's step); no window of the Wallpaper page was captured or looked at; the ignored desktop tests of other plans were not run. FEATURES says that mpv keeps stop-screensaver=no because the service holds the request: that is read from the design, not measured.
 
 Machine safety: no `WM_COMMAND 0x7402` and no call of `set_desktop_icons_visible` was made against the real desktop (the toggle tests use a fake shell, the foundation test never sends `SetDesktopIcons` and asserts that the log holds neither `desktop icons set` nor `desktop icons not changed`); the live read was allowed and the state it returned was the same before and after. Nothing was captured, clicked or typed; no power setting, UAC, sleep or HKLM write. `taskkill` found no `sucrose.exe` or `sucrose-portal.exe` left after the run.
 
@@ -243,7 +243,8 @@ None - no external service configuration required.
 
 ## Next Phase Readiness
 
-- 05-18 marks DESK-08 and DESK-11 (this plan marks none: `requirements-completed` is empty). What it holds for this plan: step D1 (the real toggle of the icons on the maintainer's desktop, with the checkbox showing the live state when the page opens, hide, show and hide again from outside Sucrose), and the optional K1 powercfg measurement that decides whether any override is ever offered.
+- 05-18 marks DESK-08 and DESK-11 (this plan marks none: `requirements-completed` is empty). What it holds for this plan: step D1 (the real toggle of the icons on the maintainer's desktop, with the checkbox showing the live state when the page opens, hide, show and hide again from outside Sucrose), and step K1, DESK-11's real-machine proof (the maintainer's two `powercfg /requests` outputs, with Stay Awake on and then off while tone-video plays; not optional: declined or not run, DESK-11 is case 2 of the Complete rule).
+- K1 is not the measurement that decides whether a power override is ever offered (05-RESEARCH A10: a page that plays a video on CEF and on WebView2 with Stay Awake off, `powercfg /requests` read for a DISPLAY entry of the renderer or of `msedgewebview2.exe`): tone-video plays on libmpv. No Round A plan schedules that measurement and it stays open; the orchestrator asks the maintainer at the 05-18 checkpoint whether to add that one reading to K1 (post-execution review, RP-2; the plan's flagged assumption and Task 2 named K1 for it).
 - The Round E uninstaller must show the desktop icons again (D-10 list); FEATURES records it.
 - UI-04 is partial in Round A and completes in Round E.
 

@@ -25,7 +25,7 @@
 | Win32: HKLM Winlogon Userinit read, backup, write, read-back | INTEGRATE | 05-09 (D-36) |
 | Win32: SHGetSetSettings and the DefView 0x7402 toggle | INTEGRATE | 05-11 |
 | Win32: SetThreadExecutionState, SystemExecutionState read | INTEGRATE | 05-11 |
-| Win32: powercfg /requestsoverride | OPT-OUT | out of scope until a measurement shows the Rust engines keep the display on (05-RESEARCH T5, 05-18 K1) |
+| Win32: powercfg /requestsoverride | OPT-OUT | out of scope until a measurement shows the Rust CEF or WebView2 engines keep the display on while Stay Awake is off (05-RESEARCH T5 and A10); that measurement is not scheduled in Round A: 05-18 K1 is DESK-11's proof on libmpv and does not measure the web engines |
 | Win32: IDesktopWallpaper wallpapers, position, slideshow status | INTEGRATE | 05-12 |
 | Win32: IDesktopWallpaper slideshow configuration | OPT-OUT | explicitly out of scope: Sucrose only turns the slideshow off (DESK-09) |
 | WinRT: LockScreen SetImageFileAsync and OriginalImageFile | INTEGRATE | spike S0, 05-19 |
