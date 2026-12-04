@@ -255,36 +255,38 @@ pub(crate) fn theme_choices() -> Vec<Choice<ThemeMode>> {
 }
 
 /// The options of Startup at Application Launch. Priority stays visible but cannot be chosen until its own plan
-/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35).
-pub fn startup_options() -> Vec<Choice<StartupMode>> {
-    const LATER: &str = "Portal.GeneralSettingPage.ApplicationStartup.LaterTip";
+/// (D-08, TRAY-04); Scheduler is the task `\Sucrose\Sucrose.Service` (D-35). `scheduler_startup` is the platform's
+/// `Capabilities::scheduler_startup`: where this OS has no Task Scheduler the option stays visible and says so (D-002).
+pub fn startup_options(scheduler_startup: bool) -> Vec<Choice<StartupMode>> {
+    // The sentence a backdrop this OS lacks carries, until 05-11 adds the general key.
+    let unavailable = || reason_text(&BackdropReason::UnavailableOn(os_display(std::env::consts::OS)));
     [
         (
             StartupMode::None,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.None",
-            false,
+            None,
         ),
         (
             StartupMode::Normal,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal",
-            false,
+            None,
         ),
         (
             StartupMode::Priority,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority",
-            true,
+            Some(tr("Portal.GeneralSettingPage.ApplicationStartup.LaterTip")),
         ),
         (
             StartupMode::Scheduler,
             "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler",
-            false,
+            (!scheduler_startup).then(unavailable),
         ),
     ]
     .into_iter()
-    .map(|(value, key, later)| Choice {
+    .map(|(value, key, reason)| Choice {
         value,
         title: tr(key),
-        reason: later.then(|| tr(LATER)),
+        reason,
         suffix: None,
     })
     .collect()
@@ -409,6 +411,8 @@ pub struct GeneralPage {
     scroll: ScrollHandle,
     /// Whether this OS can show a window backdrop; the Backdrop options are built from it again at a language switch.
     window_backdrop: bool,
+    /// Whether this OS has a Task Scheduler; the Startup options are built from it again at a language switch.
+    scheduler_startup: bool,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -446,10 +450,11 @@ pub struct GeneralPage {
 
 impl GeneralPage {
     /// A page that shows skeletons until the service reports the settings; `window_backdrop` says whether this OS can show
-    /// a window backdrop.
+    /// a window backdrop and `scheduler_startup` whether it has a Task Scheduler for Scheduler startup.
     pub fn new(
         link: ServiceLink,
         window_backdrop: bool,
+        scheduler_startup: bool,
         background: Entity<BackgroundImage>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -457,7 +462,7 @@ impl GeneralPage {
         let language_shown = i18n::applied_language(cx);
         let language = choice_select(Self::language_choices(), Some(&language_shown), window, cx);
         let theme = choice_select(theme_choices(), None, window, cx);
-        let startup = choice_select(startup_options(), None, window, cx);
+        let startup = choice_select(startup_options(scheduler_startup), None, window, cx);
         let notify = choice_select(notify_choices(), None, window, cx);
         let backdrop = choice_select(backdrop_choices(window_backdrop), None, window, cx);
         let stretch = choice_select(stretch_choices(), None, window, cx);
@@ -514,6 +519,7 @@ impl GeneralPage {
             connected: false,
             scroll: ScrollHandle::new(),
             window_backdrop,
+            scheduler_startup,
             background,
             language,
             language_shown,
@@ -716,7 +722,7 @@ impl GeneralPage {
     /// The language changed: every select holds its options in the new language again, with the same value chosen.
     pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         set_choices(&self.theme, theme_choices(), window, cx);
-        set_choices(&self.startup, startup_options(), window, cx);
+        set_choices(&self.startup, startup_options(self.scheduler_startup), window, cx);
         set_choices(&self.notify, notify_choices(), window, cx);
         set_choices(&self.backdrop, backdrop_choices(self.window_backdrop), window, cx);
         set_choices(&self.stretch, stretch_choices(), window, cx);
@@ -1570,8 +1576,27 @@ mod tests {
     }
 
     #[test]
+    fn settings_startup_options_without_a_task_scheduler_say_why_scheduler_cannot_be_chosen() {
+        let options = startup_options(false);
+        let reasons: Vec<Option<&str>> = options.iter().map(|option| option.reason.as_deref()).collect();
+        let unavailable = format!("Not available on {}", super::os_display(std::env::consts::OS));
+        assert_eq!(
+            reasons,
+            [
+                None,
+                None,
+                Some("Available in a later version"),
+                Some(unavailable.as_str())
+            ],
+            "None and Normal work on every OS; Scheduler says why it cannot be chosen"
+        );
+        let values: Vec<StartupMode> = options.iter().map(|option| option.value).collect();
+        assert_eq!(values.last(), Some(&StartupMode::Scheduler), "the option stays visible");
+    }
+
+    #[test]
     fn settings_startup_options_disable_priority_only_with_the_later_tip() {
-        let options = startup_options();
+        let options = startup_options(true);
         let titles: Vec<&str> = options.iter().map(|option| &*option.title).collect();
         assert_eq!(titles, ["None", "Normal", "Priority", "Scheduler"]);
         let values: Vec<StartupMode> = options.iter().map(|option| option.value).collect();
@@ -1642,7 +1667,7 @@ mod sound_tests {
         let (link, queue) = ServiceLink::recording();
         let (page, window) = cx.add_window_view(move |window, cx| {
             let background = cx.new(|cx| BackgroundImage::new(window, cx));
-            GeneralPage::new(link, true, background, window, cx)
+            GeneralPage::new(link, true, true, background, window, cx)
         });
         let settings = settings.clone();
         page.update_in(window, move |page, window, cx| {

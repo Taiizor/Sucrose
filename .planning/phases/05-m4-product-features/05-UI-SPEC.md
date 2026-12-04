@@ -267,6 +267,7 @@ Legacy strings are used verbatim with their key where one exists, except where a
 | UAC refused (error toast) | Priority startup needs administrator permission, so startup stays {mode}. Choose Priority again and allow the Windows prompt to turn it on. |
 | Scheduler failed (error toast) | The startup task couldn't be created, so startup stays {mode}. Try again, or choose Normal. |
 | Entry not kept (error toast) | Windows didn't keep the startup change, so Sucrose restored the previous setting. Startup stays {mode}. |
+| Scheduler option where the OS has no Task Scheduler (tooltip on the turned-off option; added by the 05-08 review) | Not available on {OS}. The sentence of the backdrop options until 05-11 adds the general key |
 | Startup notes from Phase 3 | The "not available in a later version" note and the disabled-option tooltip are removed; the C# entry note stays until the installer migration has run |
 
 ### Wallpaper page additions

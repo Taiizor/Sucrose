@@ -47,7 +47,9 @@ impl StartupOs for SystemStartup {
     fn disable(&self, mode: StartupMode) -> Result<(), PlatformError> {
         match mode {
             StartupMode::Normal => sucrose_platform::disable_autostart(),
-            StartupMode::Scheduler => sucrose_platform::disable_scheduler_task(SCHEDULER_TASK),
+            StartupMode::Scheduler => {
+                absent_where_unsupported(sucrose_platform::disable_scheduler_task(SCHEDULER_TASK))
+            }
             StartupMode::None | StartupMode::Priority => Ok(()),
         }
     }
@@ -68,6 +70,16 @@ impl StartupOs for SystemStartup {
             StartupMode::Scheduler => sucrose_platform::scheduler_task_exists(SCHEDULER_TASK),
             StartupMode::None | StartupMode::Priority => Ok(false),
         }
+    }
+}
+
+/// The outcome of removing an entry of a kind this OS may not have: where there is no Task Scheduler
+/// (`Capabilities::scheduler_startup` is false) there is no task, so "unsupported" means there was nothing to remove,
+/// not a failure, and Normal and None work there without a warning (D-002).
+fn absent_where_unsupported(removal: Result<(), PlatformError>) -> Result<(), PlatformError> {
+    match removal {
+        Err(PlatformError::Unsupported(_)) => Ok(()),
+        other => other,
     }
 }
 
@@ -791,6 +803,23 @@ mod tests {
         );
         assert_eq!(stored(&host), 0);
         assert!(!os.has(NORMAL));
+    }
+
+    #[test]
+    fn removing_a_task_where_the_os_has_no_task_scheduler_is_no_failure() {
+        assert!(
+            absent_where_unsupported(Err(PlatformError::Unsupported("scheduler startup"))).is_ok(),
+            "no Task Scheduler, so nothing to remove"
+        );
+        assert!(absent_where_unsupported(Ok(())).is_ok());
+        let failed = PlatformError::Failed {
+            context: "startup task",
+            message: "access denied".to_owned(),
+        };
+        assert!(
+            absent_where_unsupported(Err(failed)).is_err(),
+            "a removal the OS refused stays a failure"
+        );
     }
 
     #[test]

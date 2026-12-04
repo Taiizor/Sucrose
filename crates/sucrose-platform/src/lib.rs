@@ -259,7 +259,8 @@ pub struct Capabilities {
     /// Sucrose can start with the OS: a Run value (Windows), a LaunchAgent (macOS) or an XDG autostart file (Linux).
     pub autostart: bool,
     /// Sucrose can start with the OS through a scheduled task for the current user ([`Platform::enable_scheduler_task`]):
-    /// the Windows Task Scheduler. Where this is `false` Scheduler startup cannot be chosen and says why (D-002).
+    /// the Windows Task Scheduler. Where this is `false` the Portal shows the Scheduler option turned off with the reason
+    /// ("Not available on" and the OS name), and the service has no task to read or remove (D-002).
     pub scheduler_startup: bool,
     /// The window backdrop materials (Mica, Acrylic, Tabbed) can be shown behind a window (Windows 11 22H2 and later).
     /// Where this is `false` a stored backdrop is applied as none without changing the setting (D-22).

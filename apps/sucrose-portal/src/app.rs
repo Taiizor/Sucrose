@@ -224,10 +224,12 @@ impl PortalApp {
             |this, window, cx| this.apply_theme(window, cx),
         );
         let background = cx.new(|cx| BackgroundImage::new(window, cx));
+        // Read once, like the backdrop flag: where this OS has no Task Scheduler the Scheduler option says so (D-002).
+        let scheduler_startup = sucrose_platform::current().capabilities().scheduler_startup;
         let general = cx.new({
             let link = link.clone();
             let background = background.clone();
-            |cx| GeneralPage::new(link, window_backdrop, background, window, cx)
+            |cx| GeneralPage::new(link, window_backdrop, scheduler_startup, background, window, cx)
         });
         let status_bar = cx.new(|_| StatusBar::new());
         let mut app = Self {
