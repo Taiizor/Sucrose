@@ -2483,7 +2483,8 @@ mod sound_tests {
             cx.emit(SelectEvent::Confirm(Some(StartupMode::Priority)));
         });
         window.run_until_parked();
-        // The dialog's buttons join the focus tree once it is drawn; the focus moves to Keep in the frame after.
+        // The dialog moves the focus to Keep Current Startup in an `on_next_frame` callback, which
+        // `run_until_parked` alone does not run: a frame is drawn and the next one simulated (docs/GPUI.md).
         for _ in 0..2 {
             window.update(|window, cx| {
                 window.draw(cx).clear(cx);

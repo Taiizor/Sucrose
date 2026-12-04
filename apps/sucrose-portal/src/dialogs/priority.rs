@@ -39,8 +39,9 @@ impl PriorityDialog {
         // The builder runs for every frame the dialog is shown; the focus moves once, on the first.
         let focus_pending = Rc::new(Cell::new(true));
         window.open_dialog(cx, move |dialog, window, _cx| {
-            // Keep Current Startup is the focused button when the dialog opens (UI-SPEC Keyboard). Its handle joins
-            // the focus tree when this frame is drawn, so the focus moves in the next one.
+            // Keep Current Startup is the focused button when the dialog opens (UI-SPEC Keyboard): the focus moves to
+            // it in the frame after the dialog's first. Focusing the handle right after `open_dialog` gave the same
+            // start in the view tests (docs/GPUI.md, the entry on a dialog's focus).
             if focus_pending.replace(false) {
                 let keep_focus = keep_focus.clone();
                 window.on_next_frame(move |window, cx| {
