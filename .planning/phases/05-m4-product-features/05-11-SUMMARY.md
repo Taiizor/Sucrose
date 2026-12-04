@@ -201,11 +201,21 @@ Neither was listed here as executed. 05-12 and 05-13 follow the same two rules f
 - **Now:** the line stays, because a visible line also reaches keyboard users, and the UI-SPEC row says so, marked "changed by the 05-11 review, to be confirmed by the maintainer at the 05-18 checkpoint". The Scheduler and Priority options keep the tooltip of the turned-off option, as their own UI-SPEC rows say.
 - **Commit:** 383e7fa9
 
+### Deviation from Task 1's verify named by the post-execution review (MH-2)
+
+As executed it was mentioned only in the Planned-order note below, not as a deviation.
+
+**6. The foundation step of Task 1's verify was run with `--ignored`**
+- **Planned:** a test "guarded by `service_runs` and a played fixture", run by the last step of Task 1's verify: `cargo test -p sucrose --test foundation stay_awake_holds_while_a_wallpaper_plays -- --test-threads=1 --nocapture > target/vlog/11-4.log`, then `grep -qE ' [1-9][0-9]* passed'` on that log.
+- **As executed:** the test is `#[ignore]` (it plays a video on the desktop, like the other desktop tests of the suite), so that command as written selects a test that libtest does not run (it reports `0 passed` and `1 ignored`) and its `grep` fails: the step cannot pass as written, and no `target/vlog/11-4.log` was written. The test was run once with `cargo test -p sucrose --test foundation stay_awake -- --ignored --nocapture` instead (log `target/vlog/11-stay-awake.log`: the states `0x3` and `0x0`, then `1 passed; 0 failed; 0 ignored`). The plain run of the foundation suite and `cargo xtask ci` list it as `ignored`.
+- **Since the review:** the code round strengthened the test (CO-4, `d645475b`) and ran it again, alone, with `--ignored --exact` (log `target/vlog/fix-co4-stay-awake.log`): the three states `0x0`, `0x3` and `0x0`, the test `ok`, `1 passed; 0 failed; 0 ignored`, and no `skipped` line. The `#[ignore]` stays.
+- **For 05-18:** its step U4 names this test in a command without `--ignored`; see Next Phase Readiness.
+
 ### Planned-order note
 
 Both tasks changed the same files, so the two commits were cut at the hunk level: Task 1 holds the Stay Awake code and the shared pieces, Task 2 the rest. The index of the Task 1 commit was exported to a scratch folder and checked with `cargo check` on sucrose-platform, sucrose-ipc, sucrose and sucrose-portal with all targets (clean, no warning), so that commit builds on its own. The scratch folder was removed. The full verification below ran on the final tree only.
 
-The Stay Awake foundation test is `#[ignore]` (it plays a video on the desktop), like the other desktop tests of the suite; it was run once, by me, on a scratch folder.
+The Stay Awake foundation test is `#[ignore]` (it plays a video on the desktop), like the other desktop tests of the suite; it was run once by the executor, on a scratch folder, with `--ignored`. What that means for Task 1's verify is deviation 6.
 
 ## Issues Encountered
 
@@ -245,6 +255,7 @@ None - no external service configuration required.
 
 - 05-18 marks DESK-08 and DESK-11 (this plan marks none: `requirements-completed` is empty). What it holds for this plan: step D1 (the real toggle of the icons on the maintainer's desktop, with the checkbox showing the live state when the page opens, hide, show and hide again from outside Sucrose), and step K1, DESK-11's real-machine proof (the maintainer's two `powercfg /requests` outputs, with Stay Awake on and then off while tone-video plays; not optional: declined or not run, DESK-11 is case 2 of the Complete rule).
 - K1 is not the measurement that decides whether a power override is ever offered (05-RESEARCH A10: a page that plays a video on CEF and on WebView2 with Stay Awake off, `powercfg /requests` read for a DISPLAY entry of the renderer or of `msedgewebview2.exe`): tone-video plays on libmpv. No Round A plan schedules that measurement and it stays open; the orchestrator asks the maintainer at the 05-18 checkpoint whether to add that one reading to K1 (post-execution review, RP-2; the plan's flagged assumption and Task 2 named K1 for it).
+- 05-18 step U4 as written (`cargo test -p sucrose --test foundation -- stay_awake_holds_while_a_wallpaper_plays desktop_icons_state_is_reported_without_a_change --test-threads=1 --nocapture`) passes no `--ignored`, so it does not run the Stay Awake test: its log would list the test as `ignored` next to the `1 passed` of the desktop-icons test, and the proof rule of U1..U4 (a ` [1-9][0-9]* passed` line and no `FAILED`) would accept that log. The test runs only with `--ignored` (alone: `cargo test -p sucrose --test foundation -- --ignored --exact stay_awake_holds_while_a_wallpaper_plays --test-threads=1 --nocapture`). It needs the tone-video fixture under `target/tone-video` (`cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force`; U7 of 05-18 writes `target/round-a`, not that folder), and without the fixture it prints `skipped` and ends as ok. A run counts only when its log holds `1 passed` with `0 ignored`, the three `system execution state` lines and no `skipped` line. The orchestrator carries the changed U4 command to the 05-18 checkpoint; 05-18-PLAN.md is not edited by this review (MH-2, deviation 6).
 - The Round E uninstaller must show the desktop icons again: the hint this plan shipped already promises it. As executed this line and FEATURES pointed at the "D-10 list" for that step, as the plan does, but 05-CONTEXT D-10 does not list it, and neither does the text of SVC-04 (post-execution review, RP-5). It is legacy Undo step 3 (`docs/legacy/services.md` section 7, "Re-show desktop icons if hidden; refresh the desktop"); FEATURES now records it in the Hide desktop icons row and in the Installer and uninstaller row, and the Round E discussion adds it to D-10.
 - UI-04 is partial in Round A and completes in Round E.
 
