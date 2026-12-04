@@ -850,12 +850,14 @@ pub trait Platform: Send + Sync {
         None
     }
 
-    /// The monitors of the OS desktop picture in the shell's index order, each with the picture it shows now. Reads only;
-    /// empty where [`Capabilities::os_wallpaper`] is false.
+    /// The monitors of the OS desktop picture in the shell's index order, each with the picture it shows now. Only
+    /// monitors that are attached now are listed: one the shell still remembers a picture for is left out, so it is
+    /// never read, set or restored. Reads only; empty where [`Capabilities::os_wallpaper`] is false.
     ///
     /// # Errors
-    /// When the shell's monitors or one of their pictures cannot be read. That is never answered as "no monitor" or "no
-    /// picture", because the caller saves the user's picture from this answer before it writes.
+    /// When the shell's monitors or one of their pictures cannot be read, or the shell lists monitors and none of them is
+    /// attached. That is never answered as "no monitor" or "no picture", because the caller saves the user's picture from
+    /// this answer before it writes.
     fn os_wallpapers(&self) -> Result<Vec<OsWallpaper>, PlatformError> {
         Ok(Vec::new())
     }

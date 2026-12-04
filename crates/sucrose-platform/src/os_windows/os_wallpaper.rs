@@ -12,7 +12,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_SUCCESS, RPC_E_CHANGED_MODE},
+        Foundation::{ERROR_SUCCESS, RECT, RPC_E_CHANGED_MODE},
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize},
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
@@ -88,23 +88,79 @@ fn take(text: PWSTR) -> String {
     }
 }
 
-/// The device paths of the shell's monitors in the order of `IDesktopWallpaper`'s index; a monitor the shell names with
-/// an empty path is left out.
-fn monitor_paths(desktop: &IDesktopWallpaper) -> Result<Vec<String>, PlatformError> {
+/// Whether an answer of `GetMonitorRECT` names a monitor that is attached now. The shell's count also covers monitors
+/// that are detached but still have a picture assigned, and the rectangle is its documented way to tell them apart:
+/// for a detached monitor the call fails (`None` here), or it answers `S_FALSE`, which the `windows` crate hands on as
+/// a success with the rectangle it zeroed before the call. So only a rectangle with an area says "attached".
+fn is_attached(rect: Option<RECT>) -> bool {
+    rect.is_some_and(|rect| rect.right > rect.left && rect.bottom > rect.top)
+}
+
+/// The monitors of the shell's list that are attached now, and how many it lists besides them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Listed {
+    /// Their device paths in the order of `IDesktopWallpaper`'s index.
+    paths: Vec<String>,
+    /// How many listed monitors were left out because they are not attached ([`is_attached`]).
+    detached: usize,
+}
+
+impl Listed {
+    /// Whether the shell lists monitors and none of them is attached. No picture can be read or set then, and that
+    /// must not read as "the desktop has no monitor": the one call that sets every monitor would write without the
+    /// picture it replaces being known.
+    fn none_attached(&self) -> bool {
+        self.paths.is_empty() && self.detached > 0
+    }
+}
+
+/// The shell's monitors in the order of `IDesktopWallpaper`'s index. A monitor the shell names with an empty path is
+/// left out, and so is one that is not attached now ([`is_attached`]): its picture is never read, set or restored.
+fn listed(desktop: &IDesktopWallpaper) -> Result<Listed, PlatformError> {
     // SAFETY: plain COM call on a live interface.
     let count = unsafe { desktop.GetMonitorDevicePathCount() }
         .map_err(|error| os_error("counting the monitors of the desktop wallpaper", &error))?;
-    let mut paths = Vec::new();
+    let mut listed = Listed::default();
     for index in 0..count {
         // SAFETY: the index is below the count just read.
         let path = unsafe { desktop.GetMonitorDevicePathAt(index) }
             .map(take)
             .map_err(|error| os_error("reading a monitor path of the desktop wallpaper", &error))?;
-        if !path.is_empty() {
-            paths.push(path);
+        if path.is_empty() {
+            continue;
+        }
+        let monitor_id = wide(&path);
+        // SAFETY: `monitor_id` is NUL-terminated and outlives the call.
+        let rect = unsafe { desktop.GetMonitorRECT(PCWSTR(monitor_id.as_ptr())) }.ok();
+        if is_attached(rect) {
+            listed.paths.push(path);
+        } else {
+            listed.detached += 1;
         }
     }
-    Ok(paths)
+    if listed.detached > 0 {
+        tracing::debug!(
+            attached = listed.paths.len(),
+            detached = listed.detached,
+            "monitors of the desktop wallpaper that are not attached were left out"
+        );
+    }
+    Ok(listed)
+}
+
+/// The device paths of the shell's attached monitors ([`listed`]).
+///
+/// # Errors
+/// When the list cannot be read, or the shell lists monitors and none of them is attached ([`Listed::none_attached`]).
+fn monitor_paths(desktop: &IDesktopWallpaper) -> Result<Vec<String>, PlatformError> {
+    let listed = listed(desktop)?;
+    if listed.none_attached() {
+        return Err(PlatformError::Failed {
+            context: "reading the monitors of the desktop wallpaper",
+            message: "none of the monitors the shell lists is attached".to_owned(),
+        });
+    }
+    Ok(listed.paths)
 }
 
 /// The picture the monitor `path` shows now; empty when it shows none.
@@ -116,8 +172,10 @@ fn picture_of(desktop: &IDesktopWallpaper, path: &str) -> Result<PathBuf, Platfo
         .map_err(|error| os_error("reading the desktop wallpaper of a monitor", &error))
 }
 
-/// The monitors and their pictures. Reads only. A monitor count, a monitor path or a picture that cannot be read is an
-/// error and never "no monitor" or "no picture": the caller saves the user's picture from this answer before it writes.
+/// The attached monitors and their pictures. Reads only. A monitor count, a monitor path or a picture that cannot be read
+/// is an error and never "no monitor" or "no picture": the caller saves the user's picture from this answer before it
+/// writes. A monitor the shell still lists but that is not attached now is left out ([`listed`]), so its picture, which
+/// may not be readable, cannot fail the read; a list with no attached monitor in it is an error.
 /// Where [`set_wallpaper`] falls back to the old call (COM cannot be entered or the shell object cannot be created), the
 /// answer is the one picture that call would replace, under an empty monitor path, so that it can be saved first.
 pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
@@ -273,7 +331,11 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{picture_from_parameters, slideshow_to_disable, status_is_slideshow};
+    use windows::Win32::Foundation::RECT;
+
+    use super::{
+        Com, Listed, desktop, is_attached, listed, picture_from_parameters, slideshow_to_disable, status_is_slideshow,
+    };
 
     #[test]
     fn only_the_slideshow_bit_of_the_status_says_a_slideshow_is_set() {
@@ -292,6 +354,56 @@ mod tests {
         assert!(slideshow_to_disable(Some(true)));
         assert!(!slideshow_to_disable(Some(false)));
         assert!(!slideshow_to_disable(None), "an unknown state writes nothing");
+    }
+
+    #[test]
+    fn only_a_monitor_whose_rectangle_has_an_area_is_attached() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // Attached: the primary monitor, and one to the left of and above it (negative coordinates).
+        assert!(is_attached(Some(rect(0, 0, 1920, 1080))));
+        assert!(is_attached(Some(rect(-2560, -1440, 0, 0))));
+        // Detached by error: the call failed.
+        assert!(!is_attached(None));
+        // Detached by the empty rectangle: the call answered S_FALSE and left the rectangle zeroed.
+        assert!(!is_attached(Some(RECT::default())));
+        assert!(!is_attached(Some(rect(1920, 0, 1920, 1080))), "no width");
+        assert!(!is_attached(Some(rect(0, 1080, 1920, 1080))), "no height");
+
+        // A list with only detached monitors in it is not "no monitor"; an empty list and a mixed one are what they say.
+        let only_detached = Listed {
+            paths: Vec::new(),
+            detached: 1,
+        };
+        assert!(only_detached.none_attached());
+        assert!(!Listed::default().none_attached());
+        let mixed = Listed {
+            paths: vec!["m-a".to_owned()],
+            detached: 1,
+        };
+        assert!(!mixed.none_attached());
+    }
+
+    /// The shell's monitor list on the real desktop: how many monitors it lists as attached and how many are left out as
+    /// detached. Reads only (the count, the paths and the rectangles), and prints counts only: a monitor path names the
+    /// user's hardware.
+    #[test]
+    #[ignore = "reads the real shell's monitor list; run by hand on Windows"]
+    #[allow(clippy::print_stdout, reason = "the probe's reading is quoted in the plan summary")]
+    fn os_wallpaper_probe_counts_listed_and_left_out_monitors() {
+        let _com = Com::enter().expect("COM can be entered");
+        let desktop = desktop().expect("the shell's desktop wallpaper object");
+        let listed = listed(&desktop).expect("the shell's monitor list can be read");
+        println!(
+            "os wallpaper probe: listed={} left_out={}",
+            listed.paths.len(),
+            listed.detached
+        );
+        assert!(!listed.none_attached(), "at least one monitor is attached");
     }
 
     /// The fallback read of `wallpapers` on the real desktop: one `SPI_GETDESKWALLPAPER` call, which changes nothing. It
