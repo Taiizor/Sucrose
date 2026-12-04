@@ -80,7 +80,7 @@
 "Portal.WallpaperSettingPage.Type.Web": "Web"
 "Portal.WallpaperSettingPage.Type.Video": "Video"
 "Portal.WallpaperSettingPage.Type.YouTube": "YouTube"
-"Portal.WallpaperSettingPage.Type.Application": "Aplikace"
+"Portal.WallpaperSettingPage.Type.Application": "Application"
 "Portal.FallbackToast.Title": "Motor %{engine} není dostupný."
 "Portal.FallbackToast.Body": "Místo něj se přehrává pomocí %{fallback}."
 "Portal.FallbackToast.Snooze": "Nepřipomínat po dobu jednoho dne"

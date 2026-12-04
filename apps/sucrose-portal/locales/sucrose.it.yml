@@ -80,7 +80,7 @@
 "Portal.WallpaperSettingPage.Type.Web": "Web"
 "Portal.WallpaperSettingPage.Type.Video": "Video"
 "Portal.WallpaperSettingPage.Type.YouTube": "YouTube"
-"Portal.WallpaperSettingPage.Type.Application": "Applicazione"
+"Portal.WallpaperSettingPage.Type.Application": "Application"
 "Portal.FallbackToast.Title": "%{engine} non è disponibile."
 "Portal.FallbackToast.Body": "Riproduzione con %{fallback} al suo posto."
 "Portal.FallbackToast.Snooze": "Non ricordarmelo per un giorno"

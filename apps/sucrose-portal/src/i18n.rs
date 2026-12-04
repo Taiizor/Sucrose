@@ -1131,6 +1131,36 @@ mod tests {
         }
     }
 
+    /// Whether `text` holds `word` as a word of its own: no letter right before or right after it.
+    fn holds_word(text: &str, word: &str) -> bool {
+        text.match_indices(word).any(|(start, _)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + word.len()..].chars().next();
+            !before.is_some_and(char::is_alphabetic) && !after.is_some_and(char::is_alphabetic)
+        })
+    }
+
+    #[test]
+    fn a_wallpaper_type_is_named_as_the_legacy_engine_row_of_the_type_names_it() {
+        // The alert under an engine row of the Wallpaper page names the type (Portal.WallpaperSettingPage.Type.*) right
+        // below the legacy row title (Portal.WallpaperSettingPage.<Type>Player), and the legacy titles keep the Latin type
+        // names, so each language names the type the way its row title does. Named exception: Arabic writes the Web type
+        // as "ويب" in all of its Rust-only texts (05-14).
+        const TYPES: [&str; 6] = ["Gif", "Url", "Web", "Video", "YouTube", "Application"];
+        const EXCEPTIONS: &[(&str, &str)] = &[("ar", "Web")];
+        for locale in locales_with_rust_only_texts() {
+            let text = |key: &str| rust_i18n::t!(key, locale = locale).to_lowercase();
+            for kind in TYPES.into_iter().filter(|kind| !EXCEPTIONS.contains(&(locale, *kind))) {
+                let label = text(&format!("Portal.WallpaperSettingPage.Type.{kind}"));
+                let title = text(&format!("Portal.WallpaperSettingPage.{kind}Player"));
+                assert!(
+                    holds_word(&title, &label),
+                    "{locale}: the row {title:?} does not name the type {label:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_sentence_that_names_an_option_holds_the_label_the_portal_draws() {
         // These sentences tell the user which option to pick, and the Portal draws the options from the legacy label keys
@@ -1160,13 +1190,6 @@ mod tests {
                 &["Portal.LibraryCard.MenuUse"],
             ),
         ];
-        let holds_word = |text: &str, word: &str| {
-            text.match_indices(word).any(|(start, _)| {
-                let before = text[..start].chars().next_back();
-                let after = text[start + word.len()..].chars().next();
-                !before.is_some_and(char::is_alphabetic) && !after.is_some_and(char::is_alphabetic)
-            })
-        };
         for locale in locales_with_rust_only_texts() {
             let text = |key: &str| without_marks(&rust_i18n::t!(key, locale = locale));
             for (sentence, labels) in NAMED {

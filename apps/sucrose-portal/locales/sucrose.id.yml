@@ -80,7 +80,7 @@
 "Portal.WallpaperSettingPage.Type.Web": "Web"
 "Portal.WallpaperSettingPage.Type.Video": "Video"
 "Portal.WallpaperSettingPage.Type.YouTube": "YouTube"
-"Portal.WallpaperSettingPage.Type.Application": "Aplikasi"
+"Portal.WallpaperSettingPage.Type.Application": "Application"
 "Portal.FallbackToast.Title": "%{engine} tidak tersedia."
 "Portal.FallbackToast.Body": "Diputar dengan %{fallback} sebagai gantinya."
 "Portal.FallbackToast.Snooze": "Jangan ingatkan saya selama sehari"
