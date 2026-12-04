@@ -1130,6 +1130,56 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_that_names_an_option_holds_the_label_the_portal_draws() {
+        // These sentences tell the user which option to pick, and the Portal draws the options from the legacy label keys
+        // (the Startup select, the Use button of a card), so each sentence holds the label as a word of its own.
+        const NONE: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.None";
+        const NORMAL: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Normal";
+        const PRIORITY: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Priority";
+        const SCHEDULER: &str = "Portal.GeneralSettingPage.ApplicationStartup.Startup.Scheduler";
+        const NAMED: &[(&str, &[&str])] = &[
+            (
+                "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs",
+                &[NONE, NORMAL],
+            ),
+            ("Portal.GeneralSettingPage.ApplicationStartup.NoEntry", &[NORMAL]),
+            (
+                "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled",
+                &[SCHEDULER],
+            ),
+            ("Portal.GeneralSettingPage.ApplicationStartup.NoTask", &[SCHEDULER]),
+            ("Portal.GeneralSettingPage.ApplicationStartup.UacRefused", &[PRIORITY]),
+            (
+                "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed",
+                &[NORMAL],
+            ),
+            (
+                "Portal.DisplayPreferences.PerDisplay.Description",
+                &["Portal.LibraryCard.MenuUse"],
+            ),
+        ];
+        let holds_word = |text: &str, word: &str| {
+            text.match_indices(word).any(|(start, _)| {
+                let before = text[..start].chars().next_back();
+                let after = text[start + word.len()..].chars().next();
+                !before.is_some_and(char::is_alphabetic) && !after.is_some_and(char::is_alphabetic)
+            })
+        };
+        for locale in locales_with_rust_only_texts() {
+            let text = |key: &str| without_marks(&rust_i18n::t!(key, locale = locale));
+            for (sentence, labels) in NAMED {
+                for label in *labels {
+                    let (sentence, label) = (text(sentence), text(label));
+                    assert!(
+                        holds_word(&sentence, &label),
+                        "{locale}: {sentence:?} does not name {label:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_rust_only_key_reads_in_english_without_a_rust_only_file_and_in_its_own_text_with_one() {
         // D-22: English is the fallback of a missing key only. A language whose `sucrose.<xx>.yml` exists (05-14 to 05-17
         // write them) has a text of its own for every Rust-only key; one without the file reads the English text. The file

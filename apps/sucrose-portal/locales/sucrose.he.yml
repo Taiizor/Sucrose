@@ -159,7 +159,7 @@
 "Portal.GeneralSettingPage.PrivateLibrary.OpenFolder": "פתח את תיקיית הספרייה"
 "Portal.TrayIcon.CloseCountdown": "סגור (%{seconds})"
 "Portal.DisplayPreferences.PerDisplay": "טפט נפרד לכל מסך"
-"Portal.DisplayPreferences.PerDisplay.Description": "כל מסך שומר על הטפט שלו. ״שימוש״ חל על המסך שנבחר."
+"Portal.DisplayPreferences.PerDisplay.Description": "כל מסך שומר על הטפט שלו. ״להשתמש״ חל על המסך שנבחר."
 "Portal.DisplayPreferences.Expand.Description": "טפט אחד מכסה את כל המסכים."
 "Portal.DisplayPreferences.Duplicate.Description": "כל מסך מפעיל את אותו טפט, בסנכרון."
 "Portal.DisplayPreferences.AllScreens": "כל המסכים"

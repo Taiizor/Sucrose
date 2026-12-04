@@ -138,7 +138,7 @@
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "لم يُضبط Sucrose على البدء عند تسجيل الدخول بعد. اختر «عادي» لتشغيل ذلك."
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "مهمة بدء تشغيل Sucrose متوقفة، لذا لن يبدأ Sucrose عند تسجيل الدخول. اختر «المجدوِل» مرة أخرى لتشغيلها."
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "مهمة بدء تشغيل Sucrose مفقودة، لذا لن يبدأ Sucrose عند تسجيل الدخول. اختر «المجدوِل» مرة أخرى لإنشائها."
-"Portal.GeneralSettingPage.ApplicationStartup.UacRefused": "يحتاج بدء التشغيل ذو الأولوية إلى إذن المسؤول، لذا يبقى بدء التشغيل %{mode}. اختر «الأولوية» مرة أخرى واسمح بنافذة Windows لتشغيله."
+"Portal.GeneralSettingPage.ApplicationStartup.UacRefused": "يحتاج بدء التشغيل ذو الأولوية إلى إذن المسؤول، لذا يبقى بدء التشغيل %{mode}. اختر «أولوية» مرة أخرى واسمح بنافذة Windows لتشغيله."
 "Portal.GeneralSettingPage.ApplicationStartup.UacRefusedLeave": "يحتاج إيقاف بدء التشغيل ذي الأولوية إلى إذن المسؤول، لذا يبقى بدء التشغيل %{mode}. اختر وضع بدء التشغيل مرة أخرى واسمح بنافذة Windows."
 "Portal.GeneralSettingPage.ApplicationStartup.SchedulerFailed": "تعذّر إنشاء مهمة بدء التشغيل، لذا يبقى بدء التشغيل %{mode}. حاول مرة أخرى أو اختر «عادي»."
 "Portal.GeneralSettingPage.ApplicationStartup.EntryNotKept": "لم يحتفظ Windows بتغيير بدء التشغيل، لذا استعاد Sucrose الإعداد السابق. يبقى بدء التشغيل %{mode}."
