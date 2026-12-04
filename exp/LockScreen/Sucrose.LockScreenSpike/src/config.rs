@@ -5,6 +5,7 @@
 //! installer writes `now + 30 minutes`, so the DLL turns inert on its own even when nothing else works. A missing,
 //! unreadable or malformed file means disarmed. The JSON is read by hand (no serde) because the file has two fields.
 
+use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -82,6 +83,17 @@ pub fn parse(text: &str) -> Option<SpikeConfig> {
     Some(SpikeConfig { enabled, valid_until })
 }
 
+/// Parses the config from `reader` (an opened file); `None` when it holds more than the size limit, is not UTF-8 or is
+/// malformed.
+pub fn read_from(reader: impl Read) -> Option<SpikeConfig> {
+    let mut text = String::new();
+    reader.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    parse(&text)
+}
+
 /// Reads and parses the config file; `None` when it is missing, too large, unreadable or malformed.
 #[must_use]
 pub fn load(path: &Path) -> Option<SpikeConfig> {
@@ -152,6 +164,17 @@ mod tests {
             }),
             1000
         ));
+    }
+
+    #[test]
+    fn a_reader_is_parsed_up_to_the_size_limit() {
+        let config = SpikeConfig {
+            enabled: true,
+            valid_until: 1800,
+        };
+        assert_eq!(read_from(config.to_json().as_bytes()), Some(config));
+        let padded = format!("{}{}", config.to_json(), " ".repeat(MAX_FILE_BYTES as usize));
+        assert_eq!(read_from(padded.as_bytes()), None, "a file over the limit is disarmed");
     }
 
     #[test]

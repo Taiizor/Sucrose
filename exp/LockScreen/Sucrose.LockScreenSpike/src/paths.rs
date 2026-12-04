@@ -12,6 +12,9 @@ pub const DLL_FILE_NAME: &str = "sucrose_lockscreen_spike.dll";
 /// The config file name inside the data folder.
 pub const CONFIG_FILE_NAME: &str = "config.json";
 
+/// The log file name inside the Logs folder; the installer creates the file, the DLL only appends to it.
+pub const LOG_FILE_NAME: &str = "spike.log";
+
 /// A known folder as a path (`None` when the shell cannot resolve it).
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     // SAFETY: `id` points to a valid GUID for the call; on success the shell returns a NUL-terminated wide string that
@@ -52,6 +55,12 @@ pub fn data_dir() -> Option<PathBuf> {
 #[must_use]
 pub fn logs_dir() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("Logs"))
+}
+
+/// The log file the DLL appends to.
+#[must_use]
+pub fn log_file() -> Option<PathBuf> {
+    logs_dir().map(|dir| dir.join(LOG_FILE_NAME))
 }
 
 /// The config file of the spike.

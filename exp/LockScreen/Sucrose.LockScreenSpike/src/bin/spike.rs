@@ -19,12 +19,12 @@
 
 use std::ffi::c_void;
 use std::fmt;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use sucrose_lockscreen_spike::config::{self, DEAD_MAN_SECS, SpikeConfig};
 use sucrose_lockscreen_spike::paths::{self, DLL_FILE_NAME};
+use sucrose_lockscreen_spike::trust::{self, is_reparse_point};
 use sucrose_lockscreen_spike::{SPIKE_CLSID_TEXT, registry};
 use windows::Foundation::Uri;
 use windows::Storage::StorageFile;
@@ -251,10 +251,8 @@ fn status() -> Result<(), String> {
         ),
         _ => println!("config: absent or unreadable (the DLL is disarmed)"),
     }
-    match paths::logs_dir()
-        .map(|dir| dir.join("spike.log"))
-        .and_then(|path| std::fs::read_to_string(path).ok())
-    {
+    report_protection();
+    match paths::log_file().and_then(|path| std::fs::read_to_string(path).ok()) {
         Some(text) => {
             let lines: Vec<&str> = text.lines().collect();
             println!("log tail ({} lines in the file):", lines.len());
@@ -321,9 +319,44 @@ fn acl_args(dir: &Path) -> Vec<String> {
     ]
 }
 
-/// True for a reparse point (a junction or a symbolic link).
-fn is_reparse_point(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & 0x400 != 0)
+/// How a folder or file of the data folder stands against the check the DLL makes before every read and write.
+fn protection(path: &Path) -> &'static str {
+    if !path.exists() && !is_reparse_point(path) {
+        "absent"
+    } else if trust::path_is_trusted(path) {
+        "protected (SYSTEM or Administrators own it, nobody else may change it)"
+    } else {
+        "NOT protected (the DLL refuses it)"
+    }
+}
+
+/// The warning for a `%ProgramData%\Sucrose` that existed before the spike and that someone else may change.
+const PARENT_WARNING: &str = "warning: it existed before the spike and is not protected: a standard user may rename the spike's folder \
+     inside it and put their own in its place; the DLL checks its folders and files before every read and write and stays \
+     disarmed and silent when they are not the protected ones";
+
+/// Prints the protection of every folder and file the DLL reads or writes (read-only).
+fn report_protection() {
+    let (Some(parent), Some(dir), Some(logs), Some(config), Some(log)) = (
+        paths::data_parent(),
+        paths::data_dir(),
+        paths::logs_dir(),
+        paths::config_file(),
+        paths::log_file(),
+    ) else {
+        println!("data folder: %ProgramData% does not resolve");
+        return;
+    };
+    println!("data folder check (what the DLL accepts):");
+    let parent_state = if parent.exists() && !trust::path_is_trusted(&parent) {
+        PARENT_WARNING
+    } else {
+        protection(&parent)
+    };
+    println!("  {}: {parent_state}", parent.display());
+    for path in [&dir, &logs, &config, &log] {
+        println!("  {}: {}", path.display(), protection(path));
+    }
 }
 
 /// Runs a system tool and returns its output; an error when it fails.
@@ -344,7 +377,8 @@ fn run_tool(program: &str, args: &[String]) -> Result<String, String> {
     }
 }
 
-/// Makes `%ProgramData%\Sucrose\LockScreenSpike` with its protected ACL and the Logs folder; returns the folder.
+/// Makes `%ProgramData%\Sucrose\LockScreenSpike` with its protected ACL, the Logs folder and the empty log file, owned by
+/// Administrators, and checks them with the DLL's own rule; returns the folder.
 fn prepare_data_dir() -> Result<PathBuf, String> {
     let parent = paths::data_parent().ok_or("%ProgramData% does not resolve")?;
     let dir = paths::data_dir().ok_or("%ProgramData% does not resolve")?;
@@ -357,21 +391,45 @@ fn prepare_data_dir() -> Result<PathBuf, String> {
         }
     }
     let parent_is_new = !parent.exists();
+    if !parent_is_new && !trust::path_is_trusted(&parent) {
+        // Re-protecting it would take the rights away from the legacy app's folder inside; the DLL's own check
+        // (`trust`) is what stops a swapped data folder.
+        println!("{}: {PARENT_WARNING}", parent.display());
+    }
     std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     if parent_is_new {
-        // The parent folder is ours: protect it the same way so a user cannot swap the data folder for a link.
+        // The parent folder is ours: protect it the same way, so nobody else can rename the data folder inside it.
         run_tool("icacls.exe", &acl_args(&parent))?;
     }
-    run_tool(
-        "icacls.exe",
-        &[
-            dir.display().to_string(),
-            "/setowner".to_owned(),
-            SID_ADMINISTRATORS.to_owned(),
-        ],
-    )?;
+    own_by_administrators(&dir, false)?;
     run_tool("icacls.exe", &acl_args(&dir))?;
-    std::fs::create_dir_all(dir.join("Logs")).map_err(|error| format!("cannot create the Logs folder: {error}"))?;
+    let logs = paths::logs_dir().ok_or("%ProgramData% does not resolve")?;
+    let log = paths::log_file().ok_or("%ProgramData% does not resolve")?;
+    for path in [&logs, &log] {
+        if is_reparse_point(path) {
+            return Err(format!(
+                "{} is a junction or symbolic link; refusing to use it",
+                path.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(&logs).map_err(|error| format!("cannot create the Logs folder: {error}"))?;
+    // The DLL never creates a file: the log it appends to is made here, empty.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&log)
+        .map_err(|error| format!("cannot create {}: {error}", log.display()))?;
+    own_by_administrators(&dir, true)?;
+    for path in [&dir, &logs, &log] {
+        if !trust::path_is_trusted(path) {
+            return Err(format!(
+                "{} does not pass the check the DLL makes before it reads or writes (owner SYSTEM or Administrators, \
+                 nobody else may change it); refusing",
+                path.display()
+            ));
+        }
+    }
     println!(
         "data folder: {} (SYSTEM and Administrators full control, Users read only)",
         dir.display()
@@ -385,14 +443,49 @@ fn prepare_data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Makes Administrators the owner of `path` (and with `tree` of everything inside it), whatever the default owner of an
+/// elevated administrator is on this machine: the DLL accepts only SYSTEM or Administrators as the owner.
+fn own_by_administrators(path: &Path, tree: bool) -> Result<(), String> {
+    let mut args = vec![
+        path.display().to_string(),
+        "/setowner".to_owned(),
+        SID_ADMINISTRATORS.to_owned(),
+    ];
+    if tree {
+        args.push("/T".to_owned());
+    }
+    run_tool("icacls.exe", &args).map(|_| ())
+}
+
 fn write_config(enabled: bool) -> Result<SpikeConfig, String> {
     let path = paths::config_file().ok_or("%ProgramData% does not resolve")?;
+    if is_reparse_point(&path) {
+        return Err(format!(
+            "{} is a junction or symbolic link; refusing to use it",
+            path.display()
+        ));
+    }
     let config = SpikeConfig {
         enabled,
         valid_until: config::now() + DEAD_MAN_SECS,
     };
     std::fs::write(&path, config.to_json()).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    own_by_administrators(&path, false)?;
     Ok(config)
+}
+
+/// The config as the DLL reads it (through its own folder check); an error when the DLL would stay disarmed.
+fn check_armed_for_the_dll() -> Result<(), String> {
+    if trust::load_config().is_some_and(|config| config.is_armed(config::now())) {
+        println!("the DLL's folder check accepts the config: armed");
+        Ok(())
+    } else {
+        Err(
+            "the DLL would not read this config (its folder check refuses the data folder or config.json); \
+             run 'spike.exe status' to see which"
+                .to_owned(),
+        )
+    }
 }
 
 /// The legacy registration is stale when a key is present, its InprocServer32 names a file, and that file does not exist.
@@ -501,6 +594,7 @@ fn install() -> Result<(), String> {
         "dead-man timer armed: the DLL is inert after unix time {} (30 minutes from now)",
         armed.valid_until
     );
+    check_armed_for_the_dll()?;
     call_dll_entry(&target, "DllRegisterServer")?;
     println!("registered the spike provider {SPIKE_CLSID_TEXT}");
     println!(
@@ -520,7 +614,7 @@ fn arm() -> Result<(), String> {
         "dead-man timer renewed: the DLL is inert after unix time {}",
         armed.valid_until
     );
-    Ok(())
+    check_armed_for_the_dll()
 }
 
 fn uninstall(purge: bool) -> Result<(), String> {

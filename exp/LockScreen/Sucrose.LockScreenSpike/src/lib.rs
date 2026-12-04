@@ -16,7 +16,9 @@
 //!
 //! Safety design (05-RESEARCH T7): every `extern "system"` entry runs inside `catch_unwind` and returns a benign value, the
 //! DLL writes only its log under `%ProgramData%\Sucrose\LockScreenSpike\Logs` (a folder the installer created with an
-//! admin-and-SYSTEM ACL; the DLL never creates folders), and it reads no theme medium at all (D-18 holds trivially).
+//! admin-and-SYSTEM ACL), it reads its config and appends to its log only after [`trust`] found the folders and the file
+//! still the protected ones (never creating a folder or a file), and it reads no theme medium at all (D-18 holds
+//! trivially).
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -24,6 +26,7 @@ pub mod config;
 pub mod hook;
 pub mod paths;
 pub mod registry;
+pub mod trust;
 #[allow(warnings, clippy::all, clippy::pedantic, unsafe_op_in_unsafe_fn)]
 mod xaml;
 
@@ -145,24 +148,22 @@ fn own_module_path() -> Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
 }
 
-/// The log of the spike: appended to `Logs\spike.log` only when the installer's folder exists. Never creates a folder,
-/// never writes elsewhere, stops at 1 MiB (it never deletes anything).
+/// The log of the spike: appended to `Logs\spike.log`, the file the installer made, only while [`trust::open_log`]
+/// finds it and its folders the protected ones. Never creates a folder or a file, never writes elsewhere, stops at
+/// 1 MiB (it never deletes anything).
 pub fn log(message: &str) {
     static LOCK: Mutex<()> = Mutex::new(());
     const MAX_LOG_BYTES: u64 = 1024 * 1024;
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let Some(dir) = paths::logs_dir().filter(|dir| dir.is_dir()) else {
+        let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut file) = trust::open_log() else {
             return;
         };
-        let path = dir.join("spike.log");
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
+        if file.metadata().is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
             return;
         }
-        let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-            use std::io::Write;
-            let _ = writeln!(file, "{} pid={} {message}", config::now(), std::process::id());
-        }
+        use std::io::Write;
+        let _ = writeln!(file, "{} pid={} {message}", config::now(), std::process::id());
     }));
 }
 
@@ -181,11 +182,7 @@ fn guard<T>(body: impl FnOnce() -> Result<T>) -> Result<T> {
 fn on_usage_scenario() {
     let image = host_image_path();
     let in_logonui = is_logonui_image(&image);
-    let config = if in_logonui {
-        paths::config_file().and_then(|path| config::load(&path))
-    } else {
-        None
-    };
+    let config = if in_logonui { trust::load_config() } else { None };
     let decision = decide(&image, config.as_ref(), config::now());
     LAST_DECISION.store(decision as u8, Ordering::SeqCst);
     log(&format!(

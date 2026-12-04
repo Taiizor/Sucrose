@@ -37,7 +37,7 @@ use crate::xaml::Windows::UI::Xaml::Controls::Image;
 use crate::xaml::Windows::UI::Xaml::Media::Imaging::WriteableBitmap;
 use crate::xaml::Windows::UI::Xaml::Media::{ImageSource, Stretch, VisualTreeHelper};
 use crate::xaml::Windows::UI::Xaml::{DependencyObject, FrameworkElement, Window};
-use crate::{config, log, paths};
+use crate::{config, log, trust};
 
 /// The width of the generated frame in pixels.
 pub const FRAME_WIDTH: u32 = 960;
@@ -593,9 +593,7 @@ fn elapsed_ms(since: Instant) -> u64 {
 }
 
 fn armed_now() -> bool {
-    paths::config_file()
-        .and_then(|path| config::load(&path))
-        .is_some_and(|config| config.is_armed(config::now()))
+    trust::load_config().is_some_and(|config| config.is_armed(config::now()))
 }
 
 /// Puts back every image that still shows the frames (newest first) and stops the session for good.
