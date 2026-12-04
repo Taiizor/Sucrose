@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-08-PLAN.md
-last_updated: "2026-12-04T02:45:15.013Z"
+stopped_at: Completed 05-09-PLAN.md
+last_updated: "2026-12-04T04:59:49.975Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 05 execution started
-state_head: 232cbe955ecf738e9fc644564f268ec340ba431d
+state_head: 7cfde4d216920dd9b89ff82340063cce725218d1
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 190
-  completed_plans: 178
+  completed_plans: 179
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 9 of 20
+Plan: 10 of 20
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 05 execution started
 Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. CI on develop-rust is green again (run 46989991190, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
@@ -234,6 +234,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P06 | 32 min | 3 tasks | 42 files |
 | Phase 05 P07 | 19 min | 2 tasks | 13 files |
 | Phase 05 P08 | 31 min | 2 tasks | 16 files |
+| Phase 05 P09 | 20 min | 2 tasks | 17 files |
 
 ## Accumulated Context
 
@@ -522,6 +523,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-07: Customize in the tray is a direct item for one distinct theme and a monitor submenu for several; the submenu number is the number the monitor shows (display_number)
 - [Phase 05]: 05-08: a startup change writes the chosen mode's entry first, reads it back, removes the other modes' entries, then saves RunStartup; the C# task name is refused inside the platform
 - [Phase 05]: 05-08: StartupInfo.refusal and StartupRefusal appended under PORTAL_PROTOCOL_VERSION 14
+- [Phase 05]: D-053: startup modes - the Scheduler task name and Priority through Winlogon Userinit via a typed elevated verb with backup, read-back and exact removal; a closing service waits at most 20 s for a startup request
 
 ### Pending Todos
 
@@ -598,6 +600,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T02:44:49.363Z
-Stopped at: Completed 05-08-PLAN.md
+Last session: 2026-12-04T04:59:26.260Z
+Stopped at: Completed 05-09-PLAN.md
 Resume file: None
