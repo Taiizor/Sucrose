@@ -1370,7 +1370,7 @@ mod tests {
     #[test]
     fn the_users_picture_is_saved_unless_it_is_empty_or_one_of_ours() {
         let ours = Ours {
-            library: PathBuf::from(r"H:\Sucrose"),
+            library: PathBuf::from(r"D:\Library"),
             cache: PathBuf::from(r"C:\Users\x\AppData\Roaming\Sucrose\Cache"),
             earlier_libraries: vec![PathBuf::from(r"D:\Old\Library")],
             set: vec![PathBuf::from(r"E:\Elsewhere\Theme\thumb.png")],
@@ -1380,9 +1380,9 @@ mod tests {
         assert!(!ours.holds(Path::new("")));
         assert!(!should_save_previous(Path::new(""), &ours));
         for (picture, why) in [
-            (r"H:\Sucrose\Theme\thumb.png", "under the library"),
+            (r"D:\Library\Theme\thumb.png", "under the library"),
             (
-                r"h:/sucrose/Theme/thumb.png",
+                r"d:/library/Theme/thumb.png",
                 "under the library, whatever the case and the slashes",
             ),
             (
@@ -1400,7 +1400,7 @@ mod tests {
         }
         // A folder that only starts with the same letters is not under the library, and a file beside one that was set
         // is not that file.
-        assert!(should_save_previous(Path::new(r"H:\Sucrose-Pictures\a.png"), &ours));
+        assert!(should_save_previous(Path::new(r"D:\Library-Pictures\a.png"), &ours));
         assert!(should_save_previous(Path::new(r"E:\Elsewhere\Theme\other.png"), &ours));
         // After a restart nothing is remembered: the library and the cache alone tell.
         let fresh = Ours {
@@ -1408,7 +1408,7 @@ mod tests {
             set: Vec::new(),
             ..ours
         };
-        assert!(fresh.holds(Path::new(r"H:\Sucrose\Theme\thumb.png")));
+        assert!(fresh.holds(Path::new(r"D:\Library\Theme\thumb.png")));
         assert!(!fresh.holds(Path::new(r"D:\Old\Library\Theme\thumb.png")));
         assert!(!fresh.holds(Path::new(r"E:\Elsewhere\Theme\thumb.png")));
         // An empty library or cache names nothing.
