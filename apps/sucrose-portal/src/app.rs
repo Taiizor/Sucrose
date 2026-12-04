@@ -1258,6 +1258,66 @@ mod tests {
         assert_eq!(toasts(window), 1, "the fallback is announced once");
     }
 
+    /// An answer of the service about the desktop icons, as it sends it.
+    fn desktop_icons(visible: Option<bool>, failed: bool) -> LinkEvent {
+        LinkEvent::Event(PortalEvent::DesktopIcons { visible, failed })
+    }
+
+    /// A change of the desktop icons that the service could not carry out (DESK-08, UI-SPEC E2), sent through the channel
+    /// the Portal reads its events from: the Hide desktop icons checkbox of the Wallpaper page takes the state the answer
+    /// carries, which is not the one that was asked for, and exactly one toast, the `Portal.Setting.SaveFailed` one, tells
+    /// the user. An answer without a failure moves the checkbox and says nothing.
+    #[gpui_kit::test]
+    fn a_failed_change_of_the_desktop_icons_shows_the_live_state_and_one_save_failed_toast(cx: &mut TestAppContext) {
+        let (app, window, events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let shown =
+            |window: &mut VisualTestContext| app.read_with(window, |app, cx| app.wallpaper.read(cx).desktop_icons());
+        let save_failed = |texts: &[(String, String)]| {
+            texts
+                .iter()
+                .filter(|(key, _)| key == "Portal.Setting.SaveFailed")
+                .count()
+        };
+        assert!(!shown(window).known(), "nothing is known before the service answers");
+
+        // The read of the opened page: the desktop shows its icons, so the box is not ticked and nothing is said.
+        i18n::test_log::start();
+        events
+            .try_send(desktop_icons(Some(true), false))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+        assert!(shown(window).known() && !shown(window).hidden());
+        assert_eq!(toasts(window), 0, "an answer without a failure raises no toast");
+        assert_eq!(save_failed(&i18n::test_log::take()), 0);
+
+        // The user ticked the box, which asks for hidden icons, and the service could not hide them: its answer carries
+        // the state the desktop is in, and the box shows that state, not the one that was asked for.
+        events
+            .try_send(desktop_icons(Some(true), true))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+        assert!(
+            shown(window).known() && !shown(window).hidden(),
+            "the icons are shown, so the box is not ticked"
+        );
+        assert_eq!(toasts(window), 1, "exactly one toast says the change was not made");
+        assert_eq!(
+            save_failed(&i18n::test_log::take()),
+            1,
+            "the toast carries the SaveFailed text"
+        );
+
+        // The desktop can change outside Sucrose: a failed answer that carries another state than the box holds is
+        // shown as well, with its own toast.
+        events
+            .try_send(desktop_icons(Some(false), true))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+        assert!(shown(window).known() && shown(window).hidden());
+        assert_eq!(toasts(window), 2);
+    }
+
     /// A theme folder named as real libraries name them: random characters that say nothing to the user.
     const FOLDER: &str = "q7Zk2mXw9Lb4Rt6Yp1Vc8Nd3A";
     /// The title of the theme in [`FOLDER`].

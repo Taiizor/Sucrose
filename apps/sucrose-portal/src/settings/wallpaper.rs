@@ -843,6 +843,12 @@ impl WallpaperPage {
         tell
     }
 
+    /// What the Hide desktop icons checkbox is drawn from now, for the tests of the event routing.
+    #[cfg(test)]
+    pub fn desktop_icons(&self) -> DesktopIcons {
+        self.icons
+    }
+
     /// The page was opened: look at the engines again, so an engine installed meanwhile shows as installed, and read the
     /// state of the desktop icons, which the user can change outside Sucrose.
     pub fn on_opened(&self, cx: &App) {
@@ -1529,14 +1535,15 @@ mod tests {
         assert!(!icons.answer(Some(false), false));
         assert!(icons.hidden());
 
-        // The next change fails: the answer carries the state the desktop is really in, and the user is told.
+        // The next change fails, and its answer carries another state than the box holds (the icons are shown): the box
+        // takes the state the desktop is really in although the change failed, and the user is told.
         assert!(
-            icons.answer(Some(false), true),
+            icons.answer(Some(true), true),
             "a failed change is reported with a toast"
         );
         assert!(
-            icons.hidden(),
-            "the box shows the real state, not the one that was asked for"
+            icons.known() && !icons.hidden(),
+            "the box shows the state the answer carried, not the one it held"
         );
 
         // A desktop whose state cannot be read leaves the box unticked and unusable.
