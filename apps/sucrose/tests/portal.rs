@@ -2306,8 +2306,72 @@ fn next_startup(portal: &PortalClient) -> StartupInfo {
     panic!("no Startup answer");
 }
 
+/// Why a test that talks to a real service about its start entries must not run, from a read of the machine-wide
+/// Userinit value (`read`, read-only) and the service executable of this test run (`exe`). A token for that
+/// executable makes the service ask for its removal when another mode is chosen: a real elevation prompt, and a write
+/// to HKLM when it is accepted, which no test may cause. A value that cannot be read may hold such a token, so the
+/// test does not guess. `None` when the value was read and holds no token for `exe`.
+fn userinit_token_skip(read: Result<String, sucrose_platform::userinit::UserinitError>, exe: &str) -> Option<String> {
+    match read {
+        Ok(value) if sucrose_platform::userinit::has_token(&value, exe) => Some(format!(
+            "the Userinit value holds a token for the service executable of this test run ({exe}): {value}"
+        )),
+        Ok(_) => None,
+        Err(error) => Some(format!(
+            "the Userinit value cannot be read ({error}), so a token for the service executable of this test run ({exe}) cannot be ruled out"
+        )),
+    }
+}
+
+#[test]
+fn startup_guard_skips_for_a_userinit_token_of_the_service_executable_of_this_run() {
+    const DEFAULT: &str = r"C:\WINDOWS\system32\userinit.exe,";
+    const EXE: &str = r"C:\Work\Sucrose\target\debug\sucrose.exe";
+
+    // The token is there, in whatever spelling the value holds it: skip, and name it.
+    for value in [
+        format!("{DEFAULT}{EXE},"),
+        format!("{DEFAULT}\"{}\",", EXE.to_ascii_uppercase()),
+    ] {
+        let skip = userinit_token_skip(Ok(value.clone()), EXE).expect("a token of this run skips the test");
+        assert!(skip.contains("Userinit") && skip.contains(EXE), "{skip}");
+        assert!(skip.contains(&value), "the value is quoted: {skip}");
+    }
+}
+
+#[test]
+fn startup_guard_runs_when_the_userinit_value_has_no_token_of_this_run() {
+    const DEFAULT: &str = r"C:\WINDOWS\system32\userinit.exe,";
+    const EXE: &str = r"C:\Work\Sucrose\target\debug\sucrose.exe";
+
+    assert_eq!(userinit_token_skip(Ok(DEFAULT.to_owned()), EXE), None);
+    // Another build's token (the release executable, the C# Launcher) is not this run's: the service leaves it alone.
+    let others = format!(r"{DEFAULT}C:\Work\Sucrose\target\release\sucrose.exe,C:\Apps\Sucrose\Sucrose.Launcher.exe,");
+    assert_eq!(userinit_token_skip(Ok(others), EXE), None);
+}
+
+#[test]
+fn startup_guard_skips_when_the_userinit_value_cannot_be_read() {
+    use sucrose_platform::userinit::UserinitError;
+    const EXE: &str = r"C:\Work\Sucrose\target\debug\sucrose.exe";
+
+    for error in [
+        UserinitError::NotPlainString,
+        UserinitError::Registry {
+            context: "RegOpenKeyExW",
+            code: 5,
+        },
+    ] {
+        let skip = userinit_token_skip(Err(error.clone()), EXE).expect("a value that cannot be read skips the test");
+        assert!(skip.contains("Userinit") && skip.contains("cannot be read"), "{skip}");
+        assert!(skip.contains(EXE), "{error:?}: {skip}");
+    }
+}
+
 /// Whether the machine already has Sucrose's own Run value or its \Sucrose\Sucrose.Service task, with the read-only
-/// answers of `reg.exe` and `schtasks.exe`. Tests that would write them leave an existing entry alone.
+/// answers of `reg.exe` and `schtasks.exe`, or a token for the service executable of this test run in the Userinit
+/// value (read-only as well; a value that cannot be read counts, see [`userinit_token_skip`]). Tests that would write
+/// the entries, or that would make the service ask for an elevation prompt, leave an existing entry alone.
 #[cfg(windows)]
 fn own_startup_entries() -> Option<String> {
     use std::process::Command;
@@ -2327,12 +2391,19 @@ fn own_startup_entries() -> Option<String> {
         .output()
         .ok()
         .filter(|output| output.status.success());
-    if task.is_none() && run.is_none() {
+    let userinit = userinit_token_skip(
+        sucrose_platform::userinit::current_value(),
+        env!("CARGO_BIN_EXE_sucrose"),
+    );
+    if task.is_none() && run.is_none() && userinit.is_none() {
         return None;
     }
     let mut report = String::new();
     for output in [task, run].into_iter().flatten() {
         report.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    if let Some(found) = userinit {
+        report.push_str(&found);
     }
     Some(report)
 }
