@@ -473,6 +473,33 @@ fn arm_startup_exit_wait(done: bool, startup_holds: bool, armed: &mut bool) -> b
     false
 }
 
+/// Whether what the route that closes the service waits for is over. Close Applications waits for the renderers and the
+/// Portal (`closing`); Quit has no `closing` and waits for the renderers only (`quit_done`).
+fn exit_work_done(quit_done: bool, closing: Option<&Closing>) -> bool {
+    quit_done || closing.is_some_and(Closing::done)
+}
+
+/// What the end of the bounded wait for a startup request ([`STARTUP_EXIT_TIMER`]) comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StartupExitWaitOver {
+    /// The request still runs: the exit stops waiting for it from now on, and the service says so.
+    gave_up: bool,
+    /// The service exits now.
+    exit: bool,
+}
+
+/// The decision when [`STARTUP_EXIT_TIMER`] fires. A request that still runs (`running`: an elevation prompt left
+/// open) is given up, so it no longer holds the exit; the service then exits when it is closing (`quitting`), what
+/// its route waits for is over (`finished`, see [`exit_work_done`]) and no library move runs (`moving`), which the
+/// wait never overrides.
+fn startup_exit_wait_over(running: bool, quitting: bool, finished: bool, moving: bool) -> StartupExitWaitOver {
+    let gave_up = running;
+    StartupExitWaitOver {
+        gave_up,
+        exit: quitting && may_exit(finished, moving, startup_holds_exit(running, gave_up)),
+    }
+}
+
 /// The exit check of the main loop: [`may_exit`], saying once what the exit waits for.
 fn settle_exit(done: bool, moving: bool, startup_running: bool, held: &mut bool) -> bool {
     if may_exit(done, moving, startup_running) {
@@ -3271,7 +3298,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 tray_memo.invalidate();
             }
             settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
-            let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
+            let finished = exit_work_done(quit_done, closing.as_ref());
             let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
             if settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
                 tracing::info!("the renderers ended and the Portal is gone, the service exits");
@@ -3364,15 +3391,19 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         LoopEvent::Timer(STARTUP_EXIT_TIMER) => {
             timers.kill(STARTUP_EXIT_TIMER);
             startup_exit_armed = false;
-            if startup.running() {
+            let over = startup_exit_wait_over(
+                startup.running(),
+                quitting,
+                exit_work_done(quit_done, closing.as_ref()),
+                fleet.library_move.is_some(),
+            );
+            if over.gave_up {
                 tracing::warn!(
                     "the startup request did not end in time, the service exits without it; an entry it writes later has no setting until the mode is chosen again"
                 );
                 startup_exit_gave_up = true;
             }
-            let finished = quit_done || closing.as_ref().is_some_and(Closing::done);
-            let startup_holds = startup_holds_exit(startup.running(), startup_exit_gave_up);
-            if quitting && settle_exit(finished, fleet.library_move.is_some(), startup_holds, &mut exit_held) {
+            if over.exit {
                 tracing::info!("the wait for the startup request is over, the service exits");
                 return Flow::Exit;
             }
@@ -14034,6 +14065,82 @@ mod tests {
         assert!(!may_exit(true, true, startup_holds_exit(true, true)));
         const { assert!(STARTUP_EXIT_WAIT_MS > 0 && STARTUP_EXIT_WAIT_MS <= 60_000) };
         const { assert!(STARTUP_EXIT_TIMER != MOVE_TIMER && STARTUP_EXIT_TIMER != DEVTOOLS_TIMER) };
+    }
+
+    #[test]
+    fn close_applications_with_a_prompt_left_open_exits_when_the_bounded_wait_is_over() {
+        // Close Applications was chosen while the elevation prompt of a startup request waits: two renderers and the
+        // Portal are closing, and the request holds the exit.
+        let mut closing = Closing::new(2, true);
+        let holds = startup_holds_exit(true, false);
+        let mut armed = false;
+        assert!(
+            !arm_startup_exit_wait(exit_work_done(false, Some(&closing)), holds, &mut armed),
+            "the wait starts only when nothing but the request is left"
+        );
+        closing.renderers_ended();
+        assert!(!exit_work_done(false, Some(&closing)), "the Portal is still closing");
+        closing.portal_gone();
+        let finished = exit_work_done(false, Some(&closing));
+        assert!(!may_exit(finished, false, holds), "the request holds the exit");
+        assert!(
+            arm_startup_exit_wait(finished, holds, &mut armed),
+            "the bounded wait starts"
+        );
+
+        // The timer fires with the prompt still open: the request is given up and the service exits.
+        let over = startup_exit_wait_over(true, true, finished, false);
+
+        assert_eq!(
+            over,
+            StartupExitWaitOver {
+                gave_up: true,
+                exit: true
+            }
+        );
+    }
+
+    #[test]
+    fn quit_with_a_prompt_left_open_exits_when_the_bounded_wait_is_over() {
+        // Quit has no `closing`: the renderers are all it waits for.
+        assert!(!exit_work_done(false, None), "the renderers have not ended yet");
+        let finished = exit_work_done(true, None);
+        let holds = startup_holds_exit(true, false);
+        let mut armed = false;
+        assert!(!may_exit(finished, false, holds), "the request holds the exit");
+        assert!(
+            arm_startup_exit_wait(finished, holds, &mut armed),
+            "the bounded wait starts"
+        );
+
+        let over = startup_exit_wait_over(true, true, finished, false);
+
+        assert_eq!(
+            over,
+            StartupExitWaitOver {
+                gave_up: true,
+                exit: true
+            }
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_bounded_wait_exits_only_a_closing_service_with_nothing_else_to_wait_for() {
+        let outcome = |gave_up, exit| StartupExitWaitOver { gave_up, exit };
+        // The request ended just before the timer fired: nothing is given up, and the exit follows as usual.
+        assert_eq!(startup_exit_wait_over(false, true, true, false), outcome(false, true));
+        // A library move still holds the exit; the request no longer does.
+        let moving = startup_exit_wait_over(true, true, true, true);
+        assert_eq!(moving, outcome(true, false));
+        assert!(
+            may_exit(true, false, startup_holds_exit(true, moving.gave_up)),
+            "once the move ended the exit check no longer waits for the request"
+        );
+        // The renderers or the Portal are not gone yet: no exit here, and the request is given up all the same.
+        assert_eq!(startup_exit_wait_over(true, true, false, false), outcome(true, false));
+        // A service that is not closing does not exit because the timer fired.
+        assert_eq!(startup_exit_wait_over(true, false, true, false), outcome(true, false));
+        assert_eq!(startup_exit_wait_over(false, false, true, false), outcome(false, false));
     }
 
     #[test]
