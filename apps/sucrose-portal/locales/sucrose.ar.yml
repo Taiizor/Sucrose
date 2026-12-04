@@ -112,7 +112,7 @@
 "Portal.StatusBar.MemoryTotal": "الإجمالي"
 "Portal.StatusBar.MemoryService": "الخدمة"
 "Portal.StatusBar.MemoryRenderer": "العارض"
-"Portal.StatusBar.MemoryPortal": "Portal"
+"Portal.StatusBar.MemoryPortal": "الواجهة"
 "Portal.GeneralSettingPage.ThemeMode": "سمة التطبيق"
 "Portal.GeneralSettingPage.ThemeMode.Description": "اختر سمة فاتحة أو داكنة، أو اتبع إعداد النظام."
 "Portal.GeneralSettingPage.ThemeMode.Light": "فاتح"

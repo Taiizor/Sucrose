@@ -112,7 +112,7 @@
 "Portal.StatusBar.MemoryTotal": "סך הכול"
 "Portal.StatusBar.MemoryService": "שירות"
 "Portal.StatusBar.MemoryRenderer": "מציג"
-"Portal.StatusBar.MemoryPortal": "Portal"
+"Portal.StatusBar.MemoryPortal": "ממשק"
 "Portal.GeneralSettingPage.ThemeMode": "ערכת הנושא של האפליקציה"
 "Portal.GeneralSettingPage.ThemeMode.Description": "בחר ערכת נושא בהירה או כהה, או עקוב אחר הגדרת המערכת."
 "Portal.GeneralSettingPage.ThemeMode.Light": "בהיר"

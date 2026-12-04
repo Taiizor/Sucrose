@@ -112,7 +112,7 @@
 "Portal.StatusBar.MemoryTotal": "Σύνολο"
 "Portal.StatusBar.MemoryService": "Υπηρεσία"
 "Portal.StatusBar.MemoryRenderer": "Πρόγραμμα απόδοσης"
-"Portal.StatusBar.MemoryPortal": "Portal"
+"Portal.StatusBar.MemoryPortal": "Διεπαφή"
 "Portal.GeneralSettingPage.ThemeMode": "Θέμα εφαρμογής"
 "Portal.GeneralSettingPage.ThemeMode.Description": "Επιλέξτε ανοιχτόχρωμο ή σκουρόχρωμο θέμα ή ακολουθήστε τη ρύθμιση του συστήματός σας."
 "Portal.GeneralSettingPage.ThemeMode.Light": "Ανοιχτό"

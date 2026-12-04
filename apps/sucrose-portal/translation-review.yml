@@ -147,7 +147,7 @@ ar:
   "Portal.SettingsPage.GroupWallpaper": "798ef497ea1222bee841200d46275a95ba1bc159a67f7b0e153d55f839b370d3"
   "Portal.StatusBar.Copied": "b46c53fdcf2016921b844933f6c185167d57cc8d5c4690705ab47c6a337fb3d6"
   "Portal.StatusBar.CopyFailed": "c97b87d381dc48b9d4d3beb4a551334b8fd24aa0d9543cc288d21920b73cf106"
-  "Portal.StatusBar.MemoryPortal": "b65ffe0cec61786d5d090268b99a14a807101d847fe4f5fbb4daa2764b73cd84"
+  "Portal.StatusBar.MemoryPortal": "e128dbd263bd3f1983cf3824bc440a7e6eaebfe2edd64a3a71828c828a57c71d"
   "Portal.StatusBar.MemoryRenderer": "d24d36cf024bb7578c0957262b3ff0138f3329c5373beda3acfbd798b6d7e2c5"
   "Portal.StatusBar.MemoryService": "728e6087980cfe0f994eee6999eb070fa35e34176e597617ed631615dfc2eb34"
   "Portal.StatusBar.MemoryTotal": "baed6e9999600e3c527b49b38379afda8d862de8714ffcd560d5cf81fc396560"
@@ -1007,7 +1007,7 @@ el:
   "Portal.SettingsPage.GroupWallpaper": "a979635df965ef22647909199ee663017305867560fd7b85f32c3d3830db7cd6"
   "Portal.StatusBar.Copied": "c263c904f3d42ab95a7f05a39b7cc0ca2e180cd0b8a906e1fb6e3c964a095175"
   "Portal.StatusBar.CopyFailed": "4045f3604a6b7fa325081cb068a9a19606eb02c7b7e10ca519336a5e04acb7cb"
-  "Portal.StatusBar.MemoryPortal": "b65ffe0cec61786d5d090268b99a14a807101d847fe4f5fbb4daa2764b73cd84"
+  "Portal.StatusBar.MemoryPortal": "51f57b7629c3afbc49b31e1a0721f872a9989ad18dd3ec01505e5fd51a25e706"
   "Portal.StatusBar.MemoryRenderer": "206389870b070589e341ed34e53a514d24251b65de250dc137a1eea50f36238f"
   "Portal.StatusBar.MemoryService": "b5f22ed4e90d176680b0accbd0e81de393b05a1f1464989eb1324c83b981528d"
   "Portal.StatusBar.MemoryTotal": "9e81207194d1d76c99ad20b5cddd0f7a4db934048d2afc65c8ba1ee2e1a0fc36"
@@ -1222,7 +1222,7 @@ he:
   "Portal.SettingsPage.GroupWallpaper": "4672e3a53d383fee334d1b0b18bc6224587320508770b392f6e780fda2f914f9"
   "Portal.StatusBar.Copied": "716bd08a99597348946e6f3188c919f9f7e55b1f217581dd0befaa3ab3ec09c3"
   "Portal.StatusBar.CopyFailed": "991d92cc3fccffd9c77a2b6c40ce31a79df2eac64d6c14ba9cd7a9eca8ac8f83"
-  "Portal.StatusBar.MemoryPortal": "b65ffe0cec61786d5d090268b99a14a807101d847fe4f5fbb4daa2764b73cd84"
+  "Portal.StatusBar.MemoryPortal": "2a5cc6d92c40aa21bd47c4dbffef106ac13993a555fb08d510be6aa5b3c5d149"
   "Portal.StatusBar.MemoryRenderer": "43d1be1c9839df3aab69fe5923f34a84b65fe26f6ebcbb6b4f1f6b5a96038f91"
   "Portal.StatusBar.MemoryService": "93a00687f90709ea71b5967d091f81796aaabab6d6237ec3f5dd850120e982fd"
   "Portal.StatusBar.MemoryTotal": "64479e54e40ca5f31a36fcbd7af778d53de3a36d78fcac4b9f955e25e14d09a6"
@@ -1293,7 +1293,6 @@ he:
   "Property.Unreadable": "b7a445e6d6e89a9f9b6332e800170a7f4751d2d521a6161217963c210a735788"
 same-as-english:
   ar:
-    - "Portal.StatusBar.MemoryPortal"
     - "Portal.WallpaperSettingPage.SmartScreen"
   cs:
     - "Portal.DisplayPreferences.Monitor"
@@ -1338,9 +1337,7 @@ same-as-english:
     - "Portal.WallpaperSettingPage.Type.Web"
   el:
     - "Portal.EngineInstall.Prerequisite.VcRedist"
-    - "Portal.StatusBar.MemoryPortal"
     - "Portal.WallpaperSettingPage.SmartScreen"
     - "Portal.WallpaperSettingPage.Type.Web"
   he:
-    - "Portal.StatusBar.MemoryPortal"
     - "Portal.WallpaperSettingPage.SmartScreen"
