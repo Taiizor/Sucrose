@@ -1002,6 +1002,9 @@ pub struct PortalSettings {
     pub disable_slideshow: bool,
     /// Whether applying a wallpaper turns the Windows slideshow off (`Engine.DisableSlideshowLive`, DESK-09).
     pub disable_slideshow_live: bool,
+    /// The user agent Sucrose sends: `General.UserAgent` when it matches the pattern the server checks, else the legacy
+    /// default (UI-04). Read-only: no `SettingChange` names it. Empty only in a default value nothing was reported to.
+    pub user_agent: String,
 }
 
 impl Default for PortalSettings {
@@ -1054,6 +1057,7 @@ impl Default for PortalSettings {
             wallpaper_background_image: false,
             disable_slideshow: false,
             disable_slideshow_live: false,
+            user_agent: String::new(),
         }
     }
 }

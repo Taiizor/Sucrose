@@ -57,7 +57,7 @@ const PREFIXES: &[&str] = &[
     "Portal.PerformanceSettingPage.",
     "Portal.WallpaperSettingPage.",
     "Portal.DisplayPreferences.",
-    "Portal.OtherSettingPage.Developer",
+    "Portal.OtherSettingPage.",
     "Portal.Area.",
     "Portal.Enum.",
     "Portal.Quoting",

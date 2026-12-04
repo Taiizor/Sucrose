@@ -564,6 +564,18 @@ fn view_of(settings: &Settings) -> PortalSettings {
         wallpaper_background_image: settings.engine.background_image,
         disable_slideshow: settings.engine.disable_slideshow,
         disable_slideshow_live: settings.engine.disable_slideshow_live,
+        user_agent: clip(&shown_user_agent(&settings.general.user_agent)),
+    }
+}
+
+/// The user agent Sucrose sends for the stored `General.UserAgent` `stored`: the stored value when it matches the pattern
+/// the server checks, else the legacy default (the rule of the shared HTTP client, 05-05). The Internet Agent row shows
+/// this, so it never shows a value Sucrose does not send.
+fn shown_user_agent(stored: &str) -> String {
+    if sucrose_http::is_valid_user_agent(stored) {
+        stored.to_owned()
+    } else {
+        sucrose_http::DEFAULT_USER_AGENT.to_owned()
     }
 }
 
@@ -626,6 +638,24 @@ mod tests {
     /// An absolute path with `file_name` that exists on no machine, in the form of this OS.
     fn absolute(file_name: &str) -> String {
         std::env::temp_dir().join(file_name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_view_shows_the_user_agent_sucrose_sends() {
+        const CUSTOM: &str = "Sucrose/9.9.9 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+        let mut settings = Settings::default();
+        assert_eq!(view_of(&settings).user_agent, sucrose_http::DEFAULT_USER_AGENT);
+        settings.general.user_agent = CUSTOM.to_owned();
+        assert_eq!(view_of(&settings).user_agent, CUSTOM);
+        // A stored value the server's pattern refuses is never sent, so the row shows the default instead.
+        for invalid in ["", "Mozilla/5.0 sample agent", "Sucrose/2.4 (Wallpaper Engine) Other"] {
+            settings.general.user_agent = invalid.to_owned();
+            assert_eq!(
+                view_of(&settings).user_agent,
+                sucrose_http::DEFAULT_USER_AGENT,
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

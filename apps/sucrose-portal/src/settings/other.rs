@@ -1,12 +1,13 @@
-//! The Other page (UI-SPEC "Other"): only the Developer group in this phase. Its Open DevTools button asks the service to
-//! open the developer tools of a running web wallpaper; nothing else ever opens them (D-13). The page shows only what
-//! the service reported: the monitors that play a wallpaper on a web engine come from the runtime state.
+//! The Other page (UI-SPEC "Other"): the Priority group with the read-only Internet Agent and the Developer group in this
+//! phase. The Developer group's Open DevTools button asks the service to open the developer tools of a running web
+//! wallpaper; nothing else ever opens them (D-13). The page shows only what the service reported: the monitors that play
+//! a wallpaper on a web engine come from the runtime state, the agent from the settings.
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::Button,
-    input::{Input, InputEvent},
+    input::{Input, InputEvent, InputState},
     switch::Switch,
     tooltip::Tooltip,
 };
@@ -54,6 +55,23 @@ pub fn open_devtools_state(running: &[(String, EngineType)]) -> DevToolsState {
     }
 }
 
+/// The most characters the Internet Agent field shows (the maximum length of the legacy field, UI-SPEC E2).
+pub const AGENT_MAX_CHARS: usize = 100;
+
+/// What the Internet Agent field shows for `value`, the agent Sucrose sends: a value of at most [`AGENT_MAX_CHARS`]
+/// characters as it is, a longer one cut to its first `AGENT_MAX_CHARS - 1` characters and an ellipsis (counted by
+/// characters, never by bytes). It is a display rule only: what Sucrose sends does not change.
+pub fn internet_agent_display(value: &str) -> String {
+    if value.chars().count() <= AGENT_MAX_CHARS {
+        return value.to_owned();
+    }
+    value
+        .chars()
+        .take(AGENT_MAX_CHARS - 1)
+        .chain(std::iter::once('…'))
+        .collect()
+}
+
 /// The text of a monitor in the Screen select: its device name without the Windows namespace prefix.
 pub fn screen_label(monitor: &str) -> SharedString {
     SharedString::from(monitor.trim_start_matches(r"\\.\").to_owned())
@@ -72,6 +90,8 @@ pub struct OtherPage {
     chosen: Option<String>,
     /// The Debugging Port field.
     port: PortField,
+    /// The read-only Internet Agent field.
+    agent: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -111,6 +131,7 @@ impl OtherPage {
             cx.notify();
         });
         let port = PortField::new(window, cx);
+        let agent = cx.new(|cx| InputState::new(window, cx));
         // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
         let port_commit = cx.subscribe_in(&port.state, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -125,6 +146,7 @@ impl OtherPage {
             screens,
             chosen: None,
             port,
+            agent,
             _subscriptions: vec![subscription, port_commit],
         }
     }
@@ -137,10 +159,13 @@ impl OtherPage {
         }
     }
 
-    /// The service reported every setting (Welcome): the port field shows the stored port.
+    /// The service reported every setting (Welcome): the port field shows the stored port and the agent field the agent
+    /// Sucrose sends.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
         self.port.show(settings.developer_port, window, cx);
+        let shown = SharedString::from(internet_agent_display(&settings.user_agent));
+        self.agent.update(cx, |state, cx| state.set_value(shown, window, cx));
         cx.notify();
     }
 
@@ -286,6 +311,35 @@ impl OtherPage {
         lines
     }
 
+    /// The Priority group: the Internet Agent row (legacy: a read-only text box with a maximum length of 100). The field
+    /// can be focused, selected and copied but never changes the text; a value cut for the display shows the whole agent as
+    /// the tooltip, and no request is ever sent from it (the service decides what is sent, 05-05).
+    fn priority_group(&self, cx: &mut Context<Self>) -> AnyElement {
+        let full = self
+            .settings
+            .as_ref()
+            .map(|settings| SharedString::from(settings.user_agent.clone()))
+            .filter(|agent| agent.chars().count() > AGENT_MAX_CHARS);
+        let field = div()
+            .id("internet-agent-box")
+            .w_full()
+            .child(Input::new(&self.agent).readonly(true));
+        let field = match full {
+            Some(full) => field
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .into_any_element(),
+            None => field.into_any_element(),
+        };
+        let row = SettingRow::new(
+            tr("Portal.OtherSettingPage.Agent"),
+            Some(tr("Portal.OtherSettingPage.Agent.Description")),
+        )
+        .footer(field)
+        .state(self.state())
+        .build(cx);
+        super::group(tr("Portal.Area.Priority"), vec![row])
+    }
+
     /// The Default Developer Tools switch.
     fn developer_mode_switch(&self, cx: &mut Context<Self>) -> Switch {
         let on = self.settings.as_ref().is_some_and(|settings| settings.developer_mode);
@@ -336,7 +390,10 @@ impl OtherPage {
 
 impl Render for OtherPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        super::column("settings-other", vec![self.developer_group(cx)])
+        super::column(
+            "settings-other",
+            vec![self.priority_group(cx), self.developer_group(cx)],
+        )
     }
 }
 
@@ -344,10 +401,15 @@ impl Render for OtherPage {
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, WebViewLive};
 
+    use gpui_kit::component::input::SelectAll;
+    use gpui_kit::{Focusable as _, SharedString};
     use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{PortalSettings, SettingChange};
 
-    use super::{DevToolsState, OtherPage, hint_text, label_text, open_devtools_state, restart_trigger, screen_label};
+    use super::{
+        AGENT_MAX_CHARS, DevToolsState, OtherPage, hint_text, internet_agent_display, label_text, open_devtools_state,
+        restart_trigger, screen_label,
+    };
     use crate::{
         dialogs::restart::RestartSetting,
         i18n::{self, test_log},
@@ -444,6 +506,113 @@ mod tests {
 
         assert!(hint.contains("http://localhost:9222"), "{hint}");
         assert!(!hint.contains("{0}"), "{hint}");
+    }
+
+    /// A sample agent in the pattern the server checks, padded with digits to exactly `chars` characters.
+    fn sample_agent(chars: usize) -> String {
+        const HEAD: &str = "Sucrose/";
+        const TAIL: &str = " (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+        let digits = chars - HEAD.len() - TAIL.len();
+        let agent = format!("{HEAD}{}{TAIL}", "7".repeat(digits));
+        assert_eq!(agent.chars().count(), chars);
+        agent
+    }
+
+    #[test]
+    fn other_internet_agent_display_cuts_at_100_characters() {
+        // A 150-character agent in the server's pattern: 99 characters and the ellipsis, 100 in all.
+        let long = sample_agent(150);
+        let shown = internet_agent_display(&long);
+        assert_eq!(shown.chars().count(), AGENT_MAX_CHARS);
+        assert!(shown.ends_with('…'), "{shown}");
+        assert!(long.starts_with(&shown[..shown.len() - '…'.len_utf8()]));
+        assert_eq!(
+            shown.chars().take(99).collect::<String>(),
+            long.chars().take(99).collect::<String>()
+        );
+
+        // Exactly 100 characters, 101 characters and the legacy default.
+        let exact = sample_agent(100);
+        assert_eq!(internet_agent_display(&exact), exact);
+        assert_eq!(internet_agent_display(&sample_agent(101)).chars().count(), 100);
+        let default = "Sucrose/2.4 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+        assert_eq!(internet_agent_display(default), default);
+
+        // Characters are counted, not bytes: 100 two-byte characters stay whole, 150 are cut to 99 and the ellipsis.
+        let wide = "é".repeat(100);
+        assert_eq!(internet_agent_display(&wide), wide);
+        let cut = internet_agent_display(&"é".repeat(150));
+        assert_eq!(cut.chars().count(), 100);
+        assert_eq!(cut, format!("{}…", "é".repeat(99)));
+    }
+
+    /// The page on a recording link with `agent` loaded, drawn once, and the field of the Internet Agent focused.
+    fn agent_page<'a>(
+        cx: &'a mut gpui_kit::TestAppContext,
+        agent: &str,
+    ) -> (
+        gpui_kit::Entity<OtherPage>,
+        &'a mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<sucrose_ipc::portal::PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+        let settings = PortalSettings {
+            user_agent: agent.to_owned(),
+            ..settings()
+        };
+        page.update_in(window, |page, window, cx| {
+            page.set_connected(true, cx);
+            page.load(&settings, window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let field = page.read_with(window, |page, _| page.agent.clone());
+        window.update(|window, cx| {
+            let handle = field.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        (page, window, queue)
+    }
+
+    #[gpui_kit::test]
+    fn other_internet_agent_is_selectable(cx: &mut gpui_kit::TestAppContext) {
+        let agent = sample_agent(150);
+        let (page, window, queue) = agent_page(cx, &agent);
+        let field = page.read_with(window, |page, _| page.agent.clone());
+        let shown = SharedString::from(internet_agent_display(&agent));
+        assert_eq!(field.read_with(window, |state, _| state.value()), shown);
+
+        // Select All selects the whole text the field shows, not the agent behind it.
+        window.dispatch_action(SelectAll);
+        window.run_until_parked();
+        let (selected, length) = field.read_with(window, |state, _| (state.selected_range(), state.value().len()));
+        assert_eq!(selected, 0..length);
+        assert!(length > 0);
+        assert!(queue.try_recv().is_err(), "selecting sends nothing");
+    }
+
+    #[gpui_kit::test]
+    fn other_internet_agent_is_read_only(cx: &mut gpui_kit::TestAppContext) {
+        let agent = "Sucrose/9.9.9 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+        let (page, window, queue) = agent_page(cx, agent);
+        let field = page.read_with(window, |page, _| page.agent.clone());
+        assert_eq!(field.read_with(window, |state, _| state.value()).as_ref(), agent);
+
+        // Typing, deleting and pasting in the test window (never OS input) change nothing and send nothing.
+        window.simulate_keystrokes("x y z");
+        window.simulate_keystrokes("backspace");
+        window.simulate_keystrokes("delete");
+        window.run_until_parked();
+
+        assert_eq!(field.read_with(window, |state, _| state.value()).as_ref(), agent);
+        assert!(queue.try_recv().is_err(), "the field sends no request");
     }
 
     #[gpui_kit::test]

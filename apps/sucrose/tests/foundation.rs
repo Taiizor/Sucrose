@@ -57,6 +57,22 @@ fn a_culture_change_is_saved_and_broadcast() {
     assert_eq!(settings.culture.as_deref(), Some("DE"));
 }
 
+#[test]
+fn welcome_carries_the_user_agent() {
+    if !service_runs("welcome_carries_the_user_agent") {
+        return;
+    }
+    // A sample agent in the pattern the server checks; never the value of anyone's own settings.
+    const CUSTOM: &str = "Sucrose/9.9.9 (Windows NT 10.0; Wallpaper Engine) SucroseWebKit";
+    let service = TestService::start("user-agent", &json!({ "General": { "UserAgent": CUSTOM } }));
+    let (_portal, first) = PortalClient::hello(&service, None);
+    let PortalEvent::Welcome { settings, .. } = first else {
+        panic!("the first event is not a Welcome: {first:?}");
+    };
+
+    assert_eq!(settings.user_agent, CUSTOM);
+}
+
 /// The time of day of a log line, in microseconds: the line starts with the RFC 3339 time the default
 /// `tracing_subscriber::fmt` timer writes (`2026-12-03T23:00:33.443181Z`).
 fn micros_of_day(line: &str) -> Option<u64> {
