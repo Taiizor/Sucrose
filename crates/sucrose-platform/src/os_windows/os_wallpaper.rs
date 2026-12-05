@@ -38,9 +38,10 @@ const BACKGROUND_TYPE: &str = "BackgroundType";
 /// The value of `BackgroundType` for a slideshow.
 const SLIDESHOW_TYPE: u32 = 2;
 /// How long [`disable_slideshow`] waits, after it set the pictures again, for the shell to record that the background is
-/// no longer a slideshow. The shell writes `BackgroundType` and the `DSS_SLIDESHOW` bit of `GetStatus` after
-/// `SetWallpaper` returned: on a slideshow made in Windows Settings both still said "slideshow" 32 ms after the call and
-/// "picture" 3 s after it (DESK-09 debug experiment, build 26300). Chosen with margin over that, not measured further.
+/// no longer a slideshow. The shell empties its slideshow (`GetSlideshow`) at once but clears the `DSS_SLIDESHOW` bit of
+/// `GetStatus` only after `SetWallpaper` returned: on a slideshow made in Windows Settings the bit was still set 32 ms
+/// after the call and cleared within 3.9 s (DESK-09 debug session, build 26300). Chosen with margin over that, not
+/// measured further.
 const SETTLE_BOUND: Duration = Duration::from_secs(5);
 /// How often [`disable_slideshow`] reads the slideshow state while it waits ([`SETTLE_BOUND`]).
 const SETTLE_STEP: Duration = Duration::from_millis(100);
@@ -293,28 +294,88 @@ fn slideshow_to_disable(active: Option<bool>) -> bool {
     active == Some(true)
 }
 
-/// Whether the desktop background is a slideshow now. The registry value decides (the legacy `GetModeRegistry`); when it
-/// cannot be read, `IDesktopWallpaper::GetStatus` does. `None` when neither can be read. Reads only.
-pub(super) fn slideshow_active() -> Option<bool> {
-    if let Some(kind) = background_type() {
-        return Some(kind == SLIDESHOW_TYPE);
-    }
-    let _com = Com::enter().ok()?;
-    let desktop = desktop().ok()?;
-    // SAFETY: plain COM call on a live interface.
-    let state = unsafe { desktop.GetStatus() }.ok()?;
-    Some(status_is_slideshow(state.0))
+/// One reading of what tells whether the desktop background is a slideshow ([`SlideshowReading::active`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SlideshowReading {
+    /// `BackgroundType` (0 picture, 1 colour, 2 slideshow, 3 Spotlight); `None` when it cannot be read.
+    kind: Option<u32>,
+    /// The raw `GetStatus` bits of the shell; `None` when they cannot be read.
+    status: Option<i32>,
+    /// How many images the shell's slideshow holds ([`slideshow_images`]); `None` when that cannot be read.
+    images: Option<u32>,
 }
 
-/// The raw `GetStatus` bits of the shell's slideshow state, for the debug log; `None` when they cannot be read. Reads only.
+impl SlideshowReading {
+    /// The registry kind now, and the shell's answers when there is a shell object. Reads only.
+    fn now(desktop: Option<&IDesktopWallpaper>) -> Self {
+        let kind = background_type();
+        desktop.map_or(
+            Self {
+                kind,
+                ..Self::default()
+            },
+            |desktop| Self {
+                kind,
+                status: shell_status(desktop),
+                images: slideshow_images(desktop),
+            },
+        )
+    }
+
+    /// Whether this reading is a slideshow. The shell decides: one is set while `GetStatus` has `DSS_SLIDESHOW` or the
+    /// shell holds slideshow images. `BackgroundType` is not the shell's: Windows Settings keeps it. After a per-monitor
+    /// `SetWallpaper` had ended a slideshow (no image left, `DSS_SLIDESHOW` cleared, no new slide), it stayed 2 for minutes
+    /// until the Settings background page was opened, which showed Picture and wrote 0 then (DESK-09 debug session). So 2
+    /// alone is no slideshow; the kind only rules one out (a picture, a colour or Spotlight is never one, as for the legacy
+    /// `GetModeRegistry` check) and decides alone when the shell cannot be read. `None` when nothing can be read.
+    fn active(self) -> Option<bool> {
+        if self.kind.is_some_and(|kind| kind != SLIDESHOW_TYPE) {
+            return Some(false);
+        }
+        let shell = match (self.status.map(status_is_slideshow), self.images) {
+            (Some(true), _) | (_, Some(1..)) => Some(true),
+            (None, None) => None,
+            _ => Some(false),
+        };
+        shell.or(self.kind.map(|_| true))
+    }
+
+    /// Whether `BackgroundType` still says slideshow while the shell holds none: what a per-monitor set leaves behind
+    /// until Windows Settings is opened.
+    fn kind_stale(self) -> bool {
+        self.kind == Some(SLIDESHOW_TYPE) && self.active() == Some(false)
+    }
+}
+
+/// Whether the desktop background is a slideshow now ([`SlideshowReading::active`]): the shell's state, where the
+/// registry kind does not rule a slideshow out (then the shell is not asked). `None` when neither can be read. Reads
+/// only.
+pub(super) fn slideshow_active() -> Option<bool> {
+    if background_type().is_some_and(|kind| kind != SLIDESHOW_TYPE) {
+        return Some(false);
+    }
+    let com = Com::enter().ok();
+    let desktop = com.as_ref().and_then(|_| desktop().ok());
+    let reading = SlideshowReading::now(desktop.as_ref());
+    if reading.kind_stale() {
+        tracing::debug!(
+            background_type = ?reading.kind,
+            status = ?reading.status,
+            images = ?reading.images,
+            "os slideshow kind is stale: the shell holds no slideshow"
+        );
+    }
+    reading.active()
+}
+
+/// The raw `GetStatus` bits of the shell's slideshow state; `None` when they cannot be read. Reads only.
 fn shell_status(desktop: &IDesktopWallpaper) -> Option<i32> {
     // SAFETY: plain COM call on a live interface.
     unsafe { desktop.GetStatus() }.ok().map(|state| state.0)
 }
 
-/// How many images the shell's slideshow holds, for the debug log: `Some(0)` when it holds none, `None` when that cannot
-/// be read. In the DESK-09 experiment the shell had cleared them 32 ms after a set, before it wrote `BackgroundType`.
-/// Reads only.
+/// How many images the shell's slideshow holds: `Some(0)` when it holds none, `None` when that cannot be read. In the
+/// DESK-09 debug session the shell had cleared them 32 ms after a per-monitor set. Reads only.
 fn slideshow_images(desktop: &IDesktopWallpaper) -> Option<u32> {
     // SAFETY: plain COM call on a live interface; the array it returns is released on drop.
     match unsafe { desktop.GetSlideshow() } {
@@ -358,21 +419,23 @@ fn settle(
 
 /// Turns the slideshow off by setting each monitor's current picture again as a static one, and reports whether
 /// anything was changed (`false` when no slideshow is active or its state cannot be read: nothing is written then).
-/// The set ends the slideshow at once, but the shell records that in `BackgroundType` only a moment later, so after a set
-/// the state is read again until it says off, for at most [`SETTLE_BOUND`] ([`settle`]); with nothing set it is read
-/// once. Each step is logged at debug level by monitor index, never with a path: the registry kind, the shell's status
-/// and its slideshow image count before and after, for each attached monitor whether its picture was read and set
-/// again, and how long the check waited (DESK-09 W2).
+/// The set ends the slideshow at once, but the shell clears `DSS_SLIDESHOW` only a moment later, so after a set the state
+/// ([`SlideshowReading::active`]) is read again until it says off, for at most [`SETTLE_BOUND`] ([`settle`]); with
+/// nothing set it is read once. `BackgroundType` is not waited for: Windows Settings writes it, not the shell. Each step
+/// is logged at debug level by monitor index, never with a path: the registry kind, the shell's status and its slideshow
+/// image count before and after, for each attached monitor whether its picture was read and set again, and how long the
+/// check waited (DESK-09 W2).
 pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
     if !slideshow_to_disable(slideshow_active()) {
         return Ok(false);
     }
     let _com = Com::enter()?;
     let desktop = desktop()?;
+    let before = SlideshowReading::now(Some(&desktop));
     tracing::debug!(
-        background_type = ?background_type(),
-        status = ?shell_status(&desktop),
-        images = ?slideshow_images(&desktop),
+        background_type = ?before.kind,
+        status = ?before.status,
+        images = ?before.images,
         "os slideshow disable started"
     );
     let mut changed = false;
@@ -399,15 +462,21 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
         tracing::debug!(monitor, "os slideshow monitor set again");
         changed = true;
     }
-    let settled = settle(slideshow_active, std::thread::sleep, settle_bound(changed), SETTLE_STEP);
+    let settled = settle(
+        || SlideshowReading::now(Some(&desktop)).active(),
+        std::thread::sleep,
+        settle_bound(changed),
+        SETTLE_STEP,
+    );
     let waited = match settled {
         Ok(waited) | Err(waited) => waited,
     };
     let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+    let after = SlideshowReading::now(Some(&desktop));
     tracing::debug!(
-        background_type = ?background_type(),
-        status = ?shell_status(&desktop),
-        images = ?slideshow_images(&desktop),
+        background_type = ?after.kind,
+        status = ?after.status,
+        images = ?after.images,
         changed,
         off = settled.is_ok(),
         waited_ms,
@@ -434,9 +503,14 @@ mod tests {
     use windows::Win32::Foundation::RECT;
 
     use super::{
-        Com, Listed, SETTLE_BOUND, SETTLE_STEP, desktop, is_attached, listed, picture_from_parameters, settle,
-        settle_bound, slideshow_to_disable, status_is_slideshow,
+        Com, Listed, SETTLE_BOUND, SETTLE_STEP, SlideshowReading, desktop, is_attached, listed,
+        picture_from_parameters, settle, settle_bound, slideshow_to_disable, status_is_slideshow,
     };
+
+    /// A reading of the registry kind, the `GetStatus` bits and the slideshow's image count.
+    fn reading(kind: Option<u32>, status: Option<i32>, images: Option<u32>) -> SlideshowReading {
+        SlideshowReading { kind, status, images }
+    }
 
     /// Runs [`settle`] over `readings` (the last one repeats) and returns its answer, how many times it read and the
     /// sleeps it asked for.
@@ -470,8 +544,66 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_writing_the_kind_late_is_waited_for_and_passes() {
-        // DESK-09 experiment: 32 ms after the set the kind still read "slideshow", 3 s after it "picture".
+    fn a_slideshow_ended_with_the_kind_left_at_slideshow_reads_off() {
+        // DESK-09 human-verify run, Windows Settings closed: a slideshow made in Settings read kind 2, DSS_ENABLED |
+        // DSS_SLIDESHOW and one image; the per-monitor set emptied the shell's slideshow at once and cleared
+        // DSS_SLIDESHOW within 3.9 s, while BackgroundType stayed 2 until the Settings page was opened.
+        let running = reading(Some(2), Some(3), Some(1));
+        let just_set = reading(Some(2), Some(3), Some(0));
+        let ended = reading(Some(2), Some(1), Some(0));
+        let settings_opened = reading(Some(0), Some(1), Some(0));
+        assert_eq!(running.active(), Some(true));
+        assert_eq!(just_set.active(), Some(true), "DSS_SLIDESHOW still set: waited for");
+        assert_eq!(
+            ended.active(),
+            Some(false),
+            "the shell holds no slideshow: off, whatever the kind says"
+        );
+        assert!(ended.kind_stale());
+        assert_eq!(settings_opened.active(), Some(false));
+        assert!(!settings_opened.kind_stale() && !running.kind_stale());
+        // The check after the sets passes on the run's readings, once DSS_SLIDESHOW is cleared...
+        let readings = [just_set, just_set, ended];
+        let (answer, reads, _) = settle_over(&readings.map(SlideshowReading::active), SETTLE_BOUND, SETTLE_STEP);
+        assert_eq!(answer, Ok(SETTLE_STEP * 2));
+        assert_eq!(reads, 3);
+        // ...where the kind alone, the check of b8b1bda1 and of the legacy `GetModeRegistry`, still said slideshow at the
+        // bound, refused the toggle and made every later toggle find the same slideshow again.
+        let by_kind = readings.map(|reading| reading.kind.map(|kind| kind == 2));
+        let (answer, _, _) = settle_over(&by_kind, SETTLE_BOUND, SETTLE_STEP);
+        assert_eq!(answer, Err(SETTLE_BOUND));
+    }
+
+    #[test]
+    fn the_shell_decides_and_the_kind_only_rules_a_slideshow_out() {
+        // Any kind other than slideshow is none, whatever the shell says: Spotlight, a picture or a colour is never
+        // turned off (the legacy check read the kind alone).
+        for kind in [0, 1, 3] {
+            assert_eq!(reading(Some(kind), Some(3), Some(5)).active(), Some(false), "{kind}");
+        }
+        // A static picture as the shell reports it: DSS_ENABLED only, no slideshow images.
+        assert_eq!(reading(Some(0), Some(1), Some(0)).active(), Some(false));
+        // Either answer of the shell is enough for a slideshow (05-18: an API-made slideshow read DSS_ENABLED only).
+        assert_eq!(reading(Some(2), Some(1), Some(4)).active(), Some(true));
+        assert_eq!(reading(Some(2), Some(3), None).active(), Some(true));
+        assert_eq!(reading(Some(2), None, Some(1)).active(), Some(true));
+        // One readable answer of the shell saying none is none.
+        assert_eq!(reading(Some(2), Some(1), None).active(), Some(false));
+        assert_eq!(reading(Some(2), None, Some(0)).active(), Some(false));
+        // The shell cannot be read: the kind decides alone, as the legacy check did.
+        assert_eq!(reading(Some(2), None, None).active(), Some(true));
+        assert!(!reading(Some(2), None, None).kind_stale());
+        // The kind cannot be read: the shell decides alone.
+        assert_eq!(reading(None, Some(3), Some(0)).active(), Some(true));
+        assert_eq!(reading(None, Some(1), Some(0)).active(), Some(false));
+        // Nothing can be read: unknown, and nothing is written ([`slideshow_to_disable`]).
+        assert_eq!(reading(None, None, None).active(), None);
+        assert!(!slideshow_to_disable(reading(None, None, None).active()));
+    }
+
+    #[test]
+    fn a_state_that_reads_off_late_is_waited_for_and_passes() {
+        // DESK-09: 32 ms after the set the shell still said "slideshow", seconds after it "picture".
         let late = [Some(true), Some(true), Some(true), Some(false)];
         let step = Duration::from_millis(100);
         let (answer, reads, sleeps) = settle_over(&late, settle_bound(true), step);
