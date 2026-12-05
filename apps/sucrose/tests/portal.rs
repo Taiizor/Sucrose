@@ -22,9 +22,9 @@ use sucrose_ipc::{
     blob::{Outcome, Reassembler},
     connect,
     portal::{
-        EngineReportView, EngineState, FallbackView, Launch, LaunchReply, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome, RuleState, RuntimeState,
-        SettingChange, StartupInfo, StartupMode, UseOutcome, UseRefusal,
+        EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
+        MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome,
+        RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -737,12 +737,79 @@ fn every_monitor_slot_has_to_reach_the_count() {
     assert!(!every_slot_started(&BTreeMap::new(), 1, 1));
 }
 
-/// The whole chain of a Web theme: the engine report says Web plays, Use of the `hello` fixture is applied, the settings
-/// select it and its renderer starts CEF. It plays a real wallpaper, so it skips where CEF is not installed next to
-/// the executable (the report then lists Web as not playable), and it closes what it started.
+/// Whether a test that checks CEF can run: `false` (the caller skips) where this build has no CEF. A build with CEF
+/// that cannot start it here fails the test with the reason, because Web would then play on WebView2 and the test
+/// would fail later on the engine name instead (CI run 47465463502, debug session windows-ci-red-05-18-f2).
+fn cef_runs_here(test: &str, report: &EngineReportView) -> bool {
+    let cef = report
+        .engines
+        .iter()
+        .find(|engine| engine.engine == EngineType::CefSharpLive)
+        .map(|engine| &engine.state);
+    match cef {
+        Some(EngineState::Ready { .. }) => true,
+        Some(EngineState::Missing {
+            hint: HintView::FilesMissing,
+            ..
+        }) => panic!(
+            "{test}: CEF is not installed next to the executable, so Web would play on WebView2. Run \
+             `cargo xtask fetch-engines --engine cef` (add `--arch i686` for an i686 build): it places the CEF runtime \
+             next to target/<profile> and target/<triple>/<profile>. Engine report: {report:?}"
+        ),
+        Some(EngineState::Missing { hint, .. }) => {
+            panic!(
+                "{test}: CEF is not usable here ({hint:?}), so Web would play on WebView2. Engine report: {report:?}"
+            )
+        }
+        Some(EngineState::NotLoadable { reason, .. }) => panic!(
+            "{test}: CEF is next to the executable but cannot be loaded ({reason}), so Web would play on WebView2. \
+             Engine report: {report:?}"
+        ),
+        Some(EngineState::Unsupported { .. }) | None => false,
+    }
+}
+
+/// The guard of the CEF tests: a build whose CEF files are not next to the executable fails with that reason and the
+/// fix, a ready CEF runs the test, and a build without CEF skips it.
+#[test]
+fn the_cef_tests_fail_with_the_reason_where_the_cef_files_are_missing() {
+    let report = |state| EngineReportView {
+        engines: vec![EngineStateView {
+            engine: EngineType::CefSharpLive,
+            state,
+        }],
+        supported: vec![WallpaperType::Web],
+        playable: vec![WallpaperType::Web],
+        offered: Vec::new(),
+        fallbacks: Vec::new(),
+    };
+    let missing = report(EngineState::Missing {
+        hint: HintView::FilesMissing,
+        installable: false,
+    });
+
+    let failure = std::panic::catch_unwind(|| cef_runs_here("guard", &missing)).expect_err("a missing CEF fails");
+    let message = failure.downcast_ref::<String>().expect("a formatted message");
+    assert!(
+        message.contains("CEF is not installed next to the executable"),
+        "{message}"
+    );
+    assert!(message.contains("cargo xtask fetch-engines --engine cef"), "{message}");
+    assert!(cef_runs_here("guard", &report(EngineState::Ready { version: None })));
+    assert!(!cef_runs_here(
+        "guard",
+        &report(EngineState::Unsupported { architecture: false })
+    ));
+}
+
+/// The whole chain of a Web theme: the engine report says CEF is ready and Web plays, Use of the `hello` fixture is
+/// applied, the settings select it and its renderer starts CEF. It plays a real wallpaper and closes what it started.
+/// It skips only where this build has no CEF; a build with CEF whose files are not next to the executable fails with
+/// that reason ([`cef_runs_here`]).
 #[test]
 fn use_plays_a_web_theme() {
-    if !service_runs("use_plays_a_web_theme") {
+    const NAME: &str = "use_plays_a_web_theme";
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start("use-web", &json!({}));
@@ -750,13 +817,14 @@ fn use_plays_a_web_theme() {
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
     assert!(report.supported.contains(&WallpaperType::Web), "{report:?}");
-    if !report.playable.contains(&WallpaperType::Web) {
-        skipped(
-            "use_plays_a_web_theme",
-            &format!("CEF is not installed next to the executable: {report:?}"),
-        );
+    if !cef_runs_here(NAME, &report) {
+        skipped(NAME, "this build has no CEF");
         return;
     }
+    assert!(
+        report.playable.contains(&WallpaperType::Web),
+        "CEF is ready, so Web plays: {report:?}"
+    );
 
     let outcome = use_theme(&mut portal, "hello");
 
@@ -884,22 +952,25 @@ fn webview2_is_ready(report: &EngineReportView) -> bool {
 /// A running Web wallpaper restarts on the engine just chosen: with WebView2 installed, choosing it ends the CEF renderer
 /// and starts a new one on WebView2, so nothing falls back. (The fallback itself is covered where an engine is missing:
 /// `engines::tests::a_missing_configured_engine_falls_back_for_this_run_and_says_why`.) It plays a real wallpaper, so
-/// it skips where CEF or WebView2 is not available. With several monitors every monitor's renderer restarts on the engine
-/// chosen.
+/// it skips where this build has no CEF or the WebView2 Runtime is missing; a build with CEF whose files are not next to
+/// the executable fails with that reason ([`cef_runs_here`]). With several monitors every monitor's renderer restarts
+/// on the engine chosen.
 #[test]
 fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
-    if !service_runs("an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen") {
+    const NAME: &str = "an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen";
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start("engine-restart", &json!({}));
     copy_web_fixture(&service, "hello");
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
-    if !report.playable.contains(&WallpaperType::Web) || !webview2_is_ready(&report) {
-        skipped(
-            "an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen",
-            "CEF is not installed next to the executable or the WebView2 Runtime is missing",
-        );
+    if !cef_runs_here(NAME, &report) {
+        skipped(NAME, "this build has no CEF");
+        return;
+    }
+    if !webview2_is_ready(&report) {
+        skipped(NAME, "the WebView2 Runtime is missing");
         return;
     }
     assert_eq!(use_theme(&mut portal, "hello"), UseOutcome::Applied);
