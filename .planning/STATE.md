@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-20-PLAN.md
-last_updated: "2026-12-05T06:05:06.043Z"
+last_updated: "2026-12-05T06:31:10.822Z"
 last_activity: 2026-12-05
-last_activity_desc: Completed quick task 261205-cbx (CEF dist cache under cef-dist-v1)
-state_head: 64281ee9c6a0b6fe67ccf7f62158c2fa28ae6ef4
+last_activity_desc: Fast task: dropped the CEF cache migration fallback, cef-dist-vN pointers in fetch_engines.rs
+state_head: b1af29221118830a99a6c9190a64ca7f673121d4
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 20 of 20
 Status: Round A executed (plans 05-01..05-20); Rounds B–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01)
-Last activity: 2026-12-05 - Completed quick task 261205-cbx: CEF dist cache migration: cef-dist-v1 key (Codex) plus the reviewed CEF hunks, archive dropped before the save, docs/ARCHITECTURE.md
+Last activity: 2026-12-05 - Fast task b1af2922: dropped the cef-dist-v1 migration fallback and added the cef-dist-vN pointers in xtask/src/fetch_engines.rs
 Next step: `/gsd-plan-phase 5` plans Round B (STOR-01..05, FMT-05; 05-CONTEXT D-01). Still open from Round A (Blockers/Concerns, Pending Todos): the 05-18 findings F3 (tray Customize also opens the Portal main window) and F4 (a tray Close Wallpaper logs like a monitor removal), UI-06 R1 (the RTL glyph order), the powercfg carry-over decision (05-18 A10), and DESK-10 S1 pending (D-055: the full S1 run with the unlock is Round F's first step). 05-18 F2 (Windows CI red) was resolved on 2026-12-05 (debug windows-ci-red-05-18-f2; run 47478931003 green).
 
 Progress: [█████░░░░░] 50%
@@ -630,6 +630,7 @@ Recent decisions affecting current work:
 | 18 | STATE.md: CI on develop-rust green again (run 46989991190, every job incl. Windows x86 with CEF); CI blocker and next step updated | 2026-12-03 | 7fa0f4b5 | — |
 | 261205-743 | DESK-09 follow-up after the cdd456cb slideshow fix: STATE F1 and the 05-18 G6/W2 records corrected; real-desktop Background Image and Windows Slideshow row checks passed; DESK-09 Complete | 2026-12-05 | f506db2d | [261205-743-desk-09-follow-up-after-debug-desk-09-sl](./quick/261205-743-desk-09-follow-up-after-debug-desk-09-sl/) |
 | 261205-cbx | CEF dist cache migration: cef-dist-v1 key (Codex) plus the reviewed CEF hunks, archive dropped before the save, docs/ARCHITECTURE.md | 2026-12-05 | 64281ee9 | [261205-cbx-cef-dist-cache-migration-in-github-workf](./quick/261205-cbx-cef-dist-cache-migration-in-github-workf/) |
+| 21 | CEF cache cleanup: drop the cef-dist-v1 migration fallback, cef-dist-vN pointers in fetch_engines.rs | 2026-12-05 | b1af2922 | — |
 
 ## Deferred Items
 
