@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-20-PLAN.md
-last_updated: "2026-12-05T06:31:10.822Z"
+last_updated: "2026-12-05T06:58:38.158Z"
 last_activity: 2026-12-05
-last_activity_desc: Fast task: dropped the CEF cache migration fallback, cef-dist-vN pointers in fetch_engines.rs
-state_head: b1af29221118830a99a6c9190a64ca7f673121d4
+last_activity_desc: Completed quick task 261205-di3 (keep only the pinned Rust toolchain in CI)
+state_head: e6e643e609a216eec15921f34f6d6928cf1a6149
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 20 of 20
 Status: Round A executed (plans 05-01..05-20); Rounds B–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01)
-Last activity: 2026-12-05 - Fast task b1af2922: dropped the cef-dist-v1 migration fallback and added the cef-dist-vN pointers in xtask/src/fetch_engines.rs
+Last activity: 2026-12-05 - Completed quick task 261205-di3: Keep only the pinned Rust toolchain on the CI runners before rust-cache (robust to rustup older and newer than 1.28), docs/ARCHITECTURE.md note
 Next step: `/gsd-plan-phase 5` plans Round B (STOR-01..05, FMT-05; 05-CONTEXT D-01). Still open from Round A (Blockers/Concerns, Pending Todos): the 05-18 findings F3 (tray Customize also opens the Portal main window) and F4 (a tray Close Wallpaper logs like a monitor removal), UI-06 R1 (the RTL glyph order), the powercfg carry-over decision (05-18 A10), and DESK-10 S1 pending (D-055: the full S1 run with the unlock is Round F's first step). 05-18 F2 (Windows CI red) was resolved on 2026-12-05 (debug windows-ci-red-05-18-f2; run 47478931003 green).
 
 Progress: [█████░░░░░] 50%
@@ -571,7 +571,7 @@ Recent decisions affecting current work:
 - [Phase 4]: (maintainer, 2026-12-02, debug cef-first-start-black-delay, verdict F) The user docs and the setup (sucrose-setup) should suggest an antivirus exclusion for the Sucrose install folder: an active antivirus (Kaspersky measured) working on the CEF files makes the first CEF start after a build, an update or a long pause show 5-12 s of black. No user-facing doc exists yet; add the hint when one does. Options A (keep the previous picture until the first paint) and B (hide the CEF window until the first paint) stay possible later.
 - [Phase 5]: (maintainer decision, from 05-18 A10) Carry over the legacy elevated `powercfg /requestsoverride` for the web engines or not. A10 (2026-12-04, informational) measured with Stay Awake off and a looping web video with sound: CEF (the release `sucrose.exe`) and WebView2 (`msedgewebview2.exe`) each hold DISPLAY "Video Wake Lock" and EXECUTION "Playing audio", which is the condition 05-RESEARCH A10 named. Port it (an explicit elevated action through a typed verb, the uninstaller removes exactly the overrides Sucrose wrote; 05-RESEARCH A10) or drop it (a `docs/DECISIONS.md` entry, the Stay awake row part ➖). The maintainer's upstream threads: cefsharp/CefSharp discussions 4996, MicrosoftEdge/WebView2Feedback issues 4957 and discussions 4956. DESK-11 stays Complete; the `docs/FEATURES.md` Stay awake row stays 🟨 until the decision.
 
-- [All phases]: (maintainer, 2026-12-05, ci-cache-review after quick 261205-cbx) After the first develop-rust run with 64281ee9 has logged "Cache saved with key: cef-dist-v1-Windows-<arch>-..." on all three CEF legs and a second run hit it exactly (Drop and Save skipped): (1) DONE 2026-12-05: run 47487300147 saved cef-dist-v1 on all three legs and its re-run hit it exactly (Drop and Save skipped); the 5b465b1d migration-source caches were already gone, and the restore-keys fallback was dropped (fast task, with (3)); (2) a separate quick task for the "Keep only the pinned toolchain" step (hunk 1 of the reviewed patch), accepting one cold Rust generation (approved, next); (3) DONE 2026-12-05: cef-dist-vN pointer comments in xtask/src/fetch_engines.rs. Open: a mirror for the three pinned CEF archives (CI's only CEF source is the upstream CDN; maintainer asked for the options).
+- [All phases]: (maintainer, 2026-12-05, ci-cache-review after quick 261205-cbx) After the first develop-rust run with 64281ee9 has logged "Cache saved with key: cef-dist-v1-Windows-<arch>-..." on all three CEF legs and a second run hit it exactly (Drop and Save skipped): (1) DONE 2026-12-05: run 47487300147 saved cef-dist-v1 on all three legs and its re-run hit it exactly (Drop and Save skipped); the 5b465b1d migration-source caches were already gone, and the restore-keys fallback was dropped (fast task, with (3)); (2) LANDED 2026-12-05 in quick 261205-di3 (committed, not pushed): the "Keep only the pinned toolchain" step (hunk 1 of the reviewed patch, robust to rustup older and newer than 1.28, with the pin read from rust-toolchain.toml) runs before Swatinem/rust-cache on all six check legs; open until the first develop-rust run with it shows on every leg the step's line "rustup <version>, pinned channel 1.99.0", the runner image's own stable (1.100.1 in run 47487300147) uninstalled and a final `rustup toolchain list` of only 1.99.0-<host>, rust-cache's "Rust Versions:" with the one 1.99.0 line, and one cold Rust build that saves a new key (the accepted cold generation), and a later run hits that key exactly; the six old c4032292 Rust caches are dead from then on, and the maintainer is asked before they are deleted; (3) DONE 2026-12-05: cef-dist-vN pointer comments in xtask/src/fetch_engines.rs. Mirror: not set up (maintainer, 2026-12-05, after the read-only cef-mirror-options research): the CEF CDN still serves every Windows build back to 2016 and the three pinned 156.0.31 URLs answer 200 with the pinned sizes, so CEF is not at risk; shinchiro keeps only the last 30 libmpv releases, so when 20261111 is pruned (about 28 upstream releases after 2026-12-05) the libmpv pins in xtask/engines.toml move to a newer release (url and sha256, then one playback check). The engines.toml line 6 comment ("the upstream release disappears after a few weeks") holds for libmpv only; correct it with the next engines.toml edit, since editing that file alone re-keys the CEF cache.
 
 ### Blockers/Concerns
 
@@ -631,6 +631,7 @@ Recent decisions affecting current work:
 | 261205-743 | DESK-09 follow-up after the cdd456cb slideshow fix: STATE F1 and the 05-18 G6/W2 records corrected; real-desktop Background Image and Windows Slideshow row checks passed; DESK-09 Complete | 2026-12-05 | f506db2d | [261205-743-desk-09-follow-up-after-debug-desk-09-sl](./quick/261205-743-desk-09-follow-up-after-debug-desk-09-sl/) |
 | 261205-cbx | CEF dist cache migration: cef-dist-v1 key (Codex) plus the reviewed CEF hunks, archive dropped before the save, docs/ARCHITECTURE.md | 2026-12-05 | 64281ee9 | [261205-cbx-cef-dist-cache-migration-in-github-workf](./quick/261205-cbx-cef-dist-cache-migration-in-github-workf/) |
 | 21 | CEF cache cleanup: drop the cef-dist-v1 migration fallback, cef-dist-vN pointers in fetch_engines.rs | 2026-12-05 | b1af2922 | — |
+| 261205-di3 | Keep only the pinned Rust toolchain on the CI runners before rust-cache (robust to rustup older and newer than 1.28), docs/ARCHITECTURE.md note | 2026-12-05 | e6e643e6 | [261205-di3-keep-only-the-pinned-rust-toolchain-on-t](./quick/261205-di3-keep-only-the-pinned-rust-toolchain-on-t/) |
 
 ## Deferred Items
 
