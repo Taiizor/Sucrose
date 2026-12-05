@@ -101,6 +101,7 @@ impl Platform for Current {
             priority_startup: true,
             gpu_preference: true,
             window_backdrop: backdrop_supported(windows_build()),
+            hidden_window_start: true,
             recycle_bin: true,
             audio_session_volume: true,
             other_audio_detection: true,
@@ -725,6 +726,11 @@ mod tests {
     #[test]
     fn windows_reports_that_it_can_embed_an_application() {
         assert!(Current.capabilities().embed_application);
+    }
+
+    #[test]
+    fn windows_reports_that_a_window_can_start_hidden() {
+        assert!(Current.capabilities().hidden_window_start);
     }
 
     #[test]

@@ -2,6 +2,9 @@
 //! over the one endpoint and shows what the service reports; it never reads the settings files itself (D-11).
 //!
 //! `--no-focus` opens the window without taking focus (for automated checks).
+//!
+//! `--editor-only` is what the service passes when the tray's Customize Wallpaper starts the Portal: on an OS that can open
+//! a window hidden the main window stays hidden and only the properties editor shows (TRAY-02).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -40,35 +43,44 @@ struct Args {
     page: PortalPage,
     /// Open the window without taking focus.
     no_focus: bool,
+    /// Started by the service for the tray's Customize Wallpaper: show only the properties editor.
+    editor_only: bool,
 }
 
-/// Reads the arguments (without the program name). Only `--no-focus`, `GeneralSetting`, `SystemSetting`,
+/// Reads the arguments (without the program name). Only `--no-focus`, `--editor-only`, `GeneralSetting`, `SystemSetting`,
 /// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens General
-/// too until the System page exists (UI-03).
+/// too until the System page exists (UI-03). `--editor-only` comes alone: with a page it contradicts itself, and the later
+/// show of the window takes the focus, which `--no-focus` forbids.
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut page = None;
     let mut no_focus = false;
+    let mut editor_only = false;
     for arg in args {
         match arg.as_str() {
             "--no-focus" if !no_focus => no_focus = true,
+            "--editor-only" if !editor_only => editor_only = true,
             "GeneralSetting" | "SystemSetting" if page.is_none() => page = Some(PortalPage::General),
             "PerformanceSetting" if page.is_none() => page = Some(PortalPage::Performance),
             "WallpaperSetting" if page.is_none() => page = Some(PortalPage::Wallpaper),
             "OtherSetting" if page.is_none() => page = Some(PortalPage::Other),
-            "--no-focus" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting" | "WallpaperSetting"
-            | "OtherSetting" => {
+            "--no-focus" | "--editor-only" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting"
+            | "WallpaperSetting" | "OtherSetting" => {
                 return Err(format!("{arg} is given more than once"));
             }
             _ => {
                 return Err(format!(
-                    "unknown argument {arg:?}; use --no-focus, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
+                    "unknown argument {arg:?}; use --no-focus, --editor-only, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
                 ));
             }
         }
     }
+    if editor_only && (page.is_some() || no_focus) {
+        return Err("--editor-only is not given with a page or with --no-focus".to_owned());
+    }
     Ok(Args {
         page: page.unwrap_or(PortalPage::Library),
         no_focus,
+        editor_only,
     })
 }
 
@@ -115,8 +127,19 @@ fn main() -> anyhow::Result<ExitCode> {
     let no_focus = args.no_focus;
     let page = args.page;
 
-    // Read once: whether this OS can show a window backdrop (D-22).
-    let window_backdrop = sucrose_platform::current().capabilities().window_backdrop;
+    // Read once: whether this OS can show a window backdrop (D-22), and whether it can open a window hidden.
+    let capabilities = sucrose_platform::current().capabilities();
+    let window_backdrop = capabilities.window_backdrop;
+    // Only the properties editor shows when the tray started this Portal for Customize Wallpaper (TRAY-02); an OS that
+    // cannot open a window hidden opens the Portal as usual (D-002).
+    let hidden = args.editor_only && capabilities.hidden_window_start;
+    if args.editor_only {
+        if hidden {
+            tracing::info!("editor only: the Portal window stays hidden");
+        } else {
+            tracing::info!("this OS cannot open the Portal window hidden, it opens as usual");
+        }
+    }
 
     // Say hello before any window exists: a second Portal ends on AlreadyOpen without a window flashing.
     let (link, events) = ipc::ServiceLink::start(args.hello_page());
@@ -148,8 +171,9 @@ fn main() -> anyhow::Result<ExitCode> {
             );
             toast::configure(cx);
             cx.on_window_closed(|cx, _| {
-                // The Portal window is the app: the editor window alone does not keep it running.
-                if cx.windows().is_empty() || app::editor::only_editor_left(cx) {
+                // The Portal window is the app: the editor window alone does not keep it running, and a Portal whose window
+                // the user never saw ends with its editor.
+                if app::should_quit(cx) {
                     cx.quit();
                 }
             })
@@ -160,7 +184,8 @@ fn main() -> anyhow::Result<ExitCode> {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(900.), px(600.))),
-                focus: !no_focus,
+                show: !hidden,
+                focus: !no_focus && !hidden,
                 window_background: theme::appearance(backdrop, window_backdrop),
                 titlebar: Some(TitlebarOptions {
                     title: Some(window_title().into()),
@@ -170,14 +195,14 @@ fn main() -> anyhow::Result<ExitCode> {
             };
 
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| app::PortalApp::new(page, link, window_backdrop, early, events, window, cx))
+                cx.new(|cx| app::PortalApp::new(page, link, window_backdrop, hidden, early, events, window, cx))
             });
             if let Err(error) = opened {
                 tracing::error!(%error, "cannot open the Portal window");
                 cx.quit();
                 return;
             }
-            if !no_focus {
+            if !no_focus && !hidden {
                 cx.activate(true);
             }
         });
@@ -201,7 +226,8 @@ mod tests {
             parse_args(&args(&[])),
             Ok(Args {
                 page: PortalPage::Library,
-                no_focus: false
+                no_focus: false,
+                editor_only: false,
             })
         );
     }
@@ -213,7 +239,8 @@ mod tests {
                 parse_args(&args(&[page])),
                 Ok(Args {
                     page: PortalPage::General,
-                    no_focus: false
+                    no_focus: false,
+                    editor_only: false,
                 }),
                 "{page}"
             );
@@ -226,14 +253,16 @@ mod tests {
             parse_args(&args(&["WallpaperSetting"])),
             Ok(Args {
                 page: PortalPage::Wallpaper,
-                no_focus: false
+                no_focus: false,
+                editor_only: false,
             })
         );
         assert_eq!(
             parse_args(&args(&["--no-focus", "WallpaperSetting"])),
             Ok(Args {
                 page: PortalPage::Wallpaper,
-                no_focus: true
+                no_focus: true,
+                editor_only: false,
             })
         );
         assert!(parse_args(&args(&["WallpaperSetting", "GeneralSetting"])).is_err());
@@ -246,14 +275,16 @@ mod tests {
             parse_args(&args(&["PerformanceSetting"])),
             Ok(Args {
                 page: PortalPage::Performance,
-                no_focus: false
+                no_focus: false,
+                editor_only: false,
             })
         );
         assert_eq!(
             parse_args(&args(&["--no-focus", "PerformanceSetting"])),
             Ok(Args {
                 page: PortalPage::Performance,
-                no_focus: true
+                no_focus: true,
+                editor_only: false,
             })
         );
         assert!(parse_args(&args(&["PerformanceSetting", "OtherSetting"])).is_err());
@@ -266,14 +297,16 @@ mod tests {
             parse_args(&args(&["OtherSetting"])),
             Ok(Args {
                 page: PortalPage::Other,
-                no_focus: false
+                no_focus: false,
+                editor_only: false,
             })
         );
         assert_eq!(
             parse_args(&args(&["--no-focus", "OtherSetting"])),
             Ok(Args {
                 page: PortalPage::Other,
-                no_focus: true
+                no_focus: true,
+                editor_only: false,
             })
         );
         assert!(parse_args(&args(&["OtherSetting", "WallpaperSetting"])).is_err());
@@ -285,6 +318,7 @@ mod tests {
         let expected = Ok(Args {
             page: PortalPage::General,
             no_focus: true,
+            editor_only: false,
         });
         assert_eq!(parse_args(&args(&["--no-focus", "GeneralSetting"])), expected);
         assert_eq!(parse_args(&args(&["GeneralSetting", "--no-focus"])), expected);
@@ -292,8 +326,42 @@ mod tests {
             parse_args(&args(&["--no-focus"])),
             Ok(Args {
                 page: PortalPage::Library,
-                no_focus: true
+                no_focus: true,
+                editor_only: false,
             })
+        );
+    }
+
+    #[test]
+    fn editor_only_opens_the_library_and_is_given_once_alone() {
+        assert_eq!(
+            parse_args(&args(&["--editor-only"])),
+            Ok(Args {
+                page: PortalPage::Library,
+                no_focus: false,
+                editor_only: true,
+            })
+        );
+        for bad in [
+            &["--editor-only", "--editor-only"][..],
+            &["--editor-only", "GeneralSetting"],
+            &["WallpaperSetting", "--editor-only"],
+            &["--editor-only", "--no-focus"],
+            &["--no-focus", "--editor-only"],
+            &["--editoronly"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        let message = parse_args(&args(&["x"])).expect_err("an unknown argument");
+        assert!(message.contains("--editor-only"), "{message}");
+        assert_eq!(
+            super::Args {
+                page: PortalPage::Library,
+                no_focus: false,
+                editor_only: true
+            }
+            .hello_page(),
+            None
         );
     }
 

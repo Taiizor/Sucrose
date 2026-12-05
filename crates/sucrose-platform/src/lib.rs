@@ -273,6 +273,12 @@ pub struct Capabilities {
     /// The window backdrop materials (Mica, Acrylic, Tabbed) can be shown behind a window (Windows 11 22H2 and later).
     /// Where this is `false` a stored backdrop is applied as none without changing the setting (D-22).
     pub window_backdrop: bool,
+    /// A window of this process can be opened hidden and shown later at the bounds it was opened with (GPUI
+    /// `WindowOptions::show` false, then `activate_window`): the Portal the tray starts for Customize Wallpaper shows only
+    /// the properties editor (TRAY-02). True on Windows; macOS and Linux report false until checked there (gpui-pre's Linux
+    /// backends ignore `show`, and the macOS one honours it in code but has not run on a Mac), and the Portal then opens
+    /// its window as before (D-002).
+    pub hidden_window_start: bool,
     /// Folders can be moved to the recycle bin (Windows) or trash (macOS, Linux) instead of being deleted (D-09). The
     /// `trash` crate supports a bin on all three OSes; on a Linux system without a trash folder the move itself fails
     /// and the caller keeps the item.
@@ -1048,5 +1054,10 @@ mod tests {
         for other in [&other_slot[..], &fewer[..], &direct[..], &empty[..]] {
             assert!(!super::TrayEntry::same_structure(&old, other), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_platform_that_says_nothing_cannot_start_a_window_hidden() {
+        assert!(!super::Capabilities::default().hidden_window_start);
     }
 }

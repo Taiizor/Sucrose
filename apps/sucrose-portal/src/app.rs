@@ -124,7 +124,44 @@ pub struct PortalApp {
     pending_editor: Option<String>,
     /// Follows the end of a library scan, for [`Self::pending_editor`].
     _scan_events: Subscription,
+    /// The main window was opened hidden (the tray started this Portal for Customize Wallpaper) and the user has not seen
+    /// it yet; [`Self::show_main_window`] ends that. Mirrors [`UnseenWindow`], which the quit rule reads.
+    hidden: bool,
+    /// An editor request of the tray arrived: the fallback of [`EDITOR_REQUEST_WAIT`] then keeps the window hidden.
+    editor_requested: bool,
+    /// Shows the hidden window when no editor request comes; dropped with the app.
+    _editor_wait: Option<Task<()>>,
 }
+
+/// Set while the Portal window was opened hidden and has not been shown: the handle of that window. A global because the
+/// app-level close handler in `main` has only the `App`; absent means the window is shown, as it is for every normal
+/// Portal.
+struct UnseenWindow(AnyWindowHandle);
+
+impl Global for UnseenWindow {}
+
+/// Whether the Portal ends now, asked each time a window has closed: no window is left, or only the editor is left, or the
+/// Portal window was opened hidden for the tray's Customize Wallpaper, never shown, and its editor has closed. The hidden
+/// window is never removed (close.rs), so the last case is the one where nothing else is open but that window.
+#[must_use]
+pub fn should_quit(cx: &App) -> bool {
+    if cx.windows().is_empty() || editor::only_editor_left(cx) {
+        return true;
+    }
+    let Some(UnseenWindow(main)) = cx.try_global::<UnseenWindow>() else {
+        return false;
+    };
+    let alone = cx.windows().iter().all(|window| window.window_id() == main.window_id());
+    if alone {
+        tracing::info!("the editor closed and the Portal window was never shown, ending the Portal");
+    }
+    alone
+}
+
+/// How long a Portal whose window was opened hidden waits for the tray's editor request before it shows the window: the
+/// service writes the held request right after the Welcome, so 5 s from the window's creation covers a slow first
+/// connection. A request that comes later still opens the editor, next to the shown main window.
+const EDITOR_REQUEST_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the window waits for the service to confirm that the hint is off before it closes anyway.
 const HINT_WRITE_WAIT: Duration = Duration::from_secs(1);
@@ -135,16 +172,26 @@ const MEASURE_EDITOR_ENV: &str = "SUCROSE_MEASURE_EDITOR";
 
 impl PortalApp {
     /// Builds the app, applies `early` (the events that were ready before the window opened) and starts awaiting the
-    /// link's events on the GPUI thread.
+    /// link's events on the GPUI thread. `hidden` says the window was opened hidden (`--editor-only`, on an OS that can):
+    /// it stays so until a request shows it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the window's start state is one more fact main has to hand over"
+    )]
     pub fn new(
         page: sucrose_ipc::portal::PortalPage,
         link: ServiceLink,
         window_backdrop: bool,
+        hidden: bool,
         early: Vec<LinkEvent>,
         events: async_channel::Receiver<LinkEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        if hidden {
+            // Before the early events are applied: they can ask for the window.
+            cx.set_global(UnseenWindow(window.window_handle()));
+        }
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -279,7 +326,21 @@ impl PortalApp {
                 .filter(|folder| !folder.is_empty()),
             pending_editor: None,
             _scan_events: scan_events,
+            hidden,
+            editor_requested: false,
+            _editor_wait: None,
         };
+        if hidden {
+            app._editor_wait = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(EDITOR_REQUEST_WAIT).await;
+                this.update_in(cx, |this, window, cx| {
+                    if !this.editor_requested {
+                        this.show_main_window("no request", window, cx);
+                    }
+                })
+                .ok();
+            }));
+        }
         // The first close with the hint on explains the tray (UI-05); every other close goes through. The answer is always
         // false: the Portal closes its window itself (close.rs).
         let this = cx.weak_entity();
@@ -307,7 +368,21 @@ impl PortalApp {
             .read(cx)
             .title_of(folder)
             .unwrap_or_else(|| folder.to_owned());
-        editor::open_editor(folder, &title, &self.link, raise, window, cx);
+        editor::open_editor(folder, &title, &self.link, raise, !self.hidden, window, cx);
+    }
+
+    /// Shows the main window of a Portal that was opened hidden, for `reason`; does nothing for a window that is shown.
+    /// Activating the window applies the bounds it was opened with and shows it (docs/GPUI.md), at the cost of taking the
+    /// foreground, which every reason is the user's own action for.
+    fn show_main_window(&mut self, reason: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hidden {
+            return;
+        }
+        self.hidden = false;
+        cx.remove_global::<UnseenWindow>();
+        tracing::info!(reason, "the Portal window is shown");
+        window.activate_window();
+        cx.notify();
     }
 
     /// Customize Wallpaper of the tray for the monitor `monitor`: the same editor the card and Display Preferences open.
@@ -327,6 +402,8 @@ impl PortalApp {
             }
         } else {
             tracing::info!("the tray asked for the properties editor of a monitor that shows no theme");
+            // An invisible Portal with nothing to show would stay; the window tells the user why there is no editor.
+            self.show_main_window("no theme", window, cx);
             toast::show_error(tr("Property.Empty.Body"), window, cx);
         }
     }
@@ -772,14 +849,19 @@ impl PortalApp {
                     if let Some(page) = page {
                         self.set_mode(Mode::from_page(page), window, cx);
                     }
-                    // Windows restores a minimized window as part of activating it.
-                    window.activate_window();
+                    if self.hidden {
+                        self.show_main_window("focus", window, cx);
+                    } else {
+                        // Windows restores a minimized window as part of activating it.
+                        window.activate_window();
+                    }
                 }
                 PortalEvent::OpenEditor { monitor_id } => {
                     // Customize Wallpaper of the tray. The service sends it right after the Welcome of a Portal it started
                     // for the click, so it can be among the events applied inside the constructor, where the window has no
                     // Root yet (the toast needs one, docs/GPUI.md "Root surface"): nothing of it runs before the current
                     // effect cycle ends.
+                    self.editor_requested = true;
                     cx.defer_in(window, move |this, window, cx| {
                         this.on_tray_customize(&monitor_id, window, cx)
                     });
@@ -946,7 +1028,9 @@ mod tests {
     };
     use sucrose_platform::PlatformError;
 
-    use super::{PortalApp, dwm_result_text, editor, theme_on};
+    use std::time::Duration;
+
+    use super::{EDITOR_REQUEST_WAIT, PortalApp, UnseenWindow, dwm_result_text, editor, should_quit, theme_on};
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
         i18n,
@@ -986,7 +1070,8 @@ mod tests {
         let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
         let handed = slot.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
-            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, Vec::new(), events, window, cx));
+            let app =
+                cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, false, Vec::new(), events, window, cx));
             *handed.borrow_mut() = Some(app.clone());
             gpui_kit::base::Root::new(app, window, cx)
         });
@@ -1160,6 +1245,20 @@ mod tests {
         async_channel::Sender<LinkEvent>,
         crossbeam_channel::Receiver<PortalRequest>,
     ) {
+        portal_started(early, false, cx)
+    }
+
+    /// [`portal_started_with`] for a window opened hidden (`hidden`) or shown, as `main` builds it.
+    fn portal_started(
+        early: Vec<LinkEvent>,
+        hidden: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<PortalApp>,
+        &mut VisualTestContext,
+        async_channel::Sender<LinkEvent>,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
         cx.update(gpui_kit::init);
         cx.update(theme::install);
         let (link, requests) = ServiceLink::recording();
@@ -1167,7 +1266,7 @@ mod tests {
         let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
         let handed = slot.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
-            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, hidden, early, events, window, cx));
             *handed.borrow_mut() = Some(app.clone());
             gpui_kit::base::Root::new(app, window, cx)
         });
@@ -1675,6 +1774,196 @@ mod tests {
         assert_eq!(active_window(window), Some(editor));
     }
 
+    /// Whether the app still treats its main window as one the user has not seen.
+    fn unseen(window: &mut VisualTestContext) -> bool {
+        window.update(|_, cx| cx.try_global::<UnseenWindow>().is_some())
+    }
+
+    /// The editor window closes through its own close path (hidden first, removed a moment later).
+    fn close_the_editor(window: &mut VisualTestContext) {
+        let editor = editor_window(window);
+        editor
+            .update(window, |_, editor_window, cx| {
+                crate::close::close_window(editor_window, cx)
+            })
+            .expect("the editor window is open");
+        window.executor().advance_clock(HIDDEN_BEFORE_CLOSE);
+        window.run_until_parked();
+    }
+
+    /// The Portal's quit rule, as the close handler of `main` asks it.
+    fn quits(window: &mut VisualTestContext) -> bool {
+        window.update(|_, cx| should_quit(cx))
+    }
+
+    /// The tracer of the editor-only start: the tray started the Portal for Customize, the Welcome and OpenEditor are among
+    /// the early events, the window is opened hidden. The editor opens, the main window is never shown, no tray hint is
+    /// opened for it, and the Portal ends when the editor has closed.
+    #[gpui_kit::test]
+    fn editor_only_start_opens_the_editor_never_shows_the_window_and_ends_with_the_editor(cx: &mut TestAppContext) {
+        let library = scratch_library("editor-only");
+        let location = library.to_string_lossy().into_owned();
+        let early = vec![
+            LinkEvent::Connected,
+            welcome(&location, vec![view(D1, Some(FOLDER))]),
+            tray_customize(D1),
+        ];
+
+        let (app, window, _events, requests) = portal_started(early, true, cx);
+
+        assert_eq!(editor_shows(window), Some((FOLDER.to_owned(), TITLE.to_owned())));
+        assert_eq!(opened(&requests), [FOLDER]);
+        assert!(unseen(window), "the main window was never shown");
+        assert!(app.read_with(window, |app, _| app.hidden));
+        assert!(!quits(window), "the editor is open");
+
+        close_the_editor(window);
+
+        assert!(window.windows().len() == 1, "only the hidden main window is left");
+        assert!(quits(window), "the Portal ends with its editor");
+        // The hint of UI-05 is on and the tray is visible, yet the window the user never saw gives no hint.
+        let hint_on = app.read_with(window, |app, _| {
+            app.settings.as_ref().is_some_and(|settings| settings.hint_tray_icon)
+                && app.runtime.as_ref().is_some_and(|runtime| runtime.tray_visible)
+        });
+        assert!(hint_on, "the settings ask for the hint");
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "no hint dialog"
+        );
+        assert!(!app.read_with(window, |app, _| app.tray_hint_shown));
+        std::fs::remove_dir_all(library).ok();
+    }
+
+    /// A Portal that was not started hidden never has the unseen state, and its editor closing keeps the Portal.
+    #[gpui_kit::test]
+    fn editor_only_is_not_in_force_for_a_shown_portal(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, _requests) = portal_started(early, false, cx);
+        assert!(!unseen(window));
+        assert!(!quits(window));
+        close_the_editor(window);
+
+        assert!(!quits(window), "the Portal window is open");
+        assert_eq!(window.windows().len(), 1);
+    }
+
+    /// A Focus event shows the window (the tray's Open, a Settings page, a launcher start), after which the Portal is a normal
+    /// one: closing the editor leaves it running.
+    fn focus_shows_the_hidden_window(page: Option<PortalPage>, cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ];
+        let (app, window, events, _requests) = portal_started(early, true, cx);
+        assert!(unseen(window));
+
+        events
+            .try_send(LinkEvent::Event(PortalEvent::Focus { page }))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert!(!unseen(window), "the window is shown");
+        assert!(!app.read_with(window, |app, _| app.hidden));
+        if let Some(page) = page {
+            assert_eq!(app.read_with(window, |app, _| app.mode), super::Mode::from_page(page));
+        }
+        close_the_editor(window);
+        assert!(!quits(window), "a shown Portal stays when the editor closes");
+        assert_eq!(window.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn editor_only_focus_without_a_page_shows_the_window_and_keeps_it_after_the_editor_closes(cx: &mut TestAppContext) {
+        focus_shows_the_hidden_window(None, cx);
+    }
+
+    #[gpui_kit::test]
+    fn editor_only_focus_with_a_page_shows_that_page_and_keeps_the_window_after_the_editor_closes(
+        cx: &mut TestAppContext,
+    ) {
+        focus_shows_the_hidden_window(Some(PortalPage::Wallpaper), cx);
+    }
+
+    /// A monitor without a theme has nothing for the editor: the window is shown, with the toast that says so.
+    #[gpui_kit::test]
+    fn editor_only_for_a_monitor_without_a_theme_shows_the_window_and_the_toast_once(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, None)]),
+            tray_customize(D1),
+        ];
+
+        let (_app, window, _events, requests) = portal_started(early, true, cx);
+
+        assert!(!unseen(window), "the window is shown");
+        assert_eq!(toasts(window), 1, "the no-settings toast");
+        assert!(opened(&requests).is_empty());
+        assert_eq!(editor_shows(window), None);
+    }
+
+    /// No editor request within EDITOR_REQUEST_WAIT: the window is shown rather than staying an invisible process.
+    #[gpui_kit::test]
+    fn editor_only_without_a_request_shows_the_window_after_the_wait(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", vec![view(D1, Some("rain"))])];
+        let (app, window, _events, _requests) = portal_started(early, true, cx);
+        assert!(unseen(window));
+
+        window
+            .executor()
+            .advance_clock(EDITOR_REQUEST_WAIT - Duration::from_millis(1));
+        window.run_until_parked();
+        assert!(unseen(window), "not before the wait is over");
+
+        window.executor().advance_clock(Duration::from_millis(1));
+        window.run_until_parked();
+        assert!(!unseen(window), "no request came");
+        assert!(!app.read_with(window, |app, _| app.hidden));
+    }
+
+    /// An editor request that arrived (also one that waits for the library scan) keeps the window hidden past the wait.
+    #[gpui_kit::test]
+    fn editor_only_with_a_request_stays_hidden_past_the_wait(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ];
+        let (_app, window, _events, _requests) = portal_started(early, true, cx);
+
+        window.executor().advance_clock(EDITOR_REQUEST_WAIT * 2);
+        window.run_until_parked();
+
+        assert!(unseen(window), "the editor is the request");
+        assert!(editor_shows(window).is_some());
+    }
+
+    /// The request that comes through the channel after the window opened (a late Welcome) is a request as well.
+    #[gpui_kit::test]
+    fn editor_only_with_a_late_request_stays_hidden_past_the_wait(cx: &mut TestAppContext) {
+        let (_app, window, events, _requests) = portal_started(Vec::new(), true, cx);
+
+        for event in [
+            LinkEvent::Connected,
+            welcome("", vec![view(D1, Some("rain"))]),
+            tray_customize(D1),
+        ] {
+            events.try_send(event).expect("the channel takes the event");
+        }
+        window.run_until_parked();
+        window.executor().advance_clock(EDITOR_REQUEST_WAIT * 2);
+        window.run_until_parked();
+
+        assert!(unseen(window));
+        assert!(editor_shows(window).is_some());
+    }
+
     #[gpui_kit::test]
     fn a_close_request_without_the_tray_hint_keeps_the_portal_window_from_being_destroyed(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -1682,7 +1971,8 @@ mod tests {
         let (link, _queue) = ServiceLink::recording();
         let (_sender, events) = async_channel::bounded(1);
         let (_, window) = cx.add_window_view(move |window, cx| {
-            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, Vec::new(), events, window, cx));
+            let app =
+                cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, false, Vec::new(), events, window, cx));
             gpui_kit::base::Root::new(app, window, cx)
         });
 

@@ -132,6 +132,18 @@ pub fn monitor_holding(monitors: &[MonitorInfo], x: i32, y: i32) -> Option<&Moni
         .or_else(|| monitors.first())
 }
 
+/// The monitor the editor is anchored to. While the Portal window is shown it is the one that holds the window's centre
+/// (`x`, `y`, physical pixels). A window opened hidden sits where the OS first put it until its first activation
+/// (`WindowOptions::show` false on gpui-pre-windows keeps the requested bounds back), so its reported centre says nothing:
+/// the primary monitor is used then, falling back to the rule above when none is flagged.
+#[must_use]
+pub fn anchor_monitor(monitors: &[MonitorInfo], portal_shown: bool, x: i32, y: i32) -> Option<&MonitorInfo> {
+    if !portal_shown && let Some(primary) = monitors.iter().find(|monitor| monitor.primary) {
+        return Some(primary);
+    }
+    monitor_holding(monitors, x, y)
+}
+
 /// Where the editor window goes: all numbers physical pixels except \`bounds\`, which is what GPUI is given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
@@ -948,12 +960,21 @@ pub fn forward(event: &PortalEvent, cx: &mut App) {
 }
 
 /// Opens the editor window for `folder`, or, when it is open, shows `folder` in it. The new window goes to the corner
-/// next to the taskbar of the monitor that holds `portal`, the Portal's own window.
+/// next to the taskbar of the monitor that holds `portal`, the Portal's own window, or of the primary monitor while that
+/// window is hidden (`portal_shown` false, [`anchor_monitor`]).
 ///
 /// The editor comes to the front and takes the keyboard when the Portal's window has it (a Portal started without focus
 /// opens an editor without focus too), and always with `raise`: the user chose it outside the Portal, in the tray
 /// menu, whose own window is the active one at that moment. Coming to the front restores a minimized editor.
-pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, raise: bool, portal: &Window, cx: &mut App) {
+pub fn open_editor(
+    folder: &str,
+    title: &str,
+    link: &ServiceLink,
+    raise: bool,
+    portal_shown: bool,
+    portal: &Window,
+    cx: &mut App,
+) {
     let focus = raise || portal.is_window_active();
     if let Some(EditorSlot(Some((handle, view)))) = cx.try_global::<EditorSlot>() {
         let (handle, view) = (*handle, view.upgrade());
@@ -973,8 +994,9 @@ pub fn open_editor(folder: &str, title: &str, link: &ServiceLink, raise: bool, p
     let monitors = sucrose_platform::current().monitors();
     let scale = portal.scale_factor();
     let center = portal.bounds().center();
-    let held = monitor_holding(
+    let held = anchor_monitor(
         &monitors,
+        portal_shown,
         (center.x.as_f32() * scale) as i32,
         (center.y.as_f32() * scale) as i32,
     );
@@ -1074,8 +1096,8 @@ mod tests {
 
     use super::{
         Content, Gate, MonitorInfo, PortalEvent, PortalRequest, PropertiesEditor, PropertiesFailure, PropertiesView,
-        PropertyFileOutcome, RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, controls,
-        decimals, editor_height, editor_origin, localized, monitor_holding, monitor_number, parse_properties,
+        PropertyFileOutcome, RectPx, SEND_INTERVAL, SendGate, ServiceLink, SliderEvent, TaskbarEdge, anchor_monitor,
+        controls, decimals, editor_height, editor_origin, localized, monitor_holding, monitor_number, parse_properties,
         placement, snapped, taskbar_edge,
     };
     use gpui_kit::component::{WindowExt as _, input::InputState};
@@ -1189,6 +1211,32 @@ mod tests {
             "outside every monitor: the primary"
         );
         assert_eq!(monitor_holding(&[], 0, 0), None);
+    }
+
+    #[test]
+    fn editor_only_anchors_the_editor_on_the_primary_monitor_while_the_portal_window_is_hidden() {
+        let first = monitor("\\\\.\\DISPLAY1", RECT, work(0, 0, 1920, 1032), 96, true);
+        let second = monitor(
+            "\\\\.\\DISPLAY9",
+            work(1920, 0, 3840, 1080),
+            work(1920, 0, 3840, 1080),
+            96,
+            false,
+        );
+        let both = [second.clone(), first.clone()];
+
+        // The hidden window reports a centre on the second monitor: it says nothing about where the user is.
+        assert_eq!(anchor_monitor(&both, false, 2500, 500), Some(&first));
+        // Once the window is shown, the monitor that holds its centre is the one.
+        assert_eq!(anchor_monitor(&both, true, 2500, 500), Some(&second));
+        assert_eq!(anchor_monitor(&both, true, 100, 100), Some(&first));
+        // No monitor is flagged primary: today's rule decides.
+        let none = [
+            monitor("a", RECT, RECT, 96, false),
+            monitor("b", work(1920, 0, 3840, 1080), work(1920, 0, 3840, 1080), 96, false),
+        ];
+        assert_eq!(anchor_monitor(&none, false, 2500, 500), Some(&none[1]));
+        assert_eq!(anchor_monitor(&[], false, 0, 0), None);
     }
 
     #[test]
@@ -1628,7 +1676,7 @@ mod tests {
         let slot: Rc<RefCell<Option<Entity<PortalApp>>>> = Rc::default();
         let handed = slot.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
-            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, early, events, window, cx));
+            let app = cx.new(|cx| PortalApp::new(PortalPage::Library, link, false, false, early, events, window, cx));
             *handed.borrow_mut() = Some(app.clone());
             gpui_kit::base::Root::new(app, window, cx)
         });
