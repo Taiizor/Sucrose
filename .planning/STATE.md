@@ -2,11 +2,11 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
-status: verifying
+status: executing
 stopped_at: Completed 05-20-PLAN.md
 last_updated: "2026-12-04T23:49:19.173Z"
-last_activity: 2026-12-03
-last_activity_desc: Phase 05 execution started
+last_activity: 2026-12-05
+last_activity_desc: Phase 05 Round A executed (05-01..05-20)
 state_head: aeebd90f045ed1420219e68bce74ff5b02d4e19f
 progress:
   total_phases: 8
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 20 of 20
-Status: Phase complete — ready for verification
-Last activity: 2026-12-03 — Phase 05 execution started
-Next step: Phase 04 closed on 2026-12-02: the re-verification passed 7/7 after the D13, D14, D15 and editor-placement fixes (04-VERIFICATION.md), the incremental review of the 13 changed files found 0 critical and 0 warning (IN-51, IN-52 info), and the regression gate passed 2626 tests in 70 suites. Windows CI on develop-rust is red again at 39c1aa24 (run 47389014646, 05-18 F2, see Blockers/Concerns). Next: /gsd-discuss-phase 5 (M4 — Product features).
+Status: Round A executed (plans 05-01..05-20); Rounds B–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01)
+Last activity: 2026-12-05 — 05-20 lock screen spike checkpoint recorded (D-055; S1 pending after its review correction)
+Next step: `/gsd-plan-phase 5` plans Round B (STOR-01..05, FMT-05; 05-CONTEXT D-01). Still open from Round A (Blockers/Concerns, Pending Todos): Windows CI on develop-rust red at 39c1aa24 (run 47389014646, 05-18 F2) and the other 05-18 findings (F1: DESK-09 W2, the Windows slideshow is not turned off; F3: tray Customize also opens the Portal main window; F4: a tray Close Wallpaper logs like a monitor removal), UI-06 R1 (the RTL glyph order), the powercfg carry-over decision (05-18 A10), and DESK-10 S1 pending (D-055: the full S1 run with the unlock is Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
@@ -574,7 +574,7 @@ Recent decisions affecting current work:
 - [Phase 2]: 7 info-level review findings stay open (IN-19 … IN-23, IN-26, IN-27 in 02-REVIEW-DISPOSITION.md)
 - [Phase 3]: 16 info-level review findings stay open (03-REVIEW-DISPOSITION.md); touches a success criterion
 - [Phase 3]: RESOLVED 2026-11-29 (/gsd-debug, `.planning/debug/resolved/portal-editor-memory-not-freed.md`): the Portal's "invalid window handle" ERROR lines (0x80070578 / 0x80040102) at window closes (six at the main window close, first seen in 03-37) and the 04-56 finding that the Portal kept memory after editor use. Cause: the Portal let the OS destroy its windows, and gpui-pre-windows 0.3.12 revokes the drag-and-drop target only when GPUI drops the window afterwards; the revoke failed and OLE kept the window's state, renderer and atlas (11.6 MB of video memory per closed editor). Fix 3b47c91a: every close goes through apps/sucrose-portal/src/close.rs (hidden, then removed through GPUI; the Portal's own window is hidden and the app quits with it alive), new Platform::hide_window. Maintainer run 2026-11-29 (release build of the fix, editor closed by X, Alt+F4 and Escape, then the main window): working set 114 MB before, 118 MB after, no ERROR line. Not reproduced: how much of the 04-56 excess (+152 MB working set, +352 MB private after 29 minutes of mixed use) came from other activity. Accepted residual (maintainer 2026-11-29): the dependency's vsync thread can still log one "invalid window handle" line on an editor close (2 of 30 measured); reported upstream (https://github.com/zed-industries/zed/issues/66369#issuecomment-7249032233); re-check when gpui-pre-windows is updated.
-- [Phase 5]: DESK-10 (lock screen) needs a `docs/DECISIONS.md` entry on the mechanism before it is built (D-026)
+- [Phase 5]: DESK-10 (lock screen): D-055 records S1 pending (its 2026-12-05 correction), so the D-16 branch stays open; Round F's first step, the full S1 run with the unlock in a VM or Sandbox with a known password, selects live playback or the still image (D-026)
 - [Phase 5]: STOR-01 and FMT-05 depend on D-022 (deferred); use the existing v8 endpoints until the API rewrite
 - [Phase 5]: Update signing key scheme still open (Ed25519 proposed, D-019)
 - [Phase 6]: No Apple Developer ID yet (D-025); macOS packages stay unsigned, manual tests need a real Mac
