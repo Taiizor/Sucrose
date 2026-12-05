@@ -1,17 +1,18 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "i686 flake debug (maintainer's choice 2026-12-05): switching_web_themes_on_webview2_closes_each_renderer_cleanly fails on the Windows i686 CI leg because the WebView2 browser process exits just over BROWSER_EXIT_WAIT"
 created: 2026-12-05T06:41:02.391Z
-updated: 2026-12-05T07:18:27.638Z
+updated: 2026-12-05T07:44:19.000Z
 goal: find_and_fix
 symptoms_prefilled: true
 ---
 
 ## Current Focus
 
-hypothesis: "CONFIRMED mechanism, inferred source: on the windows-latest runner (4 vCPU) something takes every CPU for about 1.3-1.5 s right after the switching test's first close; the WebView2 browser's shutdown makes no progress meanwhile (exit = contention + 0.1-0.25 s, probe), so it outlasts BROWSER_EXIT_WAIT and the host logs D-040's documented late-exit WARN, which the test's blanket no-WARN check (portal.rs:1607) fails on. Only i686 because that leg carries more CPU work, not because the 32-bit host is slower (probe: identical)"
+hypothesis: "RESOLVED. Mechanism confirmed by the probe, source inferred: on the windows-latest runner (4 vCPU) something takes every CPU for about 1.3-1.5 s right after the switching test's first close; the WebView2 browser's shutdown makes no progress meanwhile (exit = contention + 0.1-0.25 s), so it outlasts BROWSER_EXIT_WAIT and the host logs D-040's documented late-exit WARN, which the old blanket no-WARN check (portal.rs:1607) failed on. Fix f4959af7 (the test asserts D-040's contract instead) verified: CI run 47494605298 on head 670e8b8a, 8 of 8 jobs green, the new unit test and the switching test ok on every check leg"
 bug_class: Mandelbug (CI-only, load-dependent); SBFL skipped
 maintainer_decision: "option A (AskUserQuestion 2026-12-05T07:07Z): no product code change; the switching test allows only D-040's late-exit WARN, every other WARN still fails; each renderer's 'web profile kind=K wanted=W' line must have K == W; the check is a pure helper with unit tests over the two CI failure logs, a retry, a missing folder, K != W, another WARN (fail) and the late-exit WARN alone (pass); D-040 unchanged; probe numbers to docs/MEASUREMENTS.md; local WebView2/CEF portal runs approved"
+maintainer_checkpoint_answer: "2026-12-05T07:21Z (AskUserQuestion, via the orchestrator): 'Bitince push et' (push once run 47491788611 has finished); the orchestrator pushed a93fae24..670e8b8a after that run and read run 47494605298; verdict: confirmed fixed"
 reasoning_checkpoint:
   hypothesis: "CPU contention on the runner for about 1.3-1.5 s after the switching test's first close holds the WebView2 browser past BROWSER_EXIT_WAIT; the product logs the documented WARN and keeps the profile; the test asserts that no WARN appears at all, an assumption about the runner's spare CPU that the i686 leg breaks in about 2 of 9 runs"
   confirming_evidence:
@@ -27,9 +28,9 @@ reasoning_checkpoint:
     - "code (platform): the 32-bit host is slower (eliminated by the probe)"
     - "config: BROWSER_EXIT_WAIT too tight (eliminated as a fix)"
   and_gate: "yes: contention of about >= 1.3 s right after a close AND a test that treats D-040's late-exit WARN as a failure; the fix removes the second condition only"
-test: "fix committed as f4959af7; human-verify checkpoint: the maintainer pushes develop-rust after CI run 47491788611 ends, and CI must be green on every leg"
-expecting: "the new unit test the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else passes on all legs (it runs on Linux and macOS too: pure text), the switching test passes on the Windows legs, and a future i686 late exit shows in CI only as a pass"
-next_action: "await the maintainer: push develop-rust (after run 47491788611), then read the CI run; on green archive the session (resolved/, knowledge base); on a switching-test failure read its problems list (a retry, no folder or K != W means the late exit did cost something: reopen as a product question)"
+test: "CI run 47494605298 (rust.yml) on head 670e8b8a, pushed by the orchestrator after run 47491788611 finished; head contains the fix f4959af7"
+expecting: "Met (Evidence 2026-12-05T07:44:19.000Z): conclusion success, 8 of 8 jobs green; on each of the six check legs 'the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else ... ok' and 'switching_web_themes_on_webview2_closes_each_renderer_cleanly ... ok', no FAILED or panicked line"
+next_action: "None. Session archived to .planning/debug/resolved/i686-webview2-exit-wait-flaky.md, knowledge base updated, .planning/STATE.md marks the i686 WebView2 exit-wait observation resolved. If a CI leg later fails the switching test on a retry, a missing profile folder or kind != wanted, the late exit did cost something: open a new session on the product (D-040), not on the test"
 
 ## Symptoms
 
@@ -86,6 +87,11 @@ started: "Passed in all 14 earlier Windows leg logs checked (runs 46989991190, 4
   found: fmt clean; clippy clean; workspace 78 test binaries ok, 0 failed (portal: 46 passed, 41 ignored; it was 44 passed + 1 failed on CI before, plus the new unit test); i686 4 of 4 green, exits 332-418 ms, kind == wanted on both slots, no late exit locally (idle 16-CPU machine). No sucrose.exe / msedgewebview2.exe / CEF process from the runs left (tasklist before/after: no new PID)
   implication: the gates pass; the local i686 runs only show the test still runs green there, they do not prove the flake gone (0 failures in 4 runs at a 2-in-9 failure rate happens by luck with (7/9)^4 = 0.37); the proof is the unit test over the recorded CI failure logs plus green CI on every leg
 
+- timestamp: 2026-12-05T07:44:19.000Z
+  checked: CI run 47494605298 (rust.yml, push a93fae24..670e8b8a by the orchestrator after the maintainer's 'Bitince push et'; head 670e8b8a contains f4959af7); the six check legs' job logs saved in /tmp/claude-1000/s/852570765816/scratchpad/ci-47494605298/ (windows x86_64 job 145594763576, windows i686 145594763692, windows-11-arm 145594763584, macOS 145594763572, ubuntu x64 145594763670, ubuntu arm 145594763610); line counts re-checked from the saved logs
+  found: conclusion success, 8 of 8 jobs green; each of the six check logs has exactly one 'the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else ... ok' line, exactly one 'switching_web_themes_on_webview2_closes_each_renderer_cleanly ... ok' line and zero FAILED or panicked lines. On Linux and macOS the switching test returns early (service_runs / no WebView2), so its ok there says nothing; the pure-text unit test really runs on every leg
+  implication: the fix holds on every leg. One green i686 run alone is weak proof of a flake that failed 2 of 9 runs (a pass comes with p = 7/9 by luck); the proof is the unit test over the two recorded CI failure logs (which the old any-WARN check fails, mutant M1) plus every leg green
+
 ## Resolution
 
 root_cause: "CPU contention on the 4-vCPU windows-latest runner for about 1.3-1.5 s right after the switching test's first close holds the WebView2 browser's shutdown (exit = contention + 0.1-0.25 s, probe) past BROWSER_EXIT_WAIT (1.5 s), so the host logs D-040's documented late-exit WARN; AND apps/sucrose/tests/portal.rs switching_web_themes_on_webview2_closes_each_renderer_cleanly failed on every ' WARN ' line, treating that documented outcome as a defect. Only i686 because that leg carries more CPU work (its portal binary is the slowest), not because the 32-bit host is slower (probe: identical)"
@@ -96,6 +102,20 @@ verification:
   no_op_deletion: { result: flagged, deletion_justified_by_rca: true, note: "the switching test's WARN check is relaxed for exactly one documented line (D-040's late browser exit, the maintainer's option A); it gains the K == W check and the profile-count check, so the consequences of a late exit still fail it" }
   adjacent_tests: { result: pass, suites_run: [cargo test --workspace, cargo clippy --workspace --all-targets -D warnings, cargo fmt --check] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, note: "CI-only flake: the revert is mutant M1 (the old any-WARN check), which fails on the recorded CI logs' late-exit WARN; the reapplied helper passes them. The real flake cannot be reproduced locally without the probe's CPU burst; green CI on every leg is still owed" }
+  ci_end_to_end: { result: pass, run: 47494605298, head: 670e8b8a, jobs: "8 of 8 green (conclusion success); check legs: windows x86_64 145594763576, windows i686 145594763692, windows-11-arm 145594763584, macOS 145594763572, ubuntu x64 145594763670, ubuntu arm 145594763610", discriminating_markers: "on every check leg 'the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else ... ok' and 'switching_web_themes_on_webview2_closes_each_renderer_cleanly ... ok', no FAILED or panicked line", note: "one green i686 run alone is weak proof of a 2-in-9 flake (p = 7/9 of a pass by luck); the real proof is the unit test over the two recorded CI failure logs (which the old any-WARN check fails) plus every leg green" }
+  human_verify: { result: pass, date: "2026-12-05", by: "maintainer's checkpoint answer 'Bitince push et' (AskUserQuestion 2026-12-05T07:21Z); the orchestrator pushed after run 47491788611 and read run 47494605298", verdict: "confirmed fixed" }
   guardrail_verdict: accepted
-  commits: [f4959af7]
+  oracle_type: "specified (D-040's contract: the late browser exit WARN is allowed; a retry of the environment, a missing profile folder, a renderer on another profile kind than it wanted, a start without its profile line and any other WARN fail); fixtures are the two recorded CI failure logs"
+  commits: [f4959af7 (fix: test helper, fixtures, MEASUREMENTS), 670e8b8a (session doc before the push)]
 files_changed: [apps/sucrose/tests/portal.rs, apps/sucrose/tests/fixtures/renderer-logs/webview2-switch-late-exit-i686-47478931003.txt, apps/sucrose/tests/fixtures/renderer-logs/webview2-switch-late-exit-i686-47487300147.txt, docs/MEASUREMENTS.md]
+
+## Prevention
+
+five_whys:
+  - branch: "environment (CI runner)"
+    chain: "The switching test failed on the i686 leg -> the first renderer's browser exit passed BROWSER_EXIT_WAIT (WARN at 1519 / 1517 ms) -> the WebView2 browser's shutdown makes no progress while every CPU it may use is taken and ends 0.1-0.25 s after the contention (probe) -> the 4-vCPU windows-latest runner runs the portal binary's tests in parallel and the i686 leg carries the most CPU work (slowest portal binary, CEF tests overlapping) -> nothing gives the browser's shutdown CPU, and D-040 already accepts a late exit as a bounded, logged outcome."
+  - branch: "code (test)"
+    chain: "The test failed on any ' WARN ' line -> it was written when every exit stayed under the bound on the maintainer's 16-CPU machine (max 1.25 s under the suite) -> it encoded 'the runner always has spare CPU' instead of D-040's contract (bounded wait, WARN, profile folder kept for the next renderer) -> the earlier session webview2-browser-exit-can-exce raised the bound to 1.5 s from local numbers, which contention on a 4-vCPU runner can exceed by any amount."
+and_gate: "yes: CPU contention of about >= 1.3 s right after a close AND a test that treated D-040's documented late-exit WARN as a failure; the fix removes the second condition only (the product behaviour is unchanged and documented)."
+why_not_caught: "No gate exercised the test under the runner's CPU budget: locally (16 CPUs) the exit stays at 0.3-0.4 s; libtest captures the output of passing tests, so CI logs held no exit-time distribution; the windows-ci-red-05-18-f2 session saw the first 1519 ms exit and left it out of scope; code review accepted a blanket no-WARN assertion over a path whose WARN is a documented outcome."
+recurrence_guard: "apps/sucrose/tests/portal.rs the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else over the fixtures apps/sucrose/tests/fixtures/renderer-logs/webview2-switch-late-exit-i686-{47478931003,47487300147}.txt (mutants M1-M4 killed); the helper webview2_switch_problems used by switching_web_themes_on_webview2_closes_each_renderer_cleanly fails on a retry, a missing profile folder, kind != wanted, a start without its profile line and any WARN but D-040's late exit; probe numbers in docs/MEASUREMENTS.md (2026-12-05 row); KB pattern: a test asserting 'no WARN' over a path whose WARN is a documented bounded-wait outcome flakes on CI under contention; assert the documented consequences instead, with the recorded CI failure logs as fixtures."
