@@ -130,6 +130,22 @@ None. T-05-39: the runbook's recovery section was shown at the ready gate before
 
 None renamed or moved.
 
+## Post-execution review
+
+Independent reviewers found these defects after the plan ran and skeptics confirmed them. Every fix is docs only (no code changed, so no test applies). D-055 is append-only, so the findings about the entry are fixed by one correction bullet appended to it, not by rewriting it; the maintainer was shown a Turkish text of that correction first and accepted it ("Kabul", 2026-12-05T00:02Z; the reply table and deviation 5). The outcome is now "S1 pending" with the partial evidence, and FEATURES, STATE and this SUMMARY follow it. Still true after the fixes: the maintainer has not seen the D-055 entry itself bullet by bullet; the correction they accepted says so.
+
+| Finding | Title | Commit | What changed |
+|---|---|---|---|
+| MH-2 (CO-1, RP-1) | D-055 selects the D-16 "it works" branch although S1 was not clean; the plan's rule is "S1 pending" | f2b4cfa0 | The correction bullet appended to D-055 records "S1 pending" with the D-16 branch open and Round F starting with the full S1 run, the open question "Lock screen live playback (D-055, S1 pending)" replaces the one aeebd90f removed, and the FEATURES row, the Outcome, deviation 3 and the frontmatter of this SUMMARY follow it. |
+| MH-3 (RP-3) | D-055 overclaims: says the hook works "end to end" and lists 10.0.26300.9974 as a verified build while the unlock is unproven | f2b4cfa0 | The same bullet says that the Sandbox run covers the DLL's load, the element swap and about 5 s of frames only, and that no build, 10.0.26300.9974 included, counts as verified until a full S1 run passes. |
+| MH-7 | D-055 says the maintainer accepted "this text"; the SUMMARY says acceptance came after a Turkish summary of the draft | f2b4cfa0 | The bullet says that the first "Kabul" answered a two-sentence Turkish summary and that the entry was never shown bullet by bullet; this SUMMARY quotes that summary and the Turkish correction text the maintainer accepted (deviation 5) and gives each "Kabul" its own row. |
+| MH-4 (CO-4) | S0 read of the previous lock-screen picture failed (reported none while the maintainer had their own picture); D-055 and the SUMMARY omit it | f2b4cfa0 | The bullet records that `LockScreen.OriginalImageFile` returned nothing before S0 and after the restore, a spike defect for Round F that the still-image fallback cannot rely on to restore the user's picture, and the S0 step result here says so. |
+| MH-5 (CO-3, RP-5) | S1-host offered without a clean VM run; D-055 drops the clean-VM precondition from the host rule | f2b4cfa0 | The bullet restates the D-16 rule for the maintainer's PC (only after a clean VM or Sandbox run that includes the unlock, with explicit consent at that moment and a restore point first), and deviation 4 now records the offer as an orchestrator deviation. |
+| RP-4 | FEATURES and D-055 disagree on how live playback is reported on unverified builds | 8f99fa74 | The FEATURES row states the capability rule of D-055: supported on builds where a full S1 run passed (none yet) or, in production, where the DLL's first-tick search finds the XAML elements, "still image only" elsewhere. |
+| MH-8 (RP-6) | The docs/legacy attribution line lists fewer ported parts than the spike's own notices | 561eff9d | The D-19 line in `docs/legacy/lock-screen.md` names every part `lib.rs` and `hook.rs` port: the LogonUI host check, the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow, the `LockLogonImage`/`SwapLockLogonImage` search, the fail-safe restore and the crash guard. |
+| MH-1 (CO-2, RP-2) | STATE.md calls Phase 5 complete and ready for phase verification after Round A only | 80c4a514 | STATE.md says `status: executing` and "Round A executed (plans 05-01..05-20); Rounds B–F not planned yet", the next step is `/gsd-plan-phase 5` for Round B, and the open items (the 05-18 findings, UI-06 R1, the powercfg decision, DESK-10 S1 pending) stay listed; ROADMAP.md already says "In Progress" and is unchanged. |
+| MH-6 (CO-5, RP-7) | SUMMARY does not record that the recovery runbook was shown at the ready gate before any lock | c97c9fb3 | Step results open with the ready gate: the runbook's recovery section, with the offline-hive steps, was shown in Turkish at 2026-12-04T22:16Z, before S0's lock; the T-05-39 threat flag says so too. |
+
 ## Self-Check: PASSED
 
 - `docs/DECISIONS.md`, `docs/FEATURES.md`, `docs/legacy/lock-screen.md` exist and are `i/lf w/lf`.
