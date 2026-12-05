@@ -1566,9 +1566,10 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
 }
 
 /// Two theme switches in a row on WebView2 (the Round A CEF close lesson): the renderer of each theme closes its
-/// controller before the surface goes, the service starts the next one, and the logs show the close and no WARN. It plays
-/// real wallpapers, so it skips where CEF or WebView2 is not available. With several monitors every monitor's renderer is
-/// checked.
+/// controller before the surface goes, the service starts the next one, and the logs show the close and nothing that
+/// went wrong ([`webview2_switch_problems`]: no WARN but D-040's late browser exit, every renderer on the profile kind
+/// it wanted). It plays real wallpapers, so it skips where CEF or WebView2 is not available. With several monitors every
+/// monitor's renderer is checked.
 #[test]
 fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
     if !service_runs("switching_web_themes_on_webview2_closes_each_renderer_cleanly") {
@@ -1604,7 +1605,149 @@ fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
             starts(logs).iter().all(|line| line.contains("engine=\"WebView2\"")),
             "every renderer of slot {slot} plays on WebView2: {logs}"
         );
-        assert!(!logs.contains(" WARN "), "no renderer of slot {slot} warned: {logs}");
+        let problems = webview2_switch_problems(logs);
+        assert!(
+            problems.is_empty(),
+            "the switches of slot {slot} went wrong: {problems:#?}\n{logs}"
+        );
+    }
+}
+
+/// The WARN a closing WebView2 renderer logs when its browser process outlasts the exit-wait bound
+/// (`BROWSER_EXIT_WAIT` in crates/sucrose-engine-webview2/src/host.rs, D-040).
+const LATE_BROWSER_EXIT: &str =
+    "the WebView2 browser process did not exit in time; its profile folder may still be in use";
+
+/// What one slot's WebView2 renderer logs show went wrong across theme switches, one entry per problem; empty when
+/// nothing did. D-040 bounds how long a closing renderer waits for its browser process and logs [`LATE_BROWSER_EXIT`]
+/// when the browser outlasts the bound. A busy machine causes that: the browser's shutdown makes no progress while every
+/// CPU it may use is taken, and on the 4-vCPU CI runners the i686 leg's first close outlasted the bound in 2 of 9 runs
+/// (debug session i686-webview2-exit-wait-flaky), so that WARN alone is no failure. What a late exit could cost is a
+/// problem: the next renderer's environment failing on the folder ("trying once more"), no profile folder at all ("no
+/// web profile folder"), or a renderer on another profile kind than it wanted (the folder's lock still held). Every
+/// other WARN is a problem too, and every started renderer must have logged its profile, so the kind check cannot pass
+/// on a log without profile lines.
+fn webview2_switch_problems(log: &str) -> Vec<String> {
+    let mut problems: Vec<String> = log
+        .lines()
+        .filter(|line| line.contains(" WARN ") && !line.contains(LATE_BROWSER_EXIT))
+        .map(|line| format!("a WARN: {line}"))
+        .collect();
+    let profiles: Vec<&str> = log.lines().filter(|line| line.contains(" web profile kind=")).collect();
+    for line in &profiles {
+        match profile_kinds(line) {
+            Some((kind, wanted)) if kind == wanted => {}
+            Some((kind, wanted)) => problems.push(format!("a renderer runs on {kind} but wanted {wanted}: {line}")),
+            None => problems.push(format!("a web profile line without kind and wanted first: {line}")),
+        }
+    }
+    let started = starts(log).len();
+    if profiles.len() < started {
+        problems.push(format!(
+            "{started} engine start(s) but {} web profile line(s)",
+            profiles.len()
+        ));
+    }
+    problems
+}
+
+/// The `kind` and `wanted` fields of a renderer's `web profile` line, the first two fields of that line.
+fn profile_kinds(line: &str) -> Option<(&str, &str)> {
+    let (_, fields) = line.split_once(" web profile ")?;
+    let mut fields = fields.split_whitespace();
+    let kind = fields.next()?.strip_prefix("kind=")?;
+    let wanted = fields.next()?.strip_prefix("wanted=")?;
+    Some((kind, wanted))
+}
+
+/// Slot 0's renderer log as the switching test read it in the two i686 CI runs that failed on the late-exit WARN (runs
+/// 47478931003 and 47487300147, 2026-12-05): three renderers on the persistent profile, the first one's browser process
+/// past the exit-wait bound (elapsed_ms=1519 and 1517), nothing else wrong.
+const CI_LATE_EXIT_LOGS: [&str; 2] = [
+    include_str!("fixtures/renderer-logs/webview2-switch-late-exit-i686-47478931003.txt"),
+    include_str!("fixtures/renderer-logs/webview2-switch-late-exit-i686-47487300147.txt"),
+];
+
+/// The check of the switching test lets D-040's late browser exit through, in the two CI logs that failed on it and
+/// alone, and fails on each consequence a late exit could have, on any other WARN and on a start without its profile
+/// line. It reads text only and opens nothing.
+#[test]
+fn the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else() {
+    const RETRY: &str = "2026-12-05T04:43:23.100000Z  WARN sucrose_engine_webview2::host::imp: the WebView2 environment \
+                         failed, trying once more error=The group or resource is not in the correct state to perform \
+                         the requested operation. (0x8007139F)";
+    const NO_FOLDER: &str = "2026-12-05T04:43:22.700000Z  WARN sucrose_engine_webview2::engine: no web profile folder; the \
+                             page keeps nothing error=Access is denied. (os error 5) engine=\"WebView2\" slot=0";
+    const OTHER: &str = "2026-12-05T04:43:22.700000Z  WARN sucrose_engine_webview2::engine: no remote debugging port for \
+                         this renderer error=the port is out of range slot=0";
+    let fails_on = |log: &str, needle: &str, case: &str| {
+        let problems = webview2_switch_problems(log);
+        assert!(
+            problems.iter().any(|problem| problem.contains(needle)),
+            "{case}: a problem names {needle:?}: {problems:#?}"
+        );
+    };
+
+    let late_exit_alone = format!(
+        "2026-12-05T04:43:22.314138Z  WARN sucrose_engine_webview2::host::imp: {LATE_BROWSER_EXIT} elapsed_ms=1519"
+    );
+    assert_eq!(webview2_switch_problems(&late_exit_alone), Vec::<String>::new());
+
+    for log in CI_LATE_EXIT_LOGS {
+        assert_eq!(starts(log).len(), 3, "the fixture holds three renderers");
+        assert_eq!(
+            log.matches(LATE_BROWSER_EXIT).count(),
+            1,
+            "the fixture holds one late exit"
+        );
+        assert_eq!(
+            webview2_switch_problems(log),
+            Vec::<String>::new(),
+            "a late exit alone is no failure"
+        );
+        let clean: String = log
+            .lines()
+            .filter(|line| !line.contains(LATE_BROWSER_EXIT))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(webview2_switch_problems(&clean), Vec::<String>::new(), "a clean switch");
+
+        // The profile line of the renderer that started after the late exit.
+        let next = log
+            .lines()
+            .filter(|line| line.contains(" web profile kind="))
+            .nth(1)
+            .expect("the fixture's second renderer logged its profile");
+        assert_eq!(profile_kinds(next), Some(("Persistent", "Persistent")));
+
+        fails_on(
+            &log.replacen(next, &format!("{next}\n{RETRY}"), 1),
+            RETRY,
+            "a retry of the environment",
+        );
+        fails_on(&log.replacen(next, NO_FOLDER, 1), NO_FOLDER, "no profile folder");
+        fails_on(
+            &log.replacen(next, NO_FOLDER, 1),
+            "3 engine start(s) but 2 web profile line(s)",
+            "no profile line",
+        );
+        let other_kind = next.replacen("kind=Persistent", "kind=Ephemeral", 1);
+        fails_on(
+            &log.replacen(next, &other_kind, 1),
+            &other_kind,
+            "another profile kind than wanted",
+        );
+        fails_on(
+            &log.replacen(next, &format!("{next}\n{OTHER}"), 1),
+            OTHER,
+            "another WARN",
+        );
+        let renamed = next.replacen(" web profile kind=", " web profile folder kind=", 1);
+        fails_on(
+            &log.replacen(next, &renamed, 1),
+            "3 engine start(s) but 2 web profile line(s)",
+            "a renamed line",
+        );
     }
 }
 
