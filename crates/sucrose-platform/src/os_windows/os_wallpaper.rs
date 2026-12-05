@@ -298,28 +298,57 @@ pub(super) fn slideshow_active() -> Option<bool> {
     Some(status_is_slideshow(state.0))
 }
 
+/// The raw `GetStatus` bits of the shell's slideshow state, for the debug log; `None` when they cannot be read. Reads only.
+fn shell_status(desktop: &IDesktopWallpaper) -> Option<i32> {
+    // SAFETY: plain COM call on a live interface.
+    unsafe { desktop.GetStatus() }.ok().map(|state| state.0)
+}
+
 /// Turns the slideshow off by setting each monitor's current picture again as a static one, and reports whether
 /// anything was changed (`false` when no slideshow is active or its state cannot be read: nothing is written then).
+/// Each step is logged at debug level by monitor index, never with a path: the registry kind and the shell's status
+/// before and after, and for each attached monitor whether its picture was read and set again (DESK-09 W2).
 pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
     if !slideshow_to_disable(slideshow_active()) {
         return Ok(false);
     }
     let _com = Com::enter()?;
     let desktop = desktop()?;
+    tracing::debug!(
+        background_type = ?background_type(),
+        status = ?shell_status(&desktop),
+        "os slideshow disable started"
+    );
     let mut changed = false;
-    for path in monitor_paths(&desktop)? {
+    for (monitor, path) in monitor_paths(&desktop)?.into_iter().enumerate() {
         // A monitor that shows no picture, or whose picture cannot be read, has nothing to set again.
-        let file = picture_of(&desktop, &path).unwrap_or_default();
-        if file.as_os_str().is_empty() {
-            continue;
-        }
+        let file = match picture_of(&desktop, &path) {
+            Ok(file) if !file.as_os_str().is_empty() => file,
+            Ok(_) => {
+                tracing::debug!(monitor, reason = "no picture", "os slideshow monitor skipped");
+                continue;
+            }
+            Err(error) => {
+                tracing::debug!(monitor, %error, reason = "picture unreadable", "os slideshow monitor skipped");
+                continue;
+            }
+        };
         let monitor_id = wide(&path);
         let picture = wide(&file.to_string_lossy());
         // SAFETY: both strings are NUL-terminated and outlive the call.
-        unsafe { desktop.SetWallpaper(PCWSTR(monitor_id.as_ptr()), PCWSTR(picture.as_ptr())) }
-            .map_err(|error| os_error("setting the current desktop wallpaper as a static picture", &error))?;
+        unsafe { desktop.SetWallpaper(PCWSTR(monitor_id.as_ptr()), PCWSTR(picture.as_ptr())) }.map_err(|error| {
+            tracing::debug!(monitor, code = error.code().0, "os slideshow monitor set failed");
+            os_error("setting the current desktop wallpaper as a static picture", &error)
+        })?;
+        tracing::debug!(monitor, "os slideshow monitor set again");
         changed = true;
     }
+    tracing::debug!(
+        background_type = ?background_type(),
+        status = ?shell_status(&desktop),
+        changed,
+        "os slideshow disable checked"
+    );
     if slideshow_to_disable(slideshow_active()) {
         return Err(PlatformError::Failed {
             context: "disabling the Windows slideshow",
