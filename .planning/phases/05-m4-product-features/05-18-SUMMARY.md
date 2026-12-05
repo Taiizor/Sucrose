@@ -32,10 +32,10 @@ key-files:
     - apps/sucrose-portal/translation-review.yml
     - apps/sucrose/translation-review.yml
 key-decisions:
-  - "Requirements are marked by the Complete rule cell by cell: DESK-09 stays out (W2 failed, G6 lacks the slideshow line), UI-06 stays out (R1 not checked while limit 1 is open); UI-04, TRAY-02 and DESK-10 are never listed in Round A"
+  - "Requirements are marked by the Complete rule cell by cell: DESK-09 stays out (W2 failed, G6 lacks the slideshow line; history, DESK-09 is Complete after the addendum of 2026-12-05 below), UI-06 stays out (R1 not checked while limit 1 is open); UI-04, TRAY-02 and DESK-10 are never listed in Round A"
   - "G4 is read as passed on the outcomes and their order, the read-backs and the absence of an elevated verb outside S3..S5; the exit codes of the elevated verbs are not printed in the log, and the code and the log show that each verb that ran exited 0 (only code 0 maps to success, every other outcome logs a warning or its own refused line, and the only such lines are the refusals, where no elevated process ran)"
   - "TR1 accepted the Turkish texts without fixes, so the Turkish review marks were cleared"
-  - "Addendum (2026-12-05, DESK-09): the Background Image apply with Disable Windows slideshow ticked passed on the real desktop in quick 261205-743 (C0 to C8), after the fix cdd456cb and the toggle's human-verify run, so DESK-09 is Complete by the rule (case 1); the two-monitor Settings slideshow and four other items stay recorded as not run"
+  - "Addendum (2026-12-05, DESK-09): the fix cdd456cb, the toggle's human-verify run, the Background Image apply check (quick 261205-743, C0 to C8) and the Windows Slideshow live-row check passed on the real desktop, so DESK-09 is Complete by the rule (case 1) with every cell of the original plan proven; G6's original line `os slideshow checked active=true changed=true` was observed after the fix; the maintainer chose a real run of the live-row path (\"3 dk satır kontrolü\") over accepting the reasoning; the two-monitor Settings slideshow and three other items stay recorded as not run"
 requirements-completed: [SEC-01, TRAY-04, DESK-08, DESK-11, DESK-09]
 duration: 37min active (the maintainer's run of 67 min is not counted)
 completed: 2026-12-04
@@ -44,7 +44,7 @@ status: complete
 
 # Phase 05 Plan 18: Round A checkpoint Summary
 
-**Round A is proven on one release build: the machine proofs, the maintainer's real-machine run (tray, startup, desktop icons, Windows picture, Stay Awake) and five measurements mark SEC-01, TRAY-04, DESK-08 and DESK-11 Complete; DESK-09 fails on the Windows slideshow (W2) and UI-06 waits for the right-to-left glyph order.**
+**Round A is proven on one release build: the machine proofs, the maintainer's real-machine run (tray, startup, desktop icons, Windows picture, Stay Awake) and five measurements mark SEC-01, TRAY-04, DESK-08 and DESK-11 Complete; DESK-09 fails on the Windows slideshow (W2) and UI-06 waits for the right-to-left glyph order.** (Addendum 2026-12-05: DESK-09 is Complete after cdd456cb and quick 261205-743; this line is history.)
 
 ## Performance
 
@@ -240,7 +240,7 @@ None.
 
 ## Next Phase Readiness
 
-Round A's remaining plans are 05-19 and 05-20 (the DESK-10 spike). DESK-09 needs the W2 fix and a re-check; UI-06 needs the glyph-order decision and R1.
+Round A's remaining plans are 05-19 and 05-20 (the DESK-10 spike). DESK-09 needs the W2 fix and a re-check; UI-06 needs the glyph-order decision and R1. (Addendum 2026-12-05: DESK-09 got the W2 fix and its re-check, and is Complete; this line is history.)
 
 ## Post-execution review
 
@@ -263,7 +263,7 @@ Statements of this summary corrected in place: the G4 key decision, G1, G3, G4, 
 
 ## Addendum 2026-12-05 — DESK-09 re-check after the slideshow fix: PASS
 
-The Windows slideshow of DESK-09 failed in 05-18 (W2, G6). The debug session desk-09-slideshow-not-disabled fixed it in `cdd456cb`; the quick task 261205-743 then ran the one check the toggle's run had left open, the Background Image apply with Disable Windows slideshow ticked, on the real desktop. No code changed in this addendum. Times are UTC (local is UTC+3).
+The Windows slideshow of DESK-09 failed in 05-18 (W2, G6). The debug session desk-09-slideshow-not-disabled fixed it in `cdd456cb`; the quick task 261205-743 then ran two of the checks the toggle's run had left open on the real desktop: the Background Image apply with Disable Windows slideshow ticked, and (after the maintainer chose a real run over an accepted reasoning) a job that finds an active slideshow while the Windows Slideshow row is on. The other open checks stay not run (below). No code changed in this addendum. Times are UTC (local is UTC+3).
 
 ### The fix
 
@@ -271,7 +271,7 @@ Root cause: `BackgroundType` is written by Windows Settings, not by the shell, s
 
 ### The toggle's human-verify run (debug session, release build of `cdd456cb`)
 
-One monitor (DISPLAY9 off), a slideshow made in Windows Settings with Settings closed afterwards, tone-video playing, Background Image off. Log (target/desk09-probe/verify-logs2/Service.2026-12-05.log, 01:52:30Z): `01:52:30.376530Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow disable checked background_type=Some(2) status=Some(1) images=Some(0) changed=true off=true waited_ms=300`, then `01:52:30.394888Z INFO sucrose::service: setting changed setting=DisableSlideshowLive(true)`, then `01:52:30.406574Z INFO sucrose::os_wallpaper: os slideshow checked active=false changed=false`; no `os slideshow disable failed` line. These are the corrected proof lines of G6 (see the correction note above).
+One monitor (DISPLAY9 off), a slideshow made in Windows Settings with Settings closed afterwards, tone-video playing, Background Image off. Log (target/desk09-probe/verify-logs2/Service.2026-12-05.log, 01:52:30Z): `01:52:30.376530Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow disable checked background_type=Some(2) status=Some(1) images=Some(0) changed=true off=true waited_ms=300`, then `01:52:30.394888Z  INFO sucrose::service: setting changed setting=DisableSlideshowLive(true)`, then `01:52:30.406574Z  INFO sucrose::os_wallpaper: os slideshow checked active=false changed=false`; no `os slideshow disable failed` line. These are the corrected proof lines of G6 (see the correction note above).
 
 ### This run (quick 261205-743, run by the orchestrator with the maintainer)
 
@@ -291,7 +291,7 @@ Checks (C0 to C7 re-run on the files by the executor of this task; C8 rests on t
 - **C0 passed (valid run).** read-setup.txt: `02:57:42.777Z [read] BackgroundType=2 GetStatus=0x00000000/3 GetSlideshow=0x00000000 items=1 options=0 tick=60000 WallPaper=themes-transcoded,EDACFE445718 slideshow.ini=743B@02:57:32 | m0:hr=0x00000000,windows-web,A79F9FBCCE6A`: a slideshow was active (kind 2, DSS_SLIDESHOW set, one item) and one monitor was listed.
 - **C1 passed.** Service log: `wallpaper placed monitor=\\.\DISPLAY1 ... theme="tone-video" rect=[0, 0, 1920, 1080]` at 02:57:57.934816Z.
 - **C2 passed (exactly one).** `2026-12-05T02:57:57.993956Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow disable started background_type=Some(2) status=Some(3) images=Some(1)`.
-- **C3 passed.** `02:57:57.996427Z DEBUG ... os slideshow monitor set again monitor=0`, then `02:57:58.382307Z DEBUG ... os slideshow disable checked background_type=Some(2) status=Some(1) images=Some(0) changed=true off=true waited_ms=300`, then `02:57:58.391626Z INFO sucrose::os_wallpaper: os wallpaper set monitor=0` (later by line number: 40, 42, 43). waited_ms=300.
+- **C3 passed.** `02:57:57.996427Z DEBUG ... os slideshow monitor set again monitor=0`, then `02:57:58.382307Z DEBUG ... os slideshow disable checked background_type=Some(2) status=Some(1) images=Some(0) changed=true off=true waited_ms=300`, then `02:57:58.391626Z  INFO sucrose::os_wallpaper: os wallpaper set monitor=0` (later by line number: 40, 42, 43). waited_ms=300.
 - **C4 passed.** None of `os slideshow disable failed`, `os wallpaper failed`, `os wallpaper skipped`, `os wallpaper rolled back` and `os slideshow checked` in the Service log (the Windows Slideshow row was off, so its rule did not run); no `panicked` and no `ERROR` line in the Portal, Renderer-0 and Service logs.
 - **C5 passed.** read-after.txt: `02:58:09.579Z [read] BackgroundType=2 GetStatus=0x00000000/1 GetSlideshow=0x00000001 items=0 options=0 tick=60000 WallPaper=themes-transcoded,EDACFE445718 slideshow.ini=0B@02:57:58 | m0:hr=0x00000000,other,5823CC933D8B` (DSS_SLIDESHOW cleared, no item, slideshow.ini emptied). pictures-after.txt: monitor[0] content_hash=F7F703E061F5, equal to the thumbnail's hash in thumbnail.sha (monitor[1] is the detached DISPLAY9, still listed by the shell, with its old picture).
 - **C6 passed.** watch.txt (70 s) ends with `02:59:23.043Z [watch end ticks=0] BackgroundType=2 GetStatus=0x00000000/1 GetSlideshow=0x00000001 items=0 ...` and has no tick line: no new slide came.
@@ -302,26 +302,48 @@ Checks (C0 to C7 re-run on the files by the executor of this task; C8 rests on t
 
 Deviations of the run from the Task 2 text (decided by the orchestrator after an independent check of the plan against the code; none changed what was measured): C6 was read as "the last line of watch.txt contains [watch end ticks=0] and no tick m line" (the probe writes ticks= inside the bracket label); O0 also copied Setting/Sucrose.json.bak and O5 compared it again; the desktop fit (HKCU Control Panel Desktop WallpaperStyle 10 and TileWallpaper 0) was read before and after and did not change (fit-before.txt, fit-after.txt); the orchestrator confirmed within 5 s of the start that the scratch Log folder received the Service and Portal logs; pictures-before.txt (both monitors 357559D77BC6, DISPLAY9 on) was taken before M1; M-wait and M2 were asked as choice questions. The C5 fallback (the path hash of experiment.ps1) was not needed, because read-pictures.ps1 worked with DISPLAY9 off.
 
+### Live-row check (quick 261205-743, third run, run by the orchestrator with the maintainer)
+
+Decision: the check above did not cover the Windows Slideshow row with a slideshow already active at the job, the path that logs `os slideshow checked active=true changed=true`. An independent verification of this addendum found that G6 could only be counted as passed by redefining it, and offered two ways: run the path on the real desktop, or accept the reasoning that the rule makes the same calls as the toggle. The maintainer was asked and chose "3 dk satır kontrolü" (= the 3-minute Windows Slideshow row check), over accepting the reasoning and over leaving DESK-09 open. So the live-row path needed a real run, and it was run after commit `6b210577`; G6's redefinition is no longer needed.
+
+Setup (artifacts in target/desk09-live/): release build of `cdd456cb` (code-identical to HEAD), `SUCROSE_LOG=info,sucrose_platform=debug`, scratch settings Engine.BackgroundImage false, Engine.DisableSlideshow false, Engine.DisableSlideshowLive true (the Windows Slideshow row already on, no wallpaper applied before the service started), one monitor (DISPLAY9 off), a slideshow made in Windows Settings (C:\Windows\Web\Wallpaper\Windows, every 1 minute), Settings closed. M1: "tamam" (= done as described). SystemSettings.exe was not running.
+
+- **C0 (valid run).** read-setup.txt: `03:13:01.851Z [read] BackgroundType=2 GetStatus=0x00000000/3 GetSlideshow=0x00000000 items=1 options=0 tick=60000 WallPaper=themes-transcoded,EDACFE445718 slideshow.ini=743B@03:12:54 | m0:hr=0x00000000,windows-web,C55311608ADE`: a slideshow was active (DSS_SLIDESHOW set, one item), one monitor listed.
+- **T0** 2026-12-05T03:13:09.852Z (Portal started with focus; the scratch Service and Portal logs appeared within 5 s).
+- **The service log** (target/desk09-live/logs/Service.2026-12-05.log, line numbers kept):
+  - `14:2026-12-05T03:13:10.128190Z  INFO sucrose::service: wallpaper placed monitor=\\.\DISPLAY1 stable_id=\\?\DISPLAY#BOE0823#4&31aeec77&0&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} theme="tone-video" rect=[0, 0, 1920, 1080]`
+  - `37:2026-12-05T03:13:10.181925Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow disable started background_type=Some(2) status=Some(3) images=Some(1)`
+  - `39:2026-12-05T03:13:10.184923Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow monitor set again monitor=0`
+  - `41:2026-12-05T03:13:10.586184Z DEBUG sucrose_platform::os_windows::os_wallpaper: os slideshow disable checked background_type=Some(2) status=Some(1) images=Some(0) changed=true off=true waited_ms=300`
+  - `42:2026-12-05T03:13:10.590650Z  INFO sucrose::os_wallpaper: os slideshow checked active=true changed=true`
+- **No failure.** No `os wallpaper set` (Background Image off), no `os slideshow disable failed`, no WARN of the OS picture or slideshow, no `panicked` and no ` ERROR ` line in the Service, Portal and Renderer-0 logs; the only WARN of the run is the known `libmpv: client removed during hook handling prefix=cplayer` in the Renderer-0 log (03:13:10.194226Z).
+- **After.** read-after.txt: `03:13:16.676Z [read] BackgroundType=2 GetStatus=0x00000000/1 GetSlideshow=0x00000001 items=0 options=0 tick=60000 WallPaper=themes-transcoded,EDACFE445718 slideshow.ini=0B@03:13:10 | m0:hr=0x00000000,windows-web,C55311608ADE` (DSS_SLIDESHOW cleared, no item, `slideshow.ini` emptied). watch.txt (70 s) ends with `03:14:28.744Z [watch end ticks=0] BackgroundType=2 GetStatus=0x00000000/1 GetSlideshow=0x00000001 items=0 ...` and has no `tick m` line: no new slide came.
+- **Maintainer.** M-wait "tamam"; M2 "bildirim yok" (= no notification) and "Resim" (= Settings showed Picture; own picture chosen, DISPLAY9 on).
+- **Restore.** pictures-final.txt: content_hash=357559D77BC6 on both monitors; read-final.txt `03:15:27.423Z [read] BackgroundType=0 GetStatus=0x00000000/1 GetSlideshow=0x00000001 items=0 options=0 tick=60000 WallPaper=other,3DE3795DCB28 slideshow.ini=0B@03:15:17 | m0:hr=0x00000000,other,3DE3795DCB28 m1:hr=0x00000000,other,3DE3795DCB28`; WallpaperStyle 10 unchanged; no Rust Sucrose process; Sucrose.json and Sucrose.json.bak equal their byte copies.
+
+Verdict: PASS. The rule ran in the job that follows the placement (`wallpaper placed` at 03:13:10.128190Z, the slideshow found active and ended at 03:13:10.586Z, the line at 03:13:10.590650Z), which is the line 05-18-PLAN's G6 asked for, observed after the fix. Re-read on the files by the executor of this continuation: the log lines 14, 37, 39, 41 and 42 and the absence of failure lines, read-setup.txt, read-after.txt, the end of watch.txt and its missing tick line, pictures-final.txt, read-final.txt, the settings keys in Sucrose.json.after, the equality of Sucrose.json.before with .after and of Sucrose.json.bak.before with .after. Resting on the orchestrator's live reads and the maintainer's answers: the step times, M1, M-wait and M2, that SystemSettings.exe was not running, that no Rust Sucrose process ran at the end, and that WallpaperStyle was unchanged.
+
 ### Cells changed by this addendum
 
 | Cell | Before | After |
 |---|---|---|
 | DESK-09: Windows slideshow off, W2, the Windows Slideshow toggle part | FAILED in 05-18 (`os slideshow disable failed` twice) | pass: the debug human-verify run on the release build of `cdd456cb`, `os slideshow disable checked ... off=true waited_ms=300` then `setting changed setting=DisableSlideshowLive(true)`, no failure line (target/desk09-probe/verify-logs2/Service.2026-12-05.log, 01:52:30Z) |
 | DESK-09: Windows slideshow off, W2, the Background Image apply with Disable Windows slideshow ticked | not run | pass: quick 261205-743 C0 to C8 (target/desk09-apply/logs/Service.2026-12-05.log, lines 38 to 43) |
-| DESK-09: G6, the slideshow log line | FAILED (the line asked for could not appear on the toggle path) | pass by the corrected lines: the toggle's lines above and this run's `os slideshow disable checked ... off=true` before `os wallpaper set monitor=0` |
-| DESK-09: U4, W1 | passed | unchanged |
+| DESK-09: G6, the slideshow log line | FAILED (the line asked for could not appear on the toggle path) | pass by its original definition: `os slideshow checked active=true changed=true` observed after the fix in the live-row run (target/desk09-live/logs/Service.2026-12-05.log, line 42), with `os wallpaper set` and `os wallpaper restored` from 05-18 W1. The corrected lines of the toggle path (above) stay as the explanation of why that path logs other lines |
+| DESK-09: U4 | passed | unit tests: the debug session's run after the fix, at `cdd456cb` (target/desk09-probe/test4.log, 3117 passed, 0 failed; test-platform4.log, 10 `os_wallpaper` tests passed, 2 ignored); the 05-18 run of U4 tested the code from before the fix, and the ignored read-only probe was not re-run after the fix |
+| DESK-09: W1 | passed | unchanged (05-18, before the fix) |
+| DESK-09: Windows slideshow off, the Windows Slideshow row with a slideshow already active at the job (live-row run) | not run | pass: the live-row run above (lines 14 to 42 of target/desk09-live/logs/Service.2026-12-05.log) |
 
 ### Not run on the real desktop
 
-- Two monitors with a slideshow made in Windows Settings: a limit of this machine, not a pass. Settings reverts Slideshow to Picture while the virtual DISPLAY9 is attached, so the check ran with DISPLAY9 off. What covers two monitors otherwise: 05-18 W1 (the per-monitor thumbnail sets on DISPLAY1 and DISPLAY9 on the real desktop) and the unit test `the_previous_picture_is_saved_before_the_slideshow_is_turned_off_and_before_the_first_picture_is_set` in apps/sucrose/src/os_wallpaper.rs (two monitors on the fake: save, slideshow off, then each set).
-- The platform's per-monitor slideshow loop over two attached monitors on the real desktop.
-- A job whose slideshow rule finds an active slideshow while the Windows Slideshow row is already on (the `os slideshow checked active=true changed=true` line).
+- Two monitors with a slideshow made in Windows Settings: a limit of this machine, not a pass. Settings reverts Slideshow to Picture while the virtual DISPLAY9 is attached, so the checks ran with DISPLAY9 off.
+- The platform's per-monitor slideshow loop over two attached monitors (`for (monitor, path) in monitor_paths(...)` in crates/sucrose-platform/src/os_windows/os_wallpaper.rs): nothing has run it, neither on the real desktop nor on a fake. 05-18 W1 covered only the per-monitor thumbnail sets on DISPLAY1 and DISPLAY9 (`disable_slideshow` never ran in W1: the log has `DisableSlideshow(false)` at 19:05:40 and no slideshow line until the W2 failures at 19:25:02), and the unit test `the_previous_picture_is_saved_before_the_slideshow_is_turned_off_and_before_the_first_picture_is_set` in apps/sucrose/src/os_wallpaper.rs records `disable_slideshow` as one call of the fake and checks only the order: save, slideshow off, then each set.
 - A slideshow made through `IDesktopWallpaper::SetSlideshow`, the state of 05-18.
 - RP-3: a slideshow ended by a Background Image apply with the box unticked.
 
-Multi-monitor determination: the text of DESK-09 (REQUIREMENTS.md: "User can set the OS wallpaper from a theme thumbnail and disable the OS slideshow"), the Phase 5 success criterion 3 in ROADMAP.md ("set the OS wallpaper from the theme thumbnail") and 05-CONTEXT ("per monitor where the OS allows, OS slideshow off") name no monitor count and no way the slideshow was made. A two-monitor Settings slideshow proof is therefore not required for Complete; the items above stay recorded in docs/FEATURES.md.
+Multi-monitor determination: the text of DESK-09 (REQUIREMENTS.md: "User can set the OS wallpaper from a theme thumbnail and disable the OS slideshow"), the Phase 5 success criterion 3 in ROADMAP.md ("set the OS wallpaper from the theme thumbnail") and 05-CONTEXT ("per monitor where the OS allows, OS slideshow off") name no monitor count and no way the slideshow was made, and none of the items above is a cell of the 05-18 plan for DESK-09 (U4, W1, W2, G6). They are therefore not required for Complete; they stay recorded in docs/FEATURES.md. The live-row path, which is a cell's path (G6), was run (above) and is not in this list.
 
-**Complete rule re-applied (case 1):** the run finished and every proof of DESK-09's last part passed (W2 by the toggle's run and this run, G6 by the corrected lines, U4 and W1 from 05-18), so DESK-09 is listed in `requirements-completed` (now SEC-01, TRAY-04, DESK-08, DESK-11, DESK-09). The DESK-09 bullet of "Outcome by the Complete rule" above stays as the history of 05-18.
+**Complete rule re-applied (case 1):** the run finished and every cell of the original plan is proven: U4 by the unit tests of the debug session's run after the fix (test4.log, test-platform4.log at `cdd456cb`; the ignored read-only probe was not re-run), W1 from 05-18 (before the fix), W2 by the toggle's run, the Background Image apply run and the live-row run, G6 by its original definition (`os wallpaper set` and `os wallpaper restored` from 05-18 W1, and `os slideshow checked active=true changed=true` from the live-row run after the fix; the lines come from two runs). DESK-09 is therefore listed in `requirements-completed` (now SEC-01, TRAY-04, DESK-08, DESK-11, DESK-09). The DESK-09 bullet of "Outcome by the Complete rule" above stays as the history of 05-18, as do the one-line summary at the top, the key decision "DESK-09 stays out" and the Next Phase Readiness line.
 
 ## Self-Check: PASSED
 
