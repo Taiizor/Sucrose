@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-20-PLAN.md
-last_updated: "2026-12-05T05:01:07.000Z"
+last_updated: "2026-12-05T06:05:06.043Z"
 last_activity: 2026-12-05
-last_activity_desc: Resolved debug windows-ci-red-05-18-f2 (Windows CI green again)
-state_head: dd4fd9a25a2e185f1a113eb89d9dd47a549533c8
+last_activity_desc: Completed quick task 261205-cbx (CEF dist cache under cef-dist-v1)
+state_head: 64281ee9c6a0b6fe67ccf7f62158c2fa28ae6ef4
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 20 of 20
 Status: Round A executed (plans 05-01..05-20); Rounds B–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01)
-Last activity: 2026-12-05 - Resolved debug session windows-ci-red-05-18-f2 (05-18 F2): Windows CI green again (run 47478931003 attempt 2, every job); the portal CEF tests no longer depend on cef-dll-sys rerunning after a CI cache restore
+Last activity: 2026-12-05 - Completed quick task 261205-cbx: CEF dist cache migration: cef-dist-v1 key (Codex) plus the reviewed CEF hunks, archive dropped before the save, docs/ARCHITECTURE.md
 Next step: `/gsd-plan-phase 5` plans Round B (STOR-01..05, FMT-05; 05-CONTEXT D-01). Still open from Round A (Blockers/Concerns, Pending Todos): the 05-18 findings F3 (tray Customize also opens the Portal main window) and F4 (a tray Close Wallpaper logs like a monitor removal), UI-06 R1 (the RTL glyph order), the powercfg carry-over decision (05-18 A10), and DESK-10 S1 pending (D-055: the full S1 run with the unlock is Round F's first step). 05-18 F2 (Windows CI red) was resolved on 2026-12-05 (debug windows-ci-red-05-18-f2; run 47478931003 green).
 
 Progress: [█████░░░░░] 50%
@@ -571,6 +571,8 @@ Recent decisions affecting current work:
 - [Phase 4]: (maintainer, 2026-12-02, debug cef-first-start-black-delay, verdict F) The user docs and the setup (sucrose-setup) should suggest an antivirus exclusion for the Sucrose install folder: an active antivirus (Kaspersky measured) working on the CEF files makes the first CEF start after a build, an update or a long pause show 5-12 s of black. No user-facing doc exists yet; add the hint when one does. Options A (keep the previous picture until the first paint) and B (hide the CEF window until the first paint) stay possible later.
 - [Phase 5]: (maintainer decision, from 05-18 A10) Carry over the legacy elevated `powercfg /requestsoverride` for the web engines or not. A10 (2026-12-04, informational) measured with Stay Awake off and a looping web video with sound: CEF (the release `sucrose.exe`) and WebView2 (`msedgewebview2.exe`) each hold DISPLAY "Video Wake Lock" and EXECUTION "Playing audio", which is the condition 05-RESEARCH A10 named. Port it (an explicit elevated action through a typed verb, the uninstaller removes exactly the overrides Sucrose wrote; 05-RESEARCH A10) or drop it (a `docs/DECISIONS.md` entry, the Stay awake row part ➖). The maintainer's upstream threads: cefsharp/CefSharp discussions 4996, MicrosoftEdge/WebView2Feedback issues 4957 and discussions 4956. DESK-11 stays Complete; the `docs/FEATURES.md` Stay awake row stays 🟨 until the decision.
 
+- [All phases]: (maintainer, 2026-12-05, ci-cache-review after quick 261205-cbx) After the first develop-rust run with 64281ee9 has logged "Cache saved with key: cef-dist-v1-Windows-<arch>-..." on all three CEF legs and a second run hit it exactly (Drop and Save skipped): (1) delete the three migration-source caches cef-Windows-<arch>-5b465b1d... (ids 11612638276, 11612673341, 11612638470) and drop the restore-keys fallback; (2) a separate quick task for the "Keep only the pinned toolchain" step (hunk 1 of the reviewed patch), accepting one cold Rust generation; (3) a separate quick task for the cef-dist-vN pointer comments in xtask/src/fetch_engines.rs. Open: a mirror for the three pinned CEF archives (CI's only CEF source is the upstream CDN).
+
 ### Blockers/Concerns
 
 - [Phase 2]: G-02-7 is an accepted limitation (D-031), not a fix: 02-UAT.md keeps it failed; the cause of the one ~90 s UAT episode is not established
@@ -627,6 +629,7 @@ Recent decisions affecting current work:
 | 261203-2uy | Prepare the upstream cef-rs PR branch feat/windows-x86-stdcall on Taiizor/cef-rs (ef9da370): 32-bit Windows stdcall port on dev 158, tests_shared example fix, windows-x86 CI job; PR draft for review, no PR opened | 2026-12-03 | df9121cf | [261203-2uy-prepare-the-upstream-cef-rs-pr-branch-in](./quick/261203-2uy-prepare-the-upstream-cef-rs-pr-branch-in/) |
 | 18 | STATE.md: CI on develop-rust green again (run 46989991190, every job incl. Windows x86 with CEF); CI blocker and next step updated | 2026-12-03 | 7fa0f4b5 | — |
 | 261205-743 | DESK-09 follow-up after the cdd456cb slideshow fix: STATE F1 and the 05-18 G6/W2 records corrected; real-desktop Background Image and Windows Slideshow row checks passed; DESK-09 Complete | 2026-12-05 | f506db2d | [261205-743-desk-09-follow-up-after-debug-desk-09-sl](./quick/261205-743-desk-09-follow-up-after-debug-desk-09-sl/) |
+| 261205-cbx | CEF dist cache migration: cef-dist-v1 key (Codex) plus the reviewed CEF hunks, archive dropped before the save, docs/ARCHITECTURE.md | 2026-12-05 | 64281ee9 | [261205-cbx-cef-dist-cache-migration-in-github-workf](./quick/261205-cbx-cef-dist-cache-migration-in-github-workf/) |
 
 ## Deferred Items
 
