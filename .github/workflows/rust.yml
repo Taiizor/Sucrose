@@ -135,10 +135,6 @@ jobs:
           # .verified marker) or how fetch_cef decides a dist is up to date: an exact hit skips the save and keys never change,
           # so a missed bump reuses the old tree or re-extracts it on every run. Runtime placement does not change the dist.
           key: cef-dist-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
-          # One-time migration from the key that also hashed fetch_engines.rs: it matches only while that file is unchanged
-          # and the old entries exist. Remove it once a develop-rust run has saved cef-dist-v1 for all three arches.
-          restore-keys: |
-            cef-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
       # Runs on every CEF job, also after a cache hit, where it only finds the dist up to date and places its runtime files
       # next to target/<profile> and target/<triple>/<profile>: rust-cache deletes the files beside the executables before
       # it saves, and the cef-dll-sys build script, the only other step that places them, does not run again when the

@@ -33,6 +33,9 @@ const ENGINES: [&str; 3] = ["libmpv", "cef", "libvlc"];
 const VLC_REQUIRED_FILES: [&str; 2] = ["libvlc.dll", "libvlccore.dll"];
 /// Written into the cache folder once the archive is verified and extracted.
 const MARKER: &str = ".verified";
+// CI caches the extracted CEF dist under the cef-dist-vN key in .github/workflows/rust.yml, which hashes only
+// xtask/engines.toml: bump N in the same commit when the extracted tree (CEF_REQUIRED, CEF_TOP_ENTRIES, install_cef,
+// extract_cef), archive.json, the .verified marker or fetch_cef's up-to-date check changes.
 /// The CEF files whose absence means the extracted tree is not a usable dist.
 const CEF_REQUIRED: [&str; 4] = [
     "libcef.dll",
@@ -877,6 +880,8 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&st
         .ok_or_else(|| format!("{} has no parent folder", dist.display()))?;
     let marker = parent.join(format!("{}.verified", pin.cef_os_arch()));
 
+    // Changing this check or the marker's content needs a new cef-dist-vN key in .github/workflows/rust.yml: CI never
+    // re-saves an exact cache hit, so it would re-extract the dist on every run (see the note above CEF_REQUIRED).
     let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
     if current && dist.join("archive.json").is_file() && dist.join("libcef.dll").is_file() {
         println!("{}: up to date ({})", pin.arch, pin.sha256);
