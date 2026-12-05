@@ -2,7 +2,7 @@
 
 > Inventory of the **C# app** (not the Rust rewrite) on branch `lock-screen-native` (commit `112de37f`, 2026-11-21), which was **not merged into `develop`** (nor `develop-rust`). Produced on 2026-11-22 by reading that commit with `git show`; read the sources with `git show lock-screen-native:<path>`. Use it as the behavior spec when porting. Items marked "unclear" were not verified; "inferred" means read from the code's shape, not stated by it. When you find a mistake, fix it here.
 
-> Rust spike (D-055): `exp/LockScreen/Sucrose.LockScreenSpike` ports the host check, the fail-safe and the crash guard of the Windhawk mod `lock-screen-live-wallpaper` 1.1.0 by grn15RenS (GPL-3.0, https://github.com/grn15RenS/lock-screen-live-wallpaper), modified: C++/Windhawk to Rust (D-19).
+> Rust spike (D-055): `exp/LockScreen/Sucrose.LockScreenSpike` (`lib.rs` and `hook.rs`) ports the LogonUI host check, the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow, the `LockLogonImage`/`SwapLockLogonImage` search, the fail-safe restore and the crash guard of the Windhawk mod `lock-screen-live-wallpaper` 1.1.0 by grn15RenS (GPL-3.0, https://github.com/grn15RenS/lock-screen-live-wallpaper), modified: C++/Windhawk to Rust (D-19).
 
 **Path roots used below (relative to the repository root, on that branch):**
 - `N` = `src/Native/Sucrose.LockScreen.Core`
