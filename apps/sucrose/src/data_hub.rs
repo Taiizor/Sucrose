@@ -1538,15 +1538,63 @@ mod tests {
         );
     }
 
+    /// Collects the warnings logged on the thread that runs [`warnings_during`], one `name=value` line each.
+    #[derive(Default)]
+    struct WarningCollector(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for WarningCollector {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            use std::fmt::Write as _;
+            let mut line = String::new();
+            event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                let _ = write!(line, "{}={value:?} ", field.name());
+            });
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(line.trim_end().to_owned());
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Runs `run` and returns its value with the warnings it logged on this thread. A data group that cannot be read
+    /// only logs why (the page gets the legacy default) and a unit test has no subscriber, so an assertion on such a
+    /// group can name the error only through this.
+    fn warnings_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let collector = WarningCollector::default();
+        let lines = Arc::clone(&collector.0);
+        let value = tracing::subscriber::with_default(collector, run);
+        let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        (value, lines)
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_system_sampler_reads_bios_and_motherboard_once_and_keeps_them_until_released() {
         let (sample, release) = system_sampling();
 
         for group in [DataGroup::Bios, DataGroup::Motherboard] {
-            let first: serde_json::Value =
-                serde_json::from_str(&sample(group).expect("WMI group reads")).expect("JSON");
-            assert_eq!(first["State"], true, "{group:?}");
+            let (first, warnings) = warnings_during(|| sample(group));
+            let first: serde_json::Value = serde_json::from_str(&first.expect("WMI group reads")).expect("JSON");
+            assert_eq!(
+                first["State"], true,
+                "{group:?} could not be read from WMI; the warnings it logged: {warnings:?}"
+            );
             let again: serde_json::Value =
                 serde_json::from_str(&sample(group).expect("kept group reads")).expect("JSON");
             assert_eq!(first, again, "{group:?} is read once and kept");
@@ -1583,6 +1631,32 @@ mod tests {
             "the failure is kept for the retry delay"
         );
         assert!(state.logged.contains(&DataGroup::Bios), "the failure was logged once");
+    }
+
+    #[test]
+    fn the_warning_of_a_failed_read_names_its_group_and_error_for_a_test() {
+        fn failing() -> Result<serde_json::Value, SysInfoError> {
+            Err(SysInfoError::Os {
+                call: "WMI query",
+                message: "HRESULT Call failed with: 0x80041003".to_owned(),
+            })
+        }
+        let mut state = SystemState::new();
+        let mut held = Held::Empty;
+
+        let (value, warnings) =
+            warnings_during(|| state.once(DataGroup::Bios, &mut held, failing, sucrose_sysinfo::bios_unavailable));
+
+        assert_eq!(
+            value.as_ref().map(|value| &value["State"]),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("group=Bios")
+                && warnings[0].contains("WMI query failed: HRESULT Call failed with: 0x80041003"),
+            "{warnings:?}"
+        );
     }
 
     #[cfg(windows)]
