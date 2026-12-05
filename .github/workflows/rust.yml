@@ -97,6 +97,56 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
+      # rust-cache hashes the rustc of every installed toolchain into its restore prefix, and the runner images ship a
+      # stable of their own next to the pinned one: an image update then misses the prefix and the job builds cold.
+      # Keeping only the toolchain rust-toolchain.toml pins makes the prefix change only with the pin. A bare
+      # `rustup toolchain install` installs that toolchain from rustup 1.28 on; an older rustup does it in `rustup show`.
+      - name: Keep only the pinned toolchain
+        shell: bash
+        run: |
+          # tr -d '\r' everywhere: on Windows the file or rustup's output can end its lines with CR.
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml names no channel"
+            exit 1
+          fi
+          version="$(rustup --version 2>/dev/null | tr -d '\r' | awk 'NR == 1 { print $2 }')"
+          major="${version%%.*}"
+          minor="${version#*.}"
+          minor="${minor%%.*}"
+          case "$major:$minor" in
+            *[!0-9:]* | :* | *:)
+              echo "::error::cannot read the rustup version from '$version'"
+              exit 1
+              ;;
+          esac
+          echo "rustup $version, pinned channel $channel"
+          if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 28 ]; }; then
+            rustup toolchain install --no-self-update
+          else
+            rustup show
+          fi
+          pinned="$(rustup show active-toolchain | tr -d '\r' | awk 'NR == 1 { print $1 }')"
+          case "$pinned" in
+            "$channel" | "$channel"-*) ;;
+            *)
+              echo "::error::the active toolchain '$pinned' is not the pinned channel $channel"
+              exit 1
+              ;;
+          esac
+          installed="$(rustup toolchain list | tr -d '\r' | awk '{ print $1 }')"
+          for toolchain in $installed; do
+            if [ "$toolchain" != "$pinned" ]; then
+              rustup toolchain uninstall "$toolchain"
+            fi
+          done
+          rustup default "$pinned"
+          remaining="$(rustup toolchain list | tr -d '\r' | awk '{ print $1 }')"
+          if [ "$remaining" != "$pinned" ]; then
+            echo "::error::toolchains left besides $pinned: $remaining"
+            exit 1
+          fi
+          rustup toolchain list
       - uses: Swatinem/rust-cache@v2
         with:
           # The action's key already has the job id, runner OS and arch but not the cargo target, so only the i686 job sets one;
