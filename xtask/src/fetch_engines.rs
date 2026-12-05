@@ -3,9 +3,10 @@
 //!
 //! libmpv: extract the DLL and header, and place the DLL next to the development executables. CEF: extract the
 //! whole dist as a tree under `target/engines/cef/<cef_version>/<os_arch>/`, the folder `cef-dll-sys` reads through
-//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF. libVLC: extract only the two DLLs, the
-//! plugins, the headers and the license of the one top folder under `target/engines/vlc/<arch>/dist/`, and copy the DLLs
-//! and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047).
+//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF, and copy its runtime files (the files at
+//! the top of the dist and `locales/`) next to the development executables on every run. libVLC: extract only the two
+//! DLLs, the plugins, the headers and the license of the one top folder under `target/engines/vlc/<arch>/dist/`, and
+//! copy the DLLs and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047).
 //!
 //! The pins live in `xtask/engines.toml`. Nothing is written outside `target/`, and nothing from an archive is
 //! trusted before its hash matches: a mismatch deletes the file and fails.
@@ -324,8 +325,8 @@ fn triple(arch: &str) -> &'static str {
     }
 }
 
-/// Folders that should receive the DLL: `target/debug` (always) and `target/release` (when it exists) for the host
-/// architecture, and `target/<triple>/{debug,release}` where they already exist.
+/// Folders that should receive an engine's runtime files: `target/debug` (always) and `target/release` (when it
+/// exists) for the host architecture, and `target/<triple>/{debug,release}` where they already exist.
 fn destinations(target_dir: &Path, arch: &str, host: Option<&str>) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     if host == Some(arch) {
@@ -430,7 +431,7 @@ fn fetch(args: &[String]) -> Result<(), String> {
         if options.print_sha256 {
             print_sha256(pin, options.from.as_deref(), &target_dir)?;
         } else if pin.is_cef() {
-            fetch_cef(pin, options.from.as_deref(), &target_dir)?;
+            fetch_cef(pin, options.from.as_deref(), &target_dir, host)?;
         } else if pin.is_libvlc() {
             fetch_libvlc(pin, options.from.as_deref(), &target_dir, host)?;
         } else {
@@ -866,9 +867,9 @@ fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
     })
 }
 
-/// Fetches, verifies and extracts the pinned CEF dist. The runtime files (DLLs, paks, `icudtl.dat`, `locales/`) are
-/// not placed here: `cef-dll-sys` copies them next to the built executables.
-fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path) -> Result<(), String> {
+/// Fetches, verifies and extracts the pinned CEF dist, then places its runtime files next to the development
+/// executables ([`place_cef`]), also when the dist was already up to date.
+fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&str>) -> Result<(), String> {
     println!("{}: {}", pin.arch, pin.describe());
     let dist = cef_dist_dir(pin, target_dir);
     let parent = dist
@@ -879,24 +880,120 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path) -> Result<(), St
     let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
     if current && dist.join("archive.json").is_file() && dist.join("libcef.dll").is_file() {
         println!("{}: up to date ({})", pin.arch, pin.sha256);
-        return Ok(());
+    } else {
+        // A failed run must not leave a marker that vouches for a half-extracted dist.
+        let _ = fs::remove_file(&marker);
+        let archive = archive_path(pin, target_dir);
+        if let Some(folder) = archive.parent() {
+            fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+        }
+        obtain_archive(pin, from, &archive)?;
+        install_cef(&archive, pin, &dist)?;
+        fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+        println!(
+            "{}: CEF {} is in {}",
+            pin.arch,
+            pin.cef_version_folder(),
+            dist.display()
+        );
     }
-    // A failed run must not leave a marker that vouches for a half-extracted dist.
-    let _ = fs::remove_file(&marker);
-    let archive = archive_path(pin, target_dir);
-    if let Some(folder) = archive.parent() {
-        fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+
+    let folders = destinations(target_dir, &pin.arch, host);
+    if folders.is_empty() {
+        // No build folder of this architecture yet: its first build runs the cef-dll-sys build script, which places
+        // the runtime files itself.
+        println!(
+            "{}: no build folder of this architecture yet, so the CEF runtime is not placed",
+            pin.arch
+        );
     }
-    obtain_archive(pin, from, &archive)?;
-    install_cef(&archive, pin, &dist)?;
-    fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
-    println!(
-        "{}: CEF {} is in {}",
-        pin.arch,
-        pin.cef_version_folder(),
-        dist.display()
-    );
+    for folder in folders {
+        let placed = place_cef(&dist, &folder)?;
+        println!(
+            "{}: CEF runtime in {} ({} copied, {} already there)",
+            pin.arch,
+            folder.display(),
+            placed.copied,
+            placed.kept
+        );
+    }
     Ok(())
+}
+
+/// What [`place_cef`] did with the runtime files of the dist.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Placed {
+    /// Files copied because they were missing or differed.
+    copied: usize,
+    /// Files left alone because the same file was already there.
+    kept: usize,
+}
+
+/// Copies the CEF runtime of `dist` into `folder`: every file at the top of the dist and every file of `locales/`,
+/// the set the `cef-dll-sys` build script copies next to the executables. That script runs only when `cef-dll-sys` is
+/// built, and a restored build cache can hold a fresh `cef-dll-sys` without these files (CI's `Swatinem/rust-cache`
+/// keeps a profile's `build/`, `deps/` and `.fingerprint/` and deletes the files beside the executables), so
+/// `fetch-engines` places them itself. A file that is already there with the same length and modified time is left
+/// alone, so a second run copies nothing and a running Sucrose that holds `libcef.dll` does not block it.
+fn place_cef(dist: &Path, folder: &Path) -> Result<Placed, String> {
+    let mut placed = Placed::default();
+    for (from, to) in [
+        (dist.to_path_buf(), folder.to_path_buf()),
+        (dist.join("locales"), folder.join("locales")),
+    ] {
+        fs::create_dir_all(&to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+        let entries = fs::read_dir(&from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+        for entry in entries {
+            let source = entry
+                .map_err(|e| format!("cannot read {}: {e}", from.display()))?
+                .path();
+            let meta = fs::metadata(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = source.file_name() else {
+                continue;
+            };
+            let target = to.join(name);
+            if same_file(&meta, &target) {
+                placed.kept += 1;
+                continue;
+            }
+            copy_with_time(&source, &target, &meta)?;
+            placed.copied += 1;
+        }
+    }
+    Ok(placed)
+}
+
+/// Whether `target` is a file with the length and modified time of `source`: [`copy_with_time`] gives every placed
+/// file the time of its source, so a match means it was placed from that source and not changed since.
+fn same_file(source: &fs::Metadata, target: &Path) -> bool {
+    let Ok(placed) = fs::metadata(target) else {
+        return false;
+    };
+    placed.is_file()
+        && placed.len() == source.len()
+        && matches!((placed.modified(), source.modified()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Copies `source` to `target` and gives the copy the modified time of `source` (Windows' copy keeps it already;
+/// other systems do not).
+fn copy_with_time(source: &Path, target: &Path, meta: &fs::Metadata) -> Result<(), String> {
+    fs::copy(source, target).map_err(|e| {
+        format!(
+            "cannot place {} (is a Sucrose process still running?): {e}",
+            target.display()
+        )
+    })?;
+    let modified = meta
+        .modified()
+        .map_err(|e| format!("cannot read the time of {}: {e}", source.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(target)
+        .and_then(|file| file.set_modified(modified))
+        .map_err(|e| format!("cannot set the time of {}: {e}", target.display()))
 }
 
 /// Extracts the verified archive into `dist` and writes the `archive.json` `download-cef` expects there.
@@ -1635,6 +1732,109 @@ mod tests {
         install_cef(&archive, &pin, &dist).expect("extracts");
         assert!(!dist.join("stale.txt").exists());
         assert!(dist.join("libcef.dll").is_file());
+    }
+
+    /// A dist with two runtime files at its top, one file in `locales/` and a folder that is not part of the runtime.
+    fn fake_cef_dist(dist: &Path) {
+        fs::create_dir_all(dist.join("locales")).expect("create");
+        fs::create_dir_all(dist.join("include")).expect("create");
+        fs::write(dist.join("libcef.dll"), b"dll").expect("write");
+        fs::write(dist.join("archive.json"), b"{}").expect("write");
+        fs::write(dist.join("locales").join("en-US.pak"), b"pak").expect("write");
+        fs::write(dist.join("include").join("cef_api_versions.h"), b"header").expect("write");
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .expect("modified time")
+    }
+
+    #[test]
+    fn the_cef_runtime_is_placed_and_a_second_run_keeps_the_identical_files() {
+        let scratch = Scratch::new("cef-place");
+        let dist = scratch.0.join("dist");
+        fake_cef_dist(&dist);
+        let folder = scratch.0.join("debug");
+
+        assert_eq!(
+            place_cef(&dist, &folder).expect("places"),
+            Placed { copied: 3, kept: 0 }
+        );
+        assert_eq!(fs::read(folder.join("libcef.dll")).expect("dll"), b"dll");
+        assert_eq!(fs::read(folder.join("archive.json")).expect("json"), b"{}");
+        assert_eq!(fs::read(folder.join("locales").join("en-US.pak")).expect("pak"), b"pak");
+        assert!(!folder.join("include").exists(), "only files and locales/ are placed");
+        assert_eq!(
+            modified(&folder.join("libcef.dll")),
+            modified(&dist.join("libcef.dll")),
+            "a placed file keeps the time of its source"
+        );
+
+        assert_eq!(
+            place_cef(&dist, &folder).expect("up to date"),
+            Placed { copied: 0, kept: 3 }
+        );
+
+        // A changed or deleted file is placed again; the others are kept.
+        fs::write(folder.join("libcef.dll"), b"old dll").expect("write");
+        fs::remove_file(folder.join("locales").join("en-US.pak")).expect("remove");
+        assert_eq!(
+            place_cef(&dist, &folder).expect("repairs"),
+            Placed { copied: 2, kept: 1 }
+        );
+        assert_eq!(fs::read(folder.join("libcef.dll")).expect("dll"), b"dll");
+        assert!(folder.join("locales").join("en-US.pak").is_file());
+    }
+
+    #[test]
+    fn a_dist_without_locales_is_refused() {
+        let scratch = Scratch::new("cef-place-no-locales");
+        let dist = scratch.0.join("dist");
+        fake_cef_dist(&dist);
+        fs::remove_dir_all(dist.join("locales")).expect("remove");
+        let error = place_cef(&dist, &scratch.0.join("debug")).expect_err("no locales");
+        assert!(error.contains("locales"), "{error}");
+    }
+
+    /// The CI case of debug session windows-ci-red-05-18-f2: the dist comes from a cache and is up to date, and a restored
+    /// build cache has the profile folder without the runtime files, so the files must be placed without a download.
+    #[test]
+    fn an_up_to_date_cef_dist_is_still_placed_next_to_the_executables() {
+        let scratch = Scratch::new("cef-fetch-place");
+        let target = &scratch.0;
+        let up_to_date = |pin: &Pin| {
+            let dist = cef_dist_dir(pin, target);
+            fake_cef_dist(&dist);
+            fs::write(
+                dist.with_file_name(format!("{}.verified", pin.cef_os_arch())),
+                &pin.sha256,
+            )
+            .expect("write the marker");
+        };
+
+        let x86 = cef_pin("i686");
+        up_to_date(&x86);
+        fetch_cef(&x86, None, target, Some("x86_64")).expect("up to date");
+        assert!(
+            !target.join("i686-pc-windows-msvc").exists(),
+            "no build folder of i686 yet, so nothing is placed"
+        );
+
+        let profile = target.join("i686-pc-windows-msvc").join("debug");
+        fs::create_dir_all(profile.join("deps")).expect("create");
+        fetch_cef(&x86, None, target, Some("x86_64")).expect("up to date");
+        assert_eq!(fs::read(profile.join("libcef.dll")).expect("dll"), b"dll");
+        assert!(profile.join("locales").join("en-US.pak").is_file());
+        assert!(
+            !target.join("debug").exists(),
+            "the host folder gets only the host's CEF"
+        );
+
+        let x64 = cef_pin("x86_64");
+        up_to_date(&x64);
+        fetch_cef(&x64, None, target, Some("x86_64")).expect("up to date");
+        assert_eq!(fs::read(target.join("debug").join("libcef.dll")).expect("dll"), b"dll");
     }
 
     #[test]
