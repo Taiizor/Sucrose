@@ -8,6 +8,7 @@
 use std::{
     ffi::c_void,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use windows::{
@@ -36,6 +37,13 @@ const WALLPAPERS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explore
 const BACKGROUND_TYPE: &str = "BackgroundType";
 /// The value of `BackgroundType` for a slideshow.
 const SLIDESHOW_TYPE: u32 = 2;
+/// How long [`disable_slideshow`] waits, after it set the pictures again, for the shell to record that the background is
+/// no longer a slideshow. The shell writes `BackgroundType` and the `DSS_SLIDESHOW` bit of `GetStatus` after
+/// `SetWallpaper` returned: on a slideshow made in Windows Settings both still said "slideshow" 32 ms after the call and
+/// "picture" 3 s after it (DESK-09 debug experiment, build 26300). Chosen with margin over that, not measured further.
+const SETTLE_BOUND: Duration = Duration::from_secs(5);
+/// How often [`disable_slideshow`] reads the slideshow state while it waits ([`SETTLE_BOUND`]).
+const SETTLE_STEP: Duration = Duration::from_millis(100);
 
 /// COM on the calling thread for the length of one call; a thread that already is a single-threaded apartment keeps it.
 struct Com {
@@ -304,10 +312,57 @@ fn shell_status(desktop: &IDesktopWallpaper) -> Option<i32> {
     unsafe { desktop.GetStatus() }.ok().map(|state| state.0)
 }
 
+/// How many images the shell's slideshow holds, for the debug log: `Some(0)` when it holds none, `None` when that cannot
+/// be read. In the DESK-09 experiment the shell had cleared them 32 ms after a set, before it wrote `BackgroundType`.
+/// Reads only.
+fn slideshow_images(desktop: &IDesktopWallpaper) -> Option<u32> {
+    // SAFETY: plain COM call on a live interface; the array it returns is released on drop.
+    match unsafe { desktop.GetSlideshow() } {
+        // SAFETY: plain COM call on the live array just returned.
+        Ok(items) => unsafe { items.GetCount() }.ok(),
+        // No slideshow: the shell answers S_FALSE with no array, which the `windows` crate hands on as an error whose
+        // code is a success.
+        Err(error) if error.code().is_ok() => Some(0),
+        Err(_) => None,
+    }
+}
+
+/// How long [`disable_slideshow`] waits for the shell after its writes: [`SETTLE_BOUND`] when it set a picture again, nothing
+/// when it set none (no write the shell could still be recording).
+fn settle_bound(changed: bool) -> Duration {
+    if changed { SETTLE_BOUND } else { Duration::ZERO }
+}
+
+/// Reads `active` until it no longer says that a slideshow is active ([`slideshow_to_disable`]): once straight away, then
+/// once after each `step` passed to `sleep`, until `bound` has been waited. `Ok` with the time waited when the slideshow
+/// reads off (a state that can no longer be read counts as off, as in the check before the writes), `Err` with the
+/// time waited when it still reads on at the bound. A zero `bound` (or `step`) reads once.
+fn settle(
+    mut active: impl FnMut() -> Option<bool>,
+    mut sleep: impl FnMut(Duration),
+    bound: Duration,
+    step: Duration,
+) -> Result<Duration, Duration> {
+    let mut waited = Duration::ZERO;
+    loop {
+        if !slideshow_to_disable(active()) {
+            return Ok(waited);
+        }
+        if waited >= bound || step.is_zero() {
+            return Err(waited);
+        }
+        sleep(step);
+        waited += step;
+    }
+}
+
 /// Turns the slideshow off by setting each monitor's current picture again as a static one, and reports whether
 /// anything was changed (`false` when no slideshow is active or its state cannot be read: nothing is written then).
-/// Each step is logged at debug level by monitor index, never with a path: the registry kind and the shell's status
-/// before and after, and for each attached monitor whether its picture was read and set again (DESK-09 W2).
+/// The set ends the slideshow at once, but the shell records that in `BackgroundType` only a moment later, so after a set
+/// the state is read again until it says off, for at most [`SETTLE_BOUND`] ([`settle`]); with nothing set it is read
+/// once. Each step is logged at debug level by monitor index, never with a path: the registry kind, the shell's status
+/// and its slideshow image count before and after, for each attached monitor whether its picture was read and set
+/// again, and how long the check waited (DESK-09 W2).
 pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
     if !slideshow_to_disable(slideshow_active()) {
         return Ok(false);
@@ -317,6 +372,7 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
     tracing::debug!(
         background_type = ?background_type(),
         status = ?shell_status(&desktop),
+        images = ?slideshow_images(&desktop),
         "os slideshow disable started"
     );
     let mut changed = false;
@@ -343,16 +399,29 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
         tracing::debug!(monitor, "os slideshow monitor set again");
         changed = true;
     }
+    let settled = settle(slideshow_active, std::thread::sleep, settle_bound(changed), SETTLE_STEP);
+    let waited = match settled {
+        Ok(waited) | Err(waited) => waited,
+    };
+    let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
     tracing::debug!(
         background_type = ?background_type(),
         status = ?shell_status(&desktop),
+        images = ?slideshow_images(&desktop),
         changed,
+        off = settled.is_ok(),
+        waited_ms,
         "os slideshow disable checked"
     );
-    if slideshow_to_disable(slideshow_active()) {
+    if settled.is_err() {
+        let message = if changed {
+            format!("the desktop background is still a slideshow {waited_ms} ms after the pictures were set")
+        } else {
+            "the desktop background is still a slideshow and no monitor's picture could be set again".to_owned()
+        };
         return Err(PlatformError::Failed {
             context: "disabling the Windows slideshow",
-            message: "the desktop background is still a slideshow".to_owned(),
+            message,
         });
     }
     Ok(changed)
@@ -360,11 +429,95 @@ pub(super) fn disable_slideshow() -> Result<bool, PlatformError> {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, time::Duration};
+
     use windows::Win32::Foundation::RECT;
 
     use super::{
-        Com, Listed, desktop, is_attached, listed, picture_from_parameters, slideshow_to_disable, status_is_slideshow,
+        Com, Listed, SETTLE_BOUND, SETTLE_STEP, desktop, is_attached, listed, picture_from_parameters, settle,
+        settle_bound, slideshow_to_disable, status_is_slideshow,
     };
+
+    /// Runs [`settle`] over `readings` (the last one repeats) and returns its answer, how many times it read and the
+    /// sleeps it asked for.
+    fn settle_over(
+        readings: &[Option<bool>],
+        bound: Duration,
+        step: Duration,
+    ) -> (Result<Duration, Duration>, usize, Vec<Duration>) {
+        let reads = RefCell::new(0_usize);
+        let mut sleeps = Vec::new();
+        let answer = settle(
+            || {
+                let mut count = reads.borrow_mut();
+                let reading = readings[(*count).min(readings.len() - 1)];
+                *count += 1;
+                reading
+            },
+            |pause| sleeps.push(pause),
+            bound,
+            step,
+        );
+        (answer, reads.into_inner(), sleeps)
+    }
+
+    #[test]
+    fn a_slideshow_that_reads_off_at_once_is_not_waited_for() {
+        let (answer, reads, sleeps) = settle_over(&[Some(false)], SETTLE_BOUND, SETTLE_STEP);
+        assert_eq!(answer, Ok(Duration::ZERO));
+        assert_eq!(reads, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn the_shell_writing_the_kind_late_is_waited_for_and_passes() {
+        // DESK-09 experiment: 32 ms after the set the kind still read "slideshow", 3 s after it "picture".
+        let late = [Some(true), Some(true), Some(true), Some(false)];
+        let step = Duration::from_millis(100);
+        let (answer, reads, sleeps) = settle_over(&late, settle_bound(true), step);
+        assert_eq!(answer, Ok(step * 3));
+        assert_eq!(reads, 4);
+        assert_eq!(sleeps, vec![step; 3]);
+        // The check made at once, the only one before the fix (05-18 W2), fails on the same readings.
+        let (answer, reads, _) = settle_over(&late, Duration::ZERO, step);
+        assert_eq!(answer, Err(Duration::ZERO));
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn a_slideshow_that_still_reads_on_at_the_bound_fails_after_the_bound_and_no_later() {
+        let bound = Duration::from_millis(500);
+        let step = Duration::from_millis(100);
+        let (answer, reads, sleeps) = settle_over(&[Some(true)], bound, step);
+        assert_eq!(answer, Err(bound));
+        // One read at once and one after each of the five steps.
+        assert_eq!(reads, 6);
+        assert_eq!(sleeps.iter().sum::<Duration>(), bound);
+        // The bound of the real call is a few seconds: long enough for the shell's write, short enough for a toggle.
+        assert!(SETTLE_BOUND >= Duration::from_secs(3) && SETTLE_BOUND <= Duration::from_secs(10));
+        assert!(SETTLE_STEP > Duration::ZERO && SETTLE_STEP < SETTLE_BOUND);
+    }
+
+    #[test]
+    fn a_state_that_can_no_longer_be_read_counts_as_off() {
+        let (answer, reads, _) = settle_over(&[Some(true), None], SETTLE_BOUND, SETTLE_STEP);
+        assert_eq!(answer, Ok(SETTLE_STEP));
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn with_nothing_set_the_state_is_read_once() {
+        // No monitor was set again: there is nothing to wait for.
+        assert_eq!(settle_bound(true), SETTLE_BOUND);
+        assert_eq!(settle_bound(false), Duration::ZERO);
+        let (answer, reads, sleeps) = settle_over(&[Some(true)], settle_bound(false), SETTLE_STEP);
+        assert_eq!(answer, Err(Duration::ZERO));
+        assert_eq!(reads, 1);
+        assert!(sleeps.is_empty());
+        let (answer, reads, _) = settle_over(&[Some(true)], SETTLE_BOUND, Duration::ZERO);
+        assert_eq!(answer, Err(Duration::ZERO), "a zero step never loops");
+        assert_eq!(reads, 1);
+    }
 
     #[test]
     fn only_the_slideshow_bit_of_the_status_says_a_slideshow_is_set() {
