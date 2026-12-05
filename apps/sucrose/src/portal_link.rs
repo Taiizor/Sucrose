@@ -168,6 +168,15 @@ pub struct PortalRegistry {
     registered: Option<PortalLink>,
     /// An event for a Portal that was started for it and has not registered yet, with the moment it was held.
     held: Option<(PortalEvent, Instant)>,
+    /// When the service started a Portal with [`EDITOR_ONLY_ARG`] (the tray's Customize Wallpaper) that has not registered
+    /// yet: that Portal opens its main window hidden, so the registry counts it as main-window-hidden once it registers.
+    editor_only_started: Option<Instant>,
+    /// The registered Portal was started editor-only and has not been sent a Focus: its main window is hidden, so the tray's
+    /// Open Sucrose and Settings stay enabled and the exit rule still sees a Portal.
+    main_hidden: bool,
+    /// A Focus asked for while the editor-only Portal was still starting, sent right after the held editor request; the
+    /// page a later request named replaces an earlier page.
+    held_focus: Option<Option<PortalPage>>,
 }
 
 impl PortalRegistry {
@@ -183,6 +192,36 @@ impl PortalRegistry {
             .is_some_and(|link| link.connection() == connection)
     }
 
+    /// Whether a registered Portal shows its main window: false for the Portal of an editor-only start until it has been
+    /// sent a Focus. The tray greys Open Sucrose and Settings only while this is true.
+    pub fn main_window_open(&self) -> bool {
+        self.registered.is_some() && !self.main_hidden
+    }
+
+    /// Notes that the service started a Portal with [`EDITOR_ONLY_ARG`] at `now`; the Portal that registers within
+    /// [`spawn_pending`]'s window is the one it started.
+    pub fn expect_editor_only(&mut self, now: Instant) {
+        self.editor_only_started = Some(now);
+    }
+
+    /// Whether an editor-only Portal was started and is still expected to register.
+    pub fn editor_only_pending(&self, now: Instant) -> bool {
+        self.registered.is_none() && spawn_pending(self.editor_only_started, now)
+    }
+
+    /// Keeps a Focus for the editor-only Portal that is still starting, sent right after its held editor request, so its
+    /// main window shows once it registers. A page replaces an earlier page; no page keeps the earlier one. `false` (nothing
+    /// is kept) when no editor-only start is pending.
+    pub fn hold_focus(&mut self, page: Option<PortalPage>, now: Instant) -> bool {
+        if !self.editor_only_pending(now) {
+            return false;
+        }
+        if page.is_some() || self.held_focus.is_none() {
+            self.held_focus = Some(page);
+        }
+        true
+    }
+
     /// Admits or turns away a Portal whose connection is `newcomer`, answering it through its own writer.
     /// `welcome` builds the Welcome event, only when the Portal is registered.
     pub fn admit(
@@ -192,11 +231,25 @@ impl PortalRegistry {
         closing: bool,
         welcome: impl FnOnce() -> PortalEvent,
     ) -> PortalAdmission {
+        self.admit_at(newcomer, version, closing, Instant::now(), welcome)
+    }
+
+    /// [`PortalRegistry::admit`] at the moment `now`: a Portal that registers while an editor-only start is expected counts
+    /// as main-window-hidden, one that registers without that (or after the start's window ran out) is a normal one.
+    pub fn admit_at(
+        &mut self,
+        newcomer: PortalLink,
+        version: u16,
+        closing: bool,
+        now: Instant,
+        welcome: impl FnOnce() -> PortalEvent,
+    ) -> PortalAdmission {
         let admission = accept_portal(self.registered.as_ref().map(PortalLink::pid), closing, version);
         match &admission {
             PortalAdmission::Register => {
                 if newcomer.offer(welcome()) == Offer::Queued {
                     self.registered = Some(newcomer);
+                    self.main_hidden = spawn_pending(self.editor_only_started.take(), now);
                 } else {
                     tracing::warn!("cannot queue Welcome for a portal, it is not registered");
                 }
@@ -223,6 +276,10 @@ impl PortalRegistry {
         let Some(link) = &self.registered else {
             return;
         };
+        // A Focus shows the main window of an editor-only Portal.
+        if matches!(event, PortalEvent::Focus { .. }) {
+            self.main_hidden = false;
+        }
         if link.offer(event) == Offer::Failed {
             tracing::warn!(
                 pid = link.pid(),
@@ -230,6 +287,7 @@ impl PortalRegistry {
             );
             link.close();
             self.registered = None;
+            self.main_hidden = false;
         }
     }
 
@@ -242,23 +300,32 @@ impl PortalRegistry {
     /// Sends the held event, if any, to the Portal that just registered. An event held longer than a Portal is expected to
     /// take to start ([`spawn_pending`]) belongs to a start that failed and is dropped, so a Portal that opens much later
     /// does not act on a click of the past.
+    /// A Focus held for an editor-only Portal follows the held event, once, and goes with it when that expired.
     pub fn deliver_held(&mut self, now: Instant) {
+        let focus = self.held_focus.take();
         if let Some((event, held_at)) = self.held.take()
             && spawn_pending(Some(held_at), now)
         {
             self.send(event);
+            if let Some(page) = focus {
+                self.send(PortalEvent::Focus { page });
+            }
         }
     }
 
-    /// Forgets a held event: the Portal that was started for it could not be started.
+    /// Forgets a held event and a held Focus, and the editor-only start: the Portal that was started for them could not be
+    /// started.
     pub fn drop_held(&mut self) {
         self.held = None;
+        self.held_focus = None;
+        self.editor_only_started = None;
     }
 
     /// Forgets the Portal of `connection` once it has gone. `true` when it was the registered one.
     pub fn gone(&mut self, connection: u64) -> bool {
         if self.is_registered(connection) {
             self.registered = None;
+            self.main_hidden = false;
             true
         } else {
             false
@@ -295,6 +362,15 @@ pub fn portal_args(page: Option<PortalPage>) -> Vec<&'static str> {
         Some(PortalPage::Other) => vec!["OtherSetting"],
         Some(PortalPage::Library | PortalPage::Personal) | None => Vec::new(),
     }
+}
+
+/// The argument of the Portal the tray starts for Customize Wallpaper: it opens its main window hidden and shows only the
+/// properties editor (TRAY-02). A constant chosen here, never text from a request (T-03-34).
+pub const EDITOR_ONLY_ARG: &str = "--editor-only";
+
+/// The arguments of an editor-only Portal start: exactly [`EDITOR_ONLY_ARG`] and no page.
+pub fn editor_only_args() -> Vec<&'static str> {
+    vec![EDITOR_ONLY_ARG]
 }
 
 /// How long a second `sucrose` waits for the running service's answer.
@@ -396,6 +472,153 @@ mod tests {
         assert_eq!(portal_args(Some(PortalPage::Wallpaper)), ["WallpaperSetting"]);
         assert_eq!(portal_args(Some(PortalPage::Other)), ["OtherSetting"]);
         assert_eq!(portal_args(Some(PortalPage::Performance)), ["PerformanceSetting"]);
+    }
+
+    #[test]
+    fn editor_only_argument_is_the_one_constant_vector() {
+        assert_eq!(editor_only_args(), ["--editor-only"]);
+        assert_eq!(EDITOR_ONLY_ARG, "--editor-only");
+        // No page vector carries it, and it carries no page.
+        for page in [None, Some(PortalPage::General), Some(PortalPage::Other)] {
+            assert!(!portal_args(page).contains(&EDITOR_ONLY_ARG));
+        }
+    }
+
+    #[test]
+    fn editor_only_portal_that_registers_in_time_has_its_main_window_hidden_until_a_focus() {
+        let (link, written) = recording_link(1, 100);
+        let mut registry = PortalRegistry::default();
+        let started = Instant::now();
+        assert!(!registry.main_window_open(), "no Portal");
+        registry.expect_editor_only(started);
+        assert!(registry.editor_only_pending(started + Duration::from_secs(9)));
+        assert!(!registry.editor_only_pending(started + Duration::from_secs(10)));
+
+        registry.admit_at(
+            link,
+            PORTAL_PROTOCOL_VERSION,
+            false,
+            started + Duration::from_secs(2),
+            welcome,
+        );
+
+        assert_eq!(registry.registered_pid(), Some(100));
+        assert!(!registry.main_window_open(), "only the editor shows");
+        assert!(!registry.editor_only_pending(started), "it registered");
+        registry.send(open_editor("a"));
+        assert!(!registry.main_window_open(), "an editor request keeps it hidden");
+        registry.send(PortalEvent::Focus { page: None });
+        assert!(registry.main_window_open(), "a Focus shows the main window");
+        assert_eq!(
+            wait_for(&written, 3),
+            [welcome(), open_editor("a"), PortalEvent::Focus { page: None }]
+        );
+    }
+
+    #[test]
+    fn editor_only_expectation_gives_a_normal_portal_when_absent_expired_or_the_portal_is_gone() {
+        let started = Instant::now();
+        // No expectation: a normal Portal.
+        let (link, _written) = recording_link(1, 100);
+        let mut registry = PortalRegistry::default();
+        registry.admit_at(link, PORTAL_PROTOCOL_VERSION, false, started, welcome);
+        assert!(registry.main_window_open());
+
+        // An expectation that ran out before the Portal registered.
+        let (link, _written) = recording_link(2, 200);
+        let mut registry = PortalRegistry::default();
+        registry.expect_editor_only(started);
+        registry.admit_at(
+            link,
+            PORTAL_PROTOCOL_VERSION,
+            false,
+            started + Duration::from_secs(10),
+            welcome,
+        );
+        assert!(registry.main_window_open(), "the window ran out: a normal Portal");
+
+        // A hidden Portal that went away: the next one is normal, the expectation was used up.
+        let (link, _written) = recording_link(3, 300);
+        let mut registry = PortalRegistry::default();
+        registry.expect_editor_only(started);
+        registry.admit_at(link, PORTAL_PROTOCOL_VERSION, false, started, welcome);
+        assert!(!registry.main_window_open());
+        assert!(registry.gone(3));
+        assert!(!registry.main_window_open(), "no Portal");
+        let (link, _written) = recording_link(4, 400);
+        registry.admit_at(link, PORTAL_PROTOCOL_VERSION, false, started, welcome);
+        assert!(registry.main_window_open(), "a normal Portal");
+    }
+
+    #[test]
+    fn editor_only_focus_asked_for_while_the_portal_starts_follows_the_held_editor_request_once() {
+        let (link, written) = recording_link(1, 100);
+        let mut registry = PortalRegistry::default();
+        let started = Instant::now();
+        assert!(!registry.hold_focus(None, started), "no editor-only start is pending");
+        registry.expect_editor_only(started);
+        registry.hold(open_editor("a"), started);
+        assert!(registry.hold_focus(Some(PortalPage::General), started));
+        assert!(
+            registry.hold_focus(Some(PortalPage::Wallpaper), started),
+            "a later page replaces"
+        );
+        assert!(registry.hold_focus(None, started), "no page keeps the earlier one");
+
+        registry.admit_at(link, PORTAL_PROTOCOL_VERSION, false, started, welcome);
+        registry.deliver_held(started + Duration::from_secs(1));
+
+        assert_eq!(
+            wait_for(&written, 3),
+            [
+                welcome(),
+                open_editor("a"),
+                PortalEvent::Focus {
+                    page: Some(PortalPage::Wallpaper)
+                }
+            ]
+        );
+        assert!(registry.main_window_open(), "the Focus was sent");
+        registry.deliver_held(started + Duration::from_secs(2));
+        registry.send(PortalEvent::Close);
+        assert_eq!(wait_for(&written, 4)[3], PortalEvent::Close, "the Focus is sent once");
+    }
+
+    #[test]
+    fn editor_only_held_focus_is_forgotten_with_the_held_event_on_a_failed_start_and_on_expiry() {
+        let started = Instant::now();
+        let mut registry = PortalRegistry::default();
+        registry.expect_editor_only(started);
+        registry.hold(open_editor("a"), started);
+        registry.hold_focus(None, started);
+        registry.drop_held();
+        assert!(!registry.editor_only_pending(started));
+        let (link, written) = recording_link(1, 100);
+        registry.admit_at(link, PORTAL_PROTOCOL_VERSION, false, started, welcome);
+        registry.deliver_held(started);
+        registry.send(PortalEvent::Close);
+        assert_eq!(wait_for(&written, 2), [welcome(), PortalEvent::Close]);
+        assert!(registry.main_window_open(), "a failed start leaves no expectation");
+
+        let mut registry = PortalRegistry::default();
+        registry.expect_editor_only(started);
+        registry.hold(open_editor("old"), started);
+        registry.hold_focus(None, started);
+        let (link, written) = recording_link(2, 200);
+        registry.admit_at(
+            link,
+            PORTAL_PROTOCOL_VERSION,
+            false,
+            started + Duration::from_secs(10),
+            welcome,
+        );
+        registry.deliver_held(started + Duration::from_secs(10));
+        registry.send(PortalEvent::Close);
+        assert_eq!(
+            wait_for(&written, 2),
+            [welcome(), PortalEvent::Close],
+            "expired: nothing is sent"
+        );
     }
 
     fn recording_link(connection: u64, pid: u32) -> (PortalLink, Arc<Mutex<Vec<PortalEvent>>>) {

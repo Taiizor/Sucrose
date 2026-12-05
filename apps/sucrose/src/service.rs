@@ -69,8 +69,8 @@ use crate::{
     os_wallpaper::{self, Driver as OsPicture, Hold, PlanTarget, Wanted as OsPictureWanted},
     placement::{self, Placement, PlacementAction, SPAN_TARGET, Target},
     portal_link::{
-        PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, portal_args, runtime_state,
-        spawn_pending,
+        PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, editor_only_args, portal_args,
+        runtime_state, spawn_pending,
     },
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
@@ -2191,13 +2191,19 @@ fn portal_path() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Starts the Portal that sits next to this executable (T-03-34): the fixed name, the argument vector chosen from a
-/// page enum here, never text from a request, and never a PATH lookup.
-fn open_portal(page: Option<PortalPage>) -> std::io::Result<()> {
+/// page enum or the editor-only constant here, never text from a request, and never a PATH lookup. `editor_only` is the
+/// tray's Customize Wallpaper: the Portal then opens its main window hidden and shows only the properties editor (TRAY-02),
+/// and no page is named.
+fn open_portal(page: Option<PortalPage>, editor_only: bool) -> std::io::Result<()> {
     let path = portal_path()?;
     let mut command = std::process::Command::new(&path);
-    command.args(portal_args(page));
+    if editor_only {
+        command.args(editor_only_args());
+    } else {
+        command.args(portal_args(page));
+    }
     sucrose_platform::spawn_detached(&mut command)?;
-    tracing::info!(path = %path.display(), ?page, "started the Portal");
+    tracing::info!(path = %path.display(), ?page, editor_only, "started the Portal");
     Ok(())
 }
 
@@ -2402,7 +2408,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let start = start_actions(plan.selected_exists, plan.app_visible, portal_wanted);
     tracing::info!(?start, "start rule");
     if start.open_portal {
-        match open_portal(None) {
+        match open_portal(None, false) {
             Ok(()) => portal_spawned = Some(Instant::now()),
             Err(error) => tracing::warn!(%error, "cannot open the Portal at start"),
         }
@@ -2773,7 +2779,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                             &host,
                                                             &fleet,
                                                             &supervisor,
-                                                            portals.registered_pid().is_some(),
+                                                            portals.main_window_open(),
                                                             &mut tray_memo,
                                                             legacy_root.as_deref(),
                                                         );
@@ -3367,10 +3373,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             // The item is greyed out while the Portal is open, but a double-click is not: bring the
                             // open Portal to the front.
                             portals.send(PortalEvent::Focus { page: None });
+                        } else if portals.hold_focus(None, Instant::now()) {
+                            // The Portal that starts for Customize Wallpaper shows only the editor: the main window
+                            // shows when it registers.
+                            tracing::info!("Open chosen while the editor-only Portal starts, its window shows once it registers");
                         } else if spawn_pending(portal_spawned, Instant::now()) {
                             tracing::debug!("Open chosen while the Portal is starting, ignored");
                         } else {
-                            match open_portal(None) {
+                            match open_portal(None, false) {
                                 Ok(()) => portal_spawned = Some(Instant::now()),
                                 Err(error) => {
                                     tracing::error!(%error, "cannot open the Portal from the tray");
@@ -3421,7 +3431,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             &host,
                             &fleet,
                             &supervisor,
-                            portals.registered_pid().is_some(),
+                            portals.main_window_open(),
                             &mut tray_memo,
                             legacy_root.as_deref(),
                         );
@@ -3435,10 +3445,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         // The item is greyed out while the Portal is open, but a click that was already
                                         // on its way is not: bring the open Portal to the page.
                                         portals.send(PortalEvent::Focus { page: Some(page) });
+                                    } else if portals.hold_focus(Some(page), Instant::now()) {
+                                        tracing::info!(
+                                            "Settings chosen while the editor-only Portal starts, its window shows the page once it registers"
+                                        );
                                     } else if spawn_pending(portal_spawned, Instant::now()) {
                                         tracing::debug!("Settings chosen while the Portal is starting, ignored");
                                     } else {
-                                        match open_portal(Some(page)) {
+                                        match open_portal(Some(page), false) {
                                             Ok(()) => portal_spawned = Some(Instant::now()),
                                             Err(error) => {
                                                 tracing::error!(%error, "cannot open the Portal from the tray");
@@ -3534,11 +3548,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                                 TrayCommand::Customize(Some(monitor_id)) => {
                                     // An open Portal has the event now. Without one it is held for the Portal that is
-                                    // started here, unless one is starting already.
+                                    // started here, unless one is starting already. The Portal started here shows only the
+                                    // editor (the legacy tray started only the Property window).
                                     if customize_from_tray(&mut portals, &fleet, monitor_id, portal_spawned, Instant::now())
                                     {
-                                        match open_portal(None) {
-                                            Ok(()) => portal_spawned = Some(Instant::now()),
+                                        match open_portal(None, true) {
+                                            Ok(()) => {
+                                                let now = Instant::now();
+                                                portal_spawned = Some(now);
+                                                portals.expect_editor_only(now);
+                                            }
                                             Err(error) => {
                                                 tracing::error!(%error, "cannot open the Portal from the tray");
                                                 portals.drop_held();
@@ -3562,7 +3581,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 &host,
                                 &fleet,
                                 &supervisor,
-                                portals.registered_pid().is_some(),
+                                portals.main_window_open(),
                                 &mut tray_memo,
                                 legacy_root.as_deref(),
                             );
@@ -3574,10 +3593,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         } else if let Some(pid) = portals.registered_pid() {
                             LaunchReply::PortalRunning { pid }
+                        } else if portals.hold_focus(page, Instant::now()) {
+                            tracing::info!("a launch while the editor-only Portal starts, its window shows once it registers");
+                            LaunchReply::Opened
                         } else if spawn_pending(portal_spawned, Instant::now()) {
                             LaunchReply::Opened
                         } else {
-                            match open_portal(page) {
+                            match open_portal(page, false) {
                                 Ok(()) => {
                                     portal_spawned = Some(Instant::now());
                                     LaunchReply::Opened
@@ -3908,7 +3930,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 &host,
                 &fleet,
                 &supervisor,
-                portals.registered_pid().is_some(),
+                portals.main_window_open(),
                 &mut tray_memo,
                 legacy_root.as_deref(),
             );
@@ -6350,7 +6372,8 @@ impl Fleet {
                         applied.failed += 1;
                     }
                 }
-                PlacementAction::Close(id) => self.close(&id, ctx),
+                // A placement that no longer names the monitor: it left, or a mode change dropped its surface.
+                PlacementAction::Close(id) => self.close(&id, CloseCause::MonitorGone, ctx),
                 PlacementAction::SetRect(id, rect) => self.move_to(&id, rect, ctx),
                 PlacementAction::Replace { target, from } => self.replace_theme(&target, &from, ctx),
             }
@@ -6470,9 +6493,9 @@ impl Fleet {
         true
     }
 
-    /// The monitor `id` is gone: its renderer is closed and only it. The slot stays reserved until that renderer
-    /// has ended, so a monitor plugged in right now cannot get a slot that is still in use.
-    fn close(&mut self, id: &str, ctx: &Ctx<'_>) {
+    /// The renderer of monitor `id` is closed, and only it, for `cause`. The slot stays reserved until that renderer has
+    /// ended, so a monitor plugged in right now cannot get a slot that is still in use.
+    fn close(&mut self, id: &str, cause: CloseCause, ctx: &Ctx<'_>) {
         let Some(slot) = self.slots.retire(id) else {
             return;
         };
@@ -6488,7 +6511,7 @@ impl Fleet {
         // A renderer that has not said Hello yet has no connection: it is told to close when it does, because its
         // assignment is gone.
         let told = send_to(ctx.renderers, slot, &ToRenderer::Close);
-        tracing::info!(slot, monitor = %id, told, "the monitor is gone, closing its renderer");
+        cause.log(slot, id, told);
         if self.stopped.remove(&slot) && !ctx.supervisor.slots().contains(&slot) {
             // Nothing runs and nothing will restart, so no exit event will come to free the slot.
             self.slots.release(slot);
@@ -6894,10 +6917,10 @@ impl Fleet {
             .map(|placed| placed.theme)
     }
 
-    /// The renderer of the monitor `id` closes and the monitor leaves the fleet's placement: what Remove Wallpaper does
-    /// to one monitor. The Windows wallpaper is left as it is; the other monitors play on.
-    fn drop_monitor(&mut self, id: &str, ctx: &Ctx<'_>) {
-        self.close(id, ctx);
+    /// The renderer of the monitor `id` closes for `cause` and the monitor leaves the fleet's placement: what Remove
+    /// Wallpaper and a tray Close do to one monitor. The Windows wallpaper is left as it is; the other monitors play on.
+    fn drop_monitor(&mut self, id: &str, cause: CloseCause, ctx: &Ctx<'_>) {
+        self.close(id, cause, ctx);
         self.monitors.retain(|monitor| monitor.id != id);
         self.elect(ctx);
     }
@@ -6909,7 +6932,7 @@ impl Fleet {
     fn close_by_user(&mut self, ctx: &Ctx<'_>) -> usize {
         let ids = self.monitor_ids();
         for id in &ids {
-            self.drop_monitor(id, ctx);
+            self.drop_monitor(id, CloseCause::TrayClose, ctx);
         }
         self.closed_by_user = true;
         ids.len()
@@ -6920,6 +6943,42 @@ impl Fleet {
     fn open_by_user(&mut self, monitors: Vec<MonitorInfo>, ctx: &Ctx<'_>) -> Applied {
         self.closed_by_user = false;
         self.apply_snapshot(monitors, ctx)
+    }
+}
+
+/// Why the renderer of one monitor is closed; the log line of each cause names it, so the log of a tray Close does not
+/// read like a monitor that was unplugged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseCause {
+    /// The placement no longer names the monitor: it was removed (or a mode change dropped its surface).
+    MonitorGone,
+    /// The user chose Close Wallpaper in the tray.
+    TrayClose,
+    /// The user removed the wallpaper of the monitor (Remove Wallpaper in the Portal).
+    Removed,
+}
+
+impl CloseCause {
+    /// Logs the close of the renderer in `slot` of monitor `monitor`; `told` says whether it was told to close at once.
+    /// The monitor-removal text is quoted by earlier verification records and stays as it was.
+    fn log(self, slot: u8, monitor: &str, told: bool) {
+        match self {
+            Self::MonitorGone => {
+                tracing::info!(slot, monitor = %monitor, told, "the monitor is gone, closing its renderer")
+            }
+            Self::TrayClose => tracing::info!(
+                slot,
+                monitor = %monitor,
+                told,
+                "the wallpaper was closed from the tray, closing its renderer"
+            ),
+            Self::Removed => tracing::info!(
+                slot,
+                monitor = %monitor,
+                told,
+                "the wallpaper of the monitor was removed, closing its renderer"
+            ),
+        }
     }
 }
 
@@ -6966,7 +7025,7 @@ fn handle_remove(
                     .map(|monitor| monitor.id.clone())
                     .collect();
                 for device in playing {
-                    fleet.drop_monitor(&device, ctx);
+                    fleet.drop_monitor(&device, CloseCause::Removed, ctx);
                 }
             }
             tracing::info!("the wallpaper of a monitor was removed");
@@ -6983,7 +7042,7 @@ fn handle_remove(
             fleet.placement.selected.clear();
             let playing: Vec<String> = fleet.monitors.iter().map(|monitor| monitor.id.clone()).collect();
             for device in playing {
-                fleet.drop_monitor(&device, ctx);
+                fleet.drop_monitor(&device, CloseCause::Removed, ctx);
             }
             tracing::info!("the single wallpaper was removed");
         }
@@ -7578,7 +7637,7 @@ fn plan_for(
 
 /// Close Wallpaper from the tray (D-33; legacy: "stop the engine"): a stop for this run. `monitors` are the monitors
 /// that run a wallpaper; when there is one, the renderer of every monitor closes through the close path of a monitor
-/// that lost its wallpaper (T-05-13) and the fleet places nothing until Open Wallpaper or a Use. Nothing is written:
+/// that lost its wallpaper (T-05-13; each logs the tray as the cause) and the fleet places nothing until Open Wallpaper or a Use. Nothing is written:
 /// `Library.Selected` and `Engine.DisplayAssignments` stay, so Open Wallpaper brings every monitor back with its own
 /// theme and the next start of Sucrose plays the wallpaper again. No theme or file is deleted and no C# process is
 /// touched. Returns the new tray status, `None` when nothing ran.
@@ -9921,7 +9980,7 @@ mod tests {
             .expect("an assignment")
             .time_base = Some(7);
 
-        fleet.close("D4", &ctx);
+        fleet.close("D4", CloseCause::MonitorGone, &ctx);
         assert_eq!(
             lock_assignments(&fleet.assignments)[&survivor].time_base,
             None,
@@ -9929,7 +9988,7 @@ mod tests {
         );
         assert!(fleet.time_bases.contains_key("other"));
 
-        fleet.close("D3", &ctx);
+        fleet.close("D3", CloseCause::MonitorGone, &ctx);
         assert!(
             !fleet.time_bases.contains_key("other"),
             "the last renderer of the group is gone"
@@ -10274,6 +10333,132 @@ mod tests {
     fn assigned_dir(fleet: &Fleet, monitor: &str) -> String {
         let slot = fleet.slots.slot_of(monitor).expect("a slot");
         lock_assignments(&fleet.assignments)[&slot].theme_dir.clone()
+    }
+
+    /// Collects the info events logged on the thread that runs [`info_lines_during`], one `name=value` line each.
+    #[derive(Default)]
+    struct InfoCollector(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for InfoCollector {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::INFO
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            use std::fmt::Write as _;
+            let mut line = String::new();
+            event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                let _ = write!(line, "{}={value:?} ", field.name());
+            });
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(line.trim_end().to_owned());
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Runs `run` and returns its value with the info events it logged on this thread.
+    fn info_lines_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let collector = InfoCollector::default();
+        let lines = std::sync::Arc::clone(&collector.0);
+        let value = tracing::subscriber::with_default(collector, run);
+        let lines = lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        (value, lines)
+    }
+
+    /// The lines of `lines` that carry `text`.
+    fn lines_with<'a>(lines: &'a [String], text: &str) -> Vec<&'a String> {
+        lines.iter().filter(|line| line.contains(text)).collect()
+    }
+
+    #[test]
+    fn close_line_of_a_tray_close_names_the_tray_for_each_slot_and_never_a_gone_monitor() {
+        let (mut fleet, renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "close-line-tray");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        let (status, lines) = info_lines_during(|| close_wallpapers(&[D1.to_owned(), D9.to_owned()], &mut fleet, &ctx));
+
+        assert!(status.is_some());
+        let closes = lines_with(&lines, "the wallpaper was closed from the tray, closing its renderer");
+        assert_eq!(closes.len(), 2, "one line per slot: {lines:?}");
+        for (line, monitor) in closes.iter().zip([D1, D9]) {
+            assert!(
+                line.contains("slot=") && line.contains(&format!("monitor={monitor}")),
+                "{line}"
+            );
+        }
+        assert!(lines_with(&lines, "the monitor is gone").is_empty(), "{lines:?}");
+        assert_eq!(
+            lines_with(
+                &lines,
+                "the wallpaper was closed from the tray, the settings stay as they are"
+            )
+            .len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn close_line_of_remove_wallpaper_names_the_removal_and_never_a_gone_monitor() {
+        let (mut fleet, renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "close-line-remove");
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        let (_, lines) = info_lines_during(|| handle_remove(Some(D9), &mut host, &mut fleet, &ctx));
+
+        let closes = lines_with(&lines, "the wallpaper of the monitor was removed, closing its renderer");
+        assert_eq!(closes.len(), 1, "{lines:?}");
+        assert!(
+            closes[0].contains("slot=") && closes[0].contains(&format!("monitor={D9}")),
+            "{}",
+            closes[0]
+        );
+        assert!(lines_with(&lines, "the monitor is gone").is_empty(), "{lines:?}");
+        assert!(lines_with(&lines, "closed from the tray").is_empty(), "{lines:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn close_line_of_a_monitor_that_goes_keeps_its_text_byte_for_byte() {
+        let (mut fleet, renderers, _logs, _host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "close-line-gone");
+        let supervisor = Supervisor::new(|_| {}).expect("the job object is created");
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let one = [monitor_at(D1, true, [0, 0, 1920, 1080])];
+
+        let (_, lines) = info_lines_during(|| fleet.apply_snapshot(one.to_vec(), &ctx));
+
+        let gone = lines_with(&lines, "the monitor is gone, closing its renderer");
+        assert_eq!(gone.len(), 1, "{lines:?}");
+        assert!(gone[0].contains(&format!("monitor={D9}")), "{}", gone[0]);
+        assert!(lines_with(&lines, "closed from the tray").is_empty(), "{lines:?}");
+        assert!(lines_with(&lines, "was removed, closing").is_empty(), "{lines:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
