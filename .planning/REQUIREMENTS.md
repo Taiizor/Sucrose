@@ -52,7 +52,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **DESK-06**: Wallpapers are sharp on every monitor with per-monitor DPI (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-07**: Wallpapers recover from monitor changes and shell restarts (legacy CrashExplorer) (Win ✅ · mac ? · Linux ?)
 - [x] **DESK-08**: User can toggle hiding the desktop icons (Win ✅ · mac ? · Linux ?)
-- [ ] **DESK-09**: User can set the OS wallpaper from a theme thumbnail and disable the OS slideshow (Win ✅ · mac ⚠️ · Linux ⚠️)
+- [x] **DESK-09**: User can set the OS wallpaper from a theme thumbnail and disable the OS slideshow (Win ✅ · mac ⚠️ · Linux ⚠️)
 - [ ] **DESK-10**: User can set a Video or GIF theme as the live lock and sign-in screen wallpaper with fit mode, mute and sync with the desktop (`lock-screen.md`; mechanism decided first, D-026) (Win ✅ · mac ? · Linux ?)
 - [x] **DESK-11**: User can keep the computer awake while a wallpaper runs, avoiding UAC where possible (Win ✅ · mac ✅ · Linux ✅)
 - [x] **DESK-12**: Sucrose can request the high-performance GPU (registry `UserGpuPreferences`) (Win ✅ · mac ❌ · Linux ❌)
@@ -255,7 +255,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | DESK-06 | Phase 2 | Complete |
 | DESK-07 | Phase 2 | Complete |
 | DESK-08 | Phase 5 | Complete |
-| DESK-09 | Phase 5 | Pending |
+| DESK-09 | Phase 5 | Complete |
 | DESK-10 | Phase 5 | Pending |
 | DESK-11 | Phase 5 | Complete |
 | DESK-12 | Phase 2 | Complete |
