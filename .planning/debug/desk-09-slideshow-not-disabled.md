@@ -2,15 +2,15 @@
 status: awaiting_human_verify
 trigger: "DESK-09 W2: the Windows slideshow is not turned off when Sucrose applies a wallpaper with Background Image on (05-18 F1). BackgroundType stayed 0x2; disable_slideshow does not log its per-monitor steps, so the cause is not established. Side effect W1: after a restore HKCU\\Control Panel\\Desktop\\WallPaper names Themes\\TranscodedWallpaper instead of the original file. Details in .planning/phases/05-m4-product-features/05-18-SUMMARY.md."
 created: 2026-12-05T00:36:25.606Z
-updated: 2026-12-05T01:22:03.189Z
+updated: 2026-12-05T01:22:59.298Z
 goal: find_and_fix
 ---
 
 ## Current Focus
 
 hypothesis: CONFIRMED for a slideshow made in Windows Settings (one monitor): disable_slideshow's per-monitor SetWallpaper(m, current slide) does end the slideshow (GetSlideshow S_FALSE/0 items at once, no tick in 130 s, Settings shows Picture), but the shell writes BackgroundType (and the DSS_SLIDESHOW bit of GetStatus) after SetWallpaper returned: still 2/3 at +32 ms, 0/1 at +3 s. The re-check runs within milliseconds of the last set, reads 2 and reports "still a slideshow": a false failure on every Settings-made slideshow
-test: fix = after the sets, read the same signal the gate reads (slideshow_active) until it says off, bounded (5 s, every 100 ms; no wait when nothing was set); unit tests on a pure settle() with a fake reader and clock; fmt, clippy -D warnings, cargo test --workspace; then a human-verify CHECKPOINT on the real desktop (the orchestrator asks)
-expecting: Settings-made slideshow -> Ok after about 0.2-1.2 s (slideshow.ini rewritten at 01:02:04 for a set at 01:02:03.77), toggle accepted, BT 0, no tick; a state whose BackgroundType never leaves 2 (05-18) -> Err after 5 s as before, with the shell's view (status, slideshow images) in the debug line
+test: (fix applied, commit b8b1bda1; unit tests pass) human-verify CHECKPOINT on the real desktop with the fixed release build: slideshow made in Windows Settings with DISPLAY9 off, then the Settings app CLOSED (SystemSettings.exe not running) before the Windows Slideshow row is turned on with a wallpaper applied and Background Image off. Competing H6: BackgroundType 2 -> 0 is written by the open Settings app, not by explorer (Settings may have been open in experiment step 3; in 05-18 it probably was not, and BackgroundType stayed 2): with Settings closed H6 predicts the row is refused after 5 s with BackgroundType still 2, the async-shell hypothesis predicts off=true within about 1 s
+expecting: pass = no save-failed toast, the row stays on, "os slideshow disable checked ... off=true waited_ms<5000", BackgroundType 0, GetStatus 1, GetSlideshow S_FALSE 0, no tick in a 70 s watch, Settings shows Picture when opened afterwards. Refused with BackgroundType 2 at the bound => H6 (read BackgroundType again after the maintainer opens the Settings Background page: 2 -> 0 then confirms H6; the success signal must then change, e.g. to the shell's GetSlideshow/GetStatus, and the 05-18 failure is explained by it)
 next_action: return CHECKPOINT REACHED (human-verify): fixed release build on a slideshow made in Windows Settings (DISPLAY9 off), Windows Slideshow row turned on with a wallpaper applied; expect no toast, "os slideshow disable checked ... off=true", BackgroundType 0, no tick in the watch; restore by the maintainer's own pick in Settings and DISPLAY9 back on
 bug_class: Bohrbug (deterministic: the re-check always precedes the shell's asynchronous write)
 reasoning_checkpoint:
