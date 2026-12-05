@@ -73,6 +73,7 @@ Run by the maintainer and the orchestrator (I read the record, I did not run the
 
 ## Step results
 
+- **Ready gate (Task 2, 2026-12-04T22:16Z):** before S0's lock, the gate message showed the maintainer in Turkish the recovery section of `05-19-LOCKSCREEN-RUNBOOK.md`, with the path to the whole runbook: in a VM, go back to the checkpoint; the DLL is inert 30 minutes after the install (the dead-man timer); on a PC that still starts, `.\spike.exe uninstall --purge` in an elevated terminal or a restore point; if sign-in breaks, the Command Prompt of the Windows Recovery Environment with `reg load HKLM\OFFSOFT <sürücü>:\Windows\System32\config\SOFTWARE` (sürücü: drive), the two `reg delete` commands for the spike CLSID `{5C5047F6-977C-449E-9D72-B73D5EB9B72F}` (named, not spelled out; the runbook has them in full), `reg unload HKLM\OFFSOFT` and a restart. Nothing ran before the replies to the gate.
 - **S0** (2026-12-04T22:42Z, `.\spike.exe s0 test-lockscreen.png`, no admin, exit 0): `SetImageFileAsync completed for ...\test-lockscreen.png`; the previous picture was reported as none, although the maintainer had answered at the gate that their lock screen shows their own picture ("Onay, resim"): `LockScreen.OriginalImageFile` returned nothing before S0 and again after they had put their picture back (p3-status.txt), so the previous choice is known only from their answer (a spike defect for Round F, recorded in the D-055 correction). After Win+L the maintainer saw the test picture. Setting the picture passed; reading the previous one did not.
 - **CL1:** done by two `reg delete ... /f` commands (the Credential Providers key and the CLSID key of `{7C4B13B8-439D-4F18-A7F0-18DCEE32A001}`) in the maintainer's elevated terminal, no `.reg` backup, at their request. Read-back by the orchestrator and by my final status: both keys absent.
 - **SB0:** `rundll32.exe user32.dll,LockWorkStation` in Windows Sandbox showed the Sandbox's own lock screen. Passed; Sandbox counted as the VM (D-16).
@@ -123,7 +124,7 @@ None (docs only).
 
 ## Threat Flags
 
-None. T-05-39: S1 ran in a Sandbox, not on the PC; S1-host was offered against the branch rule (deviation 4) and declined; the maintainer's sign-in was never at risk and the spike was never installed on the host. T-05-40: the legacy registration was removed by the maintainer's own elevated step; the plan's backup mitigation was waived by the maintainer (deviation 1).
+None. T-05-39: the runbook's recovery section was shown at the ready gate before any lock; S1 ran in a Sandbox, not on the PC; S1-host was offered against the branch rule (deviation 4) and declined; the maintainer's sign-in was never at risk and the spike was never installed on the host. T-05-40: the legacy registration was removed by the maintainer's own elevated step; the plan's backup mitigation was waived by the maintainer (deviation 1).
 
 ## Names later plans rely on
 
