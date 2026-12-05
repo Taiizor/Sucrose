@@ -118,16 +118,27 @@ jobs:
           }
           cmake --version
           ninja --version
-      # Restore below the rust-cache step: on a partial match rust-cache pre-cleans target/ and would delete a restored dist with old file times.
+      # Restore below the rust-cache step: on a partial match rust-cache pre-cleans target/ and deletes every file outside
+      # the profiles' build, deps and .fingerprint folders, whatever its age, so it would wipe a dist restored before it.
       - name: Restore the pinned CEF
         id: cef-cache
         if: matrix.cef
         uses: actions/cache/restore@v6
         with:
+          # actions/cache globs these paths without implicit descendants, so the exclusion never applies and the entry would
+          # hold downloads/ too; the step before the save deletes it instead. The list is part of the cache version (restore
+          # and save need the same one) and editing it orphans every entry, so change it only together with a CEF pin bump.
           path: |
             target/engines/cef
             !target/engines/cef/downloads
-          key: cef-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
+          # Bump vN when what fetch-engines writes under target/engines/cef changes (the extracted tree, archive.json, the
+          # .verified marker) or how fetch_cef decides a dist is up to date: an exact hit skips the save and keys never change,
+          # so a missed bump reuses the old tree or re-extracts it on every run. Runtime placement does not change the dist.
+          key: cef-dist-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
+          # One-time migration from the key that also hashed fetch_engines.rs: it matches only while that file is unchanged
+          # and the old entries exist. Remove it once a develop-rust run has saved cef-dist-v1 for all three arches.
+          restore-keys: |
+            cef-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml', 'xtask/src/fetch_engines.rs') }}
       # Runs on every CEF job, also after a cache hit, where it only finds the dist up to date and places its runtime files
       # next to target/<profile> and target/<triple>/<profile>: rust-cache deletes the files beside the executables before
       # it saves, and the cef-dll-sys build script, the only other step that places them, does not run again when the
@@ -135,6 +146,12 @@ jobs:
       - name: Fetch the pinned CEF and place its runtime
         if: matrix.cef
         run: cargo xtask fetch-engines --engine cef --arch ${{ matrix.arch }}
+      # Keeps the saved entry to the extracted dist (the archive was about half of it, see the path comment above); a dist
+      # that fetch-engines rejects under an existing key then downloads the archive again.
+      - name: Drop the CEF archive before saving
+        if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target/engines/cef/downloads
       # Saved right after a successful fetch (only a verified dist) and before clippy and the tests, so their failure does not lose it.
       - name: Save the pinned CEF
         if: matrix.cef && steps.cef-cache.outputs.cache-hit != 'true'
