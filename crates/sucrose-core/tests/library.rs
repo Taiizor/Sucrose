@@ -8,8 +8,8 @@ use std::{
 use serde_json::json;
 use sucrose_core::{
     library::{
-        Compatibility, CorruptReason, LibraryTheme, Scan, display_description, display_title, is_url, scan, search,
-        sort,
+        Compatibility, CorruptReason, LibraryTheme, Scan, check_theme, display_description, display_title, is_staging,
+        is_url, scan, search, sort,
     },
     paths::legacy_setting_dir,
     settings::{SortKind, SortMode},
@@ -456,4 +456,71 @@ fn real_library() {
         scan.ignored
     );
     assert!(!scan.themes.is_empty(), "no theme found in {location}");
+}
+
+#[test]
+fn a_staging_folder_is_neither_a_theme_nor_corrupt() {
+    let scratch = Scratch::new("staging");
+    let library = scratch.library_of(&[("Good", "Good", "d", json!([]), json!(null))]);
+    // A half copied theme (nothing but a thumbnail) and an empty one: both are being installed.
+    let half = library.join("ABCDEFGHIJKLMNOPQRSTUVWXY.tmp");
+    fs::create_dir_all(&half).expect("create staging folder");
+    fs::write(half.join("th.jpg"), b"x").expect("write file");
+    fs::create_dir_all(library.join("another.TMP")).expect("create staging folder");
+    // A folder that only has tmp inside its name is a folder like any other.
+    fs::create_dir_all(library.join("tmp-theme")).expect("create folder");
+
+    let scan = scan(library, &app_version()).expect("scans");
+
+    assert_eq!(folders(&scan.themes), ["Good"]);
+    let corrupt: Vec<&str> = scan.corrupt.iter().map(|c| c.folder.as_str()).collect();
+    assert_eq!(corrupt, ["tmp-theme"]);
+    assert_eq!(scan.ignored, 2);
+}
+
+#[test]
+fn maintain_leaves_a_staging_folder_alone() {
+    // The clean-up of corrupt themes works from the scan's corrupt list; a staging folder that holds a broken theme is
+    // never in it, so a theme that is being installed is never removed (the service test of library_ops repeats it).
+    let scratch = Scratch::new("staging-maintain");
+    let library = scratch.library_of(&[]);
+    let staged = library.join("KEY.tmp");
+    fs::create_dir_all(&staged).expect("create staging folder");
+    fs::write(staged.join("SucroseInfo.json"), "{ broken").expect("write broken info");
+
+    let scan = scan(library, &app_version()).expect("scans");
+
+    assert!(scan.corrupt.is_empty());
+    assert!(scan.themes.is_empty());
+    assert!(staged.join("SucroseInfo.json").is_file());
+}
+
+#[test]
+fn the_staging_name_is_a_tmp_suffix_in_any_case() {
+    assert!(is_staging("KEY.tmp"));
+    assert!(is_staging("KEY.TMP"));
+    assert!(is_staging(".tmp"));
+    assert!(!is_staging("tmp"));
+    assert!(!is_staging("a.tmp.b"));
+    assert!(!is_staging("tmp-theme"));
+    assert!(!is_staging("é"));
+}
+
+#[test]
+fn check_theme_judges_a_staged_folder_as_the_scan_does() {
+    let scratch = Scratch::new("check-theme");
+    let library = scratch.library_of(&[("Good", "Good", "d", json!([]), json!(null))]);
+    let theme = check_theme(&library.join("Good"), &app_version()).expect("a whole theme");
+    assert_eq!(theme.folder, "Good");
+    assert_eq!(theme.compatibility, Compatibility::Compatible);
+
+    fs::remove_file(library.join("Good").join("pv.gif")).expect("remove the preview");
+    assert_eq!(
+        check_theme(&library.join("Good"), &app_version()).expect_err("no preview"),
+        CorruptReason::PreviewMissing
+    );
+    assert_eq!(
+        check_theme(&library.join("Absent"), &app_version()).expect_err("no folder"),
+        CorruptReason::InfoMissing
+    );
 }

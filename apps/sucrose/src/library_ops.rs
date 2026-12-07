@@ -682,6 +682,25 @@ mod tests {
     }
 
     #[test]
+    fn maintain_leaves_a_staging_folder_alone() {
+        // An install stages its theme in `<key>.tmp`: broken or half copied while it runs, and never the bin's to take.
+        let scratch = Scratch::new("corrupt-staging");
+        let input = corrupt_scene(&scratch);
+        corrupt_folder(&scratch.path("Library"), "ABCDEFGHIJKLMNOPQRSTUVWXY.tmp");
+        let bin = Recorder::default();
+
+        let (report, _) = maintain(&input, &bin);
+
+        assert_eq!(bin.names(), ["bad-one", "bad-two"], "the staging folder is not corrupt");
+        assert_eq!((report.corrupt_moved, report.corrupt_skipped), (2, 0));
+        assert!(
+            scratch
+                .path("Library/ABCDEFGHIJKLMNOPQRSTUVWXY.tmp/readme.txt")
+                .is_file()
+        );
+    }
+
+    #[test]
     fn corrupt_error_from_the_bin_counts_as_skipped_and_keeps_the_folder() {
         let scratch = Scratch::new("corrupt-fail");
         let input = corrupt_scene(&scratch);
