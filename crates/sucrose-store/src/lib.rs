@@ -10,6 +10,7 @@
 //! modified time for the index, the folder's for a card, against the `Portal.StoreDuration` hours.
 
 pub mod cache;
+pub mod install;
 
 use std::{
     collections::HashMap,

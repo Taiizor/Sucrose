@@ -233,6 +233,14 @@ pub enum PortalRequest {
         /// The card whose preview is wanted.
         card: StoreCardRef,
     },
+    /// Install this store theme into the library (Round B, STOR-04): the service lists its folder on Soferity, downloads it
+    /// into `Cache/Store/Temporary/<key>`, stages it as `<library>/<key>.tmp`, checks it, marks it and renames it, and answers
+    /// with [`PortalEvent::StoreInstall`] stages. A card that is being installed is not installed twice. Appended after
+    /// [`PortalRequest::StorePreview`].
+    StoreInstall {
+        /// The card to install.
+        card: StoreCardRef,
+    },
 }
 
 impl PortalRequest {
@@ -269,6 +277,7 @@ impl PortalRequest {
             Self::StoreRefresh => "StoreRefresh",
             Self::StoreCards { .. } => "StoreCards",
             Self::StorePreview { .. } => "StorePreview",
+            Self::StoreInstall { .. } => "StoreInstall",
         }
     }
 }
@@ -442,6 +451,48 @@ pub enum PortalEvent {
         /// Whether the preview file is in the cache now.
         ready: bool,
     },
+    /// Where a [`PortalRequest::StoreInstall`] is: downloading (with a percent that changes at most four times a second),
+    /// done (the theme is in the library under `folder`) or failed (nothing of the theme is left). Appended after
+    /// [`PortalEvent::StorePreview`].
+    StoreInstall {
+        /// The card.
+        card: StoreCardRef,
+        /// The stage.
+        stage: StoreInstallView,
+    },
+}
+
+/// Where a store install is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum StoreInstallView {
+    /// The files are being downloaded.
+    Downloading {
+        /// How far, from 0 to 99.
+        percent: u8,
+    },
+    /// The theme is in the library.
+    Done {
+        /// The name of the theme's folder in the library.
+        folder: String,
+    },
+    /// The install failed and left nothing behind.
+    Failed(StoreInstallFailure),
+}
+
+/// Why a store install failed.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreInstallFailure {
+    /// The network or the Soferity host cannot be reached.
+    Offline,
+    /// A request failed or a download broke off.
+    Download,
+    /// The store's answer was refused (an entry that is not allowed, a file of another size than listed) or the downloaded
+    /// theme is not a usable theme.
+    Integrity,
+    /// The library folder could not take the theme (copying, marking or renaming failed).
+    Library,
+    /// The theme needs a newer Sucrose than this one.
+    Incompatible,
 }
 
 /// The most cards one [`PortalRequest::StoreCards`] is taken for; a page of the store shows fewer.
@@ -1786,6 +1837,12 @@ mod tests {
                     key: String::new(),
                 },
             },
+            PortalRequest::StoreInstall {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1896,6 +1953,13 @@ mod tests {
                     key: String::new(),
                 },
                 ready: false,
+            },
+            PortalEvent::StoreInstall {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+                stage: StoreInstallView::Downloading { percent: 0 },
             },
         ];
         for (expected, event) in events.iter().enumerate() {
@@ -2642,6 +2706,7 @@ mod tests {
             PortalRequest::StoreRefresh,
             PortalRequest::StoreCards { cards: cards.clone() },
             PortalRequest::StorePreview { card: cards[1].clone() },
+            PortalRequest::StoreInstall { card: cards[0].clone() },
         ] {
             let bytes = postcard::to_stdvec(&request).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
@@ -2652,6 +2717,10 @@ mod tests {
         );
         assert_eq!(PortalRequest::StoreRefresh.kind(), "StoreRefresh");
         assert_eq!(PortalRequest::StoreCards { cards: cards.clone() }.kind(), "StoreCards");
+        assert_eq!(
+            PortalRequest::StoreInstall { card: cards[0].clone() }.kind(),
+            "StoreInstall"
+        );
         let mut events = vec![
             PortalEvent::StoreCard {
                 card: cards[0].clone(),
@@ -2662,6 +2731,22 @@ mod tests {
                 ready: true,
             },
         ];
+        for stage in [
+            StoreInstallView::Downloading { percent: 42 },
+            StoreInstallView::Done {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            },
+            StoreInstallView::Failed(StoreInstallFailure::Offline),
+            StoreInstallView::Failed(StoreInstallFailure::Download),
+            StoreInstallView::Failed(StoreInstallFailure::Integrity),
+            StoreInstallView::Failed(StoreInstallFailure::Library),
+            StoreInstallView::Failed(StoreInstallFailure::Incompatible),
+        ] {
+            events.push(PortalEvent::StoreInstall {
+                card: cards[0].clone(),
+                stage,
+            });
+        }
         for stage in [StoreStageView::Full, StoreStageView::Broken, StoreStageView::Unknown] {
             for source in [None, Some(StoreIndexSource::Store), Some(StoreIndexSource::Pattern)] {
                 events.push(PortalEvent::StoreIndex(StoreIndexView { stage, source }));

@@ -32,7 +32,8 @@ use sucrose_ipc::{
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
         MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, StartupMode, UseOutcome, UseRefusal,
+        RuleState, RuntimeState, SettingChange, StartupMode, StoreInstallFailure, StoreInstallView, UseOutcome,
+        UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3046,6 +3047,33 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 user_agent: host.settings().general.user_agent.clone(),
                                             },
                                         );
+                                    }
+                                }
+                                PortalRequest::StoreInstall { card } => {
+                                    // The library folder is read from the settings now, so a move of the library that
+                                    // happens later does not change where this install goes.
+                                    let library = legacy_root
+                                        .as_deref()
+                                        .map(|root| host.settings().library_location(root));
+                                    match (take_preview(card.clone()), library) {
+                                        (Some(card), Some(library)) => store.install(
+                                            card,
+                                            library,
+                                            StoreParams {
+                                                hours: host.settings().portal.store_duration,
+                                                user_agent: host.settings().general.user_agent.clone(),
+                                            },
+                                        ),
+                                        (_, library) => {
+                                            tracing::info!(
+                                                reason = if library.is_none() { "no library" } else { "name too long" },
+                                                "store install failed"
+                                            );
+                                            portals.send(PortalEvent::StoreInstall {
+                                                card,
+                                                stage: StoreInstallView::Failed(StoreInstallFailure::Library),
+                                            });
+                                        }
                                     }
                                 }
                                 PortalRequest::SnoozeFallback { engine } => {

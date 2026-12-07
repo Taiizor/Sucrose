@@ -9,20 +9,38 @@
 //!
 //! What touches the network and the disk is behind [`StoreFetch`], so the queue, the coalescing and the end of the worker
 //! are tested with a fake; [`SystemStore`] calls `sucrose-store`.
+//!
+//! An install (STOR-04) runs on a thread of its own, one at a time, so the minutes a large theme takes never stop the cards
+//! and the previews of the page; the worker stays alive while an install runs. [`install_theme`] is the whole install: it
+//! stages the download in `Cache/Store/Temporary/<key>` and the library's `<key>.tmp` folder, and every failure removes both,
+//! so the library holds a theme only when it is whole, checked and marked.
 
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
+use sucrose_core::{
+    library::{Compatibility, STAGING_SUFFIX, check_theme},
+    store_marker::{STORE_MARKER, StoreMarker, now_iso, write_marker},
+    theme::{SucroseInfo, read_info},
+    version::app_version,
+};
 use sucrose_http::Client;
 use sucrose_ipc::portal::{
-    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
+    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
+    StoreInstallView, StoreStageView,
 };
-use sucrose_store::{CacheLayout, CardOutcome, IndexKind, IndexOutcome, SOFERITY, Stage, StoreIndex, WallpaperEntry};
+use sucrose_store::{
+    CacheLayout, CardOutcome, IndexKind, IndexOutcome, SOFERITY, Stage, StoreIndex, WallpaperEntry,
+    install::{InstallError, download_theme, install_key},
+};
+
+use crate::library_ops::copy_tree;
 
 /// The most card refs the worker keeps queued; when more arrive the oldest are dropped.
 pub const MAX_QUEUED_CARDS: usize = 200;
@@ -46,6 +64,20 @@ pub trait StoreFetch: Sync {
 
     /// Makes the hover preview of one wallpaper available in `Cache/Store/Temporary` unless a fresh one is there.
     fn preview(&self, category: &str, wallpaper: &WallpaperEntry, hours: u8) -> Result<PathBuf, Stage>;
+
+    /// `Cache/Store/Temporary`, where installs download; `None` when the app has no data folder.
+    fn temporary_dir(&self) -> Option<PathBuf>;
+
+    /// The card's cached `SucroseInfo.json`; `None` when it is not there or not valid.
+    fn card_info(&self, category: &str, wallpaper: &WallpaperEntry) -> Option<SucroseInfo>;
+
+    /// Lists and downloads the theme of `wallpaper` into `dest`, reporting a percent as it goes; returns the bytes written.
+    fn download(
+        &self,
+        wallpaper: &WallpaperEntry,
+        dest: &Path,
+        progress: &mut dyn FnMut(u8),
+    ) -> Result<u64, InstallError>;
 }
 
 /// The settings a store job reads when it starts.
@@ -78,7 +110,17 @@ struct State {
     preview: Option<StoreCardRef>,
     /// The index the last refresh showed; one byte that outlives the worker.
     shown: Option<IndexKind>,
+    /// The installs that wait for their turn, oldest first.
+    installs: VecDeque<InstallRequest>,
+    /// The card being installed now; the worker does not end while there is one.
+    installing: Option<StoreCardRef>,
     params: StoreParams,
+}
+
+/// An install the Portal asked for: the card and the library folder the settings named when it asked.
+struct InstallRequest {
+    card: StoreCardRef,
+    library: PathBuf,
 }
 
 struct Shared {
@@ -115,6 +157,8 @@ impl StoreWorker {
                     in_flight: Vec::new(),
                     preview: None,
                     shown: None,
+                    installs: VecDeque::new(),
+                    installing: None,
                     params: StoreParams {
                         hours: 3,
                         user_agent: String::new(),
@@ -204,6 +248,39 @@ impl StoreWorker {
         }
     }
 
+    /// Queues the install of one card into `library`. A card that is queued or being installed is not queued twice (a second
+    /// click is ignored); the installs run one after the other.
+    pub fn install(&self, card: StoreCardRef, library: PathBuf, params: StoreParams) {
+        let refused = {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return;
+            }
+            if state.installing.as_ref() == Some(&card) || state.installs.iter().any(|request| request.card == card) {
+                tracing::debug!(category = %card.category, key = %card.key, "a store install of this card is already queued");
+                return;
+            }
+            state.params = params;
+            state.installs.push_back(InstallRequest {
+                card: card.clone(),
+                library,
+            });
+            if self.ensure_running(&mut state) {
+                None
+            } else {
+                state.installs.pop_back();
+                Some(card)
+            }
+        };
+        match refused {
+            None => self.shared.wake.notify_all(),
+            Some(card) => (self.report)(PortalEvent::StoreInstall {
+                card,
+                stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+            }),
+        }
+    }
+
     /// The service closes: the worker ends after its current job and takes no new work.
     pub fn stop(&self) {
         lock(&self.shared).stopping = true;
@@ -221,7 +298,7 @@ impl StoreWorker {
         let idle = self.idle;
         let spawned = thread::Builder::new()
             .name("store".to_owned())
-            .spawn(move || run(&shared, &*make, &*report, idle));
+            .spawn(move || run(&shared, &make, &report, idle));
         match spawned {
             Ok(_) => {
                 state.running = true;
@@ -282,6 +359,10 @@ enum Job {
         hours: u8,
         shown: Option<IndexKind>,
     },
+    Install {
+        request: InstallRequest,
+        shown: Option<IndexKind>,
+    },
     End,
 }
 
@@ -311,6 +392,16 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 hours: state.params.hours,
             };
         }
+        // An install the person asked for starts at once, on a thread of its own; one runs at a time.
+        if state.installing.is_none()
+            && let Some(request) = state.installs.pop_front()
+        {
+            state.installing = Some(request.card.clone());
+            return Job::Install {
+                request,
+                shown: state.shown,
+            };
+        }
         // A hover waits for a person: its preview goes before the cards of the page.
         if let Some(card) = state.preview.take() {
             return Job::Preview {
@@ -329,6 +420,16 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 shown: state.shown,
             };
         }
+        if state.installing.is_some() {
+            // The worker is not idle while an install runs; its end wakes this loop and the idle time starts then.
+            deadline = None;
+            state = shared
+                .wake
+                .wait_timeout(state, Duration::from_millis(500))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            continue;
+        }
         let limit = *deadline.get_or_insert_with(|| Instant::now() + idle);
         let now = Instant::now();
         if now >= limit {
@@ -343,7 +444,9 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
     }
 }
 
-fn run(shared: &Shared, make: &Make, report: &Report, idle: Duration) {
+fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idle: Duration) {
+    let make: &Make = &**make_arc;
+    let report: &Report = &**report_arc;
     let _panic_mark = PanicMark(shared);
     tracing::info!("store worker started");
     let user_agent = lock(shared).params.user_agent.clone();
@@ -372,6 +475,7 @@ fn run(shared: &Shared, make: &Make, report: &Report, idle: Duration) {
                     report(PortalEvent::StoreIndex(view));
                 }
             }
+            Job::Install { request, shown } => start_install(shared, make_arc, report_arc, request, shown),
             Job::Preview { card, hours, shown } => {
                 if index.is_none() {
                     index = load_shown(&*fetch, shown);
@@ -409,6 +513,229 @@ fn run(shared: &Shared, make: &Make, report: &Report, idle: Duration) {
     drop(index);
     drop(fetch);
     tracing::info!("store worker stopped");
+}
+
+/// Marks the install as finished when its thread ends, also by a panic, and wakes the worker so the next install starts and
+/// the idle time begins.
+struct InstallMark(Arc<Shared>);
+
+impl Drop for InstallMark {
+    fn drop(&mut self) {
+        lock(&self.0).installing = None;
+        self.0.wake.notify_all();
+    }
+}
+
+/// Starts the thread of one install. The thread builds its own steps (its own HTTP client), so the worker's card and preview
+/// jobs go on while it runs.
+fn start_install(
+    shared: &Arc<Shared>,
+    make: &Arc<Make>,
+    report: &Arc<Report>,
+    request: InstallRequest,
+    shown: Option<IndexKind>,
+) {
+    let user_agent = lock(shared).params.user_agent.clone();
+    let (thread_shared, thread_make, thread_report) = (Arc::clone(shared), Arc::clone(make), Arc::clone(report));
+    let card = request.card.clone();
+    let spawned = thread::Builder::new().name("store-install".to_owned()).spawn(move || {
+        let _mark = InstallMark(Arc::clone(&thread_shared));
+        let fetch = thread_make(&user_agent);
+        run_install(&*fetch, shown, &request, &*thread_report);
+    });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "cannot start the store install thread");
+        lock(shared).installing = None;
+        report(PortalEvent::StoreInstall {
+            card,
+            stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+        });
+    }
+}
+
+/// How often at most a percent is sent to the Portal.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// Sends a [`StoreInstallView::Downloading`] for a percent that changed, at most four times a second.
+fn progress_sender<'a>(card: &'a StoreCardRef, report: &'a dyn Fn(PortalEvent)) -> impl FnMut(u8) + 'a {
+    let mut last: Option<(Instant, u8)> = None;
+    move |percent| {
+        let now = Instant::now();
+        let due = last.is_none_or(|(at, sent)| sent != percent && now.duration_since(at) >= PROGRESS_EVERY);
+        if due {
+            last = Some((now, percent));
+            report(PortalEvent::StoreInstall {
+                card: card.clone(),
+                stage: StoreInstallView::Downloading { percent },
+            });
+        }
+    }
+}
+
+/// Runs one install and tells the Portal how it ended.
+fn run_install(fetch: &dyn StoreFetch, shown: Option<IndexKind>, request: &InstallRequest, report: &Report) {
+    let card = &request.card;
+    let wallpaper = load_shown(fetch, shown).and_then(|index| index.find(&card.category, &card.key).cloned());
+    let result = match wallpaper {
+        Some(wallpaper) => {
+            let mut progress = progress_sender(card, report);
+            install_theme(fetch, &request.library, card, &wallpaper, &mut progress)
+        }
+        None => {
+            tracing::info!(reason = "not listed", "store install failed");
+            Err(StoreInstallFailure::Download)
+        }
+    };
+    let stage = match result {
+        Ok(folder) => StoreInstallView::Done { folder },
+        Err(failure) => StoreInstallView::Failed(failure),
+    };
+    report(PortalEvent::StoreInstall {
+        card: card.clone(),
+        stage,
+    });
+}
+
+const fn failure_text(failure: StoreInstallFailure) -> &'static str {
+    match failure {
+        StoreInstallFailure::Offline => "offline",
+        StoreInstallFailure::Download => "download",
+        StoreInstallFailure::Integrity => "integrity",
+        StoreInstallFailure::Library => "library",
+        StoreInstallFailure::Incompatible => "incompatible",
+    }
+}
+
+/// What a failed download means for the user: an unreachable network is Offline, another failed request Download, a refused
+/// answer Integrity and a file the disk would not take Library.
+fn download_failure(error: &InstallError) -> StoreInstallFailure {
+    match error {
+        _ if error.is_unreachable() => StoreInstallFailure::Offline,
+        InstallError::Http(_) => StoreInstallFailure::Download,
+        InstallError::Refused(_) => StoreInstallFailure::Integrity,
+        InstallError::Io(_) => StoreInstallFailure::Library,
+    }
+}
+
+/// Removes what an install staged: the download folder `Temporary/<key>` and the library's `<key>.tmp`. Only these two
+/// names are touched (the key is new, so nothing else is under them); a preview file of the same Temporary folder is not.
+fn remove_staging(download: &Path, staging: &Path) {
+    for path in [download, staging] {
+        let removed = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
+            tracing::warn!(%error, "a store install staging folder could not be removed");
+        }
+    }
+}
+
+/// Installs the theme of `wallpaper` into `library` and returns the folder name it got there (STOR-04, FMT-05):
+///
+/// 1. a theme whose cached `SucroseInfo.json` says it needs a newer app is refused before any request;
+/// 2. a key of 25 letters and digits that no library folder, `<key>.tmp` or download folder uses is picked;
+/// 3. the files are downloaded into `Temporary/<key>`, copied into `<library>/<key>.tmp` and checked with the library's own
+///    rules (a staged theme that needs a newer app is refused too);
+/// 4. `SucroseStore.json` is written last, and the folder is renamed to `<key>`.
+///
+/// Every failure removes the download folder and the staging folder, so the library never holds a partial theme. Nothing of
+/// the theme is run or opened.
+pub fn install_theme(
+    fetch: &dyn StoreFetch,
+    library: &Path,
+    card: &StoreCardRef,
+    wallpaper: &WallpaperEntry,
+    progress: &mut dyn FnMut(u8),
+) -> Result<String, StoreInstallFailure> {
+    let fail = |failure: StoreInstallFailure| {
+        tracing::info!(reason = failure_text(failure), "store install failed");
+        failure
+    };
+    let app = app_version();
+    if fetch
+        .card_info(&card.category, wallpaper)
+        .is_some_and(|info| info.app_version > app)
+    {
+        return Err(fail(StoreInstallFailure::Incompatible));
+    }
+    let Some(temporary) = fetch.temporary_dir() else {
+        return Err(fail(StoreInstallFailure::Library));
+    };
+    for folder in [library, temporary.as_path()] {
+        if let Err(error) = fs::create_dir_all(folder) {
+            tracing::warn!(%error, "a store install folder could not be created");
+            return Err(fail(StoreInstallFailure::Library));
+        }
+    }
+    let key = install_key(|key| {
+        library.join(key).exists()
+            || library.join(format!("{key}{STAGING_SUFFIX}")).exists()
+            || temporary.join(key).exists()
+    });
+    tracing::info!(key = %key, "store install started");
+    let download = temporary.join(&key);
+    let staging = library.join(format!("{key}{STAGING_SUFFIX}"));
+    match stage_theme(fetch, library, &download, &staging, &key, card, wallpaper, progress) {
+        Ok(()) => {
+            // The staged copy is in the library now; the download folder is only a leftover.
+            if let Err(error) = fs::remove_dir_all(&download) {
+                tracing::warn!(%error, "the store download folder could not be removed");
+            }
+            tracing::info!(folder = %key, "store install done");
+            Ok(key)
+        }
+        Err(failure) => {
+            remove_staging(&download, &staging);
+            Err(fail(failure))
+        }
+    }
+}
+
+/// The steps of an install that leave something behind when they fail: download, copy, check, mark, rename.
+#[allow(clippy::too_many_arguments, reason = "the steps share the names one install picked")]
+fn stage_theme(
+    fetch: &dyn StoreFetch,
+    library: &Path,
+    download: &Path,
+    staging: &Path,
+    key: &str,
+    card: &StoreCardRef,
+    wallpaper: &WallpaperEntry,
+    progress: &mut dyn FnMut(u8),
+) -> Result<(), StoreInstallFailure> {
+    fetch.download(wallpaper, download, progress).map_err(|error| {
+        tracing::debug!(%error, "the store theme could not be downloaded");
+        download_failure(&error)
+    })?;
+    copy_tree(download, staging).map_err(|error| {
+        tracing::warn!(%error, "the store theme could not be copied into the library");
+        StoreInstallFailure::Library
+    })?;
+    let theme = check_theme(staging, &app_version()).map_err(|reason| {
+        tracing::debug!(?reason, "the downloaded store theme is not a usable theme");
+        StoreInstallFailure::Integrity
+    })?;
+    if matches!(theme.compatibility, Compatibility::NeedsNewerApp { .. }) {
+        return Err(StoreInstallFailure::Incompatible);
+    }
+    let marker = StoreMarker {
+        category: card.category.clone(),
+        key: card.key.clone(),
+        source: wallpaper.source.clone(),
+        version: theme.info.version.to_string(),
+        installed_at: now_iso(),
+    };
+    write_marker(staging, &marker).map_err(|error| {
+        tracing::warn!(%error, file = STORE_MARKER, "the store marker could not be written");
+        StoreInstallFailure::Library
+    })?;
+    fs::rename(staging, library.join(key)).map_err(|error| {
+        tracing::warn!(%error, "the staged store theme could not be renamed");
+        StoreInstallFailure::Library
+    })
 }
 
 fn view_of(outcome: &IndexOutcome) -> StoreIndexView {
@@ -583,6 +910,32 @@ impl StoreFetch for SystemStore {
             SystemTime::now(),
         )
     }
+
+    fn temporary_dir(&self) -> Option<PathBuf> {
+        self.layout.as_ref().map(CacheLayout::temporary_dir)
+    }
+
+    fn card_info(&self, category: &str, wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
+        let dir = self.layout.as_ref()?.card_dir(category, &wallpaper.key)?;
+        read_info(&dir).ok()
+    }
+
+    fn download(
+        &self,
+        wallpaper: &WallpaperEntry,
+        dest: &Path,
+        progress: &mut dyn FnMut(u8),
+    ) -> Result<u64, InstallError> {
+        download_theme(
+            &self.client,
+            SOFERITY,
+            &wallpaper.source,
+            &wallpaper.key,
+            dest,
+            wallpaper.size,
+            progress,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -609,7 +962,16 @@ mod tests {
         max_active: AtomicU32,
         fetched_cards: Mutex<Vec<String>>,
         previews: Mutex<Vec<String>>,
+        /// The download folder of the installs a test runs.
+        install_temp: Mutex<Option<PathBuf>>,
+        /// What a download does; none writes nothing and succeeds.
+        download: Mutex<Option<Arc<DownloadFn>>>,
+        downloads: AtomicU32,
+        downloads_active: AtomicU32,
+        downloads_max: AtomicU32,
     }
+
+    type DownloadFn = dyn Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + Send + Sync;
 
     /// A refresh that waits: it says it started and then blocks until the test lets it go.
     struct Gate {
@@ -693,6 +1055,30 @@ mod tests {
                 .expect("previews")
                 .push(wallpaper.key.clone());
             Ok(PathBuf::from(format!("Preview-{}", wallpaper.key)))
+        }
+
+        fn temporary_dir(&self) -> Option<PathBuf> {
+            self.counters.install_temp.lock().expect("temp").clone()
+        }
+
+        fn card_info(&self, _category: &str, _wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
+            None
+        }
+
+        fn download(
+            &self,
+            _wallpaper: &WallpaperEntry,
+            dest: &Path,
+            progress: &mut dyn FnMut(u8),
+        ) -> Result<u64, InstallError> {
+            let counters = &self.counters;
+            counters.downloads.fetch_add(1, Ordering::SeqCst);
+            let active = counters.downloads_active.fetch_add(1, Ordering::SeqCst) + 1;
+            counters.downloads_max.fetch_max(active, Ordering::SeqCst);
+            let behavior = counters.download.lock().expect("download").clone();
+            let result = behavior.map_or(Ok(0), |behavior| behavior(dest, progress));
+            counters.downloads_active.fetch_sub(1, Ordering::SeqCst);
+            result
         }
     }
 
@@ -1063,5 +1449,659 @@ mod tests {
 
         assert_eq!(index_events(&rig), 1);
         assert_eq!(rig.counters.makes.load(Ordering::SeqCst), 1);
+    }
+
+    // ---- installs (STOR-04) ----
+
+    use std::sync::atomic::AtomicUsize;
+
+    use sucrose_core::{
+        library::check_theme,
+        store_marker::{MarkerState, read_marker},
+        theme::parse_info,
+    };
+
+    /// A scratch folder of its own (per process and per test), removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "sucrose-store-ops-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("the scratch folder can be created");
+            Self(dir)
+        }
+
+        fn library(&self) -> PathBuf {
+            self.0.join("Library")
+        }
+
+        fn temporary(&self) -> PathBuf {
+            self.0.join("Cache").join("Store").join("Temporary")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The names under a folder, sorted.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// A theme a store would serve, written into \`dest\`.
+    fn write_theme(dest: &Path, app_version: &str) {
+        fs::create_dir_all(dest).expect("the theme folder");
+        let info = format!(
+            r#"{{"AppVersion":"{app_version}","Version":"2.1.0.0","Title":"T","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}}"#
+        );
+        fs::write(dest.join("SucroseInfo.json"), info).expect("info");
+        for name in ["th.jpg", "pv.gif", "v.mp4"] {
+            fs::write(dest.join(name), b"x").expect("file");
+        }
+    }
+
+    fn card() -> StoreCardRef {
+        StoreCardRef {
+            category: "C".to_owned(),
+            key: "k0".to_owned(),
+        }
+    }
+
+    /// Only the install steps do something; the rest answers as an empty store would.
+    struct Stub {
+        temp: PathBuf,
+        info: Option<SucroseInfo>,
+        download: Box<DownloadFn>,
+        calls: AtomicU32,
+    }
+
+    impl Stub {
+        fn new(
+            scratch: &Scratch,
+            download: impl Fn(&Path) -> Result<u64, InstallError> + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                temp: scratch.temporary(),
+                info: None,
+                download: Box::new(move |dest, _| download(dest)),
+                calls: AtomicU32::new(0),
+            }
+        }
+    }
+
+    impl StoreFetch for Stub {
+        fn refresh(&self, _hours: u8) -> IndexOutcome {
+            IndexOutcome {
+                stage: Stage::Unknown,
+                shown: None,
+                fetched: false,
+            }
+        }
+
+        fn load_index(&self, _kind: IndexKind) -> Option<StoreIndex> {
+            None
+        }
+
+        fn card(&self, _category: &str, _wallpaper: &WallpaperEntry, _hours: u8) -> Result<CardOutcome, Stage> {
+            Err(Stage::Unknown)
+        }
+
+        fn preview(&self, _category: &str, _wallpaper: &WallpaperEntry, _hours: u8) -> Result<PathBuf, Stage> {
+            Err(Stage::Unknown)
+        }
+
+        fn temporary_dir(&self) -> Option<PathBuf> {
+            Some(self.temp.clone())
+        }
+
+        fn card_info(&self, _category: &str, _wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
+            self.info.clone()
+        }
+
+        fn download(
+            &self,
+            _wallpaper: &WallpaperEntry,
+            dest: &Path,
+            progress: &mut dyn FnMut(u8),
+        ) -> Result<u64, InstallError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            progress(0);
+            (self.download)(dest, progress)
+        }
+    }
+
+    fn install_with(stub: &Stub, scratch: &Scratch) -> Result<String, StoreInstallFailure> {
+        install_theme(
+            stub,
+            &scratch.library(),
+            &card(),
+            &wallpaper("k0".to_owned()),
+            &mut |_| {},
+        )
+    }
+
+    /// Nothing of the install is left: no staging folder in the library, no download folder.
+    fn assert_clean(scratch: &Scratch, library_keeps: &[&str]) {
+        let library = names(&scratch.library());
+        assert_eq!(library, library_keeps, "the library holds only what it held before");
+        assert!(names(&scratch.temporary()).is_empty(), "no download folder is left");
+    }
+
+    #[test]
+    fn store_ops_install_puts_a_whole_marked_theme_into_the_library() {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.temporary()).expect("temporary");
+        // A preview of the same Temporary folder is not an install folder and stays.
+        fs::write(scratch.temporary().join("Preview-C-k0-preview.gif"), b"gif").expect("preview");
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            fs::create_dir_all(dest.join("sub")).expect("sub");
+            fs::write(dest.join("sub").join("a.txt"), b"abc").expect("file");
+            Ok(7)
+        });
+        let mut percents = Vec::new();
+
+        let folder = install_theme(
+            &stub,
+            &scratch.library(),
+            &card(),
+            &wallpaper("k0".to_owned()),
+            &mut |percent| percents.push(percent),
+        )
+        .expect("the install works");
+
+        assert_eq!(folder.len(), 25);
+        assert!(folder.bytes().all(|byte| byte.is_ascii_alphanumeric()), "{folder}");
+        assert_eq!(
+            names(&scratch.library()),
+            std::slice::from_ref(&folder),
+            "only the finished folder, no .tmp"
+        );
+        let theme = scratch.library().join(&folder);
+        check_theme(&theme, &app_version()).expect("the theme is whole");
+        assert_eq!(fs::read(theme.join("sub").join("a.txt")).expect("file"), b"abc");
+        match read_marker(&theme) {
+            MarkerState::Store(marker) => {
+                assert_eq!(
+                    (marker.category.as_str(), marker.key.as_str(), marker.source.as_str()),
+                    ("C", "k0", "src/C")
+                );
+                assert_eq!(marker.version, "2.1.0.0", "the version of the installed theme");
+                assert!(marker.installed_at.ends_with('Z'));
+            }
+            other => panic!("expected a store marker, got {other:?}"),
+        }
+        assert_eq!(
+            names(&scratch.temporary()),
+            ["Preview-C-k0-preview.gif"],
+            "only the download folder went"
+        );
+        assert_eq!(percents.first(), Some(&0));
+        // The marker is the last file written: the folder the download made had none.
+        assert!(!scratch.temporary().join(&folder).exists());
+    }
+
+    #[test]
+    fn store_ops_install_two_themes_get_two_keys() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(0)
+        });
+        let first = install_with(&stub, &scratch).expect("the first install");
+        let second = install_with(&stub, &scratch).expect("the second install");
+        assert_ne!(first, second);
+        assert_eq!(names(&scratch.library()).len(), 2);
+    }
+
+    #[test]
+    fn store_ops_install_a_listing_that_fails_leaves_nothing() {
+        let scratch = Scratch::new();
+        for (error, expected) in [
+            (
+                InstallError::Http(sucrose_http::HttpError::Unreachable("no network".to_owned())),
+                StoreInstallFailure::Offline,
+            ),
+            (
+                InstallError::Http(sucrose_http::HttpError::Status(404)),
+                StoreInstallFailure::Download,
+            ),
+            (
+                InstallError::Refused("the listing is not valid".to_owned()),
+                StoreInstallFailure::Integrity,
+            ),
+        ] {
+            let error = Mutex::new(Some(error));
+            let stub = Stub::new(&scratch, move |_| {
+                Err(error.lock().expect("error").take().expect("one use"))
+            });
+            assert_eq!(install_with(&stub, &scratch), Err(expected));
+            assert_clean(&scratch, &[]);
+        }
+    }
+
+    #[test]
+    fn store_ops_install_a_download_that_breaks_midway_leaves_nothing() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            fs::write(dest.join("big.bin"), b"half").expect("partial file");
+            Err(InstallError::Http(sucrose_http::HttpError::Io(
+                "the connection broke".to_owned(),
+            )))
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Download));
+        assert_clean(&scratch, &[]);
+    }
+
+    #[test]
+    fn store_ops_install_a_file_of_another_size_than_listed_leaves_nothing() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Err(InstallError::Refused(
+                "a file has 4 bytes and the listing gives 5".to_owned(),
+            ))
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Integrity));
+        assert_clean(&scratch, &[]);
+    }
+
+    #[test]
+    fn store_ops_install_a_theme_that_fails_the_check_leaves_nothing() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            fs::remove_file(dest.join("pv.gif")).expect("remove the preview");
+            Ok(1)
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Integrity));
+        assert_clean(&scratch, &[]);
+        // No marker was written: the marker comes after the check.
+    }
+
+    #[test]
+    fn store_ops_install_a_copy_that_fails_leaves_nothing() {
+        let scratch = Scratch::new();
+        let library = scratch.library();
+        let stub = Stub::new(&scratch, {
+            let library = library.clone();
+            move |dest| {
+                write_theme(dest, "26.10.19.0");
+                // A file where the staging folder goes: the copy cannot create it.
+                let key = dest.file_name().expect("the key").to_string_lossy().into_owned();
+                fs::write(library.join(format!("{key}.tmp")), b"in the way").expect("obstacle");
+                Ok(1)
+            }
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Library));
+        assert_clean(&scratch, &[]);
+    }
+
+    #[test]
+    fn store_ops_install_a_marker_that_cannot_be_written_leaves_nothing() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            // A folder where the marker goes: the rename of the marker fails.
+            fs::create_dir_all(dest.join(STORE_MARKER)).expect("obstacle");
+            Ok(1)
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Library));
+        assert_clean(&scratch, &[]);
+    }
+
+    #[test]
+    fn store_ops_install_a_rename_that_fails_leaves_nothing_of_its_own() {
+        let scratch = Scratch::new();
+        let library = scratch.library();
+        let obstacle: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let stub = Stub::new(&scratch, {
+            let (library, obstacle) = (library.clone(), Arc::clone(&obstacle));
+            move |dest| {
+                write_theme(dest, "26.10.19.0");
+                // A folder that is not empty where the finished theme goes: the rename fails.
+                let key = dest.file_name().expect("the key").to_string_lossy().into_owned();
+                fs::create_dir_all(library.join(&key)).expect("obstacle");
+                fs::write(library.join(&key).join("x"), b"x").expect("obstacle file");
+                *obstacle.lock().expect("obstacle") = Some(key);
+                Ok(1)
+            }
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Library));
+        let key = obstacle.lock().expect("obstacle").clone().expect("the install ran");
+        assert_eq!(
+            names(&library),
+            std::slice::from_ref(&key),
+            "no .tmp folder; what the test put there is not touched"
+        );
+        assert!(library.join(&key).join("x").is_file());
+        assert!(names(&scratch.temporary()).is_empty());
+    }
+
+    #[test]
+    fn store_ops_install_a_theme_for_a_newer_app_is_refused_before_any_download() {
+        let scratch = Scratch::new();
+        let mut stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        stub.info = Some(
+            parse_info(r#"{"AppVersion":"99.1.1.0","Title":"T","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}"#)
+                .expect("an info"),
+        );
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Incompatible));
+        assert_eq!(stub.calls.load(Ordering::SeqCst), 0, "no request was made");
+        assert!(!scratch.library().exists() || names(&scratch.library()).is_empty());
+        assert!(names(&scratch.temporary()).is_empty());
+    }
+
+    #[test]
+    fn store_ops_install_a_downloaded_theme_for_a_newer_app_is_refused_and_removed() {
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "99.1.1.0");
+            Ok(1)
+        });
+        assert_eq!(install_with(&stub, &scratch), Err(StoreInstallFailure::Incompatible));
+        assert_clean(&scratch, &[]);
+    }
+
+    #[test]
+    fn store_ops_install_never_overwrites_a_folder_of_the_library() {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.library().join("Existing")).expect("an existing theme");
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        let folder = install_with(&stub, &scratch).expect("the install works");
+        assert_ne!(folder, "Existing");
+        let mut expected = vec!["Existing".to_owned(), folder];
+        expected.sort();
+        assert_eq!(names(&scratch.library()), expected);
+    }
+
+    #[test]
+    fn store_ops_install_progress_goes_out_at_most_four_times_a_second() {
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("events").push(event);
+        let reference = card();
+        let mut send = progress_sender(&reference, &report);
+
+        // A burst: ninety-nine changes in no time at all.
+        for percent in 0..=99 {
+            send(percent);
+        }
+        let burst = events.lock().expect("events").len();
+        assert_eq!(burst, 1, "the first percent goes out, the rest of the burst waits");
+        thread::sleep(PROGRESS_EVERY + Duration::from_millis(30));
+        send(99);
+        send(99);
+        let events = events.lock().expect("events");
+        assert_eq!(
+            events.len(),
+            2,
+            "one more after the wait, and an unchanged percent is not sent again"
+        );
+        assert!(events.iter().all(|event| matches!(
+            event,
+            PortalEvent::StoreInstall {
+                stage: StoreInstallView::Downloading { .. },
+                ..
+            }
+        )));
+    }
+
+    // ---- the worker's install job ----
+
+    fn install_events(rig: &Rig) -> Vec<StoreInstallView> {
+        rig.events
+            .lock()
+            .expect("events")
+            .iter()
+            .filter_map(|event| match event {
+                PortalEvent::StoreInstall { stage, .. } => Some(stage.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn finished(rig: &Rig) -> Vec<StoreInstallView> {
+        install_events(rig)
+            .into_iter()
+            .filter(|stage| !matches!(stage, StoreInstallView::Downloading { .. }))
+            .collect()
+    }
+
+    fn set_download(
+        rig: &Rig,
+        scratch: &Scratch,
+        behavior: impl Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + Send + Sync + 'static,
+    ) {
+        *rig.counters.install_temp.lock().expect("temp") = Some(scratch.temporary());
+        *rig.counters.download.lock().expect("download") = Some(Arc::new(behavior));
+    }
+
+    fn card_of(number: usize) -> StoreCardRef {
+        StoreCardRef {
+            category: "C".to_owned(),
+            key: format!("k{number}"),
+        }
+    }
+
+    #[test]
+    fn store_ops_install_job_ends_with_done_and_the_theme_is_in_the_library() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 2);
+        set_download(&rig, &scratch, |dest, progress| {
+            progress(50);
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(1), scratch.library(), params());
+
+        wait_until("the install to end", || !finished(&rig).is_empty());
+        let done = finished(&rig);
+        assert_eq!(done.len(), 1);
+        let StoreInstallView::Done { folder } = &done[0] else {
+            panic!("expected Done, got {done:?}");
+        };
+        let theme = scratch.library().join(folder);
+        assert!(check_theme(&theme, &app_version()).is_ok());
+        assert!(matches!(read_marker(&theme), MarkerState::Store(marker) if marker.key == "k1"));
+        // Done is the last thing said about the card.
+        assert!(matches!(
+            install_events(&rig).last(),
+            Some(StoreInstallView::Done { .. })
+        ));
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_install_of_a_card_the_index_does_not_list_fails() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 1);
+        set_download(&rig, &scratch, |_, _| {
+            panic!("nothing is downloaded for a card that is not listed")
+        });
+        rig.worker.install(card_of(7), scratch.library(), params());
+        wait_until("the answer", || !finished(&rig).is_empty());
+        assert_eq!(
+            finished(&rig),
+            [StoreInstallView::Failed(StoreInstallFailure::Download)]
+        );
+        assert_eq!(rig.counters.downloads.load(Ordering::SeqCst), 0);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_install_second_click_on_a_card_that_installs_is_ignored() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 2);
+        let (release_tx, release) = mpsc::channel::<()>();
+        let release = Mutex::new(release);
+        set_download(&rig, &scratch, move |dest, _| {
+            release
+                .lock()
+                .expect("release")
+                .recv_timeout(Duration::from_secs(10))
+                .expect("let go");
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(0), scratch.library(), params());
+        wait_until("the download to start", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == 1
+        });
+        // Two more clicks, one while it downloads and one more after a moment.
+        rig.worker.install(card_of(0), scratch.library(), params());
+        thread::sleep(Duration::from_millis(50));
+        rig.worker.install(card_of(0), scratch.library(), params());
+        release_tx.send(()).expect("let the download go");
+
+        wait_until("the install to end", || !finished(&rig).is_empty());
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(finished(&rig).len(), 1);
+        assert_eq!(rig.counters.downloads.load(Ordering::SeqCst), 1);
+        assert_eq!(names(&scratch.library()).len(), 1);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_install_installs_run_one_after_the_other() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 3);
+        set_download(&rig, &scratch, |dest, _| {
+            thread::sleep(Duration::from_millis(60));
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        for number in 0..3 {
+            rig.worker.install(card_of(number), scratch.library(), params());
+        }
+
+        wait_until("three installs", || finished(&rig).len() == 3);
+        assert!(
+            finished(&rig)
+                .iter()
+                .all(|stage| matches!(stage, StoreInstallView::Done { .. }))
+        );
+        assert_eq!(
+            rig.counters.downloads_max.load(Ordering::SeqCst),
+            1,
+            "one install at a time"
+        );
+        assert_eq!(names(&scratch.library()).len(), 3);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_install_does_not_stop_the_cards_of_the_page() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 4);
+        let (release_tx, release) = mpsc::channel::<()>();
+        let release = Mutex::new(release);
+        set_download(&rig, &scratch, move |dest, _| {
+            release
+                .lock()
+                .expect("release")
+                .recv_timeout(Duration::from_secs(10))
+                .expect("let go");
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(0), scratch.library(), params());
+        wait_until("the download to start", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == 1
+        });
+        rig.worker.cards(refs(1..4), params());
+
+        wait_until("the cards to be answered during the install", || {
+            card_events(&rig).len() == 3
+        });
+        assert!(finished(&rig).is_empty(), "the install is still running");
+        release_tx.send(()).expect("let the download go");
+        wait_until("the install to end", || !finished(&rig).is_empty());
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_install_keeps_the_worker_alive_until_it_ends() {
+        let scratch = Scratch::new();
+        // The worker would end 60 ms after its last job.
+        let rig = rig(Duration::from_millis(60), None, 1);
+        let (release_tx, release) = mpsc::channel::<()>();
+        let release = Mutex::new(release);
+        set_download(&rig, &scratch, move |dest, _| {
+            release
+                .lock()
+                .expect("release")
+                .recv_timeout(Duration::from_secs(10))
+                .expect("let go");
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(0), scratch.library(), params());
+        wait_until("the download to start", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == 1
+        });
+        thread::sleep(Duration::from_millis(400));
+        assert!(lock(&rig.worker.shared).running, "the worker waits for the install");
+
+        release_tx.send(()).expect("let the download go");
+        wait_until("the install to end", || !finished(&rig).is_empty());
+        wait_until("the worker to end", || !lock(&rig.worker.shared).running);
+    }
+
+    #[test]
+    fn store_ops_install_a_failed_install_can_be_asked_for_again() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 1);
+        let attempts = Arc::new(AtomicU32::new(0));
+        set_download(&rig, &scratch, {
+            let attempts = Arc::clone(&attempts);
+            move |dest, _| {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(InstallError::Http(sucrose_http::HttpError::Status(500)));
+                }
+                write_theme(dest, "26.10.19.0");
+                Ok(1)
+            }
+        });
+
+        rig.worker.install(card_of(0), scratch.library(), params());
+        wait_until("the first answer", || finished(&rig).len() == 1);
+        assert_eq!(
+            finished(&rig),
+            [StoreInstallView::Failed(StoreInstallFailure::Download)]
+        );
+        rig.worker.install(card_of(0), scratch.library(), params());
+
+        wait_until("the second answer", || finished(&rig).len() == 2);
+        assert!(matches!(finished(&rig)[1], StoreInstallView::Done { .. }));
+        rig.worker.stop();
     }
 }

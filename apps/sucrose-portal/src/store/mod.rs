@@ -14,7 +14,7 @@ mod sidebar;
 
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read as _,
     path::{Path, PathBuf},
@@ -33,13 +33,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::library::{display_description, display_title};
 use sucrose_ipc::portal::{
-    PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
+    PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallView, StoreStageView,
 };
 use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex, WallpaperEntry};
 
 use crate::{
     atlas,
-    i18n::{applied_locale, tr},
+    i18n::{applied_locale, tr, tr_with},
     ipc::ServiceLink,
     library::{
         card::{HoverHandler, Thumb},
@@ -50,10 +50,10 @@ use crate::{
             Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail,
         },
     },
-    theme,
+    theme, toast,
 };
 
-use card::{Body, StoreCardData, Text};
+use card::{Body, InstallControl, InstallHandler, StoreCardData, Text};
 
 /// How many rows above and below the rows in view get their covers too, so a slow scroll finds them ready.
 const LOOKAHEAD_ROWS: usize = 1;
@@ -64,6 +64,8 @@ const TITLE_CHARS: usize = 200;
 const DESCRIPTION_CHARS: usize = 500;
 /// The file of a card's details in its cache folder.
 const INFO_FILE: &str = "SucroseInfo.json";
+/// How long the install control shows that an install ended, added or failed, before the card is idle again.
+const INSTALL_RESULT_SHOWN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The settings the page reads, from what the service reported.
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +149,14 @@ enum CardState {
     Ready(Details),
 }
 
+/// The install of one card, from its click to the end of the 3 s that show how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstallEntry {
+    control: InstallControl,
+    /// The title the toasts and the tooltip name, as it was when the card was clicked.
+    title: String,
+}
+
 /// One card of the page that is shown.
 #[derive(Debug, Clone)]
 struct PageCard {
@@ -215,6 +225,11 @@ pub struct StoreView {
     preview_job: Option<PreviewJob>,
     /// Cards whose preview could not be fetched or decoded, so the page does not try (and log) them again.
     preview_failed: HashSet<String>,
+    /// The installs that run or ended a moment ago, by `<category>/<key>`: a card that is built again (another page, another
+    /// category, the other tab) finds its install here and shows the ring where the install is.
+    installs: HashMap<String, InstallEntry>,
+    /// The 3 s timers that end the show of an install's result; dropping one cancels it.
+    install_timers: HashMap<String, Task<()>>,
     _visibility: Subscription,
     /// The focus of the category sidebar, which is one tab stop, and the row its keyboard cursor is on while it has the focus.
     sidebar_focus: FocusHandle,
@@ -279,6 +294,8 @@ impl StoreView {
             preview_timer: None,
             preview_job: None,
             preview_failed: HashSet::new(),
+            installs: HashMap::new(),
+            install_timers: HashMap::new(),
             _visibility: visibility,
             sidebar_focus: cx.focus_handle(),
             sidebar_cursor: None,
@@ -873,6 +890,122 @@ impl StoreView {
         self.after_preview_change(released, cx);
     }
 
+    /// A click on the card `category`/`key` or on its cloud button: the service is asked to install the theme. A card that is
+    /// installing, or that shows how its last install ended, ignores the click, and so does a card whose details are not
+    /// there.
+    fn install_card(&mut self, category: &str, key: &str, cx: &mut Context<Self>) {
+        let folder = folder_of(category, key);
+        if self.installs.contains_key(&folder) {
+            tracing::debug!(reason = "already installing", "store install not asked for");
+            return;
+        }
+        let Some(entry) = self
+            .cards
+            .iter()
+            .find(|entry| entry.category == category && entry.key == key)
+        else {
+            return;
+        };
+        let (CardState::Ready(details), Some(request)) = (&entry.state, &entry.request) else {
+            tracing::debug!(reason = "card not ready", "store install not asked for");
+            return;
+        };
+        self.installs.insert(
+            folder,
+            InstallEntry {
+                control: InstallControl::Running { percent: 0 },
+                title: details.title.clone(),
+            },
+        );
+        self.link.send(PortalRequest::StoreInstall { card: request.clone() });
+        tracing::debug!("store install asked for");
+        cx.notify();
+    }
+
+    /// The service reported where an install of `card` is. A percent moves the ring; the end shows `CloudCheck` or `CloudOff`
+    /// for 3 s with a toast. Returns whether the library changed (the theme was added), so the Portal scans it again.
+    pub fn on_install(
+        &mut self,
+        card: &StoreCardRef,
+        stage: &StoreInstallView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let folder = folder_of(&card.category, &card.key);
+        let known_title = self
+            .cards
+            .iter()
+            .find_map(|entry| match &entry.state {
+                CardState::Ready(details) if entry.category == card.category && entry.key == card.key => {
+                    Some(details.title.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| card.key.clone());
+        match stage {
+            StoreInstallView::Downloading { percent } => {
+                let entry = self.installs.entry(folder).or_insert_with(|| InstallEntry {
+                    control: InstallControl::Running { percent: 0 },
+                    title: known_title,
+                });
+                // A percent that comes after the end of the install is stale.
+                if matches!(entry.control, InstallControl::Running { .. }) {
+                    entry.control = InstallControl::Running { percent: *percent };
+                    cx.notify();
+                }
+                false
+            }
+            StoreInstallView::Done { .. } => {
+                let title = self.end_install(&folder, InstallControl::Added, known_title, cx);
+                toast::show_info(tr_with("Portal.StorePage.Installed", &[("title", &title)]), window, cx);
+                tracing::debug!("store install shown as added");
+                true
+            }
+            StoreInstallView::Failed(failure) => {
+                let title = self.end_install(&folder, InstallControl::Failed, known_title, cx);
+                toast::show_error(
+                    tr_with("Portal.StorePage.InstallFailedToast", &[("title", &title)]),
+                    window,
+                    cx,
+                );
+                tracing::debug!(?failure, "store install shown as failed");
+                false
+            }
+        }
+    }
+
+    /// Shows how an install ended for [`INSTALL_RESULT_SHOWN`] and then forgets it. Returns the title the install had.
+    fn end_install(
+        &mut self,
+        folder: &str,
+        control: InstallControl,
+        fallback_title: String,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let entry = self.installs.entry(folder.to_owned()).or_insert_with(|| InstallEntry {
+            control,
+            title: fallback_title,
+        });
+        entry.control = control;
+        let title = entry.title.clone();
+        let timer = cx.background_executor().timer(INSTALL_RESULT_SHOWN);
+        let ended = folder.to_owned();
+        self.install_timers.insert(
+            folder.to_owned(),
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |this, cx| {
+                    this.installs.remove(&ended);
+                    this.install_timers.remove(&ended);
+                    cx.notify();
+                })
+                .ok();
+            }),
+        );
+        cx.notify();
+        title
+    }
+
     /// Stops the preview wherever it stands (waiting, fetching, decoding or playing) and releases its frames from GPUI's atlas.
     /// A result that is still on its way ends as a stale one and is released too.
     fn stop_preview(&mut self, cx: &mut Context<Self>) {
@@ -1021,49 +1154,69 @@ impl StoreView {
             .map(|(index, entry)| {
                 let (category, key) = (entry.category.clone(), entry.key.clone());
                 let view = this.clone();
-                let on_hover: HoverHandler = Rc::new(move |hovered, _, cx| {
-                    view.update(cx, |view, cx| view.hover_card(&category, &key, hovered, cx))
-                        .ok();
+                let on_hover: HoverHandler = {
+                    let (category, key) = (category.clone(), key.clone());
+                    Rc::new(move |hovered, _, cx| {
+                        view.update(cx, |view, cx| view.hover_card(&category, &key, hovered, cx))
+                            .ok();
+                    })
+                };
+                let view = this.clone();
+                let on_install: InstallHandler = Rc::new(move |_, cx| {
+                    view.update(cx, |view, cx| view.install_card(&category, &key, cx)).ok();
                 });
-                let preview = self.preview.image_of(&folder_of(&entry.category, &entry.key)).cloned();
-                (index, entry, on_hover, preview)
+                let folder = folder_of(&entry.category, &entry.key);
+                let preview = self.preview.image_of(&folder).cloned();
+                let install = self
+                    .installs
+                    .get(&folder)
+                    .map_or(InstallControl::Idle, |install| install.control);
+                (index, entry, on_hover, preview, install, on_install)
             })
-            .map(|(index, entry, on_hover, preview)| match &entry.state {
-                CardState::Waiting => StoreCardData {
-                    index,
-                    body: Body::Waiting,
-                    thumb: Thumb::Loading,
-                    preview,
-                    preview_hide: self.settings.preview_hide,
-                    on_hover,
-                },
-                CardState::Missing => StoreCardData {
-                    index,
-                    body: Body::DetailsMissing,
-                    thumb: Thumb::Idle,
-                    preview,
-                    preview_hide: self.settings.preview_hide,
-                    on_hover,
-                },
-                CardState::Ready(details) => {
-                    let key = self.thumb_key(details);
-                    StoreCardData {
+            .map(
+                |(index, entry, on_hover, preview, install, on_install)| match &entry.state {
+                    CardState::Waiting => StoreCardData {
                         index,
+                        body: Body::Waiting,
+                        thumb: Thumb::Loading,
                         preview,
                         preview_hide: self.settings.preview_hide,
                         on_hover,
-                        body: Body::Ready(Text {
-                            title: SharedString::from(details.title.clone()),
-                            description: details.description.clone().map(SharedString::from),
-                        }),
-                        thumb: thumb_for(
-                            self.cache.peek(&key),
-                            self.failed.contains(&key),
-                            self.wanted.contains(&key),
-                        ),
+                        install,
+                        on_install,
+                    },
+                    CardState::Missing => StoreCardData {
+                        index,
+                        body: Body::DetailsMissing,
+                        thumb: Thumb::Idle,
+                        preview,
+                        preview_hide: self.settings.preview_hide,
+                        on_hover,
+                        install,
+                        on_install,
+                    },
+                    CardState::Ready(details) => {
+                        let key = self.thumb_key(details);
+                        StoreCardData {
+                            index,
+                            preview,
+                            preview_hide: self.settings.preview_hide,
+                            on_hover,
+                            install,
+                            on_install,
+                            body: Body::Ready(Text {
+                                title: SharedString::from(details.title.clone()),
+                                description: details.description.clone().map(SharedString::from),
+                            }),
+                            thumb: thumb_for(
+                                self.cache.peek(&key),
+                                self.failed.contains(&key),
+                                self.wanted.contains(&key),
+                            ),
+                        }
                     }
-                }
-            })
+                },
+            )
             .collect()
     }
 
@@ -1326,11 +1479,12 @@ mod tests {
     };
     use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{
-        PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
+        PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
+        StoreInstallView, StoreStageView,
     };
     use sucrose_store::{CacheLayout, IndexKind};
 
-    use super::{CardState, HOVER_DWELL, Phase, StoreView, read_details};
+    use super::{CardState, HOVER_DWELL, InstallControl, Phase, StoreView, read_details};
     use crate::{i18n, ipc::ServiceLink, library::thumbs::CACHE_IMAGES, theme};
 
     /// A scratch folder of this test process that starts empty and is removed on drop: two runs at the same time never touch
@@ -2282,6 +2436,219 @@ mod tests {
         view.read_with(window, |view, _| {
             assert!(matches!(view.cards[0].state, CardState::Ready(_)));
             assert_eq!(view.cards[1].state, CardState::Missing);
+        });
+    }
+
+    // ---- install (STOR-04) ----
+
+    /// A store of the fixture whose first card has details and whose second has none, page size 2, with page 1 drawn.
+    fn installing_store<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+    ) -> (Scratch, Entity<StoreView>, &'a mut VisualTestContext, Requests) {
+        let scratch = Scratch::new(tag);
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        write_card(&layout, "Abstract", "Tetra Time-1", "Tetra");
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Firewatch Tower-1"), true, cx)
+        });
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Tetra Time-1"), false, cx)
+        });
+        for _ in 0..3 {
+            draw(window);
+        }
+        (scratch, view, window, requests)
+    }
+
+    fn click_on(window: &mut VisualTestContext, name: &'static str) {
+        let at = bounds(window, name).center();
+        window.simulate_click(at, Modifiers::none());
+        draw(window);
+    }
+
+    /// The cards the page asked the service to install, as keys.
+    fn asked_installs(requests: &[PortalRequest]) -> Vec<String> {
+        requests
+            .iter()
+            .filter_map(|request| match request {
+                PortalRequest::StoreInstall { card } => Some(card.key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Delivers a stage of the install of the first card, as the Portal's event handler does.
+    fn report(view: &Entity<StoreView>, window: &mut VisualTestContext, stage: &StoreInstallView) -> bool {
+        let card = card_ref("Abstract", "Firewatch Tower-1");
+        let added = window.update(|window, cx| view.update(cx, |view, cx| view.on_install(&card, stage, window, cx)));
+        draw(window);
+        added
+    }
+
+    fn pass(window: &mut VisualTestContext, time: std::time::Duration) {
+        window.executor().advance_clock(time);
+        window.run_until_parked();
+        draw(window);
+    }
+
+    #[gpui_kit::test]
+    fn store_a_click_on_a_ready_card_asks_for_the_install_once(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-click");
+        let _ = requests_so_far(&requests);
+        assert!(has(window, "store-install-idle-0"), "an idle card has the cloud button");
+
+        click_on(window, "store-card-0");
+        // The ring shows at once, before the service has said anything.
+        assert!(has(window, "store-install-ring-0"));
+        assert!(!has(window, "store-install-idle-0"));
+        // Further clicks while it installs are ignored.
+        click_on(window, "store-card-0");
+        click_on(window, "store-install-ring-0");
+
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+        view.read_with(window, |view, _| assert_eq!(view.installs.len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn store_a_click_on_the_cloud_button_installs(cx: &mut TestAppContext) {
+        let (_scratch, _view, window, requests) = installing_store(cx, "install-button");
+        let _ = requests_so_far(&requests);
+
+        click_on(window, "store-install-idle-0");
+
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+        assert!(has(window, "store-install-ring-0"));
+    }
+
+    #[gpui_kit::test]
+    fn store_a_card_without_details_does_not_install(cx: &mut TestAppContext) {
+        let (_scratch, _view, window, requests) = installing_store(cx, "install-missing");
+        let _ = requests_so_far(&requests);
+
+        assert!(
+            !has(window, "store-install-idle-1"),
+            "a card without details has no cloud button"
+        );
+        click_on(window, "store-card-1");
+
+        assert!(asked_installs(&requests_so_far(&requests)).is_empty());
+        assert!(!has(window, "store-install-ring-1"));
+    }
+
+    #[gpui_kit::test]
+    fn store_the_ring_follows_the_percent_and_a_late_percent_is_dropped(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-percent");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+        let control = |view: &Entity<StoreView>, window: &mut VisualTestContext| {
+            view.read_with(window, |view, _| {
+                view.installs
+                    .get("Abstract/Firewatch Tower-1")
+                    .map(|entry| entry.control)
+            })
+        };
+        assert_eq!(control(&view, window), Some(InstallControl::Running { percent: 0 }));
+
+        assert!(!report(&view, window, &StoreInstallView::Downloading { percent: 40 }));
+        assert_eq!(control(&view, window), Some(InstallControl::Running { percent: 40 }));
+        assert!(has(window, "store-install-ring-0"));
+
+        assert!(report(
+            &view,
+            window,
+            &StoreInstallView::Done {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned()
+            }
+        ));
+        assert!(!report(&view, window, &StoreInstallView::Downloading { percent: 90 }));
+        assert_eq!(
+            control(&view, window),
+            Some(InstallControl::Added),
+            "a late percent changes nothing"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_done_shows_the_check_for_three_seconds_and_the_library_is_to_be_scanned(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-done");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+
+        let added = report(
+            &view,
+            window,
+            &StoreInstallView::Done {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            },
+        );
+
+        assert!(added, "the library has a new theme");
+        assert!(has(window, "store-install-added-0"));
+        assert!(!has(window, "store-install-ring-0"));
+        // A click while the check shows does not install again.
+        click_on(window, "store-card-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+
+        pass(window, std::time::Duration::from_millis(2900));
+        assert!(has(window, "store-install-added-0"), "still shown before three seconds");
+        pass(window, std::time::Duration::from_millis(200));
+        assert!(!has(window, "store-install-added-0"));
+        assert!(has(window, "store-install-idle-0"), "idle again");
+        view.read_with(window, |view, _| {
+            assert!(view.installs.is_empty() && view.install_timers.is_empty())
+        });
+
+        // And a click installs again.
+        click_on(window, "store-card-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+    }
+
+    #[gpui_kit::test]
+    fn store_a_failed_install_shows_cloud_off_for_three_seconds(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-failed");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+
+        let added = report(&view, window, &StoreInstallView::Failed(StoreInstallFailure::Offline));
+
+        assert!(!added, "the library did not change");
+        assert!(has(window, "store-install-failed-0"));
+        pass(window, std::time::Duration::from_millis(3100));
+        assert!(!has(window, "store-install-failed-0"));
+        assert!(has(window, "store-install-idle-0"));
+    }
+
+    #[gpui_kit::test]
+    fn store_the_ring_is_found_again_when_the_page_is_built_again(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-resume");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+        report(&view, window, &StoreInstallView::Downloading { percent: 55 });
+
+        // Another page and back: the cards are built again from the index.
+        view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        view.update(window, |view, cx| view.set_page(1, cx));
+        draw(window);
+        answer_and_draw(&view, window, &requests);
+
+        assert!(
+            has(window, "store-install-ring-0"),
+            "the card finds its running install"
+        );
+        view.read_with(window, |view, _| {
+            assert_eq!(
+                view.installs
+                    .get("Abstract/Firewatch Tower-1")
+                    .map(|entry| entry.control),
+                Some(InstallControl::Running { percent: 55 })
+            );
         });
     }
 

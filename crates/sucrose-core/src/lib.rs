@@ -12,6 +12,8 @@ pub mod process_lists;
 /// Property lists of themes (`SucroseProperties.json`).
 pub mod properties;
 pub mod settings;
+/// The `SucroseStore.json` marker of an installed store theme.
+pub mod store_marker;
 pub mod theme;
 pub mod version;
 

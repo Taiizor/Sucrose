@@ -92,14 +92,20 @@ pub struct FakeServer {
 impl FakeServer {
     /// Starts the server on a free port; unknown paths answer 404.
     pub fn start(routes: Vec<(&str, Route)>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port on 127.0.0.1");
-        let address = listener.local_addr().expect("the bound address");
-        let routes: Arc<HashMap<String, Route>> = Arc::new(
+        Self::start_with(|_| {
             routes
                 .into_iter()
                 .map(|(path, route)| (path.to_owned(), route))
-                .collect(),
-        );
+                .collect()
+        })
+    }
+
+    /// Starts the server on a free port with the routes `make` builds from the origin (`http://127.0.0.1:<port>`), for
+    /// answers that name the server's own address, such as a folder listing with download addresses.
+    pub fn start_with(make: impl FnOnce(&str) -> Vec<(String, Route)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port on 127.0.0.1");
+        let address = listener.local_addr().expect("the bound address");
+        let routes: Arc<HashMap<String, Route>> = Arc::new(make(&format!("http://{address}")).into_iter().collect());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {

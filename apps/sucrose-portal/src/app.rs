@@ -956,6 +956,15 @@ impl PortalApp {
                 PortalEvent::StorePreview { card, ready } => {
                     self.store.update(cx, |store, cx| store.on_preview(&card, ready, cx));
                 }
+                PortalEvent::StoreInstall { card, stage } => {
+                    let added = self
+                        .store
+                        .update(cx, |store, cx| store.on_install(&card, &stage, window, cx));
+                    // A theme that was added is in the library folder now: the library page scans it again.
+                    if added {
+                        self.library.update(cx, |library, cx| library.reload(cx));
+                    }
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

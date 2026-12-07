@@ -14,11 +14,21 @@ use std::{
 
 use common::{PortalClient, TestService, service_log, service_runs, wait_for_service_log};
 use serde_json::json;
-use sucrose_ipc::portal::{PortalEvent, PortalRequest, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView};
+use sucrose_core::{
+    library::check_theme,
+    store_marker::{MarkerState, read_marker},
+    version::app_version,
+};
+use sucrose_ipc::portal::{
+    PortalEvent, PortalRequest, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallView, StoreStageView,
+};
 use sucrose_store::{CacheLayout, IndexKind, StoreIndex, parse_index};
 
 /// How long a live read may take.
 const LIVE_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a live install may take (the smallest theme is a few dozen kilobytes; the rest is a slow network).
+const INSTALL_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// A service on a scratch data folder with telemetry off and the store TTL of `hours`.
 fn service(name: &str, hours: u8, filter: Option<&str>) -> TestService {
@@ -30,8 +40,18 @@ fn service(name: &str, hours: u8, filter: Option<&str>) -> TestService {
 }
 
 /// Reads events until one is accepted by `pick`, up to [`LIVE_WAIT`].
-fn wait_for<T>(portal: &PortalClient, what: &str, mut pick: impl FnMut(&PortalEvent) -> Option<T>) -> T {
-    let deadline = Instant::now() + LIVE_WAIT;
+fn wait_for<T>(portal: &PortalClient, what: &str, pick: impl FnMut(&PortalEvent) -> Option<T>) -> T {
+    wait_for_within(portal, what, LIVE_WAIT, pick)
+}
+
+/// [`wait_for`] with the time it may take.
+fn wait_for_within<T>(
+    portal: &PortalClient,
+    what: &str,
+    limit: Duration,
+    mut pick: impl FnMut(&PortalEvent) -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if let Some(event) = portal.next_event_any()
             && let Some(found) = pick(&event)
@@ -39,7 +59,7 @@ fn wait_for<T>(portal: &PortalClient, what: &str, mut pick: impl FnMut(&PortalEv
             return found;
         }
     }
-    panic!("no {what} within {LIVE_WAIT:?}");
+    panic!("no {what} within {limit:?}");
 }
 
 fn wait_for_index(portal: &PortalClient) -> StoreIndexView {
@@ -381,4 +401,140 @@ fn live_store_preview_downloads_one_gif() {
     assert_eq!(modified(&file), stamp, "a fresh preview is not fetched again");
     let log = service_log(&service);
     assert!(log.contains("store preview"), "{log}");
+}
+
+/// The names of the entries of a folder, sorted; empty when it does not exist.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+#[ignore = "reads the real store server and installs one theme into its own scratch library"]
+#[allow(
+    clippy::print_stderr,
+    reason = "the chosen theme is part of the proof the SUMMARY quotes"
+)]
+fn live_store_install_of_the_smallest_theme() {
+    if !service_runs("live_store_install_of_the_smallest_theme") {
+        return;
+    }
+    // Telemetry off (no write reaches the server) and the store not started with the engine (no wallpaper is placed).
+    let overrides = json!({
+        "General": { "TelemetryData": false },
+        "Portal": { "StoreDuration": 3 },
+        "Engine": { "StoreStart": false },
+    });
+    let service = TestService::start("store-live-install", &overrides);
+    // Machine safety: the data folder and its library are the scratch folders under the workspace's target/, never the
+    // maintainer's library or %APPDATA%\Sucrose.
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let library = service.dir.join("Library");
+    assert!(
+        service.dir.starts_with(&scratch),
+        "{:?} is not under {scratch:?}",
+        service.dir
+    );
+    assert!(
+        library.starts_with(&service.dir),
+        "{library:?} is not under {:?}",
+        service.dir
+    );
+    assert!(
+        scratch.components().any(|part| part.as_os_str() == "target"),
+        "{scratch:?} is not under the workspace's target/"
+    );
+    let layout = CacheLayout::new(&service.dir.join("Cache"));
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    portal.request(&PortalRequest::StoreRefresh);
+    let view = wait_for_index(&portal);
+    assert_eq!(view.stage, StoreStageView::Full, "{view:?}");
+    let index = read_shown(&layout, &view);
+    let (category, wallpaper) = index
+        .categories
+        .iter()
+        .flat_map(|category| category.wallpapers.iter().map(move |wallpaper| (category, wallpaper)))
+        .filter(|(_, wallpaper)| !wallpaper.adult && wallpaper.size > 0)
+        .min_by_key(|(_, wallpaper)| wallpaper.size)
+        .expect("the store lists a wallpaper that is not adult and has a size");
+    let card = StoreCardRef {
+        category: category.key.clone(),
+        key: wallpaper.key.clone(),
+    };
+    eprintln!(
+        "live install: category={} key={} size={} bytes",
+        card.category, card.key, wallpaper.size
+    );
+    portal.request(&PortalRequest::StoreCards {
+        cards: vec![card.clone()],
+    });
+    let answers = wait_for_cards(&portal, 1);
+    assert!(answers.iter().all(|(_, ready)| *ready), "{answers:?}");
+
+    portal.request(&PortalRequest::StoreInstall { card: card.clone() });
+    let mut percents = Vec::new();
+    let end = wait_for_within(&portal, "the end of the install", INSTALL_WAIT, |event| match event {
+        PortalEvent::StoreInstall { card: answered, stage } if *answered == card => match stage {
+            StoreInstallView::Downloading { percent } => {
+                percents.push(*percent);
+                None
+            }
+            other => Some(other.clone()),
+        },
+        _ => None,
+    });
+
+    let StoreInstallView::Done { folder } = end else {
+        panic!("the install did not end with Done: {end:?}\n{}", service_log(&service));
+    };
+    eprintln!("live install: percents seen {percents:?}, folder {folder}");
+    assert!(percents.iter().all(|percent| *percent <= 99), "{percents:?}");
+    assert!(percents.windows(2).all(|pair| pair[0] <= pair[1]), "{percents:?}");
+    assert_eq!(folder.len(), 25);
+    assert!(folder.bytes().all(|byte| byte.is_ascii_alphanumeric()), "{folder}");
+    let theme = library.join(&folder);
+    assert!(
+        theme.starts_with(&service.dir),
+        "the theme went into the scratch library"
+    );
+    match read_marker(&theme) {
+        MarkerState::Store(marker) => {
+            assert_eq!(
+                (marker.category.as_str(), marker.key.as_str()),
+                (card.category.as_str(), card.key.as_str())
+            );
+            assert_eq!(marker.source, wallpaper.source);
+            eprintln!("live install: marker {marker:?}");
+        }
+        other => panic!("expected a store marker, got {other:?}"),
+    }
+    check_theme(&theme, &app_version()).expect("the installed theme passes the library's own check");
+    let in_library = names_in(&library);
+    assert!(in_library.contains(&folder), "{in_library:?}");
+    assert!(
+        in_library
+            .iter()
+            .all(|name| !name.to_ascii_lowercase().ends_with(".tmp")),
+        "no staging folder is left: {in_library:?}"
+    );
+    assert!(
+        !names_in(&layout.temporary_dir()).contains(&folder),
+        "no download folder is left"
+    );
+    let log = wait_for_service_log(&service, "store install done", 10);
+    let line = log
+        .lines()
+        .find(|line| line.contains("store install done"))
+        .expect("the log has the line");
+    eprintln!("live install: {line}");
+    assert!(log.contains("store install started"), "{log}");
 }

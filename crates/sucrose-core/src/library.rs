@@ -263,8 +263,34 @@ fn classify(dir: &Path, folder: &str, app: &LegacyVersion) -> Result<LibraryThem
     })
 }
 
+/// Checks one folder as the scan does: the theme it holds, or why it is not one. The service uses it on a theme it has staged
+/// (a store install, `<key>.tmp`) before the theme is given its final name.
+///
+/// # Errors
+///
+/// The [`CorruptReason`] of a folder that is not a usable theme.
+pub fn check_theme(dir: &Path, app: &LegacyVersion) -> Result<LibraryTheme, CorruptReason> {
+    let folder = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    classify(dir, &folder, app)
+}
+
+/// The suffix of the folder a store install stages a theme in (`<key>.tmp`) until it is whole.
+pub const STAGING_SUFFIX: &str = ".tmp";
+
+/// Whether `folder` is a staging folder of an install: it is neither a theme nor a corrupt folder, so the scan skips it and a
+/// clean-up of corrupt themes never removes a theme that is still being installed.
+#[must_use]
+pub fn is_staging(folder: &str) -> bool {
+    folder.len() >= STAGING_SUFFIX.len()
+        && folder.is_char_boundary(folder.len() - STAGING_SUFFIX.len())
+        && folder[folder.len() - STAGING_SUFFIX.len()..].eq_ignore_ascii_case(STAGING_SUFFIX)
+}
+
 /// Scans `location` read-only. Every folder is a theme (also one that needs a newer app) or a corrupt folder; entries
-/// that are not folders are only counted. An error means the location itself is missing or unreadable, in which case
+/// that are not folders, and staging folders (`*.tmp`), are only counted. An error means the location itself is missing or unreadable, in which case
 /// nothing may be concluded about its contents.
 pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
     let mut entries = fs::read_dir(location)?.collect::<io::Result<Vec<_>>>()?;
@@ -274,6 +300,10 @@ pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
         let dir = entry.path();
         // Names stay as the file system returns them (FMT-06); `dir` is always the real path.
         let folder = entry.file_name().to_string_lossy().into_owned();
+        if is_staging(&folder) {
+            scan.ignored += 1;
+            continue;
+        }
         match fs::metadata(&dir) {
             Ok(metadata) if metadata.is_dir() => match classify(&dir, &folder, app) {
                 Ok(theme) => scan.themes.push(theme),
