@@ -237,9 +237,10 @@ impl PortalApp {
         });
         let header = cx.new({
             let library = library.clone();
+            let store = store.clone();
             let display = display.clone();
             let link = link.clone();
-            |cx| Header::new(library, display, link, mode, window, cx)
+            |cx| Header::new(library, store, display, link, mode, window, cx)
         });
         let personal = cx.new({
             let link = link.clone();
@@ -466,7 +467,7 @@ impl PortalApp {
 
     /// Shows `page` of the library mode (the Library and Store tabs). Leaving the library stops its hover preview; the store
     /// asks the service for its index when it is chosen and lets go of its covers when it is left.
-    pub fn set_page(&mut self, page: TopPage, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_page(&mut self, page: TopPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == page {
             return;
         }
@@ -474,7 +475,7 @@ impl PortalApp {
             self.library.update(cx, |library, cx| library.suspend(cx));
         }
         self.page = page;
-        self.header.update(cx, |header, cx| header.set_page(page, cx));
+        self.header.update(cx, |header, cx| header.set_page(page, window, cx));
         self.sync_store(cx);
         cx.notify();
     }
@@ -1162,8 +1163,9 @@ mod tests {
             .unwrap_or_else(|| panic!("the window has {name}"))
     }
 
-    /// The Store tab shows the store page and asks the service for the index once; the search box and Display Preferences
-    /// are the library's and are not drawn there. The Library tab brings them back and the store lets go of its page.
+    /// The Store tab shows the store page and asks the service for the index once; the search box stays (the store has its own
+    /// text) and Display Preferences, which are the library's, are not drawn there. The Library tab brings them back and the
+    /// store lets go of its page.
     #[gpui_kit::test]
     fn store_tab_opens_the_store_and_asks_for_the_index(cx: &mut TestAppContext) {
         let (app, window, _events, requests) = portal_started_with(vec![welcome("", Vec::new())], cx);
@@ -1193,9 +1195,9 @@ mod tests {
         assert_eq!(asked, 1, "choosing the Store tab sends one StoreRefresh");
         assert_eq!(app.read_with(window, |app, _| app.page), TopPage::Store);
         assert!(
-            window.debug_bounds("header-search").is_none()
+            window.debug_bounds("header-search").is_some()
                 && window.debug_bounds("display-preferences-button").is_none(),
-            "the store page has no search box and no Display Preferences"
+            "the store page has the search box and no Display Preferences"
         );
         assert!(
             window.debug_bounds("store-loading").is_some(),

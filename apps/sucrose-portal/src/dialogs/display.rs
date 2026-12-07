@@ -1437,6 +1437,7 @@ mod tests {
         ipc::ServiceLink,
         library::{EngineChoices, LibraryView, ThemeBrief},
         settings::Mode,
+        store::StoreView,
     };
 
     const DISPLAY1: &str = "\\\\.\\DISPLAY1";
@@ -1749,7 +1750,11 @@ mod tests {
             let library = cx.new(|cx| LibraryView::new(link.clone(), window, cx));
             let display = cx.new(|cx| DisplayPreferences::new(link.clone(), library.clone(), cx));
             *handed.borrow_mut() = Some(display.clone());
-            let header = cx.new(|cx| Header::new(library, display, link, Mode::Library, window, cx));
+            let store = cx.new(|cx| {
+                let layout = sucrose_store::CacheLayout::new(std::path::Path::new(""));
+                StoreView::new(link.clone(), layout, window, cx)
+            });
+            let header = cx.new(|cx| Header::new(library, store, display, link, Mode::Library, window, cx));
             let host = cx.new(|_| Host { header });
             Root::new(host, window, cx)
         });

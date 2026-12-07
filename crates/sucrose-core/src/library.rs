@@ -331,8 +331,10 @@ pub fn display_description(info: &SucroseInfo) -> Option<&str> {
 
 /// Whether `c` is punctuation in the sense of the legacy `\p{P}` (symbols such as `$` and `+` are not). Characters
 /// outside ASCII are covered by the common blocks (general punctuation, CJK and full-width forms), not by the full
-/// Unicode table the standard library does not carry.
-fn is_punctuation(c: char) -> bool {
+/// Unicode table the standard library does not carry. The store search of the Portal removes the same characters from its
+/// words (the legacy `Regexer.RemovePunctuation`).
+#[must_use]
+pub fn is_punctuation(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
     } else {

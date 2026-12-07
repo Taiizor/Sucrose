@@ -35,7 +35,7 @@ use sucrose_core::library::{display_description, display_title};
 use sucrose_ipc::portal::{
     PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
 };
-use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex};
+use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex, WallpaperEntry};
 
 use crate::{
     atlas,
@@ -180,6 +180,14 @@ pub struct StoreView {
     rows_locale: String,
     /// The category on show; `None` is All.
     category: Option<String>,
+    /// The search text as the header gave it (trimmed, lowercased, at most 20 characters), and its words.
+    query: String,
+    words: Vec<String>,
+    /// What the search lists, as (category key, wallpaper key) in result order; `None` while no word is searched.
+    hits: Option<Vec<(String, String)>>,
+    /// Bumped whenever what is listed is asked for again, so a search result for an older query or category is dropped.
+    search_generation: u64,
+    search_task: Option<Task<()>>,
     /// How many wallpapers the category shows with the adult setting.
     count: usize,
     /// The page shown, counted from 1.
@@ -224,6 +232,11 @@ impl StoreView {
             rows: Vec::new(),
             rows_locale: String::new(),
             category: None,
+            query: String::new(),
+            words: Vec::new(),
+            hits: None,
+            search_generation: 0,
+            search_task: None,
             count: 0,
             page: 1,
             cards: Vec::new(),
@@ -302,6 +315,9 @@ impl StoreView {
         self.index = None;
         self.rows.clear();
         self.category = None;
+        self.search_generation += 1;
+        self.search_task = None;
+        self.hits = None;
         self.count = 0;
         self.cards.clear();
         self.epoch += 1;
@@ -357,8 +373,13 @@ impl StoreView {
         self.index = Some(Arc::new(index));
         self.phase = Phase::Ready;
         self.rebuild_rows();
-        self.recount();
-        self.page = self.page.clamp(1, self.pages().max(1));
+        self.relist(true, cx);
+        cx.notify();
+    }
+
+    /// The cards of the page are the ones of the current listing. When they are the same as the ones shown, what the page
+    /// already knows stays on screen until the service answers again; otherwise the page starts over.
+    fn place(&mut self, cx: &mut Context<Self>) {
         let old = std::mem::take(&mut self.cards);
         let fresh = self.build_page();
         let same = old.len() == fresh.len()
@@ -367,14 +388,12 @@ impl StoreView {
                 .zip(&fresh)
                 .all(|(old, new)| old.category == new.category && old.key == new.key && old.cover == new.cover);
         if same {
-            // What the page already knows stays on screen until the service answers again.
             self.cards = old;
             self.ask_cards();
         } else {
             self.cards = fresh;
             self.reset_page(cx);
         }
-        cx.notify();
     }
 
     /// The sidebar rows for the index, the adult setting and the language of the texts.
@@ -386,14 +405,78 @@ impl StoreView {
         };
     }
 
-    /// Keeps the category on show when the sidebar still lists it (else All) and counts what it shows.
-    fn recount(&mut self) {
-        let Some(index) = &self.index else {
+    /// What is listed changed (the index, the category, the adult setting or the search): keeps the category on show when the
+    /// sidebar still lists it (else All) and lists again. Without search words the list is the plain one and the page follows
+    /// at once; with words the search runs on the background executor and its result is used only when no newer listing was
+    /// asked for in the meantime. `keep` leaves the page as it is when its cards did not change.
+    fn relist(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.search_generation += 1;
+        self.search_task = None;
+        let Some(index) = self.index.clone() else {
+            self.hits = None;
             self.count = 0;
             return;
         };
-        self.category = browse::effective_category(index, self.category.as_deref(), self.settings.adult);
-        self.count = browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult).len();
+        self.category = browse::effective_category(&index, self.category.as_deref(), self.settings.adult);
+        if self.words.is_empty() {
+            self.hits = None;
+            self.settle(keep, cx);
+            return;
+        }
+        let generation = self.search_generation;
+        let (words, category, adult) = (self.words.clone(), self.category.clone(), self.settings.adult);
+        let searched = cx.background_executor().spawn(async move {
+            browse::search(&index, &words, category.as_deref(), adult)
+                .into_iter()
+                .map(|(category, wallpaper)| (category.to_owned(), wallpaper.key.clone()))
+                .collect::<Vec<_>>()
+        });
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let hits = searched.await;
+            this.update(cx, |this, cx| this.on_searched(generation, keep, hits, cx))
+                .ok();
+        }));
+    }
+
+    /// A search finished. The result of an older listing is dropped, so the grid shows the last query typed.
+    fn on_searched(&mut self, generation: u64, keep: bool, hits: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if generation != self.search_generation {
+            return;
+        }
+        self.search_task = None;
+        self.hits = Some(hits);
+        self.settle(keep, cx);
+    }
+
+    /// Counts what the listing shows, keeps the page inside it and shows its cards.
+    fn settle(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.count = match (&self.index, &self.hits) {
+            (None, _) => 0,
+            (Some(_), Some(hits)) => hits.len(),
+            (Some(index), None) => {
+                browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult).len()
+            }
+        };
+        self.page = self.page.clamp(1, self.pages().max(1));
+        if keep {
+            self.place(cx);
+        } else {
+            self.show_page(cx);
+        }
+        cx.notify();
+    }
+
+    /// The search text changed (the header's box, after its debounce): the store lists what matches, from page 1 of the
+    /// category on show. An empty text lists the category again. The text stays in the Portal.
+    pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.query == query {
+            return;
+        }
+        self.query = query.to_owned();
+        self.words = browse::search_words(query);
+        self.page = 1;
+        self.relist(false, cx);
+        cx.notify();
     }
 
     /// The number of pages the category fills.
@@ -407,10 +490,21 @@ impl StoreView {
             return Vec::new();
         };
         let range = layout::page_slice(self.count, self.page, self.settings.pagination);
-        browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult)
+        let listed: Vec<(&str, &WallpaperEntry)> = match &self.hits {
+            Some(hits) => hits
+                .get(range)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|(category, key)| browse::find(index, category, key))
+                .collect(),
+            None => browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult)
+                .into_iter()
+                .skip(range.start)
+                .take(range.len())
+                .collect(),
+        };
+        listed
             .into_iter()
-            .skip(range.start)
-            .take(range.len())
             .map(|(category, wallpaper)| {
                 let request = browse::card_ref(category, wallpaper);
                 PageCard {
@@ -468,9 +562,8 @@ impl StoreView {
             return;
         }
         self.category = category;
-        self.recount();
         self.page = 1;
-        self.show_page(cx);
+        self.relist(false, cx);
         cx.notify();
     }
 
@@ -507,13 +600,8 @@ impl StoreView {
             if old.adult != new.adult {
                 self.rebuild_rows();
             }
-            self.recount();
-            self.page = if old.pagination == new.pagination {
-                self.page.clamp(1, self.pages().max(1))
-            } else {
-                1
-            };
-            self.show_page(cx);
+            self.page = if old.pagination == new.pagination { self.page } else { 1 };
+            self.relist(false, cx);
         }
         cx.notify();
     }
@@ -680,6 +768,12 @@ impl StoreView {
             .collect()
     }
 
+    /// The search text the page lists by, for the view tests.
+    #[cfg(test)]
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     /// The images the cache holds, for the view tests.
     #[cfg(test)]
     fn cached_covers(&self) -> Vec<Arc<RenderImage>> {
@@ -825,16 +919,32 @@ impl StoreView {
             browse::IndexState::Grid => {}
         }
         let settings = self.settings.clone();
-        let columns = layout::columns(content_width, settings.margin, settings.adaptive_layout);
-        self.request_visible(columns, window, cx);
-        let cards = page_grid(
-            self.card_data(),
-            content_width,
-            settings.margin,
-            settings.adaptive_layout,
-            &self.scroll,
-            cx,
-        );
+        // A search that lists nothing shows the legacy SearchStorePage state in place of the grid; while its result is
+        // still being computed the grid of the previous listing stays.
+        let no_results = self.count == 0 && self.search_task.is_none();
+        let cards = if no_results {
+            div()
+                .size_full()
+                .debug_selector(|| "store-search-empty".to_string())
+                .child(grid::state(
+                    IconName::SearchX,
+                    tr("Portal.SearchStorePage.TitleText"),
+                    tr("Portal.SearchStorePage.DescriptionText"),
+                    None,
+                ))
+                .into_any_element()
+        } else {
+            let columns = layout::columns(content_width, settings.margin, settings.adaptive_layout);
+            self.request_visible(columns, window, cx);
+            page_grid(
+                self.card_data(),
+                content_width,
+                settings.margin,
+                settings.adaptive_layout,
+                &self.scroll,
+                cx,
+            )
+        };
         let this = cx.entity().downgrade();
         let on_select: sidebar::SelectHandler = Rc::new(move |category, _, cx| {
             this.update(cx, |view, cx| view.select_category(category, cx)).ok();
@@ -1263,6 +1373,125 @@ mod tests {
             has(window, "store-sidebar"),
             "with Unsafe Content on the cards are back"
         );
+    }
+
+    #[gpui_kit::test]
+    fn store_search_resets_to_page_one_and_keeps_the_category(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("search-page");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| view.select_category(Some("Abstract".to_owned()), cx));
+        view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| view.page), 2);
+
+        view.update(window, |view, cx| view.set_query("live", cx));
+        draw(window);
+
+        assert_eq!(
+            view.read_with(window, |view, _| view.page),
+            1,
+            "a new query starts at page 1"
+        );
+        assert_eq!(
+            view.read_with(window, |view, _| view.category.clone()).as_deref(),
+            Some("Abstract"),
+            "the category stays"
+        );
+        assert_eq!(
+            last_cards(&requests_so_far(&requests)),
+            [
+                ("Abstract".to_owned(), "Firewatch Tower-1".to_owned()),
+                ("Abstract".to_owned(), "Tetra Time-1".to_owned())
+            ],
+            "the first two matches of the category"
+        );
+        assert_eq!(
+            view.read_with(window, |view, _| view.count),
+            3,
+            "three Abstract wallpapers match"
+        );
+
+        // Searching all categories lists the matches across them, and a category change starts at page 1 again.
+        view.update(window, |view, cx| view.select_category(None, cx));
+        draw(window);
+        assert!(view.read_with(window, |view, _| view.count) > 3);
+        // Clearing the box lists the category again.
+        view.update(window, |view, cx| view.set_query("", cx));
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| view.count), 12);
+        assert!(!has(window, "store-search-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn store_search_empty_shows_the_sky_text(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("search-empty");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+        assert!(!has(window, "store-search-empty"));
+
+        view.update(window, |view, cx| view.set_query("zzzzqqq", cx));
+        draw(window);
+
+        assert!(
+            has(window, "store-search-empty"),
+            "no match shows the SearchStorePage state"
+        );
+        assert!(has(window, "store-sidebar"), "the categories stay beside it");
+        assert!(!has(window, "store-card-0"));
+
+        view.update(window, |view, cx| view.set_query("", cx));
+        draw(window);
+        assert!(!has(window, "store-search-empty"), "clearing the box returns the list");
+        assert!(has(window, "store-card-0") || has(window, "store-loading") || has(window, "store-content"));
+    }
+
+    #[gpui_kit::test]
+    fn store_search_drops_an_older_result(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("search-stale");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+
+        // Two queries before either has been answered: only the last one counts.
+        view.update(window, |view, cx| view.set_query("flames", cx));
+        view.update(window, |view, cx| view.set_query("tavern", cx));
+        draw(window);
+        let listed: Vec<String> = last_cards(&requests_so_far(&requests))
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        assert!(
+            listed.iter().all(|key| key != "Flames-1") && !listed.is_empty(),
+            "the grid shows the last query typed: {listed:?}"
+        );
+        let before = view.read_with(window, |view, _| view.count);
+
+        // A result that was computed for an older listing arrives late.
+        view.update(window, |view, cx| {
+            let older = view.search_generation - 1;
+            view.on_searched(older, false, vec![("Abstract".to_owned(), "Flames-1".to_owned())], cx);
+        });
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| view.count), before, "it was dropped");
+    }
+
+    #[gpui_kit::test]
+    fn store_a_query_given_before_the_index_arrives_is_applied_to_it(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("search-early");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.set_query("tavern", cx));
+        open_with_index(&view, window);
+        assert_eq!(view.read_with(window, |view, _| view.count), 3);
+        assert_eq!(view.read_with(window, |view, _| view.query().to_owned()), "tavern");
     }
 
     #[gpui_kit::test]

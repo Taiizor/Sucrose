@@ -481,6 +481,12 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// The search text the library lists by, for the header tests.
+    #[cfg(test)]
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     /// Lists what the search lets through: the whole library, or the matches in match-count order.
     fn refilter(&mut self) {
         self.visible = library::search(&self.themes, &self.query);

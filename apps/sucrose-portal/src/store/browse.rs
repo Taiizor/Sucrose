@@ -39,6 +39,69 @@ pub fn visible_wallpapers<'a>(
         .collect()
 }
 
+/// The words of a search text as the legacy `SearchService` makes them: punctuation removed (`\p{P}`), lowercased, split at
+/// spaces, empty words dropped. A word typed twice stays twice, as in the legacy list.
+pub fn search_words(text: &str) -> Vec<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|character| !sucrose_core::library::is_punctuation(*character))
+        .collect();
+    cleaned
+        .to_lowercase()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How many of `words` appear in the text a wallpaper is searched by: its `Pattern`, or its lowercased key when it has none.
+/// A word counts once when it is contained in at least one space-separated word of that text (the legacy
+/// `CountMatchingWords`).
+fn match_count(wallpaper: &WallpaperEntry, words: &[String]) -> usize {
+    let key;
+    let text = match &wallpaper.pattern {
+        Some(pattern) => pattern.as_str(),
+        None => {
+            key = wallpaper.key.to_lowercase();
+            key.as_str()
+        }
+    };
+    words
+        .iter()
+        .filter(|word| text.split(' ').any(|part| part.contains(word.as_str())))
+        .count()
+}
+
+/// The wallpapers a search lists, best first (the legacy `GetSortedWallpapers`): inside `category` (`None` is every one) and the
+/// adult rule, only those with at least one matching word, ordered by the number of matching words, highest first, and by the
+/// order of the index among equals. No words list nothing; the caller shows the plain listing for an empty search.
+pub fn search<'a>(
+    index: &'a StoreIndex,
+    words: &[String],
+    category: Option<&str>,
+    adult: bool,
+) -> Vec<(&'a str, &'a WallpaperEntry)> {
+    let mut hits: Vec<(usize, &'a str, &'a WallpaperEntry)> = visible_wallpapers(index, category, adult)
+        .into_iter()
+        .filter_map(|(category, wallpaper)| {
+            let matched = match_count(wallpaper, words);
+            (matched > 0).then_some((matched, category, wallpaper))
+        })
+        .collect();
+    // `sort_by_key` is stable: equal counts keep the order of the index.
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
+    hits.into_iter()
+        .map(|(_, category, wallpaper)| (category, wallpaper))
+        .collect()
+}
+
+/// The wallpaper `key` of the category `category`, when the index has it.
+pub fn find<'a>(index: &'a StoreIndex, category: &str, key: &str) -> Option<(&'a str, &'a WallpaperEntry)> {
+    let entry = index.categories.iter().find(|entry| entry.key == category)?;
+    let wallpaper = entry.wallpapers.iter().find(|wallpaper| wallpaper.key == key)?;
+    Some((entry.key.as_str(), wallpaper))
+}
+
 /// What the area shows for a parsed index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexState {
@@ -90,8 +153,8 @@ mod tests {
     use sucrose_store::{CategoryEntry, StoreIndex, WallpaperEntry, parse_index};
 
     use super::{
-        IndexState, card_ref, category_text_key, effective_category, index_state, visible_categories,
-        visible_wallpapers,
+        IndexState, card_ref, category_text_key, effective_category, find, index_state, search, search_words,
+        visible_categories, visible_wallpapers,
     };
 
     fn wallpaper(key: &str, adult: bool) -> WallpaperEntry {
@@ -239,6 +302,103 @@ mod tests {
         assert!(card_ref(&"c".repeat(MAX_STORE_NAME + 1), &ok).is_none());
         let edge = wallpaper(&"k".repeat(MAX_STORE_NAME), false);
         assert!(card_ref(&"c".repeat(MAX_STORE_NAME), &edge).is_some());
+    }
+
+    fn patterned(key: &str, adult: bool, pattern: Option<&str>) -> WallpaperEntry {
+        WallpaperEntry {
+            pattern: pattern.map(str::to_owned),
+            ..wallpaper(key, adult)
+        }
+    }
+
+    fn found(list: &[(&str, &WallpaperEntry)]) -> Vec<String> {
+        list.iter()
+            .map(|(category, wallpaper)| format!("{category}/{}", wallpaper.key))
+            .collect()
+    }
+
+    #[test]
+    fn store_search_words_split_at_spaces_drop_punctuation_and_empty_words() {
+        assert_eq!(search_words("  Rain,  Forest!! night "), ["rain", "forest", "night"]);
+        assert!(search_words("   ").is_empty());
+        assert!(search_words("?!.,").is_empty(), "only punctuation leaves no word");
+        assert_eq!(
+            search_words("a a"),
+            ["a", "a"],
+            "a word typed twice stays twice, as in the legacy list"
+        );
+        assert_eq!(search_words("sky-1"), ["sky1"]);
+    }
+
+    #[test]
+    fn store_search_scores_the_words_a_pattern_contains_and_falls_back_to_the_key() {
+        let index = StoreIndex {
+            categories: vec![category(
+                "Sky",
+                vec![
+                    patterned("One", false, Some("rain forest night")),
+                    patterned("Night Sky-1", false, None),
+                    patterned("Other", false, Some("sunny beach")),
+                ],
+            )],
+        };
+        let words = search_words("rain night");
+        // The first has both words, the second only "night" from its lowercased key, the third none.
+        assert_eq!(
+            found(&search(&index, &words, None, true)),
+            ["Sky/One", "Sky/Night Sky-1"]
+        );
+        // A word is matched inside a word of the text, not only as a whole word.
+        assert_eq!(found(&search(&index, &search_words("fore"), None, true)), ["Sky/One"]);
+        assert!(search(&index, &search_words("zzz"), None, true).is_empty());
+        assert!(search(&index, &[], None, true).is_empty(), "no words list nothing");
+    }
+
+    #[test]
+    fn store_search_orders_by_score_then_index_and_applies_the_category_and_adult_rules() {
+        let index = StoreIndex {
+            categories: vec![
+                category(
+                    "A",
+                    vec![
+                        patterned("a1", false, Some("tree")),
+                        patterned("a2", false, Some("tree lake")),
+                        patterned("a3", true, Some("tree lake")),
+                    ],
+                ),
+                category(
+                    "B",
+                    vec![
+                        patterned("b1", false, Some("lake")),
+                        patterned("b2", false, Some("tree lake")),
+                    ],
+                ),
+            ],
+        };
+        let words = search_words("tree lake");
+        assert_eq!(
+            found(&search(&index, &words, None, true)),
+            ["A/a2", "A/a3", "B/b2", "A/a1", "B/b1"],
+            "two words first, in index order, then one word"
+        );
+        assert_eq!(
+            found(&search(&index, &words, None, false)),
+            ["A/a2", "B/b2", "A/a1", "B/b1"]
+        );
+        assert_eq!(found(&search(&index, &words, Some("B"), true)), ["B/b2", "B/b1"]);
+        assert_eq!(
+            found(&search(&index, &words, None, true)),
+            found(&search(&index, &words, None, true)),
+            "the same query on the same index gives the same cards in the same order"
+        );
+    }
+
+    #[test]
+    fn store_find_names_the_wallpaper_of_a_category() {
+        let index = index();
+        assert_eq!(found(&[find(&index, "Anime", "e").expect("listed")]), ["Anime/e"]);
+        assert!(find(&index, "Anime", "a").is_none());
+        assert!(find(&index, "Nowhere", "a").is_none());
     }
 
     #[test]

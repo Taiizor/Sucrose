@@ -1,4 +1,4 @@
-//! The header row of the library mode (UI-SPEC E3, E4): the Library tab, the search box, the light/dark toggle, Premium,
+//! The header row of the library mode (UI-SPEC E3, E4): the Library and Store tabs, the search box (each page keeps its own text), the light/dark toggle, Premium,
 //! Display Preferences, the more menu with Help and About (D-15) and the settings gear. The rows are built with
 //! `theme::row`, so they mirror for Arabic and Hebrew (D-23, UI-SPEC E4 RTL row).
 
@@ -28,6 +28,7 @@ use crate::{
     ipc::ServiceLink,
     library::LibraryView,
     settings::{Mode, SettingsTab},
+    store::StoreView,
     theme,
 };
 
@@ -63,13 +64,16 @@ pub struct HeaderPage(pub TopPage);
 
 impl EventEmitter<HeaderPage> for Header {}
 
-/// The header row. The search text lives here, so it survives a visit to the settings.
+/// The header row. The search texts live here, so they survive a visit to the settings and a switch between the tabs.
 pub struct Header {
     /// Which mode's row is drawn.
     mode: Mode,
-    /// Which page of the library mode the row belongs to: the store page has no search box and no Display Preferences.
+    /// Which page of the library mode the row belongs to: the store page has no Display Preferences.
     page: TopPage,
     library: Entity<LibraryView>,
+    store: Entity<StoreView>,
+    /// What was typed on the page that is not shown, put back in the box when its tab is chosen again.
+    parked_text: String,
     /// Sends the theme change to the service.
     link: ServiceLink,
     /// The Display Preferences dialog's model; its button opens the dialog.
@@ -97,9 +101,10 @@ impl Header {
         &self.search
     }
 
-    /// The header that filters `library`.
+    /// The header that filters `library` or, on the store tab, `store`.
     pub fn new(
         library: Entity<LibraryView>,
+        store: Entity<StoreView>,
         display: Entity<DisplayPreferences>,
         link: ServiceLink,
         mode: Mode,
@@ -123,6 +128,8 @@ impl Header {
             mode,
             page: TopPage::Library,
             library,
+            store,
+            parked_text: String::new(),
             link,
             display,
             dark: false,
@@ -148,19 +155,27 @@ impl Header {
         }
     }
 
-    /// The window now shows `page` of the library mode: the tabs and the row follow.
-    pub fn set_page(&mut self, page: TopPage, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.page = page;
-            cx.notify();
+    /// The window now shows `page` of the library mode: the tabs and the row follow, and the box shows the text of that page
+    /// (the library and the store keep their own). A search still waiting for its debounce is applied to the page it was typed
+    /// on first.
+    pub fn set_page(&mut self, page: TopPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
         }
+        if self.pending.take().is_some() {
+            let query = normalize_query(&self.search.read(cx).value());
+            self.apply(&query, cx);
+        }
+        let typed = self.search.read(cx).value().to_string();
+        let parked = std::mem::replace(&mut self.parked_text, typed);
+        self.page = page;
+        self.search.update(cx, |state, cx| state.set_value(parked, window, cx));
+        cx.notify();
     }
 
-    /// Puts the cursor in the search box (Ctrl+F). The store page has no search box before the store search of 05-24.
+    /// Puts the cursor in the search box (Ctrl+F).
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == TopPage::Library {
-            self.search.update(cx, |state, cx| state.focus(window, cx));
-        }
+        self.search.update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// The box text changed: filter after the debounce, or at once when the box was emptied (clear button, Escape).
@@ -178,9 +193,12 @@ impl Header {
         }));
     }
 
-    /// Hands the query to the library. It stays in this process: nothing is sent anywhere and it is not logged.
+    /// Hands the query to the page that is shown. It stays in this process: nothing is sent anywhere and it is not logged.
     fn apply(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.library.update(cx, |library, cx| library.set_query(query, cx));
+        match self.page {
+            TopPage::Library => self.library.update(cx, |library, cx| library.set_query(query, cx)),
+            TopPage::Store => self.store.update(cx, |store, cx| store.set_query(query, cx)),
+        }
     }
 }
 
@@ -287,23 +305,21 @@ impl Header {
                 ),
             )
             .child(div().flex_1())
-            .when(library_page, |row| {
-                row.child(
-                    div()
-                        .id("search-box")
-                        .debug_selector(|| "header-search".to_string())
-                        .w(px(SEARCH_WIDTH))
-                        .min_w(px(SEARCH_MIN_WIDTH))
-                        .flex_shrink(1.)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(
-                            Input::new(&self.search)
-                                .prefix(theme::flip_icon(IconName::Search).small())
-                                .cleanable(true)
-                                .aria_label(tr("Portal.MainWindow.SearchBoxHint")),
-                        ),
-                )
-            })
+            .child(
+                div()
+                    .id("search-box")
+                    .debug_selector(|| "header-search".to_string())
+                    .w(px(SEARCH_WIDTH))
+                    .min_w(px(SEARCH_MIN_WIDTH))
+                    .flex_shrink(1.)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(
+                        Input::new(&self.search)
+                            .prefix(theme::flip_icon(IconName::Search).small())
+                            .cleanable(true)
+                            .aria_label(tr("Portal.MainWindow.SearchBoxHint")),
+                    ),
+            )
             .child(
                 theme::row()
                     .flex_none()
@@ -392,16 +408,23 @@ mod tests {
     use sucrose_core::settings::ThemeMode;
 
     use gpui_kit::base::Root;
-    use gpui_kit::{AppContext as _, Bounds, Pixels, TestAppContext, px, size};
+    use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
     use sucrose_core::language::{Language, Source};
 
-    use super::{Header, PREMIUM_URL, SEARCH_MAX_CHARS, normalize_query, toggle_target};
+    use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
+
+    use gpui_kit::component::input::InputEvent;
+    use sucrose_store::CacheLayout;
+
+    use super::{DEBOUNCE, Header, PREMIUM_URL, SEARCH_MAX_CHARS, normalize_query, toggle_target};
     use crate::{
+        app::TopPage,
         dialogs::{display::DisplayPreferences, urls},
         i18n,
         ipc::ServiceLink,
         library::LibraryView,
         settings::Mode,
+        store::StoreView,
     };
 
     /// The bounds of the Library tab and of the settings gear in a library header drawn in the language of `code`.
@@ -414,8 +437,9 @@ mod tests {
         let (link, _requests) = ServiceLink::recording();
         let (_, window) = cx.add_window_view(move |window, cx| {
             let library = cx.new(|cx| LibraryView::new(link.clone(), window, cx));
+            let store = cx.new(|cx| StoreView::new(link.clone(), CacheLayout::new(Path::new("")), window, cx));
             let display = cx.new(|cx| DisplayPreferences::new(link.clone(), library.clone(), cx));
-            let header = cx.new(|cx| Header::new(library, display, link, Mode::Library, window, cx));
+            let header = cx.new(|cx| Header::new(library, store, display, link, Mode::Library, window, cx));
             Root::new(header, window, cx)
         });
         window.simulate_resize(size(px(1000.), px(600.)));
@@ -443,6 +467,92 @@ mod tests {
                 "{code}: the Library tab {tab:?} is right of the gear {gear:?}"
             );
         }
+    }
+
+    /// The header and the two pages it searches.
+    type Pages = (Entity<Header>, Entity<LibraryView>, Entity<StoreView>);
+
+    /// A header over a library and a store, with the two pages' entities for the tests.
+    fn header_over_both(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Header>,
+        Entity<LibraryView>,
+        Entity<StoreView>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, _requests) = ServiceLink::recording();
+        let slot: Rc<RefCell<Option<Pages>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let library = cx.new(|cx| LibraryView::new(link.clone(), window, cx));
+            let store = cx.new(|cx| StoreView::new(link.clone(), CacheLayout::new(Path::new("")), window, cx));
+            let display = cx.new(|cx| DisplayPreferences::new(link.clone(), library.clone(), cx));
+            let header = cx.new({
+                let (library, store) = (library.clone(), store.clone());
+                |cx| Header::new(library, store, display, link, Mode::Library, window, cx)
+            });
+            *handed.borrow_mut() = Some((header.clone(), library, store));
+            Root::new(header, window, cx)
+        });
+        let (header, library, store) = slot.borrow().clone().expect("built with the window");
+        window.simulate_resize(size(px(1000.), px(600.)));
+        window.run_until_parked();
+        (header, library, store, window)
+    }
+
+    fn type_into(header: &Entity<Header>, text: &str, window: &mut VisualTestContext) {
+        let search = header.read_with(window, |header, _| header.search_box().clone());
+        window.update(|window, cx| {
+            search.update(cx, |state, cx| {
+                state.set_value(text.to_owned(), window, cx);
+                // `set_value` is silent; typing is what emits the change.
+                cx.emit(InputEvent::Change);
+            });
+        });
+        window.executor().advance_clock(DEBOUNCE + Duration::from_millis(50));
+        window.run_until_parked();
+    }
+
+    fn box_text(header: &Entity<Header>, window: &mut VisualTestContext) -> String {
+        let search = header.read_with(window, |header, _| header.search_box().clone());
+        window.update(|_, cx| search.read(cx).value().to_string())
+    }
+
+    #[gpui_kit::test]
+    fn store_and_library_keep_their_own_query(cx: &mut TestAppContext) {
+        let (header, library, store, window) = header_over_both(cx);
+
+        type_into(&header, "Rain", window);
+        assert_eq!(
+            library.read_with(window, |library, _| library.query().to_owned()),
+            "rain"
+        );
+        assert_eq!(store.read_with(window, |store, _| store.query().to_owned()), "");
+
+        // On the store tab the box starts empty and its text goes to the store.
+        window.update(|window, cx| header.update(cx, |header, cx| header.set_page(TopPage::Store, window, cx)));
+        window.run_until_parked();
+        assert_eq!(box_text(&header, window), "", "the store has its own text");
+        type_into(&header, "Tavern", window);
+        assert_eq!(store.read_with(window, |store, _| store.query().to_owned()), "tavern");
+        assert_eq!(
+            library.read_with(window, |library, _| library.query().to_owned()),
+            "rain",
+            "the library keeps its query"
+        );
+
+        // Back on the library tab each page shows its own text again.
+        window.update(|window, cx| header.update(cx, |header, cx| header.set_page(TopPage::Library, window, cx)));
+        window.executor().advance_clock(DEBOUNCE + Duration::from_millis(50));
+        window.run_until_parked();
+        assert_eq!(box_text(&header, window), "Rain");
+        assert_eq!(
+            library.read_with(window, |library, _| library.query().to_owned()),
+            "rain"
+        );
+        assert_eq!(store.read_with(window, |store, _| store.query().to_owned()), "tavern");
     }
 
     #[test]
