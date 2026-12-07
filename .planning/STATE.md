@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-26-PLAN.md
-last_updated: "2026-12-07T19:21:26.544Z"
+stopped_at: Completed 05-27-PLAN.md
+last_updated: "2026-12-07T19:47:41.736Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 05 execution started
-state_head: 7b50521e228d94c0a7934b47e0c10d3cd4e6812a
+state_head: cf4aa741fb35593ac663667a30f2081e927da405
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 203
-  completed_plans: 196
+  completed_plans: 197
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 27 of 33
+Plan: 28 of 33
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 05 execution started
 Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -252,6 +252,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P24 | 26 min | 2 tasks | 20 files |
 | Phase 05 P25 | 25 min | 2 tasks | 18 files |
 | Phase 05 P26 | 21 min | 2 tasks | 11 files |
+| Phase 05 P27 | 16 min | 2 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -569,6 +570,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-25: a store install runs on its own thread (one at a time) so the page's cards and previews go on; the worker stays alive while it runs
 - [Phase 05]: 05-26: Auto Start runs handle_use on the service loop (store_auto_start); a refused Use leaves the install as Done and logs store auto start skipped
 - [Phase 05]: 05-26: the leftover cleanup runs on the store worker thread only when no other install runs; installs are limited to 3 running and 100 waiting
+- [Phase 05]: The Download post is sent in install_theme after the local setup and before the first listing request, only when General.TelemetryData was on when the click was accepted (carried in StoreParams.telemetry into the InstallRequest)
+- [Phase 05]: The identity GUID is cached once per process in a static OnceLock (not on the worker); only the GUID is kept and it is never logged; the identity has no SHA-256 fallback (pure Rust md-5)
 
 ### Pending Todos
 
@@ -655,6 +658,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-07T19:20:52.433Z
-Stopped at: Completed 05-26-PLAN.md
+Last session: 2026-12-07T19:47:08.331Z
+Stopped at: Completed 05-27-PLAN.md
 Resume file: None

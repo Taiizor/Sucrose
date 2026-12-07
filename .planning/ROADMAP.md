@@ -565,7 +565,7 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: 26/33 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; Rounds C..F are planned after Round B executes, 05-CONTEXT D-01)
+**Plans**: 27/33 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; Rounds C..F are planned after Round B executes, 05-CONTEXT D-01)
 Plans:
 **Wave 1**
 - [x] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
@@ -646,7 +646,7 @@ Plans:
 - [x] 05-26-PLAN.md — Install behaviour: auto-start where Use would put it (D-38), three at a time, failure toasts, the card menu, leftovers (STOR-04)
 
 **Wave 27** *(blocked on Wave 26 completion)*
-- [ ] 05-27-PLAN.md — The Download post with the legacy MD5-GUID identity (pure Rust md-5, no SHA-256 fallback), only with TelemetryData on (SVC-06 partial)
+- [x] 05-27-PLAN.md — The Download post with the legacy MD5-GUID identity (pure Rust md-5, no SHA-256 fallback), only with TelemetryData on (SVC-06 partial)
 
 **Wave 28** *(blocked on Wave 27 completion)*
 - [ ] 05-28-PLAN.md — The Search post from the library and store searches, only with TelemetryData on (SVC-06 partial)
@@ -727,7 +727,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
-| 5. M4 — Product features | 26/33 | In Progress | - |
+| 5. M4 — Product features | 27/33 | In Progress | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
