@@ -84,8 +84,12 @@ pub fn motherboard_unavailable() -> Value {
 
 #[cfg(windows)]
 pub(crate) mod query {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, marker::PhantomData};
 
+    use windows::Win32::{
+        Foundation::RPC_E_CHANGED_MODE,
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+    };
     use wmi::{Variant, WMIConnection};
 
     use crate::SysInfoError;
@@ -100,13 +104,63 @@ pub(crate) mod query {
         }
     }
 
-    /// The first instance of `class` with the listed properties. The connection lives only for this call: WMI
-    /// connections belong to the thread that made them, and the data is read once, so nothing is kept open.
-    pub(crate) fn first_instance(class: &'static str, properties: &str) -> Result<Instance, SysInfoError> {
+    /// COM on the calling thread for the length of one WMI read. Without it, a thread that never initialised COM runs the read
+    /// in the multithreaded apartment of whichever thread holds it at that moment (the wmi crate then skips its own
+    /// initialisation), and the read's COM objects die with that apartment when that thread calls `CoUninitialize` (an
+    /// audio or media worker that ends, a per-call COM helper): an access violation or a hang in the middle of the read. A
+    /// thread that is a single-threaded apartment already keeps its apartment, which lives as long as the thread.
+    struct Apartment {
+        /// Whether this read initialised COM and so has to pair it with `CoUninitialize`.
+        owned: bool,
+        /// `CoUninitialize` has to run on the thread that entered, so the guard never leaves it.
+        _thread: PhantomData<*const ()>,
+    }
+
+    impl Apartment {
+        fn enter() -> Result<Self, SysInfoError> {
+            // SAFETY: no pointer is passed; a success (S_OK or S_FALSE) is paired with the CoUninitialize in Drop, which runs
+            // on this thread because the guard is not Send.
+            let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let owned = if result.is_ok() {
+                true
+            } else if result == RPC_E_CHANGED_MODE {
+                false
+            } else {
+                return Err(SysInfoError::Os {
+                    call: "CoInitializeEx",
+                    message: windows::core::Error::from(result).to_string(),
+                });
+            };
+            Ok(Self {
+                owned,
+                _thread: PhantomData,
+            })
+        }
+    }
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.owned {
+                // SAFETY: pairs the successful CoInitializeEx of `enter` on this thread; `rows` declares the guard first, so
+                // the connection and every COM object of the read are released before it.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// Every instance `query` gives. The connection lives only for this call, inside COM entered on the calling thread:
+    /// WMI connections belong to the thread that made them, and the data is read once, so nothing is kept open. A row
+    /// deserialised into [`Variant`] holds plain values only, so nothing of the read outlives its apartment.
+    pub(crate) fn rows(query: &str) -> Result<Vec<Instance>, SysInfoError> {
+        // Declared first so it is dropped last.
+        let _apartment = Apartment::enter()?;
         let connection = WMIConnection::new().map_err(|error| failed("WMI connect", &error))?;
-        let mut rows: Vec<Instance> = connection
-            .raw_query(format!("SELECT {properties} FROM {class}"))
-            .map_err(|error| failed("WMI query", &error))?;
+        connection.raw_query(query).map_err(|error| failed("WMI query", &error))
+    }
+
+    /// The first instance of `class` with the listed properties (see [`rows`]).
+    pub(crate) fn first_instance(class: &'static str, properties: &str) -> Result<Instance, SysInfoError> {
+        let mut rows = rows(&format!("SELECT {properties} FROM {class}"))?;
         if rows.is_empty() {
             return Err(SysInfoError::Os {
                 call: "WMI query",
@@ -234,5 +288,50 @@ mod tests {
         assert_eq!(bios["SerialNumber"], "");
         assert_eq!(board["State"], false);
         assert_eq!(board["Name"], "", "no manufacturer or product to join");
+    }
+
+    /// A WMI read keeps its own apartment: another thread that enters and leaves the multithreaded apartment while the read
+    /// runs (the audio and media workers, a per-call platform helper) cannot take the read's COM objects away with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_wmi_read_survives_another_thread_leaving_the_multithreaded_apartment() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+                mpsc,
+            },
+            thread,
+            time::Duration,
+        };
+
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (entered, first_entry) = mpsc::channel();
+        let churn = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    // SAFETY: no pointer is passed; the success is paired with the CoUninitialize below, on this thread.
+                    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                        .ok()
+                        .expect("the multithreaded apartment can be entered");
+                    let _ = entered.send(());
+                    thread::sleep(Duration::from_millis(2));
+                    // SAFETY: pairs the CoInitializeEx above on this thread, which made no COM object in between.
+                    unsafe { CoUninitialize() };
+                }
+            })
+        };
+        first_entry.recv().expect("the other thread entered the apartment");
+
+        for _ in 0..20 {
+            let row = query::first_instance("Win32_OperatingSystem", "Caption").expect("WMI answers");
+            assert!(!query::text(&row, "Caption").is_empty());
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        churn.join().expect("the other thread ends");
     }
 }

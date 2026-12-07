@@ -170,10 +170,13 @@ const DRIVES_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// The WMI read of the logical drives.
 #[cfg(windows)]
 mod drives {
-    use wmi::{Variant, WMIConnection};
+    use wmi::Variant;
 
     use super::DriveRow;
-    use crate::{SysInfoError, wmi_info::query::Instance};
+    use crate::{
+        SysInfoError,
+        wmi_info::query::{self, Instance},
+    };
 
     /// A whole-number property, 0 when WMI gives none. WMI hands 64-bit numbers over as text, so a text is parsed.
     fn whole(instance: &Instance, key: &str) -> i64 {
@@ -201,19 +204,12 @@ mod drives {
 
     /// Every `Win32_LogicalDisk` instance.
     pub(super) fn read() -> Result<Vec<DriveRow>, SysInfoError> {
-        let failed = |call: &'static str, error: &wmi::WMIError| SysInfoError::Os {
-            call,
-            message: error.to_string(),
-        };
-        let connection = WMIConnection::new().map_err(|error| failed("WMI connect", &error))?;
-        let rows: Vec<Instance> = connection
-            .raw_query(
-                "SELECT Size, DriveType, MediaType, FreeSpace, Name, Caption, FileSystem, VolumeName, Description, \
-                 MaximumComponentLength, Compressed, VolumeSerialNumber, SupportsDiskQuotas, SupportsFileBasedCompression \
-                 FROM Win32_LogicalDisk",
-            )
-            .map_err(|error| failed("WMI query", &error))?;
-        let text = |row: &Instance, key: &str| crate::wmi_info::query::text(row, key);
+        let rows = query::rows(
+            "SELECT Size, DriveType, MediaType, FreeSpace, Name, Caption, FileSystem, VolumeName, Description, \
+             MaximumComponentLength, Compressed, VolumeSerialNumber, SupportsDiskQuotas, SupportsFileBasedCompression \
+             FROM Win32_LogicalDisk",
+        )?;
+        let text = |row: &Instance, key: &str| query::text(row, key);
         Ok(rows
             .iter()
             .map(|row| DriveRow {
