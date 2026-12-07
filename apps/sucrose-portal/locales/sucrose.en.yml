@@ -234,3 +234,5 @@
 "Portal.StorePage.SaveFailedToast": "Sucrose couldn't save %{title} to your library folder. Check that the folder exists and has free space, then try again."
 "Portal.StorePage.Installed": "%{title} was added to your library."
 "Portal.StorePage.InstalledStarted": "%{title} was added to your library and is now your wallpaper."
+"Portal.StorePage.MenuInstall": "Install Theme"
+"Portal.StorePage.MenuInstallIncompatible": "Install Theme (Incompatible)"

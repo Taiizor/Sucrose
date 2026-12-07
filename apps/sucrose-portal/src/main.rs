@@ -157,6 +157,7 @@ fn main() -> anyhow::Result<ExitCode> {
         .with_assets(assets::PortalAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            store::init(cx);
             // The language before any window exists, so no text is first drawn in the wrong one and the layout
             // direction of the OS-derived default of gpui-base never shows. The stored language is the one the service
             // reported in the handshake that finished before this point; without it the OS language decides.

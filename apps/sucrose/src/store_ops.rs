@@ -10,8 +10,10 @@
 //! What touches the network and the disk is behind [`StoreFetch`], so the queue, the coalescing and the end of the worker
 //! are tested with a fake; [`SystemStore`] calls `sucrose-store`.
 //!
-//! An install (STOR-04) runs on a thread of its own, one at a time, so the minutes a large theme takes never stop the cards
-//! and the previews of the page; the worker stays alive while an install runs. [`install_theme`] is the whole install: it
+//! An install (STOR-04) runs on a thread of its own, at most [`MAX_INSTALLS`] at once and the rest waiting in order (at most
+//! [`MAX_WAITING_INSTALLS`]), so the minutes a large theme takes never stop the cards and the previews of the page; the
+//! worker stays alive while an install runs. Before an install starts while no other runs, [`clean_leftovers`] clears what an
+//! interrupted install left. [`install_theme`] is the whole install: it
 //! stages the download in `Cache/Store/Temporary/<key>` and the library's `<key>.tmp` folder, and every failure removes both,
 //! so the library holds a theme only when it is whole, checked and marked.
 
@@ -37,7 +39,7 @@ use sucrose_ipc::portal::{
 };
 use sucrose_store::{
     CacheLayout, CardOutcome, IndexKind, IndexOutcome, SOFERITY, Stage, StoreIndex, WallpaperEntry,
-    install::{InstallError, download_theme, install_key},
+    install::{InstallError, KEY_LENGTH, download_theme, install_key},
 };
 
 use crate::library_ops::copy_tree;
@@ -50,6 +52,12 @@ pub const IDLE_END: Duration = Duration::from_secs(30);
 
 /// The most card fetches that run at once.
 const CARD_PARALLEL: usize = 4;
+
+/// The most installs that run at once (UI-SPEC "Store install"); the rest wait in order.
+pub const MAX_INSTALLS: usize = 3;
+
+/// The most installs that wait for a turn; a request beyond that ends Failed, so the service's install memory stays bounded.
+pub const MAX_WAITING_INSTALLS: usize = 100;
 
 /// What the worker does with the network and the cache.
 pub trait StoreFetch: Sync {
@@ -70,6 +78,9 @@ pub trait StoreFetch: Sync {
 
     /// The card's cached `SucroseInfo.json`; `None` when it is not there or not valid.
     fn card_info(&self, category: &str, wallpaper: &WallpaperEntry) -> Option<SucroseInfo>;
+
+    /// Moves a folder of the library to the OS recycle bin; the error is a sentence for the log, never a path.
+    fn recycle(&self, path: &Path) -> Result<(), String>;
 
     /// Lists and downloads the theme of `wallpaper` into `dest`, reporting a percent as it goes; returns the bytes written.
     fn download(
@@ -112,8 +123,8 @@ struct State {
     shown: Option<IndexKind>,
     /// The installs that wait for their turn, oldest first.
     installs: VecDeque<InstallRequest>,
-    /// The card being installed now; the worker does not end while there is one.
-    installing: Option<StoreCardRef>,
+    /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one.
+    installing: Vec<StoreCardRef>,
     params: StoreParams,
 }
 
@@ -158,7 +169,7 @@ impl StoreWorker {
                     preview: None,
                     shown: None,
                     installs: VecDeque::new(),
-                    installing: None,
+                    installing: Vec::new(),
                     params: StoreParams {
                         hours: 3,
                         user_agent: String::new(),
@@ -249,15 +260,25 @@ impl StoreWorker {
     }
 
     /// Queues the install of one card into `library`. A card that is queued or being installed is not queued twice (a second
-    /// click is ignored); the installs run one after the other.
+    /// click is ignored); at most [`MAX_INSTALLS`] run at once and the rest wait in order. When [`MAX_WAITING_INSTALLS`] wait
+    /// already, the request ends Failed and is logged.
     pub fn install(&self, card: StoreCardRef, library: PathBuf, params: StoreParams) {
         let refused = {
             let mut state = lock(&self.shared);
             if state.stopping {
                 return;
             }
-            if state.installing.as_ref() == Some(&card) || state.installs.iter().any(|request| request.card == card) {
+            if state.installing.contains(&card) || state.installs.iter().any(|request| request.card == card) {
                 tracing::debug!(category = %card.category, key = %card.key, "a store install of this card is already queued");
+                return;
+            }
+            if state.installs.len() >= MAX_WAITING_INSTALLS {
+                tracing::info!(reason = "queue full", "store install failed");
+                drop(state);
+                (self.report)(PortalEvent::StoreInstall {
+                    card,
+                    stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+                });
                 return;
             }
             state.params = params;
@@ -362,6 +383,8 @@ enum Job {
     Install {
         request: InstallRequest,
         shown: Option<IndexKind>,
+        /// Whether no other install runs, so what interrupted installs left can be cleared first.
+        clean: bool,
     },
     End,
 }
@@ -392,14 +415,16 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 hours: state.params.hours,
             };
         }
-        // An install the person asked for starts at once, on a thread of its own; one runs at a time.
-        if state.installing.is_none()
+        // An install the person asked for starts at once, on a thread of its own; at most MAX_INSTALLS run, the rest wait.
+        if state.installing.len() < MAX_INSTALLS
             && let Some(request) = state.installs.pop_front()
         {
-            state.installing = Some(request.card.clone());
+            let clean = state.installing.is_empty();
+            state.installing.push(request.card.clone());
             return Job::Install {
                 request,
                 shown: state.shown,
+                clean,
             };
         }
         // A hover waits for a person: its preview goes before the cards of the page.
@@ -420,7 +445,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 shown: state.shown,
             };
         }
-        if state.installing.is_some() {
+        if !state.installing.is_empty() {
             // The worker is not idle while an install runs; its end wakes this loop and the idle time starts then.
             deadline = None;
             state = shared
@@ -475,7 +500,18 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                     report(PortalEvent::StoreIndex(view));
                 }
             }
-            Job::Install { request, shown } => start_install(shared, make_arc, report_arc, request, shown),
+            Job::Install { request, shown, clean } => {
+                // Only while no other install runs: a running install's staging folders are named like leftovers.
+                if clean {
+                    let removed = clean_leftovers(&request.library, fetch.temporary_dir().as_deref(), &|path| {
+                        fetch.recycle(path)
+                    });
+                    if removed > 0 {
+                        tracing::info!(removed, "folders of interrupted store installs were cleared");
+                    }
+                }
+                start_install(shared, make_arc, report_arc, request, shown);
+            }
             Job::Preview { card, hours, shown } => {
                 if index.is_none() {
                     index = load_shown(&*fetch, shown);
@@ -515,13 +551,13 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
     tracing::info!("store worker stopped");
 }
 
-/// Marks the install as finished when its thread ends, also by a panic, and wakes the worker so the next install starts and
-/// the idle time begins.
-struct InstallMark(Arc<Shared>);
+/// Marks the install of its card as finished when its thread ends, also by a panic, and wakes the worker so the next install
+/// starts and the idle time begins.
+struct InstallMark(Arc<Shared>, StoreCardRef);
 
 impl Drop for InstallMark {
     fn drop(&mut self) {
-        lock(&self.0).installing = None;
+        lock(&self.0).installing.retain(|card| *card != self.1);
         self.0.wake.notify_all();
     }
 }
@@ -538,14 +574,15 @@ fn start_install(
     let user_agent = lock(shared).params.user_agent.clone();
     let (thread_shared, thread_make, thread_report) = (Arc::clone(shared), Arc::clone(make), Arc::clone(report));
     let card = request.card.clone();
+    let mark_card = request.card.clone();
     let spawned = thread::Builder::new().name("store-install".to_owned()).spawn(move || {
-        let _mark = InstallMark(Arc::clone(&thread_shared));
+        let _mark = InstallMark(Arc::clone(&thread_shared), mark_card);
         let fetch = thread_make(&user_agent);
         run_install(&*fetch, shown, &request, &*thread_report);
     });
     if let Err(error) = spawned {
         tracing::warn!(%error, "cannot start the store install thread");
-        lock(shared).installing = None;
+        lock(shared).installing.retain(|running| *running != card);
         report(PortalEvent::StoreInstall {
             card,
             stage: StoreInstallView::Failed(StoreInstallFailure::Download),
@@ -615,6 +652,58 @@ fn download_failure(error: &InstallError) -> StoreInstallFailure {
         InstallError::Refused(_) => StoreInstallFailure::Integrity,
         InstallError::Io(_) => StoreInstallFailure::Library,
     }
+}
+
+/// Whether `name` is exactly an install key: [`KEY_LENGTH`] characters from A-Z, a-z and 0-9.
+fn is_install_key(name: &str) -> bool {
+    name.len() == KEY_LENGTH && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The folders of `parent` (real folders, not links) whose name `wanted` accepts; a file or a link is never one.
+fn folders_named(parent: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+                && entry.file_name().to_str().is_some_and(&wanted)
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Clears what an interrupted install left behind, before a new install starts while no other runs (STOR-04):
+///
+/// - the folders of `temporary` (`Cache/Store/Temporary`) named exactly like an install key are deleted;
+/// - the folders of `library` named exactly like an install key plus `.tmp` go to the recycle bin through `recycle`.
+///
+/// Nothing else is touched: not a library folder named like a key without `.tmp` (an installed theme), not a name of another
+/// length or with another character, not a file or a link, and not the preview files of `temporary`. Returns how many
+/// folders were cleared. It must only be called with the data folder and the library of the running service.
+pub fn clean_leftovers(
+    library: &Path,
+    temporary: Option<&Path>,
+    recycle: &dyn Fn(&Path) -> Result<(), String>,
+) -> usize {
+    let mut cleared = 0;
+    if let Some(temporary) = temporary {
+        for folder in folders_named(temporary, is_install_key) {
+            match fs::remove_dir_all(&folder) {
+                Ok(()) => cleared += 1,
+                Err(error) => tracing::warn!(%error, "a leftover store download folder could not be removed"),
+            }
+        }
+    }
+    let staged = |name: &str| name.strip_suffix(STAGING_SUFFIX).is_some_and(is_install_key);
+    for folder in folders_named(library, staged) {
+        match recycle(&folder) {
+            Ok(()) => cleared += 1,
+            Err(reason) => tracing::warn!(%reason, "a leftover store staging folder could not be recycled"),
+        }
+    }
+    cleared
 }
 
 /// Removes what an install staged: the download folder `Temporary/<key>` and the library's `<key>.tmp`. Only these two
@@ -920,6 +1009,10 @@ impl StoreFetch for SystemStore {
         read_info(&dir).ok()
     }
 
+    fn recycle(&self, path: &Path) -> Result<(), String> {
+        sucrose_platform::move_to_trash(path).map_err(|error| error.to_string())
+    }
+
     fn download(
         &self,
         wallpaper: &WallpaperEntry,
@@ -943,7 +1036,7 @@ mod tests {
     use std::{
         collections::BTreeSet,
         sync::{
-            atomic::{AtomicU32, Ordering},
+            atomic::{AtomicBool, AtomicU32, Ordering},
             mpsc,
         },
     };
@@ -969,6 +1062,8 @@ mod tests {
         downloads: AtomicU32,
         downloads_active: AtomicU32,
         downloads_max: AtomicU32,
+        /// The folders the fake recycle bin was given.
+        recycled: Mutex<Vec<PathBuf>>,
     }
 
     type DownloadFn = dyn Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + Send + Sync;
@@ -1063,6 +1158,15 @@ mod tests {
 
         fn card_info(&self, _category: &str, _wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
             None
+        }
+
+        fn recycle(&self, path: &Path) -> Result<(), String> {
+            self.counters
+                .recycled
+                .lock()
+                .expect("recycled")
+                .push(path.to_path_buf());
+            fs::remove_dir_all(path).map_err(|error| error.to_string())
         }
 
         fn download(
@@ -1505,7 +1609,7 @@ mod tests {
         names
     }
 
-    /// A theme a store would serve, written into \`dest\`.
+    /// A theme a store would serve, written into `dest`.
     fn write_theme(dest: &Path, app_version: &str) {
         fs::create_dir_all(dest).expect("the theme folder");
         let info = format!(
@@ -1573,6 +1677,10 @@ mod tests {
 
         fn card_info(&self, _category: &str, _wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
             self.info.clone()
+        }
+
+        fn recycle(&self, _path: &Path) -> Result<(), String> {
+            Ok(())
         }
 
         fn download(
@@ -1987,32 +2095,263 @@ mod tests {
         rig.worker.stop();
     }
 
-    #[test]
-    fn store_ops_install_installs_run_one_after_the_other() {
-        let scratch = Scratch::new();
-        let rig = rig(Duration::from_secs(30), None, 3);
-        set_download(&rig, &scratch, |dest, _| {
-            thread::sleep(Duration::from_millis(60));
+    /// A download that waits until `released` is set (at most ten seconds), then writes a whole theme.
+    fn held_download(
+        released: &Arc<AtomicBool>,
+    ) -> impl Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + use<> {
+        let released = Arc::clone(released);
+        move |dest, _| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !released.load(Ordering::SeqCst) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
             write_theme(dest, "26.10.19.0");
             Ok(1)
-        });
+        }
+    }
 
-        for number in 0..3 {
+    #[test]
+    fn store_ops_runs_three_installs_and_queues_the_fourth() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 5);
+        let released = Arc::new(AtomicBool::new(false));
+        set_download(&rig, &scratch, held_download(&released));
+
+        for number in 0..4 {
             rig.worker.install(card_of(number), scratch.library(), params());
         }
 
-        wait_until("three installs", || finished(&rig).len() == 3);
+        wait_until("three downloads", || rig.counters.downloads.load(Ordering::SeqCst) == 3);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            rig.counters.downloads.load(Ordering::SeqCst),
+            3,
+            "the fourth waits for one of the three"
+        );
+        assert_eq!(lock(&rig.worker.shared).installs.len(), 1);
+        assert!(finished(&rig).is_empty());
+
+        released.store(true, Ordering::SeqCst);
+
+        wait_until("four installs", || finished(&rig).len() == 4);
         assert!(
             finished(&rig)
                 .iter()
                 .all(|stage| matches!(stage, StoreInstallView::Done { .. }))
         );
+        assert_eq!(rig.counters.downloads_max.load(Ordering::SeqCst), MAX_INSTALLS as u32);
+        assert_eq!(names(&scratch.library()).len(), 4);
+        // A click on a card that waits or installs is ignored.
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_click_on_a_waiting_or_installing_card_is_ignored() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 5);
+        let released = Arc::new(AtomicBool::new(false));
+        set_download(&rig, &scratch, held_download(&released));
+        for number in 0..4 {
+            rig.worker.install(card_of(number), scratch.library(), params());
+        }
+        wait_until("three downloads", || rig.counters.downloads.load(Ordering::SeqCst) == 3);
+
+        // Card 0 installs, card 3 waits.
+        rig.worker.install(card_of(0), scratch.library(), params());
+        rig.worker.install(card_of(3), scratch.library(), params());
+
         assert_eq!(
-            rig.counters.downloads_max.load(Ordering::SeqCst),
+            lock(&rig.worker.shared).installs.len(),
             1,
-            "one install at a time"
+            "no second entry for the waiting card"
         );
-        assert_eq!(names(&scratch.library()).len(), 3);
+        assert_eq!(lock(&rig.worker.shared).installing.len(), MAX_INSTALLS);
+        released.store(true, Ordering::SeqCst);
+        wait_until("four installs", || finished(&rig).len() == 4);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(finished(&rig).len(), 4);
+        assert_eq!(rig.counters.downloads.load(Ordering::SeqCst), 4);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_waiting_installs_are_bounded() {
+        let scratch = Scratch::new();
+        let total = MAX_INSTALLS + MAX_WAITING_INSTALLS + 2;
+        let rig = rig(Duration::from_secs(30), None, total);
+        let released = Arc::new(AtomicBool::new(false));
+        set_download(&rig, &scratch, held_download(&released));
+        for number in 0..MAX_INSTALLS {
+            rig.worker.install(card_of(number), scratch.library(), params());
+        }
+        wait_until("the running installs", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == MAX_INSTALLS as u32
+        });
+
+        for number in MAX_INSTALLS..MAX_INSTALLS + MAX_WAITING_INSTALLS {
+            rig.worker.install(card_of(number), scratch.library(), params());
+        }
+        assert_eq!(lock(&rig.worker.shared).installs.len(), MAX_WAITING_INSTALLS);
+        assert!(finished(&rig).is_empty(), "every request so far is running or waiting");
+
+        // The next request ends Failed at once and takes no place in the queue.
+        let beyond = MAX_INSTALLS + MAX_WAITING_INSTALLS;
+        rig.worker.install(card_of(beyond), scratch.library(), params());
+
+        assert_eq!(
+            finished(&rig),
+            [StoreInstallView::Failed(StoreInstallFailure::Download)]
+        );
+        assert_eq!(lock(&rig.worker.shared).installs.len(), MAX_WAITING_INSTALLS);
+        // The worker ends after what runs; the waiting ones are dropped with it.
+        rig.worker.stop();
+        released.store(true, Ordering::SeqCst);
+        wait_until("the running installs to end", || {
+            lock(&rig.worker.shared).installing.is_empty()
+        });
+    }
+
+    /// Eight folder names shaped like an install key: 25 characters of A-Z, a-z and 0-9.
+    fn key(letter: char) -> String {
+        letter.to_string().repeat(KEY_LENGTH)
+    }
+
+    #[test]
+    fn store_ops_cleans_only_leftovers_named_like_an_install() {
+        let scratch = Scratch::new();
+        let (library, temporary) = (scratch.library(), scratch.temporary());
+        let leftover_key = key('A');
+        let installed_key = key('b');
+        let mut kept_library = vec![
+            installed_key.clone(),                          // an installed theme named like a key
+            "Real Theme".to_owned(),                        // a real theme folder
+            format!("{}.tmp", "c".repeat(KEY_LENGTH - 1)),  // 24 characters
+            format!("{}.tmp", "d".repeat(KEY_LENGTH + 1)),  // 26 characters
+            format!("{}_.tmp", "e".repeat(KEY_LENGTH - 1)), // another character
+            format!("{}.TMP", key('f')),                    // another case of the suffix
+            "abc.tmp".to_owned(),
+        ];
+        let mut kept_temporary = vec![
+            "g".repeat(KEY_LENGTH - 1),
+            "h".repeat(KEY_LENGTH + 1),
+            format!("{}-", "i".repeat(KEY_LENGTH - 1)),
+            "Preview-Cat-Key-live.gif".to_owned(), // a preview file
+        ];
+        for name in &kept_library {
+            fs::create_dir_all(library.join(name).join("inside")).expect("folder");
+        }
+        for name in &kept_temporary[..3] {
+            fs::create_dir_all(temporary.join(name)).expect("folder");
+        }
+        fs::create_dir_all(&temporary).expect("temporary");
+        fs::write(temporary.join(&kept_temporary[3]), b"x").expect("preview file");
+        // A file named like a leftover is not a folder and is left alone.
+        let file_like = format!("{}.tmp", key('j'));
+        fs::write(library.join(&file_like), b"x").expect("file");
+        kept_library.push(file_like);
+        let file_key = key('k');
+        fs::write(temporary.join(&file_key), b"x").expect("file");
+        kept_temporary.push(file_key);
+        // The leftovers.
+        fs::create_dir_all(temporary.join(&leftover_key).join("deep")).expect("leftover");
+        fs::write(temporary.join(&leftover_key).join("deep").join("a.bin"), b"x").expect("leftover file");
+        let staged = format!("{}.tmp", key('L'));
+        fs::create_dir_all(library.join(&staged)).expect("leftover");
+        let recycled = Mutex::new(Vec::new());
+
+        let cleared = clean_leftovers(&library, Some(&temporary), &|path| {
+            recycled.lock().expect("recycled").push(path.to_path_buf());
+            Ok(())
+        });
+
+        assert_eq!(cleared, 2);
+        assert!(
+            !temporary.join(&leftover_key).exists(),
+            "the download leftover is deleted"
+        );
+        assert_eq!(
+            *recycled.lock().expect("recycled"),
+            [library.join(&staged)],
+            "only the staging leftover goes to the bin"
+        );
+        kept_library.sort();
+        kept_temporary.sort();
+        let mut library_now = names(&library);
+        library_now.retain(|name| *name != staged);
+        assert_eq!(library_now, kept_library, "every other library name is still there");
+        assert_eq!(
+            names(&temporary),
+            kept_temporary,
+            "every other download name is still there"
+        );
+        assert!(
+            library.join(&installed_key).join("inside").is_dir(),
+            "an installed theme keeps its content"
+        );
+        // Nothing to clear is not an error, and neither is a missing folder.
+        assert_eq!(clean_leftovers(&scratch.0.join("none"), None, &|_| Ok(())), 0);
+    }
+
+    #[test]
+    fn store_ops_a_leftover_that_cannot_be_recycled_stays_and_is_not_counted() {
+        let scratch = Scratch::new();
+        let staged = library_folder_with_staging(&scratch);
+        let cleared = clean_leftovers(&scratch.library(), None, &|_| Err("the bin is full".to_owned()));
+        assert_eq!(cleared, 0);
+        assert!(scratch.library().join(staged).exists());
+    }
+
+    fn library_folder_with_staging(scratch: &Scratch) -> String {
+        let staged = format!("{}.tmp", key('M'));
+        fs::create_dir_all(scratch.library().join(&staged)).expect("staging folder");
+        staged
+    }
+
+    #[test]
+    fn store_ops_leftovers_are_cleared_before_an_install_starts_and_not_while_another_runs() {
+        let scratch = Scratch::new();
+        let (library, temporary) = (scratch.library(), scratch.temporary());
+        let (old_download, old_staging) = (temporary.join(key('N')), library.join(format!("{}.tmp", key('O'))));
+        let (live_download, live_staging) = (temporary.join(key('P')), library.join(format!("{}.tmp", key('Q'))));
+        for folder in [&old_download, &old_staging] {
+            fs::create_dir_all(folder).expect("leftover");
+        }
+        let rig = rig(Duration::from_secs(30), None, 3);
+        let released = Arc::new(AtomicBool::new(false));
+        // What each download saw when it started: the interrupted install's folders, and the running install's.
+        let seen: Arc<Mutex<Vec<(bool, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        set_download(&rig, &scratch, {
+            let (released, seen) = (Arc::clone(&released), Arc::clone(&seen));
+            let (old, live) = (old_download.clone(), live_download.clone());
+            move |dest, progress| {
+                seen.lock().expect("seen").push((old.exists(), live.exists()));
+                held_download(&released)(dest, progress)
+            }
+        });
+
+        rig.worker.install(card_of(0), library.clone(), params());
+        wait_until("the first download", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == 1
+        });
+        // Folders that look like leftovers while an install runs belong to a running install and stay.
+        for folder in [&live_download, &live_staging] {
+            fs::create_dir_all(folder).expect("running install folder");
+        }
+        rig.worker.install(card_of(1), library.clone(), params());
+        wait_until("the second download", || {
+            rig.counters.downloads.load(Ordering::SeqCst) == 2
+        });
+
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            [(false, false), (false, true)],
+            "the interrupted install's folder was gone before the first download, the running one's stayed for the second"
+        );
+        assert!(!old_staging.exists(), "the library leftover was recycled");
+        assert_eq!(*rig.counters.recycled.lock().expect("recycled"), [old_staging]);
+        assert!(live_download.exists() && live_staging.exists());
+        released.store(true, Ordering::SeqCst);
+        wait_until("both installs", || finished(&rig).len() == 2);
         rig.worker.stop();
     }
 

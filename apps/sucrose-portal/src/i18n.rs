@@ -775,6 +775,9 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.StorePage.SaveFailedToast",
     "Portal.StorePage.Installed",
     "Portal.StorePage.InstalledStarted",
+    "Portal.StorePage.MenuInstall",
+    "Portal.StorePage.MenuInstallIncompatible",
+    "Portal.StoreCard.VersionTip",
 ];
 
 #[cfg(test)]

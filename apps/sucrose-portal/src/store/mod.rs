@@ -33,7 +33,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::library::{display_description, display_title};
 use sucrose_ipc::portal::{
-    PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallView, StoreStageView,
+    PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
+    StoreInstallView, StoreStageView,
 };
 use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex, WallpaperEntry};
 
@@ -54,6 +55,11 @@ use crate::{
 };
 
 use card::{Body, InstallControl, InstallHandler, StoreCardData, Text};
+
+/// Binds the keys the store page adds to gpui-kit's own (the Menu key opens a card's menu). Call once after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    card::init(cx);
+}
 
 /// How many rows above and below the rows in view get their covers too, so a slow scroll finds them ready.
 const LOOKAHEAD_ROWS: usize = 1;
@@ -125,6 +131,8 @@ struct Details {
     description: Option<String>,
     cover: PathBuf,
     modified: Option<SystemTime>,
+    /// Whether the theme needs a newer Sucrose than this one (`AppVersion` of its `SucroseInfo.json`).
+    incompatible: bool,
 }
 
 /// A preview decode that waits for a free decode slot.
@@ -147,6 +155,18 @@ enum CardState {
     Missing,
     /// The details are read.
     Ready(Details),
+}
+
+/// The error toast of a failed install, by cause: the store cannot be reached, the theme could not be installed (a request or a
+/// download failed, the answer was refused, the theme needs a newer Sucrose) or the library folder could not be written.
+fn failure_toast(failure: StoreInstallFailure, title: &str) -> String {
+    match failure {
+        StoreInstallFailure::Offline => tr("Portal.StorePage.OfflineToast").to_string(),
+        StoreInstallFailure::Download | StoreInstallFailure::Integrity | StoreInstallFailure::Incompatible => {
+            tr_with("Portal.StorePage.InstallFailedToast", &[("title", title)]).to_string()
+        }
+        StoreInstallFailure::Library => tr_with("Portal.StorePage.SaveFailedToast", &[("title", title)]).to_string(),
+    }
 }
 
 /// The install of one card, from its click to the end of the 3 s that show how it ended.
@@ -191,6 +211,7 @@ fn read_details(dir: &Path, cover: &str, fallback_title: &str) -> Option<Details
         description: display_description(&info).map(|text| text.chars().take(DESCRIPTION_CHARS).collect()),
         cover,
         modified,
+        incompatible: info.app_version > sucrose_core::version::app_version(),
     })
 }
 
@@ -230,6 +251,8 @@ pub struct StoreView {
     installs: HashMap<String, InstallEntry>,
     /// The 3 s timers that end the show of an install's result; dropping one cancels it.
     install_timers: HashMap<String, Task<()>>,
+    /// The keyboard focus of each card of the page, by position: Shift+F10 and the Menu key open the menu of the one that has it.
+    card_focus: Vec<FocusHandle>,
     _visibility: Subscription,
     /// The focus of the category sidebar, which is one tab stop, and the row its keyboard cursor is on while it has the focus.
     sidebar_focus: FocusHandle,
@@ -296,6 +319,7 @@ impl StoreView {
             preview_failed: HashSet::new(),
             installs: HashMap::new(),
             install_timers: HashMap::new(),
+            card_focus: Vec::new(),
             _visibility: visibility,
             sidebar_focus: cx.focus_handle(),
             sidebar_cursor: None,
@@ -910,6 +934,10 @@ impl StoreView {
             tracing::debug!(reason = "card not ready", "store install not asked for");
             return;
         };
+        if details.incompatible {
+            tracing::debug!(reason = "needs a newer Sucrose", "store install not asked for");
+            return;
+        }
         self.installs.insert(
             folder,
             InstallEntry {
@@ -972,11 +1000,7 @@ impl StoreView {
             }
             StoreInstallView::Failed(failure) => {
                 let title = self.end_install(&folder, InstallControl::Failed, known_title, cx);
-                toast::show_error(
-                    tr_with("Portal.StorePage.InstallFailedToast", &[("title", &title)]),
-                    window,
-                    cx,
-                );
+                toast::show_error(failure_toast(*failure, &title), window, cx);
                 tracing::debug!(?failure, "store install shown as failed");
                 false
             }
@@ -1180,10 +1204,11 @@ impl StoreView {
                     .installs
                     .get(&folder)
                     .map_or(InstallControl::Idle, |install| install.control);
-                (index, entry, on_hover, preview, install, on_install)
+                let focus = self.card_focus[index].clone();
+                (index, entry, on_hover, preview, install, on_install, focus)
             })
             .map(
-                |(index, entry, on_hover, preview, install, on_install)| match &entry.state {
+                |(index, entry, on_hover, preview, install, on_install, focus)| match &entry.state {
                     CardState::Waiting => StoreCardData {
                         index,
                         body: Body::Waiting,
@@ -1193,6 +1218,8 @@ impl StoreView {
                         on_hover,
                         install,
                         on_install,
+                        incompatible: false,
+                        focus,
                     },
                     CardState::Missing => StoreCardData {
                         index,
@@ -1203,6 +1230,8 @@ impl StoreView {
                         on_hover,
                         install,
                         on_install,
+                        incompatible: false,
+                        focus,
                     },
                     CardState::Ready(details) => {
                         let key = self.thumb_key(details);
@@ -1213,6 +1242,8 @@ impl StoreView {
                             on_hover,
                             install,
                             on_install,
+                            incompatible: details.incompatible,
+                            focus,
                             body: Body::Ready(Text {
                                 title: SharedString::from(details.title.clone()),
                                 description: details.description.clone().map(SharedString::from),
@@ -1397,6 +1428,9 @@ impl StoreView {
         } else {
             let columns = layout::columns(content_width, settings.margin, settings.adaptive_layout);
             self.request_visible(columns, window, cx);
+            while self.card_focus.len() < self.cards.len() {
+                self.card_focus.push(cx.focus_handle().tab_stop(true));
+            }
             page_grid(
                 self.card_data(&cx.entity().downgrade()),
                 content_width,
@@ -1484,7 +1518,8 @@ mod tests {
     use crossbeam_channel::Receiver;
     use gpui_kit::base::Root;
     use gpui_kit::{
-        AppContext as _, Bounds, Entity, Modifiers, Pixels, RenderImage, TestAppContext, VisualTestContext, px, size,
+        AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, RenderImage, TestAppContext,
+        VisualTestContext, px, size,
     };
     use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{
@@ -1552,12 +1587,17 @@ mod tests {
     /// The cache folder of a card as the service leaves it: its \`SucroseInfo.json\` and a cover (a PNG under the name the index
     /// gives).
     fn write_card(layout: &CacheLayout, category: &str, key: &str, title: &str) {
+        write_card_for(layout, category, key, title, "26.10.19.0");
+    }
+
+    /// A card whose theme needs the app version `app_version`.
+    fn write_card_for(layout: &CacheLayout, category: &str, key: &str, title: &str, app_version: &str) {
         let dir = layout.card_dir(category, key).expect("a plain card folder");
         fs::create_dir_all(&dir).expect("the card folder");
         fs::write(
             dir.join("SucroseInfo.json"),
             format!(
-                "{{\"AppVersion\":\"26.10.19.0\",\"Version\":\"1.0.0.0\",\"Title\":\"{title}\",\"Thumbnail\":\"thumbnail.jpg\",\"Preview\":\"preview.gif\",\"Description\":\"About {title}\",\"Author\":\"A\",\"Contact\":\"\",\"Type\":3,\"Source\":\"video.mp4\"}}"
+                "{{\"AppVersion\":\"{app_version}\",\"Version\":\"1.0.0.0\",\"Title\":\"{title}\",\"Thumbnail\":\"thumbnail.jpg\",\"Preview\":\"preview.gif\",\"Description\":\"About {title}\",\"Author\":\"A\",\"Contact\":\"\",\"Type\":3,\"Source\":\"video.mp4\"}}"
             ),
         )
         .expect("the info file");
@@ -1575,6 +1615,7 @@ mod tests {
         width: f32,
     ) -> (Entity<StoreView>, &mut VisualTestContext, Requests) {
         cx.update(gpui_kit::init);
+        cx.update(super::init);
         cx.update(theme::install);
         cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
         let (link, requests) = ServiceLink::recording();
@@ -2455,10 +2496,19 @@ mod tests {
         cx: &'a mut TestAppContext,
         tag: &str,
     ) -> (Scratch, Entity<StoreView>, &'a mut VisualTestContext, Requests) {
+        store_needing(cx, tag, "26.10.19.0")
+    }
+
+    /// [`installing_store`] whose first theme needs the app version `app_version`.
+    fn store_needing<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        app_version: &str,
+    ) -> (Scratch, Entity<StoreView>, &'a mut VisualTestContext, Requests) {
         let scratch = Scratch::new(tag);
         let layout = CacheLayout::new(&scratch.0);
         write_index(&layout, &fixture());
-        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        write_card_for(&layout, "Abstract", "Firewatch Tower-1", "Tower", app_version);
         write_card(&layout, "Abstract", "Tetra Time-1", "Tetra");
         let (view, window, requests) = store_window(cx, layout, 1200.);
         view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
@@ -2636,6 +2686,200 @@ mod tests {
         assert!(has(window, "store-install-added-0"));
         assert!(!has(window, "store-install-ring-0"));
         view.read_with(window, |view, _| assert_eq!(view.installs.len(), 1));
+    }
+
+    fn right_click_on(window: &mut VisualTestContext, name: &'static str) {
+        let at = bounds(window, name).center();
+        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        draw(window);
+    }
+
+    fn focus_card(view: &Entity<StoreView>, window: &mut VisualTestContext, index: usize) {
+        let handle = view.read_with(window, |view, _| view.card_focus[index].clone());
+        window.update(|window, cx| handle.focus(window, cx));
+        draw(window);
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_opens_on_a_right_click_and_installs(cx: &mut TestAppContext) {
+        let (_scratch, _view, window, requests) = installing_store(cx, "menu-right");
+        let _ = requests_so_far(&requests);
+        assert!(!has(window, "store-menu-install-0"), "no menu before it is asked for");
+
+        right_click_on(window, "store-card-0");
+
+        assert!(has(window, "store-menu-install-0"), "the right click opened the menu");
+        click_on(window, "store-menu-install-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+        assert!(has(window, "store-install-ring-0"));
+        assert!(
+            !has(window, "store-menu-install-0"),
+            "choosing the item closes the menu"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_opens_from_the_more_button(cx: &mut TestAppContext) {
+        let (_scratch, _view, window, requests) = installing_store(cx, "menu-more");
+        let _ = requests_so_far(&requests);
+        assert!(has(window, "store-more-0"), "a card with details has the More button");
+
+        click_on(window, "store-more-0");
+
+        assert!(has(window, "store-menu-install-0"), "the More button opened the menu");
+        click_on(window, "store-menu-install-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_opens_with_shift_f10_and_the_menu_key(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "menu-keys");
+        let _ = requests_so_far(&requests);
+        focus_card(&view, window, 0);
+
+        window.simulate_keystrokes("shift-f10");
+        draw(window);
+        assert!(
+            has(window, "store-menu-install-0"),
+            "Shift+F10 opened the menu of the focused card"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!has(window, "store-menu-install-0"), "Escape closed it");
+
+        focus_card(&view, window, 0);
+        window.simulate_keystrokes("menu");
+        draw(window);
+        assert!(has(window, "store-menu-install-0"), "the Menu key opened it too");
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(
+            asked_installs(&requests_so_far(&requests)).is_empty(),
+            "opening a menu installs nothing"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_install_is_disabled_while_installing(cx: &mut TestAppContext) {
+        let (_scratch, _view, window, requests) = installing_store(cx, "menu-disabled");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+
+        right_click_on(window, "store-card-0");
+
+        assert!(
+            has(window, "store-menu-install-0"),
+            "the menu opens on an installing card"
+        );
+        click_on(window, "store-menu-install-0");
+        assert!(
+            asked_installs(&requests_so_far(&requests)).is_empty(),
+            "Install Theme does nothing while the card installs"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        // A card whose details are missing has the menu with the item disabled too.
+        right_click_on(window, "store-card-1");
+        assert!(has(window, "store-menu-install-1"));
+        click_on(window, "store-menu-install-1");
+        assert!(asked_installs(&requests_so_far(&requests)).is_empty());
+    }
+
+    #[test]
+    fn store_card_menu_install_states() {
+        use super::card::{Body, MenuInstall, Text};
+        let ready = Body::Ready(Text {
+            title: "T".into(),
+            description: None,
+        });
+        let running = InstallControl::Running { percent: 3 };
+        assert_eq!(
+            MenuInstall::of(&ready, InstallControl::Idle, false),
+            MenuInstall::Enabled
+        );
+        assert_eq!(MenuInstall::of(&ready, running, false), MenuInstall::Disabled);
+        assert_eq!(
+            MenuInstall::of(&ready, InstallControl::Added, false),
+            MenuInstall::Disabled
+        );
+        assert_eq!(
+            MenuInstall::of(&ready, InstallControl::Failed, false),
+            MenuInstall::Disabled
+        );
+        assert_eq!(
+            MenuInstall::of(&ready, InstallControl::Idle, true),
+            MenuInstall::Incompatible
+        );
+        assert_eq!(
+            MenuInstall::of(&Body::DetailsMissing, InstallControl::Idle, false),
+            MenuInstall::Disabled
+        );
+        assert_eq!(
+            MenuInstall::of(&Body::Waiting, InstallControl::Idle, false),
+            MenuInstall::Disabled
+        );
+        assert!(MenuInstall::Enabled.enabled());
+        assert!(!MenuInstall::Disabled.enabled() && !MenuInstall::Incompatible.enabled());
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_item_reads_install_theme_and_its_incompatible_form(cx: &mut TestAppContext) {
+        use super::card::MenuInstall;
+        let _ = installing_store(cx, "menu-labels");
+        assert_eq!(&*MenuInstall::Enabled.label(), "Install Theme");
+        assert_eq!(&*MenuInstall::Disabled.label(), "Install Theme");
+        assert_eq!(&*MenuInstall::Incompatible.label(), "Install Theme (Incompatible)");
+    }
+
+    #[gpui_kit::test]
+    fn store_incompatible_card_has_the_pill_and_no_install(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = store_needing(cx, "incompatible", "99.0.0.0");
+        let _ = requests_so_far(&requests);
+
+        assert!(has(window, "store-incompatible-0"), "the red pill shows");
+        assert!(!has(window, "store-install-idle-0"), "no install control");
+        assert!(
+            !has(window, "store-incompatible-1"),
+            "a card whose details are missing is not marked"
+        );
+        click_on(window, "store-card-0");
+        assert!(
+            asked_installs(&requests_so_far(&requests)).is_empty(),
+            "a click installs nothing"
+        );
+        view.read_with(window, |view, _| assert!(view.installs.is_empty()));
+
+        // The menu still opens, with the item disabled.
+        right_click_on(window, "store-card-0");
+        assert!(has(window, "store-menu-install-0"));
+        click_on(window, "store-menu-install-0");
+        assert!(asked_installs(&requests_so_far(&requests)).is_empty());
+
+        // A card for this version or older has no pill.
+        let (_scratch, _view, window, _requests) = installing_store(cx, "compatible");
+        assert!(!has(window, "store-incompatible-0"));
+        assert!(has(window, "store-install-idle-0"));
+    }
+
+    #[gpui_kit::test]
+    fn store_install_failure_toasts_name_the_cause(cx: &mut TestAppContext) {
+        let _ = installing_store(cx, "toasts");
+        let text = |failure| super::failure_toast(failure, "Tower");
+        assert_eq!(
+            text(StoreInstallFailure::Offline),
+            "Sucrose can't reach the store. Check your connection and try again."
+        );
+        let not_installed = "Tower couldn't be installed. Check your connection and try again.";
+        assert_eq!(text(StoreInstallFailure::Download), not_installed);
+        assert_eq!(text(StoreInstallFailure::Integrity), not_installed);
+        assert_eq!(text(StoreInstallFailure::Incompatible), not_installed);
+        assert_eq!(
+            text(StoreInstallFailure::Library),
+            "Sucrose couldn't save Tower to your library folder. Check that the folder exists and has free space, then try again."
+        );
     }
 
     #[gpui_kit::test]
