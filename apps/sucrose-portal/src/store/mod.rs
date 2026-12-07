@@ -955,10 +955,19 @@ impl StoreView {
                 }
                 false
             }
-            StoreInstallView::Done { .. } => {
+            StoreInstallView::Done { .. } | StoreInstallView::Started { .. } => {
                 let title = self.end_install(&folder, InstallControl::Added, known_title, cx);
-                toast::show_info(tr_with("Portal.StorePage.Installed", &[("title", &title)]), window, cx);
-                tracing::debug!("store install shown as added");
+                // The wallpaper is announced only when the service applied it; its Selected pill moves when it broadcasts.
+                let key = if matches!(stage, StoreInstallView::Started { .. }) {
+                    "Portal.StorePage.InstalledStarted"
+                } else {
+                    "Portal.StorePage.Installed"
+                };
+                toast::show_info(tr_with(key, &[("title", &title)]), window, cx);
+                tracing::debug!(
+                    started = matches!(stage, StoreInstallView::Started { .. }),
+                    "store install shown as added"
+                );
                 true
             }
             StoreInstallView::Failed(failure) => {
@@ -2607,6 +2616,26 @@ mod tests {
         // And a click installs again.
         click_on(window, "store-card-0");
         assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+    }
+
+    #[gpui_kit::test]
+    fn store_a_started_install_shows_the_check_and_asks_for_a_new_scan(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-started");
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+
+        let added = report(
+            &view,
+            window,
+            &StoreInstallView::Started {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            },
+        );
+
+        assert!(added, "the library has a new theme");
+        assert!(has(window, "store-install-added-0"));
+        assert!(!has(window, "store-install-ring-0"));
+        view.read_with(window, |view, _| assert_eq!(view.installs.len(), 1));
     }
 
     #[gpui_kit::test]

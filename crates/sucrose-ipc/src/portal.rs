@@ -477,6 +477,12 @@ pub enum StoreInstallView {
     },
     /// The install failed and left nothing behind.
     Failed(StoreInstallFailure),
+    /// The theme is in the library and Auto Start (`Engine.StoreStart`) applied it where Use would put it (D-38). Appended
+    /// after [`StoreInstallView::Failed`]; a theme that was installed but not applied ends as [`StoreInstallView::Done`].
+    Started {
+        /// The name of the theme's folder in the library.
+        folder: String,
+    },
 }
 
 /// Why a store install failed.
@@ -2224,6 +2230,14 @@ mod tests {
     }
 
     #[test]
+    fn store_install_stages_keep_their_wire_index() {
+        assert_eq!(index(&StoreInstallView::Downloading { percent: 0 }), 0);
+        assert_eq!(index(&StoreInstallView::Done { folder: String::new() }), 1);
+        assert_eq!(index(&StoreInstallView::Failed(StoreInstallFailure::Offline)), 2);
+        assert_eq!(index(&StoreInstallView::Started { folder: String::new() }), 3);
+    }
+
+    #[test]
     fn use_outcomes_and_refusals_keep_their_wire_index() {
         assert_eq!(index(&UseOutcome::Applied), 0);
         assert_eq!(index(&UseOutcome::Refused(UseRefusal::NotFound)), 1);
@@ -2741,6 +2755,9 @@ mod tests {
             StoreInstallView::Failed(StoreInstallFailure::Integrity),
             StoreInstallView::Failed(StoreInstallFailure::Library),
             StoreInstallView::Failed(StoreInstallFailure::Incompatible),
+            StoreInstallView::Started {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            },
         ] {
             events.push(PortalEvent::StoreInstall {
                 card: cards[0].clone(),

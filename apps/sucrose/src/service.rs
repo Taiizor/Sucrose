@@ -32,8 +32,8 @@ use sucrose_ipc::{
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
         MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, StartupMode, StoreInstallFailure, StoreInstallView, UseOutcome,
-        UseRefusal,
+        RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView,
+        UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3288,6 +3288,30 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                     }
                     Event::Store(event) => {
+                        let (event, next) = store_auto_start(
+                            event,
+                            &mut host,
+                            &mut fleet,
+                            legacy_root.as_deref(),
+                            platform.as_ref(),
+                            &Ctx {
+                                supervisor: &supervisor,
+                                renderers: &renderers,
+                            },
+                        );
+                        if let Some(next) = next {
+                            status = next;
+                            if status.is_failure() {
+                                tracing::warn!(status = %status.text(), "no wallpaper, the service waits in the tray");
+                            } else {
+                                tracing::info!(status = %status.text(), "wallpaper status");
+                            }
+                            if let Some(tray) = &tray {
+                                show_tray(tray, &status, fleet.rule());
+                            }
+                            // The Use looked at the theme's files itself: the tray asks about them again.
+                            tray_memo.invalidate();
+                        }
                         portals.send(event);
                     }
                     Event::StartupLegacy(read) => {
@@ -6935,6 +6959,52 @@ fn handle_use(
     UseDone {
         ..UseDone::applied(Some(Status::Starting { title, fallback }))
     }
+}
+
+/// The folder a finished store install asks Auto Start (`Engine.StoreStart`) to apply: the new folder of a
+/// [`StoreInstallView::Done`] while the setting is on, whatever the theme's type (D-38, as the legacy store card).
+fn store_start_folder(event: &PortalEvent, store_start: bool) -> Option<&str> {
+    match event {
+        PortalEvent::StoreInstall {
+            stage: StoreInstallView::Done { folder },
+            ..
+        } if store_start => Some(folder),
+        _ => None,
+    }
+}
+
+/// What the Portal is told after Auto Start tried the Use path for the installed `folder`: [`StoreInstallView::Started`] when
+/// the theme was applied, else [`StoreInstallView::Done`] (the theme is installed only; legacy: not while the wallpaper is
+/// paused or closed) with the reason logged.
+fn store_start_answer(card: StoreCardRef, folder: String, outcome: &UseOutcome) -> PortalEvent {
+    let stage = if matches!(outcome, UseOutcome::Applied) {
+        StoreInstallView::Started { folder }
+    } else {
+        tracing::info!(reason = ?outcome, "store auto start skipped");
+        StoreInstallView::Done { folder }
+    };
+    PortalEvent::StoreInstall { card, stage }
+}
+
+/// Folds the store worker's answer into the service: a finished install with Auto Start on runs the Use path for the new
+/// folder here, on the service loop (placement and renderers belong to it), and the Portal is told whether it was applied.
+/// Every other answer goes to the Portal as it is. Returns the answer and the tray status the Use changed, if any.
+fn store_auto_start(
+    event: PortalEvent,
+    host: &mut SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&std::path::Path>,
+    platform: &dyn sucrose_platform::Platform,
+    ctx: &Ctx<'_>,
+) -> (PortalEvent, Option<Status>) {
+    let Some(folder) = store_start_folder(&event, host.settings().engine.store_start).map(str::to_owned) else {
+        return (event, None);
+    };
+    let PortalEvent::StoreInstall { card, .. } = event else {
+        return (event, None);
+    };
+    let done = handle_use(&folder, host, fleet, legacy_root, platform, ctx);
+    (store_start_answer(card, folder, &done.outcome), done.status)
 }
 
 /// What the Portal is told the service is doing now.
@@ -10794,6 +10864,153 @@ mod tests {
             [(D1.to_owned(), "third".to_owned()), (D9.to_owned(), "other".to_owned())],
             "only the entry of the target monitor changed"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn store_done(folder: &str) -> PortalEvent {
+        PortalEvent::StoreInstall {
+            card: StoreCardRef {
+                category: "Workshop".to_owned(),
+                key: "Some Theme-1".to_owned(),
+            },
+            stage: StoreInstallView::Done {
+                folder: folder.to_owned(),
+            },
+        }
+    }
+
+    /// Writes an Application theme the gate accepts (the Source is an .exe file inside the folder).
+    fn write_application_theme(root: &Path, folder: &str) {
+        let dir = root.join("Library").join(folder);
+        std::fs::create_dir_all(&dir).expect("the theme folder is made");
+        let info = format!(
+            r#"{{"AppVersion":"1.0.0.0","Title":"Title of {folder}","Type":5,"Source":"app.exe","License":null}}"#
+        );
+        std::fs::write(dir.join("SucroseInfo.json"), info).expect("the info file is written");
+        std::fs::write(dir.join("app.exe"), b"no real program").expect("the source file is written");
+    }
+
+    #[test]
+    fn store_ops_a_finished_install_runs_use_only_with_store_start() {
+        let (mut fleet, renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "store-start");
+        write_video_theme(&dir, "main");
+        write_video_theme(&dir, "installed");
+        write_application_theme(&dir, "program");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let platform = MonitorsFake(both_monitors());
+
+        // Auto Start off: the answer is the install's own and no Use runs.
+        host.update(|settings| settings.engine.store_start = false)
+            .expect("the setting is saved");
+        let (answer, status) = store_auto_start(
+            store_done("installed"),
+            &mut host,
+            &mut fleet,
+            Some(&dir),
+            &platform,
+            &ctx,
+        );
+        assert_eq!(answer, store_done("installed"));
+        assert!(status.is_none());
+        assert_eq!(host.settings().library.selected, "main", "no Use ran");
+
+        // Auto Start on: the Use path ran for the new folder (this supervisor starts no process, so the Use ends Failed and
+        // the answer stays Done), whatever the theme's type.
+        host.update(|settings| settings.engine.store_start = true)
+            .expect("the setting is saved");
+        let (answer, status) = store_auto_start(
+            store_done("installed"),
+            &mut host,
+            &mut fleet,
+            Some(&dir),
+            &platform,
+            &ctx,
+        );
+        assert_eq!(answer, store_done("installed"));
+        assert!(status.is_some(), "the Use path ran and set a status");
+        assert_eq!(host.settings().library.selected, "installed");
+        let (_, status) = store_auto_start(
+            store_done("program"),
+            &mut host,
+            &mut fleet,
+            Some(&dir),
+            &platform,
+            &ctx,
+        );
+        assert!(status.is_some(), "an Application theme goes through the Use path too");
+        assert_eq!(host.settings().library.selected, "program");
+
+        // Anything but a finished install is passed on untouched.
+        let progress = PortalEvent::StoreInstall {
+            card: StoreCardRef {
+                category: "Workshop".to_owned(),
+                key: "Some Theme-1".to_owned(),
+            },
+            stage: StoreInstallView::Downloading { percent: 5 },
+        };
+        let (answer, status) = store_auto_start(progress.clone(), &mut host, &mut fleet, Some(&dir), &platform, &ctx);
+        assert_eq!(answer, progress);
+        assert!(status.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn store_ops_auto_start_tells_started_only_when_the_use_was_applied() {
+        let card = || StoreCardRef {
+            category: "Workshop".to_owned(),
+            key: "Some Theme-1".to_owned(),
+        };
+        let answer = |outcome: &UseOutcome| store_start_answer(card(), "folder".to_owned(), outcome);
+        let started = |folder: &str| PortalEvent::StoreInstall {
+            card: card(),
+            stage: StoreInstallView::Started {
+                folder: folder.to_owned(),
+            },
+        };
+        assert_eq!(answer(&UseOutcome::Applied), started("folder"));
+        for outcome in [
+            UseOutcome::Refused(UseRefusal::RulePaused),
+            UseOutcome::Refused(UseRefusal::RuleClosed),
+            UseOutcome::Refused(UseRefusal::NewerVersion),
+            UseOutcome::Failed {
+                reason: "no renderer".to_owned(),
+            },
+        ] {
+            assert_eq!(answer(&outcome), store_done("folder"), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn store_ops_auto_start_is_refused_while_a_rule_pauses_the_wallpaper() {
+        let (mut fleet, renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "store-start-rule");
+        write_video_theme(&dir, "main");
+        write_video_theme(&dir, "installed");
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let platform = MonitorsFake(both_monitors());
+        fleet.governor = Some(triggered(PerformanceType::Pause, &[D1]));
+
+        let (answer, status) = store_auto_start(
+            store_done("installed"),
+            &mut host,
+            &mut fleet,
+            Some(&dir),
+            &platform,
+            &ctx,
+        );
+
+        assert_eq!(answer, store_done("installed"), "installed, not started");
+        assert!(status.is_none(), "a refused Use changes nothing");
+        assert_eq!(host.settings().library.selected, "main");
         let _ = std::fs::remove_dir_all(dir);
     }
 

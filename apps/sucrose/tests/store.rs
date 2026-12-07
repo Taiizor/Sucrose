@@ -12,11 +12,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use common::{PortalClient, TestService, service_log, service_runs, wait_for_service_log};
+use common::{
+    PortalClient, TestService, process_alive, service_log, service_runs, wait_for_service_log, wait_until_gone,
+};
 use serde_json::json;
 use sucrose_core::{
     library::check_theme,
     store_marker::{MarkerState, read_marker},
+    theme::{WallpaperType, read_info},
     version::app_version,
 };
 use sucrose_ipc::portal::{
@@ -537,4 +540,168 @@ fn live_store_install_of_the_smallest_theme() {
         .expect("the log has the line");
     eprintln!("live install: {line}");
     assert!(log.contains("store install started"), "{log}");
+}
+
+/// Auto Start (STOR-04, D-38) against the real store: a finished install is applied where Use would put it.
+///
+/// This test puts ONE renderer window on the desktop surface of the target monitor while it runs. It writes nothing
+/// else to the desktop: its scratch settings turn Background Image, both slideshow keys, Stay Awake and the tray off, so
+/// no OS wallpaper, slideshow, power or tray state is changed. Dropping the service ends it and, through the kill-on-close
+/// job, its renderer; the test then checks that the renderer process named in the Service log is gone within 5 s, so the
+/// user's own desktop picture shows again because it was never changed. Everything it writes lies in its own scratch data
+/// folder under `target/` with its own `Library`; the test asserts that.
+#[test]
+#[ignore = "reads the real store server, installs one theme into a scratch library and plays it in one renderer window"]
+#[allow(
+    clippy::print_stderr,
+    reason = "the chosen theme and the placed line are part of the proof the SUMMARY quotes"
+)]
+fn live_store_install_auto_starts_where_use_would() {
+    const NAME: &str = "live_store_install_auto_starts_where_use_would";
+    if !service_runs(NAME) {
+        return;
+    }
+    // Machine safety: no OS picture, slideshow, power or tray state is written; one monitor plays one renderer (Per display).
+    let overrides = json!({
+        "General": { "TelemetryData": false, "AppVisible": false },
+        "Portal": { "StoreDuration": 3 },
+        "Engine": {
+            "StoreStart": true,
+            "BackgroundImage": false,
+            "DisableSlideshow": false,
+            "DisableSlideshowLive": false,
+            "StayAwake": false,
+            "DisplayScreenType": "PerDisplay",
+            "ScreenDevice": "",
+            "Gif": "XavierLive",
+        },
+    });
+    let service = TestService::start(NAME, &overrides);
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let library = service.dir.join("Library");
+    assert!(
+        service.dir.starts_with(&scratch),
+        "{:?} is not under {scratch:?}",
+        service.dir
+    );
+    assert!(
+        library.starts_with(&service.dir),
+        "{library:?} is not under {:?}",
+        service.dir
+    );
+    assert!(
+        scratch.components().any(|part| part.as_os_str() == "target"),
+        "{scratch:?} is not under the workspace's target/"
+    );
+    let layout = CacheLayout::new(&service.dir.join("Cache"));
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    portal.request(&PortalRequest::StoreRefresh);
+    let view = wait_for_index(&portal);
+    assert_eq!(view.stage, StoreStageView::Full, "{view:?}");
+    let index = read_shown(&layout, &view);
+    // The smallest non-adult Video or Gif wallpaper: the type is in the card's own SucroseInfo.json, so the cards of the
+    // smallest few are read first.
+    let mut smallest: Vec<(StoreCardRef, u64)> = index
+        .categories
+        .iter()
+        .flat_map(|category| {
+            category
+                .wallpapers
+                .iter()
+                .filter(|wallpaper| !wallpaper.adult && wallpaper.size > 0)
+                .map(move |wallpaper| {
+                    (
+                        StoreCardRef {
+                            category: category.key.clone(),
+                            key: wallpaper.key.clone(),
+                        },
+                        wallpaper.size,
+                    )
+                })
+        })
+        .collect();
+    smallest.sort_by_key(|(_, size)| *size);
+    smallest.truncate(8);
+    portal.request(&PortalRequest::StoreCards {
+        cards: smallest.iter().map(|(card, _)| card.clone()).collect(),
+    });
+    wait_for_cards(&portal, smallest.len());
+    let (card, size) = smallest
+        .iter()
+        .find(|(card, _)| {
+            layout
+                .card_dir(&card.category, &card.key)
+                .and_then(|dir| read_info(&dir).ok())
+                .is_some_and(|info| matches!(info.kind, WallpaperType::Video | WallpaperType::Gif))
+        })
+        .cloned()
+        .expect("one of the smallest wallpapers is a Video or Gif theme");
+    eprintln!(
+        "live auto start: category={} key={} size={size} bytes",
+        card.category, card.key
+    );
+
+    portal.request(&PortalRequest::StoreInstall { card: card.clone() });
+    let end = wait_for_within(&portal, "the end of the install", INSTALL_WAIT, |event| match event {
+        PortalEvent::StoreInstall { card: answered, stage } if *answered == card => match stage {
+            StoreInstallView::Downloading { .. } => None,
+            other => Some(other.clone()),
+        },
+        _ => None,
+    });
+    let StoreInstallView::Started { folder } = end else {
+        panic!(
+            "the install did not end with Started: {end:?}\n{}",
+            service_log(&service)
+        );
+    };
+    let theme = library.join(&folder);
+    assert!(
+        theme.starts_with(&service.dir),
+        "the theme went into the scratch library"
+    );
+    assert!(theme.is_dir(), "the installed theme is in the scratch library");
+    // Per display places the renderer through the Use path of the target monitor: the log names the Use and the Assign the
+    // renderer got, and the stored assignment of that monitor names the new folder.
+    let log = wait_for_service_log(&service, "renderer connected", 30);
+    let used = log
+        .lines()
+        .find(|line| line.contains("theme used"))
+        .unwrap_or_else(|| panic!("the Use path did not run: {log}"));
+    assert!(used.contains("started=1 failed=0"), "{used}");
+    let assigned = log
+        .lines()
+        .find(|line| line.contains("Hello answered with an Assign"))
+        .unwrap_or_else(|| panic!("no renderer was assigned a monitor: {log}"));
+    eprintln!("live auto start: {used}");
+    eprintln!("live auto start: {assigned}");
+    let settings = service.settings_file();
+    assert_eq!(settings["Library"]["Selected"], folder.as_str());
+    let assignments = settings["Engine"]["DisplayAssignments"]
+        .as_array()
+        .expect("Per display stores the target monitor's assignment");
+    assert!(
+        assignments.len() == 1 && assignments[0]["Theme"] == folder.as_str(),
+        "{assignments:?}"
+    );
+    let pid: u32 = log
+        .lines()
+        .rev()
+        .find(|line| line.contains("renderer spawned"))
+        .and_then(|line| {
+            let after = line.split("pid=").nth(1)?;
+            after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+        })
+        .expect("the log names the renderer that was spawned");
+    assert!(process_alive(pid), "the renderer {pid} runs while the service does");
+
+    // The service ends, and its kill-on-close job ends the renderer: the desktop is as it was.
+    drop(portal);
+    drop(service);
+    assert!(
+        wait_until_gone(pid, 5.0).is_some(),
+        "the renderer {pid} is still running 5 s after the service ended"
+    );
+    eprintln!("live auto start: renderer {pid} is gone");
 }
