@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
-status: executing
-stopped_at: Completed 05-32-PLAN.md
-last_updated: "2026-12-07T22:10:14.167Z"
+status: verifying
+stopped_at: Completed 05-33-PLAN.md
+last_updated: "2026-12-07T23:20:42.891Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 05 execution started
-state_head: 2e807a242f0ff2840ce74129287de35522bc37d0
+state_head: 9069ec1b8f45a6bc27a048f0a51b4ce902496cdb
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 203
-  completed_plans: 202
+  completed_plans: 203
   percent: 50
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 33 of 33
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-07 — Phase 05 execution started
 Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
@@ -258,6 +258,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P30 | 13 min | 2 tasks | 7 files |
 | Phase 05 P31 | 7 min | 2 tasks | 13 files |
 | Phase 05 P32 | 6 min | 2 tasks | 14 files |
+| Phase 05 P33 | 35 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -581,6 +582,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-29: Report Theme uses the new key Portal.StorePage.MenuReport; a report the server would refuse ends Failed without the check
 - [Phase 05]: 05-30: the Store group of the Personal page reuses the legacy key Portal.Area.Store, so no new locale key was added
 - [Phase 05]: 05-31: Hebrew store and install terms follow the legacy store tip (חנות) and the verb התקן, not the legacy Area.Store and MenuInstall strings (shopping center, upload); German uses Themenladen
+- [Phase 05]: 05-33: STOR-04, STOR-05 and FMT-05 are Complete by the Complete rule; STOR-01, STOR-02, STOR-03 and UI-06 are left to /gsd-verify-work (B1 defects, M1 one round, M4 +10.8 MB, A2 isolate capture failed)
+- [Phase 05]: 05-33: G4 read through theme used and the maintainer's confirmation, because the Per display Use path does not log wallpaper placed
 
 ### Pending Todos
 
@@ -667,6 +670,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-07T22:09:40.837Z
-Stopped at: Completed 05-32-PLAN.md
+Last session: 2026-12-07T23:20:09.634Z
+Stopped at: Completed 05-33-PLAN.md
 Resume file: None

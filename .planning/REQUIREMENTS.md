@@ -115,8 +115,8 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **STOR-01**: The store talks to the Soferity server (protocol per D-022; the existing v8 endpoints until then)
 - [ ] **STOR-02**: Store data uses `Store.json`/`Pattern.json` with the cache TTL and shows offline, broken and unknown states
 - [ ] **STOR-03**: User can browse categories, filter adult content, search, page and preview store themes
-- [ ] **STOR-04**: User can install a store theme (temp download, copy, `SucroseStore.json` marker, optional auto-start)
-- [ ] **STOR-05**: User can report a theme through the Soferity API (GitHub issue template removed, D-020)
+- [x] **STOR-04**: User can install a store theme (temp download, copy, `SucroseStore.json` marker, optional auto-start)
+- [x] **STOR-05**: User can report a theme through the Soferity API (GitHub issue template removed, D-020)
 
 ### Themes (`portal.md` §5)
 
@@ -161,7 +161,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **FMT-02**: `SucroseInfo.json` is read and written compatibly, proven with fixtures from real themes
 - [x] **FMT-03**: `SucroseProperties.json` and `SucroseCompatible.json` are read and written compatibly, proven with fixtures
 - [ ] **FMT-04**: Theme archives are validated with the legacy rules (`formats.md` §3)
-- [ ] **FMT-05**: The store protocol and cache layout stay compatible (D-022, `formats.md` §4)
+- [x] **FMT-05**: The store protocol and cache layout stay compatible (D-022, `formats.md` §4)
 - [x] **FMT-06**: The data folder layout (`Setting`, `Log`, `Cache`, `Library`, `Showcase`) and 25-character theme folder names stay the same (`formats.md` §2)
 - [x] **FMT-07**: The web wallpaper JavaScript API stays compatible (`engines.md` §6), proven with fixture pages
 - [x] **FMT-08**: The selected theme and library location of an existing C# install are read from the legacy `Library.json` and `General.json` (read-only until FMT-01)
@@ -300,8 +300,8 @@ Which phases cover which requirements. Filled during roadmap creation.
 | STOR-01 | Phase 5 | Pending |
 | STOR-02 | Phase 5 | Pending |
 | STOR-03 | Phase 5 | Pending |
-| STOR-04 | Phase 5 | Pending |
-| STOR-05 | Phase 5 | Pending |
+| STOR-04 | Phase 5 | Complete |
+| STOR-05 | Phase 5 | Complete |
 | THEM-01 | Phase 5 | Pending |
 | THEM-02 | Phase 5 | Pending |
 | THEM-03 | Phase 5 | Pending |
@@ -331,7 +331,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | FMT-02 | Phase 2 | Complete |
 | FMT-03 | Phase 4 | Complete |
 | FMT-04 | Phase 5 | Pending |
-| FMT-05 | Phase 5 | Pending |
+| FMT-05 | Phase 5 | Complete |
 | FMT-06 | Phase 3 | Complete |
 | FMT-07 | Phase 4 | Complete |
 | FMT-08 | Phase 2 | Complete |
