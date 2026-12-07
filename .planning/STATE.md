@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-28-PLAN.md
-last_updated: "2026-12-07T20:52:40.784Z"
+stopped_at: Completed 05-29-PLAN.md
+last_updated: "2026-12-07T21:22:09.511Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 05 execution started
-state_head: d79a2baa61daa8ec16189a4e0a40466074510229
+state_head: 16278568e58c1b5cc51f45f9b4cd961206a171ce
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 203
-  completed_plans: 198
+  completed_plans: 199
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 29 of 33
+Plan: 30 of 33
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 05 execution started
 Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -254,6 +254,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P26 | 21 min | 2 tasks | 11 files |
 | Phase 05 P27 | 16 min | 2 tasks | 13 files |
 | Phase 05 P28 | 12 min | 2 tasks | 7 files |
+| Phase 05 P29 | 24 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -574,6 +575,7 @@ Recent decisions affecting current work:
 - [Phase 05]: The Download post is sent in install_theme after the local setup and before the first listing request, only when General.TelemetryData was on when the click was accepted (carried in StoreParams.telemetry into the InstallRequest)
 - [Phase 05]: The identity GUID is cached once per process in a static OnceLock (not on the worker); only the GUID is kept and it is never logged; the identity has no SHA-256 fallback (pure Rust md-5)
 - [Phase 05]: 05-28: the Search post is gated in StoreWorker::search by General.TelemetryData read when Searched arrives; the worker is not started with it off
+- [Phase 05]: 05-29: Report Theme uses the new key Portal.StorePage.MenuReport; a report the server would refuse ends Failed without the check
 
 ### Pending Todos
 
@@ -660,6 +662,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-07T20:52:05.585Z
-Stopped at: Completed 05-28-PLAN.md
+Last session: 2026-12-07T21:21:37.369Z
+Stopped at: Completed 05-29-PLAN.md
 Resume file: None
