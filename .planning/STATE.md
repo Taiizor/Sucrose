@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-24-PLAN.md
-last_updated: "2026-12-07T18:19:16.664Z"
+stopped_at: Completed 05-25-PLAN.md
+last_updated: "2026-12-07T18:51:31.515Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 05 execution started
-state_head: 156d7fbe96b18972e99689897d58609ff0c2e332
+state_head: d8e2bf3ee7f58dfed766cbbe3241c14d73ce1486
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 203
-  completed_plans: 194
+  completed_plans: 195
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 25 of 33
+Plan: 26 of 33
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 05 execution started
 Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -250,6 +250,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P22 | 24 min | 2 tasks | 15 files |
 | Phase 05 P23 | 28 min | 2 tasks | 48 files |
 | Phase 05 P24 | 26 min | 2 tasks | 20 files |
+| Phase 05 P25 | 25 min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -564,6 +565,7 @@ Recent decisions affecting current work:
 - [Phase 05]: quick 261205-743 (2026-12-05), maintainer decision on W2's corrected check: the planned W2 read-only check (BackgroundType no longer 2 after the Use) never passed after the fix, because only the Windows Settings app writes that value (it reads 2 with Settings closed even after the slideshow ended); the replacement check is that the shell says the slideshow ended (GetStatus/GetSlideshow), no picture change in 70 s, and Settings shows Picture when opened (it did in all three runs). After a second independent verification the maintainer was asked whether he accepts it or leaves it to verify-work (DESK-09 reopened) and answered "Kabul ediyorum" (= I accept). DESK-09 stays Complete; W2 counts by the corrected check, G6 by its original line (05-18 SUMMARY addendum, "Maintainer decision on W2's corrected check"); the U4 read-only probe ran only before the fix (disclosed)
 - [Phase 05]: D-056: Rust 1.100.1 and gpui-kit =0.13.0 with gpui-pre =0.3.16 in lockstep (gpui-kit 0.12 skipped; Zed #67281 and #67847 are in the published gpui-pre-windows 0.3.16); no fork or patch
 - [Phase 05]: 05-24: a store search result is a list of owned key pairs computed on the background executor with a generation number; a preview request is served before queued cards
+- [Phase 05]: 05-25: a store install runs on its own thread (one at a time) so the page's cards and previews go on; the worker stays alive while it runs
 
 ### Pending Todos
 
@@ -650,6 +652,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-07T18:18:44.040Z
-Stopped at: Completed 05-24-PLAN.md
+Last session: 2026-12-07T18:51:01.191Z
+Stopped at: Completed 05-25-PLAN.md
 Resume file: None
