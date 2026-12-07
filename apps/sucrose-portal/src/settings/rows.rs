@@ -118,7 +118,7 @@ pub struct SettingRowSpec {
 /// ported or not in the table fails. The plan that lands the last row of a round moves `CURRENT_ROUND` to that round (and
 /// the pin in `setting_rows_only_the_rounds_up_to_the_current_one_are_required` with it); Round E's last row moves it to
 /// `RoundE`, and UI-04 is complete then.
-pub const CURRENT_ROUND: Owner = Owner::RoundA;
+pub const CURRENT_ROUND: Owner = Owner::RoundB;
 
 const fn row(page: Page, key: &'static str, owner: Owner, note: &'static str) -> SettingRowSpec {
     SettingRowSpec { page, key, owner, note }
@@ -276,7 +276,7 @@ pub const SETTING_ROWS: &[SettingRowSpec] = &[
         Page::Personal,
         "Portal.PersonalSettingPage.Preview.LibraryPreview",
         Owner::Phase3,
-        "Switch of Theme Preview.",
+        "Footer switch of Theme Preview (since Round B it follows the store's two switches, as the legacy page has it).",
     ),
     row(
         Page::Personal,
@@ -830,23 +830,31 @@ pub fn expected(page: Page, keys: &[&str]) -> Vec<&'static str> {
 ///
 /// # Panics
 ///
-/// When no key, or more than one key, gave a drawn text.
+/// When no key gave a drawn text, or a text several keys gave is drawn more often than they gave it.
 pub fn drawn(log: &[(String, String)]) -> Vec<&str> {
+    let mut seen: Vec<&str> = Vec::new();
     log.iter()
         .filter(|(note, _)| note == super::row::SHOWN_NOTE)
         .map(|(_, text)| {
-            let mut keys: Vec<&str> = log
-                .iter()
+            // The keys that gave this text, in the order the page first asked for them.
+            let mut keys: Vec<&str> = Vec::new();
+            for (key, shown) in log {
                 // A localization key has a dot; the notes of the row helpers have none.
-                .filter(|(key, shown)| shown == text && key.contains('.'))
-                .map(|(key, _)| key.as_str())
-                .collect();
-            keys.sort_unstable();
-            keys.dedup();
+                if shown == text && key.contains('.') && !keys.contains(&key.as_str()) {
+                    keys.push(key);
+                }
+            }
+            // Two keys can share one English text ("Hide Details:" of the store's and the library's preview). The page builds
+            // its rows in the order it draws them, so the nth drawing of the text belongs to the nth key that gave it.
+            let nth = seen.iter().filter(|known| **known == text.as_str()).count();
+            seen.push(text);
             match keys.as_slice() {
-                [key] => *key,
                 [] => panic!("no localization key gave the drawn text {text:?}"),
-                several => panic!("the drawn text {text:?} is the text of several keys: {several:?}"),
+                [key] => *key,
+                several => several
+                    .get(nth)
+                    .copied()
+                    .unwrap_or_else(|| panic!("the text {text:?} is drawn {} times and {several:?} gave it", nth + 1)),
             }
         })
         .collect()
@@ -1088,7 +1096,7 @@ mod tests {
         }
         assert_eq!(
             CURRENT_ROUND,
-            Owner::RoundA,
+            Owner::RoundB,
             "the plan that lands a round's last row moves CURRENT_ROUND and this pin to that round; Round E completes UI-04"
         );
     }
@@ -1188,6 +1196,24 @@ mod tests {
             _ = window.draw(cx);
         });
         test_log::take()
+    }
+
+    #[test]
+    fn setting_rows_two_keys_with_one_text_are_told_apart_by_their_order() {
+        let note = |key: &str, text: &str| (key.to_owned(), text.to_owned());
+        let log = vec![
+            note("Portal.A.StoreHide", "Hide Details"),
+            note("Portal.A.LibraryHide", "Hide Details"),
+            note("Portal.A.StoreHide", "Hide Details"),
+            note(super::super::row::SHOWN_NOTE, "Hide Details"),
+            note(super::super::row::SHOWN_NOTE, "Other"),
+            note(super::super::row::SHOWN_NOTE, "Hide Details"),
+            note("Portal.A.Other", "Other"),
+        ];
+        assert_eq!(
+            super::drawn(&log),
+            ["Portal.A.StoreHide", "Portal.A.Other", "Portal.A.LibraryHide"]
+        );
     }
 
     #[gpui_kit::test]

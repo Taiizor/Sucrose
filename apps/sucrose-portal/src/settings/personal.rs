@@ -12,7 +12,7 @@ use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SettingRow, choice_select, control_state,
-    footer_line, label_text, named, on_choice, select_box, show_choice,
+    footer_line, label_text, on_choice, select_box, show_choice,
 };
 use crate::{
     i18n::{tr, tr_with},
@@ -28,18 +28,29 @@ pub enum Number {
     Layout,
     /// Library Pagination.
     Pagination,
+    /// Store Refresh, in hours.
+    StoreDuration,
+    /// Store Pagination.
+    StorePagination,
 }
 
 impl Number {
     /// Every field, in the order of `PersonalPage::fields`.
-    const ALL: [Self; 3] = [Self::Margin, Self::Layout, Self::Pagination];
+    const ALL: [Self; 5] = [
+        Self::Margin,
+        Self::Layout,
+        Self::Pagination,
+        Self::StoreDuration,
+        Self::StorePagination,
+    ];
 
     /// The least and the most value the field takes.
     pub fn range(self) -> (u8, u8) {
         match self {
             Self::Margin => (5, 25),
             Self::Layout => (0, 100),
-            Self::Pagination => (1, 100),
+            Self::Pagination | Self::StorePagination => (1, 100),
+            Self::StoreDuration => (1, 24),
         }
     }
 
@@ -49,6 +60,8 @@ impl Number {
             Self::Margin => settings.adaptive_margin,
             Self::Layout => settings.adaptive_layout,
             Self::Pagination => settings.library_pagination,
+            Self::StoreDuration => settings.store_duration,
+            Self::StorePagination => settings.store_pagination,
         }
     }
 
@@ -58,6 +71,8 @@ impl Number {
             Self::Margin => SettingChange::AdaptiveMargin(value),
             Self::Layout => SettingChange::AdaptiveLayout(value),
             Self::Pagination => SettingChange::LibraryPagination(value),
+            Self::StoreDuration => SettingChange::StoreDuration(value),
+            Self::StorePagination => SettingChange::StorePagination(value),
         }
     }
 
@@ -67,6 +82,8 @@ impl Number {
             SettingChange::AdaptiveMargin(_) => Some(Self::Margin),
             SettingChange::AdaptiveLayout(_) => Some(Self::Layout),
             SettingChange::LibraryPagination(_) => Some(Self::Pagination),
+            SettingChange::StoreDuration(_) => Some(Self::StoreDuration),
+            SettingChange::StorePagination(_) => Some(Self::StorePagination),
             _ => None,
         }
     }
@@ -76,6 +93,8 @@ impl Number {
             Self::Margin => 0,
             Self::Layout => 1,
             Self::Pagination => 2,
+            Self::StoreDuration => 3,
+            Self::StorePagination => 4,
         }
     }
 }
@@ -85,7 +104,7 @@ pub struct PersonalPage {
     link: ServiceLink,
     settings: Option<PortalSettings>,
     connected: bool,
-    fields: [NumberField; 3],
+    fields: [NumberField; 5],
     sort_mode: ChoiceSelect<SortMode>,
     sort_kind: ChoiceSelect<SortKind>,
     _subscriptions: Vec<Subscription>,
@@ -290,34 +309,53 @@ impl Render for PersonalPage {
         .state(state)
         .build(cx);
 
-        let preview_on = flag(|s| s.library_preview);
-        // The switch stands for the Library Preview row of the legacy page.
-        let library_preview = label_text("Portal.PersonalSettingPage.Preview.LibraryPreview");
+        // Theme Preview holds four switches in the legacy order: the store's two, then the library's two. Each Hide Details
+        // has nothing to hide while its preview is off.
+        let store_preview_on = flag(|s| s.store_preview);
+        let library_preview_on = flag(|s| s.library_preview);
         let preview = SettingRow::new(
             tr("Portal.PersonalSettingPage.Preview"),
             Some(tr("Portal.PersonalSettingPage.Preview.Description")),
         )
-        .control(
-            named(
-                &library_preview,
-                self.switch(
-                    "library-preview",
-                    preview_on,
-                    disabled,
-                    library_preview.clone(),
-                    SettingChange::LibraryPreview,
-                    cx,
-                ),
+        .footer(footer_line(
+            label_text("Portal.PersonalSettingPage.Preview.StorePreview"),
+            self.switch(
+                "store-preview",
+                store_preview_on,
+                disabled,
+                label_text("Portal.PersonalSettingPage.Preview.StorePreview"),
+                SettingChange::StorePreview,
+                cx,
             ),
-            40.,
-        )
+        ))
+        .footer(footer_line(
+            label_text("Portal.PersonalSettingPage.Preview.StorePreviewHide"),
+            self.switch(
+                "store-preview-hide",
+                flag(|s| s.store_preview_hide),
+                disabled || !store_preview_on,
+                label_text("Portal.PersonalSettingPage.Preview.StorePreviewHide"),
+                SettingChange::StorePreviewHide,
+                cx,
+            ),
+        ))
+        .footer(footer_line(
+            label_text("Portal.PersonalSettingPage.Preview.LibraryPreview"),
+            self.switch(
+                "library-preview",
+                library_preview_on,
+                disabled,
+                label_text("Portal.PersonalSettingPage.Preview.LibraryPreview"),
+                SettingChange::LibraryPreview,
+                cx,
+            ),
+        ))
         .footer(footer_line(
             label_text("Portal.PersonalSettingPage.Preview.LibraryPreviewHide"),
-            // Hide Details has nothing to hide while the preview is off.
             self.switch(
                 "library-preview-hide",
                 flag(|s| s.library_preview_hide),
-                disabled || !preview_on,
+                disabled || !library_preview_on,
                 label_text("Portal.PersonalSettingPage.Preview.LibraryPreviewHide"),
                 SettingChange::LibraryPreviewHide,
                 cx,
@@ -356,6 +394,32 @@ impl Render for PersonalPage {
         .state(state)
         .build(cx);
 
+        let duration = SettingRow::new(
+            tr("Portal.PersonalSettingPage.Duration"),
+            Some(tr("Portal.PersonalSettingPage.Duration.Description")),
+        )
+        .control(self.number_input(Number::StoreDuration), NUMBER_WIDTH)
+        .state(state)
+        .build(cx);
+
+        let store_start = SettingRow::new(
+            tr("Portal.PersonalSettingPage.StoreStart"),
+            Some(tr("Portal.PersonalSettingPage.StoreStart.Description")),
+        )
+        .control(
+            self.switch(
+                "store-start",
+                flag(|s| s.store_start),
+                disabled,
+                tr("Portal.PersonalSettingPage.StoreStart"),
+                SettingChange::StoreStart,
+                cx,
+            ),
+            40.,
+        )
+        .state(state)
+        .build(cx);
+
         let adult = SettingRow::new(
             tr("Portal.PersonalSettingPage.Adult"),
             Some(tr("Portal.PersonalSettingPage.Adult.Description")),
@@ -374,6 +438,14 @@ impl Render for PersonalPage {
         .state(state)
         .build(cx);
 
+        let store_pagination = SettingRow::new(
+            tr("Portal.PersonalSettingPage.Store"),
+            Some(tr("Portal.PersonalSettingPage.Store.Description")),
+        )
+        .control(self.number_input(Number::StorePagination), NUMBER_WIDTH)
+        .state(state)
+        .build(cx);
+
         let pagination = SettingRow::new(
             tr("Portal.PersonalSettingPage.Library"),
             Some(tr("Portal.PersonalSettingPage.Library.Description")),
@@ -385,11 +457,11 @@ impl Render for PersonalPage {
         super::column(
             "settings-personal",
             vec![
-                super::group(tr("Portal.Area.Store"), vec![adult]),
+                super::group(tr("Portal.Area.Store"), vec![duration, store_start, adult]),
                 super::group(tr("Portal.SettingsPage.GroupLibrary"), vec![corrupt]),
                 super::group(
                     tr("Portal.SettingsPage.GroupAppearance"),
-                    vec![preview, adaptive, sorting, pagination],
+                    vec![preview, adaptive, sorting, store_pagination, pagination],
                 ),
             ],
         )
@@ -422,9 +494,13 @@ pub fn sort_kind_choices() -> Vec<Choice<SortKind>> {
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
 pub const KEYS: &[&str] = &[
+    "Portal.PersonalSettingPage.Duration",
+    "Portal.PersonalSettingPage.StoreStart",
     "Portal.PersonalSettingPage.Adult",
     "Portal.PersonalSettingPage.Delete",
     "Portal.PersonalSettingPage.Preview",
+    "Portal.PersonalSettingPage.Preview.StorePreview",
+    "Portal.PersonalSettingPage.Preview.StorePreviewHide",
     "Portal.PersonalSettingPage.Preview.LibraryPreview",
     "Portal.PersonalSettingPage.Preview.LibraryPreviewHide",
     "Portal.PersonalSettingPage.Adaptive",
@@ -433,22 +509,26 @@ pub const KEYS: &[&str] = &[
     "Portal.PersonalSettingPage.Sort",
     "Portal.PersonalSettingPage.Sort.SortMode",
     "Portal.PersonalSettingPage.Sort.SortKind",
+    "Portal.PersonalSettingPage.Store",
     "Portal.PersonalSettingPage.Library",
 ];
 
 #[cfg(test)]
 mod tests {
-    use sucrose_ipc::portal::SettingChange;
-
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use sucrose_core::settings::{SortKind, SortMode};
+    use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
-    use super::{Number, sort_kind_choices, sort_mode_choices};
+    use super::{KEYS, Number, PersonalPage, sort_kind_choices, sort_mode_choices};
+    use crate::ipc::ServiceLink;
 
     #[test]
     fn settings_number_fields_have_the_legacy_ranges() {
         assert_eq!(Number::Margin.range(), (5, 25));
         assert_eq!(Number::Layout.range(), (0, 100));
         assert_eq!(Number::Pagination.range(), (1, 100));
+        assert_eq!(Number::StoreDuration.range(), (1, 24));
+        assert_eq!(Number::StorePagination.range(), (1, 100));
     }
 
     #[test]
@@ -456,6 +536,131 @@ mod tests {
         assert_eq!(Number::Pagination.change(10), SettingChange::LibraryPagination(10));
         assert_eq!(Number::Margin.change(7), SettingChange::AdaptiveMargin(7));
         assert_eq!(Number::Layout.change(0), SettingChange::AdaptiveLayout(0));
+        assert_eq!(Number::StoreDuration.change(6), SettingChange::StoreDuration(6));
+        assert_eq!(Number::StorePagination.change(40), SettingChange::StorePagination(40));
+    }
+
+    #[test]
+    fn settings_number_field_reads_the_broadcast_value() {
+        let settings = PortalSettings {
+            store_duration: 7,
+            store_pagination: 44,
+            library_pagination: 12,
+            ..PortalSettings::default()
+        };
+        assert_eq!(Number::StoreDuration.value(&settings), 7);
+        assert_eq!(Number::StorePagination.value(&settings), 44);
+        assert_eq!(Number::Pagination.value(&settings), 12);
+    }
+
+    #[test]
+    fn personal_store_rows_follow_the_legacy_order() {
+        // Store Refresh, Auto Start and Unsafe Content open the page; Theme Preview lists the store's two switches before
+        // the library's two; Store Pagination sits before Library Pagination (portal.md section 4). The test of rows.rs
+        // draws the page and reads the same order back from the frame.
+        let at = |key: &str| {
+            KEYS.iter()
+                .position(|known| *known == key)
+                .unwrap_or_else(|| panic!("{key} is not a row of the page"))
+        };
+        let order = [
+            "Portal.PersonalSettingPage.Duration",
+            "Portal.PersonalSettingPage.StoreStart",
+            "Portal.PersonalSettingPage.Adult",
+            "Portal.PersonalSettingPage.Delete",
+            "Portal.PersonalSettingPage.Preview",
+            "Portal.PersonalSettingPage.Preview.StorePreview",
+            "Portal.PersonalSettingPage.Preview.StorePreviewHide",
+            "Portal.PersonalSettingPage.Preview.LibraryPreview",
+            "Portal.PersonalSettingPage.Preview.LibraryPreviewHide",
+            "Portal.PersonalSettingPage.Adaptive",
+            "Portal.PersonalSettingPage.Sort",
+            "Portal.PersonalSettingPage.Store",
+            "Portal.PersonalSettingPage.Library",
+        ];
+        let positions: Vec<usize> = order.iter().map(|key| at(key)).collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+        assert!(
+            !KEYS.contains(&"Portal.PersonalSettingPage.Server"),
+            "no Store Server row (D-020)"
+        );
+    }
+
+    /// A Personal page on a connected link that the service reported the default settings to.
+    fn loaded_page(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<PersonalPage>,
+        &mut VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| PersonalPage::new(link, window, cx));
+        page.update_in(window, |page, window, cx| {
+            page.set_connected(true, cx);
+            page.load(&PortalSettings::default(), window, cx);
+        });
+        window.run_until_parked();
+        (page, window, queue)
+    }
+
+    /// Types `text` into the field of `number` and commits it, as Enter does.
+    fn type_and_commit(
+        page: &Entity<PersonalPage>,
+        window: &mut VisualTestContext,
+        number: Number,
+        text: &'static str,
+    ) {
+        page.update_in(window, |page, window, cx| {
+            page.fields[number.index()]
+                .state
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+            page.commit(number, window, cx);
+        });
+    }
+
+    fn field_text(page: &Entity<PersonalPage>, number: Number, window: &mut VisualTestContext) -> String {
+        page.read_with(window, |page, cx| {
+            page.fields[number.index()].state.read(cx).value().to_string()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn personal_store_numbers_clamp_and_revert(cx: &mut TestAppContext) {
+        let (page, window, queue) = loaded_page(cx);
+        let _ = queue.try_iter().count();
+        assert_eq!(field_text(&page, Number::StoreDuration, window), "3");
+        assert_eq!(field_text(&page, Number::StorePagination, window), "30");
+
+        // A value over the range is clamped before it is sent, and the field shows what was sent.
+        type_and_commit(&page, window, Number::StoreDuration, "99");
+        type_and_commit(&page, window, Number::StorePagination, "0");
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [
+                PortalRequest::Change(SettingChange::StoreDuration(24)),
+                PortalRequest::Change(SettingChange::StorePagination(1)),
+            ]
+        );
+        assert_eq!(field_text(&page, Number::StoreDuration, window), "24");
+        assert_eq!(field_text(&page, Number::StorePagination, window), "1");
+
+        // The service refuses (or the link is down): the broadcast value comes back, whatever the field showed.
+        page.update_in(window, |page, window, cx| {
+            let broadcast = PortalSettings::default();
+            page.on_setting(&broadcast, &SettingChange::StoreDuration(24), window, cx);
+            page.on_setting(&broadcast, &SettingChange::StorePagination(1), window, cx);
+        });
+        assert_eq!(field_text(&page, Number::StoreDuration, window), "3");
+        assert_eq!(field_text(&page, Number::StorePagination, window), "30");
+
+        // An empty field reverts to the value the service reported and sends nothing.
+        type_and_commit(&page, window, Number::StoreDuration, "");
+        type_and_commit(&page, window, Number::StorePagination, "");
+        assert!(queue.try_iter().next().is_none(), "an empty commit sends nothing");
+        assert_eq!(field_text(&page, Number::StoreDuration, window), "3");
+        assert_eq!(field_text(&page, Number::StorePagination, window), "30");
     }
 
     #[test]

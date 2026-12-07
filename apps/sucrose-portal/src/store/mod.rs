@@ -1894,6 +1894,40 @@ mod tests {
         assert!(cards.iter().all(|(category, _)| category != "Tavern"));
     }
 
+    /// Store Pagination: a new page size re-pages the open listing from page 1 and asks for the cards of that page only.
+    #[gpui_kit::test]
+    fn store_pagination_change_repages(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("repage");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| view.set_page(3, cx));
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| (view.page, view.pages())), (3, 6));
+        let _ = requests_so_far(&requests);
+
+        // Five cards a page leave three pages: page 3 still exists, the view starts again from page 1 all the same.
+        view.update(window, |view, cx| view.update_settings(&settings(true, 5), cx));
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| (view.page, view.pages())), (1, 3));
+        assert_eq!(last_cards(&requests_so_far(&requests)).len(), 5);
+
+        // A page size that holds everything leaves one page, so a later page no longer exists.
+        view.update(window, |view, cx| view.set_page(3, cx));
+        view.update(window, |view, cx| view.update_settings(&settings(true, 100), cx));
+        draw(window);
+        assert_eq!(view.read_with(window, |view, _| (view.page, view.pages())), (1, 1));
+        assert_eq!(last_cards(&requests_so_far(&requests)).len(), 12);
+
+        // The same size again changes nothing.
+        let _ = requests_so_far(&requests);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 100), cx));
+        draw(window);
+        assert!(requests_so_far(&requests).is_empty());
+    }
+
     #[gpui_kit::test]
     fn store_a_selected_category_the_adult_setting_hides_returns_to_all(cx: &mut TestAppContext) {
         let scratch = Scratch::new("fallback");
