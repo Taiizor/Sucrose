@@ -7,6 +7,10 @@
 //! inside such an update therefore silently misses that window and the image keeps its atlas tile, which in turn
 //! keeps the whole atlas texture alive (see `docs/GPUI.md`). Every release of the Portal goes through this module,
 //! which queues the drop with `App::defer` so it runs after the outermost update, when every window is back.
+//!
+//! gpui-pre 0.3.16 (D-056) also queues a drop made during a window update for that window, and evicts an image that the
+//! last frame painted only when a frame without it has been drawn, so an entry can outlive the drop by one frame. The
+//! helpers stay: a release through them is correct on both behaviours.
 
 use std::sync::Arc;
 
