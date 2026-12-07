@@ -637,7 +637,7 @@ mod tests {
     use gpui_kit::{
         Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, InteractiveElement as _,
         IntoElement, LineLayout, Modifiers, NoopTextSystem, ParentElement as _, Pixels, PlatformTextSystem, Point,
-        Render, RenderGlyphParams, SharedString, Size, Styled as _, TestAppContext, TextRenderingMode,
+        Render, RenderGlyphParams, ShapedGlyphs, SharedString, Size, Styled as _, TestAppContext, TextRenderingMode,
         VisualTestContext, Window, div, point, px,
     };
 
@@ -897,10 +897,12 @@ mod tests {
                 for run in &mut layout.runs {
                     // Every letter of these texts is as wide as the next, so the places stay and the glyphs turn round.
                     let places: Vec<_> = run.glyphs.iter().map(|glyph| glyph.position).collect();
-                    run.glyphs.reverse();
-                    for (glyph, place) in run.glyphs.iter_mut().zip(places) {
+                    let mut glyphs = run.glyphs.to_vec();
+                    glyphs.reverse();
+                    for (glyph, place) in glyphs.iter_mut().zip(places) {
                         glyph.position = place;
                     }
+                    run.glyphs = ShapedGlyphs::from_vec(glyphs);
                 }
             }
             layout

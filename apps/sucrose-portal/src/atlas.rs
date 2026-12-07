@@ -62,6 +62,15 @@ mod tests {
         window.update(|window, _| window.has_image_atlas_entry(image))
     }
 
+    /// Whether `image` has left the atlas once a frame without it has been drawn. gpui-pre 0.3.16 (D-056) evicts a dropped
+    /// image that the last frame painted when the next frame no longer paints it, so the check draws that frame first.
+    fn gone_from_atlas(window: &mut VisualTestContext, image: &Arc<RenderImage>) -> bool {
+        window.draw(point(px(0.), px(0.)), size(px(40.), px(40.)), |_, _| {
+            div().into_any_element()
+        });
+        !in_atlas(window, image)
+    }
+
     #[gpui_kit::test]
     fn gpui_drop_image_during_a_window_update_misses_that_window(cx: &mut TestAppContext) {
         let image = test_image();
@@ -84,7 +93,7 @@ mod tests {
         let window = window_showing(cx, &image);
         window.update(|_, cx| release_image(cx, image.clone()));
         window.run_until_parked();
-        assert!(!in_atlas(window, &image));
+        assert!(gone_from_atlas(window, &image));
     }
 
     #[gpui_kit::test]
@@ -94,7 +103,7 @@ mod tests {
         let window = window_showing(cx, &image);
         app.update(|cx: &mut App| release_image(cx, image.clone()));
         app.run_until_parked();
-        assert!(!in_atlas(window, &image));
+        assert!(gone_from_atlas(window, &image));
     }
 
     #[gpui_kit::test]
@@ -106,10 +115,10 @@ mod tests {
             release_image(cx, image.clone());
         });
         window.run_until_parked();
-        assert!(!in_atlas(window, &image));
+        assert!(gone_from_atlas(window, &image));
         window.update(|_, cx| release_images(cx, [image.clone(), image.clone()]));
         window.run_until_parked();
-        assert!(!in_atlas(window, &image));
+        assert!(gone_from_atlas(window, &image));
     }
 
     #[gpui_kit::test]
@@ -131,7 +140,7 @@ mod tests {
             release_image(cx, second.clone());
         });
         window.run_until_parked();
-        assert!(!in_atlas(window, &first), "the release from the async task");
-        assert!(!in_atlas(window, &second), "the release from the window update");
+        assert!(gone_from_atlas(window, &first), "the release from the async task");
+        assert!(gone_from_atlas(window, &second), "the release from the window update");
     }
 }

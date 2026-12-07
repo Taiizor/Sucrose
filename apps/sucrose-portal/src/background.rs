@@ -640,6 +640,10 @@ mod tests {
         });
         window.update(|_, cx| BackgroundImage::drop_decoded(decoded, cx));
         window.run_until_parked();
+        // gpui-pre 0.3.16 (D-056) evicts a dropped image that the last frame painted when the next frame no longer paints it.
+        window.draw(point(px(0.), px(0.)), size(px(80.), px(40.)), |_, _| {
+            div().into_any_element()
+        });
         window.update(|window, _| {
             assert!(!window.has_image_atlas_entry(&shown), "the shown image left the atlas");
             assert!(!window.has_image_atlas_entry(&still), "the still image left the atlas");

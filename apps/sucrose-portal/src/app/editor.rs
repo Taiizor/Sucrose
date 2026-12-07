@@ -1027,29 +1027,32 @@ pub fn open_editor(
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| PropertiesEditor::new(&folder, &title, link, window, cx))
     });
-    let (handle, view) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            tracing::error!(%error, "cannot open the properties editor");
-            return;
-        }
-    };
-    track(handle, view.downgrade(), cx);
-    if raise {
-        // `focus` only chooses how the OS shows the new window; over the windows of another application it comes to the
-        // front when it is activated.
-        handle.update(cx, |_, window, _| window.activate_window()).ok();
-    }
-    let Some((_, placed)) = placed else {
-        tracing::info!("editor placed by the OS: the monitors are not known");
-        return;
-    };
+    let placed = placed.map(|(_, placed)| placed);
+    // gpui-pre 0.3.16 opens a window asynchronously (D-056): the task resolves once the window is open, and the editor is
+    // tracked, raised and moved from it.
     // GPUI has shown the window but not drawn it: its first frame comes with a paint message, and Windows delivers a paint
     // only when no posted message waits, such as the one that runs this task (a click opens the editor from an input
     // message, outside GPUI's task loop). The move runs from the task because nothing of the app is borrowed there: what
     // the move sends to the window reaches GPUI's handlers before it returns. The window reports its bounds once the OS
     // has moved it; the placement is checked against them a moment later.
     cx.spawn(async move |cx| {
+        let (handle, view) = match opened.await {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::error!(%error, "cannot open the properties editor");
+                return;
+            }
+        };
+        cx.update(|cx| track(handle, view.downgrade(), cx));
+        if raise {
+            // `focus` only chooses how the OS shows the new window; over the windows of another application it comes to
+            // the front when it is activated.
+            handle.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+        let Some(placed) = placed else {
+            tracing::info!("editor placed by the OS: the monitors are not known");
+            return;
+        };
         // Not `window.window_handle()`: that is GPUI's own handle.
         let native = handle
             .update(cx, |_, window, _| {

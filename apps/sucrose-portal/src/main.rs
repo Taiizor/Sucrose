@@ -197,14 +197,19 @@ fn main() -> anyhow::Result<ExitCode> {
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| app::PortalApp::new(page, link, window_backdrop, hidden, early, events, window, cx))
             });
-            if let Err(error) = opened {
-                tracing::error!(%error, "cannot open the Portal window");
-                cx.quit();
-                return;
-            }
-            if !no_focus && !hidden {
-                cx.activate(true);
-            }
+            // The window opens asynchronously in gpui-pre 0.3.16 (D-056): the task resolves once it is open.
+            cx.spawn(async move |cx| match opened.await {
+                Ok(_) => {
+                    if !no_focus && !hidden {
+                        cx.update(|cx| cx.activate(true));
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "cannot open the Portal window");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 
     Ok(ExitCode::SUCCESS)
