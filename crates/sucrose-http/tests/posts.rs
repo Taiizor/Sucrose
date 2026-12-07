@@ -1,6 +1,6 @@
-//! The writes of the shared client and the Soferity Download post against the fixture server (D-03: no write of any test reaches
-//! the real server). The fixture applies the rules of the v8 `DownloadTelemetryController` (`rules` below), so a post that passes
-//! here is one the server accepts.
+//! The writes of the shared client and the Soferity Download and Search posts against the fixture server (D-03: no write of any
+//! test reaches the real server). The fixture applies the rules of the v8 `DownloadTelemetryController` (`rules` below) and of
+//! the `SearchTelemetryController` (`search_rules`), so a post that passes here is one the server accepts.
 
 #[path = "support/fake_server.rs"]
 mod fake_server;
@@ -19,7 +19,9 @@ use fake_server::{FakeServer, Recorded, Route};
 use serde_json::Value;
 use sucrose_http::{
     Client, ErrorKind, HttpError, is_valid_user_agent,
-    soferity::{DownloadPostError, DownloadTelemetry, ZERO_GUID, identity_guid, post_download},
+    soferity::{
+        DownloadPostError, DownloadTelemetry, SearchTelemetry, ZERO_GUID, identity_guid, post_download, post_search,
+    },
 };
 
 const GUID: &str = "3d3b197b-1833-6444-106f-41ddf733783b";
@@ -271,6 +273,188 @@ fn a_post_that_loses_its_connection_is_made_once() {
 
     assert!(result.is_err(), "no answer came");
     assert_eq!(accepted.load(Ordering::SeqCst), 1, "one connection, no second try");
+}
+
+/// What the server's controller answers to `POST /v8/Telemetry/Search/<guid>`: 415 without a JSON body, 422 for the zero GUID, an
+/// invalid User-Agent, a missing or empty field and a field over its limit (QueryText 50, ActivePage 25, AppVersion 15; lengths
+/// in UTF-16 code units, as C# counts), else 200.
+fn search_rules(request: &Recorded) -> Route {
+    let Some(guid) = request.path.strip_prefix("/v8/Telemetry/Search/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| is_valid_user_agent(agent));
+    if guid == ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&request.body) else {
+        return Route::status(422);
+    };
+    let fields = [("QueryText", 50), ("ActivePage", 25), ("AppVersion", 15)];
+    let texts: Vec<Option<&str>> = fields.iter().map(|(name, _)| value[*name].as_str()).collect();
+    if texts.iter().any(|text| text.is_none_or(str::is_empty)) {
+        return Route::status(422);
+    }
+    let too_long = fields
+        .iter()
+        .zip(&texts)
+        .any(|((_, limit), text)| text.is_some_and(|text| text.encode_utf16().count() > *limit));
+    if too_long {
+        return Route::status(422);
+    }
+    Route::ok("{\"Success\":true}")
+}
+
+fn search() -> SearchTelemetry {
+    SearchTelemetry {
+        query_text: "rain".to_owned(),
+        active_page: "Store".to_owned(),
+        app_version: "26.11.22.1".to_owned(),
+    }
+}
+
+const SEARCH_LIMITS: [(&str, usize); 3] = [("QueryText", 50), ("ActivePage", 25), ("AppVersion", 15)];
+
+/// The search payload with one field replaced.
+fn search_with(name: &str, value: String) -> SearchTelemetry {
+    let mut payload = search();
+    match name {
+        "QueryText" => payload.query_text = value,
+        "ActivePage" => payload.active_page = value,
+        "AppVersion" => payload.app_version = value,
+        other => panic!("no field {other}"),
+    }
+    payload
+}
+
+#[test]
+fn search_post_is_accepted_by_the_controller_rules() {
+    let server = FakeServer::start_handler(search_rules);
+    let client = client_for(&server);
+
+    let status = post_search(&client, &server.url(), GUID, &search()).expect("the server accepts it");
+    let library = post_search(
+        &client,
+        &server.url(),
+        GUID,
+        &search_with("ActivePage", "Library".to_owned()),
+    )
+    .expect("the Library page is accepted too");
+
+    assert_eq!((status, library), (200, 200));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "one post each, no retry");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, format!("/v8/Telemetry/Search/{GUID}"));
+    assert_eq!(
+        request.headers.get("content-type").map(String::as_str),
+        Some("application/json; charset=utf-8")
+    );
+    assert!(is_valid_user_agent(&request.headers["user-agent"]));
+    let text = String::from_utf8(request.body.clone()).expect("the body is text");
+    let positions: Vec<usize> = SEARCH_LIMITS
+        .iter()
+        .map(|(name, _)| text.find(&format!("\"{name}\":")).expect("the field is there"))
+        .collect();
+    assert!(positions.is_sorted(), "the fields are in the legacy order: {text}");
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["QueryText"], "rain");
+    assert_eq!(value["ActivePage"], "Store");
+    assert_eq!(value["AppVersion"], "26.11.22.1");
+}
+
+#[test]
+fn the_search_controller_rules_refuse_what_the_server_refuses() {
+    let server = FakeServer::start_handler(search_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Telemetry/Search/{guid}"));
+    let status_of = |result: Result<Vec<u8>, HttpError>| result.expect_err("refused").kind();
+    let body = serde_json::to_vec(&search()).expect("json");
+
+    assert_eq!(
+        status_of(client.post_json(&url(ZERO_GUID), &body, 1024)),
+        ErrorKind::Status(422),
+        "the zero GUID"
+    );
+    for (name, limit) in SEARCH_LIMITS {
+        let empty = serde_json::to_vec(&search_with(name, String::new())).expect("json");
+        assert_eq!(
+            status_of(client.post_json(&url(GUID), &empty, 1024)),
+            ErrorKind::Status(422),
+            "{name} empty"
+        );
+        let over = serde_json::to_vec(&search_with(name, "x".repeat(limit + 1))).expect("json");
+        assert_eq!(
+            status_of(client.post_json(&url(GUID), &over, 1024)),
+            ErrorKind::Status(422),
+            "{name} one over"
+        );
+        let exact = serde_json::to_vec(&search_with(name, "x".repeat(limit))).expect("json");
+        client
+            .post_json(&url(GUID), &exact, 1024)
+            .unwrap_or_else(|error| panic!("{name} at the limit: {error}"));
+    }
+}
+
+#[test]
+fn an_empty_or_too_long_search_is_not_sent() {
+    let server = FakeServer::start_handler(search_rules);
+    let client = client_for(&server);
+
+    assert_eq!(search().validate(), Ok(()));
+    for (name, limit) in SEARCH_LIMITS {
+        assert_eq!(search_with(name, String::new()).validate(), Err(name));
+        assert_eq!(search_with(name, "x".repeat(limit + 1)).validate(), Err(name));
+        assert_eq!(search_with(name, "x".repeat(limit)).validate(), Ok(()));
+        assert_eq!(
+            post_search(&client, &server.url(), GUID, &search_with(name, String::new())),
+            Err(DownloadPostError::NotSent(name))
+        );
+        assert_eq!(
+            post_search(&client, &server.url(), GUID, &search_with(name, "x".repeat(limit + 1))),
+            Err(DownloadPostError::NotSent(name))
+        );
+    }
+    // The server counts UTF-16 code units: 25 characters outside the basic plane are 50 units, 26 are 52.
+    assert_eq!(search_with("QueryText", "\u{1F600}".repeat(25)).validate(), Ok(()));
+    assert_eq!(
+        search_with("QueryText", "\u{1F600}".repeat(26)).validate(),
+        Err("QueryText")
+    );
+    assert_eq!(
+        post_search(&client, &server.url(), ZERO_GUID, &search()),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_search(&client, &server.url(), "../../x", &search()),
+        Err(DownloadPostError::NotSent("identity")),
+        "an identity that is not a GUID never reaches the address"
+    );
+    assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn a_search_post_answered_with_an_error_is_made_once() {
+    let server = FakeServer::start_handler(|_| Route::status(500));
+    let client = client_for(&server);
+
+    let error = post_search(&client, &server.url(), GUID, &search()).expect_err("500");
+
+    assert_eq!(error, DownloadPostError::Http(HttpError::Status(500)));
+    assert_eq!(server.requests().len(), 1, "a write is never tried again");
 }
 
 #[test]

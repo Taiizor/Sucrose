@@ -241,6 +241,25 @@ pub enum PortalRequest {
         /// The card to install.
         card: StoreCardRef,
     },
+    /// A search on the Library or the Store page settled (Round B, SVC-06, D-32): the box has not changed for the debounce and
+    /// its trimmed text is not empty. The service sends the legacy Search post only while `General.TelemetryData` is on and
+    /// otherwise drops the request; nothing answers it. The text is never logged. Appended after
+    /// [`PortalRequest::StoreInstall`].
+    Searched {
+        /// The page the text was typed on.
+        page: SearchPageView,
+        /// The text as typed, trimmed (the box takes at most 20 characters).
+        query: String,
+    },
+}
+
+/// The page a [`PortalRequest::Searched`] was typed on; the legacy `ActivePage` names are "Library" and "Store".
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchPageView {
+    /// The Library page.
+    Library,
+    /// The Store page.
+    Store,
 }
 
 impl PortalRequest {
@@ -278,6 +297,7 @@ impl PortalRequest {
             Self::StoreCards { .. } => "StoreCards",
             Self::StorePreview { .. } => "StorePreview",
             Self::StoreInstall { .. } => "StoreInstall",
+            Self::Searched { .. } => "Searched",
         }
     }
 }
@@ -1849,6 +1869,10 @@ mod tests {
                     key: String::new(),
                 },
             },
+            PortalRequest::Searched {
+                page: SearchPageView::Library,
+                query: String::new(),
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2735,6 +2759,15 @@ mod tests {
             PortalRequest::StoreInstall { card: cards[0].clone() }.kind(),
             "StoreInstall"
         );
+        for page in [SearchPageView::Library, SearchPageView::Store] {
+            let searched = PortalRequest::Searched {
+                page,
+                query: "\u{fc}n rain".to_owned(),
+            };
+            let bytes = postcard::to_stdvec(&searched).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), searched);
+            assert_eq!(searched.kind(), "Searched");
+        }
         let mut events = vec![
             PortalEvent::StoreCard {
                 card: cards[0].clone(),

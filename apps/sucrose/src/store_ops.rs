@@ -17,6 +17,10 @@
 //! post when `General.TelemetryData` is on (SVC-06, D-32; the post never fails or holds the install beyond its own timeouts), then it
 //! stages the download in `Cache/Store/Temporary/<key>` and the library's `<key>.tmp` folder, and every failure removes both,
 //! so the library holds a theme only when it is whole, checked and marked.
+//!
+//! A settled search of the Portal (SVC-06, D-32) is the Search post: [`StoreWorker::search`] queues it, only while
+//! `General.TelemetryData` is on (with it off nothing is built, queued or sent and the worker is not started for it), and the
+//! worker sends it between its other jobs. At most [`MAX_WAITING_SEARCHES`] wait; the post is never retried and the text is never logged.
 
 use std::{
     collections::VecDeque,
@@ -35,11 +39,11 @@ use sucrose_core::{
 };
 use sucrose_http::{
     Client, HttpError,
-    soferity::{self, DownloadPostError, DownloadTelemetry},
+    soferity::{self, DownloadPostError, DownloadTelemetry, SearchPostError, SearchTelemetry},
 };
 use sucrose_ipc::portal::{
-    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
-    StoreInstallView, StoreStageView,
+    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, SearchPageView, StoreCardRef, StoreIndexSource, StoreIndexView,
+    StoreInstallFailure, StoreInstallView, StoreStageView,
 };
 use sucrose_store::{
     CacheLayout, CardOutcome, IndexKind, IndexOutcome, SOFERITY, Stage, StoreIndex, WallpaperEntry,
@@ -62,6 +66,10 @@ pub const MAX_INSTALLS: usize = 3;
 
 /// The most installs that wait for a turn; a request beyond that ends Failed, so the service's install memory stays bounded.
 pub const MAX_WAITING_INSTALLS: usize = 100;
+
+/// The most Search posts that wait for the worker; one is queued per settled search, so a fast typist cannot grow the queue: the
+/// oldest is dropped beyond this.
+pub const MAX_WAITING_SEARCHES: usize = 8;
 
 /// What the worker does with the network and the cache.
 pub trait StoreFetch: Sync {
@@ -97,6 +105,10 @@ pub trait StoreFetch: Sync {
     /// Sends the legacy Download post of an install with the identity of this computer and returns the status the server answered.
     /// The caller has checked the setting; this only sends.
     fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError>;
+
+    /// Sends the legacy Search post of a settled search with the identity of this computer and returns the status the server
+    /// answered. The caller has checked the setting and the payload; this only sends.
+    fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError>;
 }
 
 /// The settings a store job reads when it starts.
@@ -132,6 +144,8 @@ struct State {
     preview: Option<StoreCardRef>,
     /// The index the last refresh showed; one byte that outlives the worker.
     shown: Option<IndexKind>,
+    /// The Search posts that wait for their turn, oldest first (at most [`MAX_WAITING_SEARCHES`]).
+    searches: VecDeque<SearchTelemetry>,
     /// The installs that wait for their turn, oldest first.
     installs: VecDeque<InstallRequest>,
     /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one.
@@ -181,6 +195,7 @@ impl StoreWorker {
                     in_flight: Vec::new(),
                     preview: None,
                     shown: None,
+                    searches: VecDeque::new(),
                     installs: VecDeque::new(),
                     installing: Vec::new(),
                     params: StoreParams {
@@ -318,6 +333,43 @@ impl StoreWorker {
         }
     }
 
+    /// Queues the Search post of one settled search of `page` (SVC-06, D-32). With `params.telemetry` off (`General.TelemetryData`)
+    /// nothing is built, queued or sent, the worker is not started and the line `search post skipped telemetry=off` is
+    /// logged. A text the server would refuse (blank, over 50 characters) is not queued either. The log says the page and the
+    /// length of the text, never the text.
+    pub fn search(&self, page: SearchPageView, query: &str, params: StoreParams) {
+        if !params.telemetry {
+            tracing::info!(telemetry = "off", "search post skipped");
+            return;
+        }
+        let payload = search_payload(page, query);
+        if let Err(reason) = payload.validate() {
+            tracing::info!(reason, page = %payload.active_page, length = payload.query_text.chars().count(), "search post not sent");
+            return;
+        }
+        let refused = {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return;
+            }
+            state.params = params;
+            if state.searches.len() >= MAX_WAITING_SEARCHES {
+                state.searches.pop_front();
+                tracing::debug!("a search post was dropped, the queue is full");
+            }
+            state.searches.push_back(payload);
+            if self.ensure_running(&mut state) {
+                false
+            } else {
+                state.searches.clear();
+                true
+            }
+        };
+        if !refused {
+            self.shared.wake.notify_all();
+        }
+    }
+
     /// The service closes: the worker ends after its current job and takes no new work.
     pub fn stop(&self) {
         lock(&self.shared).stopping = true;
@@ -402,6 +454,9 @@ enum Job {
         /// Whether no other install runs, so what interrupted installs left can be cleared first.
         clean: bool,
     },
+    Search {
+        payload: SearchTelemetry,
+    },
     End,
 }
 
@@ -450,6 +505,9 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 hours: state.params.hours,
                 shown: state.shown,
             };
+        }
+        if let Some(payload) = state.searches.pop_front() {
+            return Job::Search { payload };
         }
         if !state.queue.is_empty() {
             let count = state.queue.len().min(CARD_PARALLEL);
@@ -528,6 +586,7 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                 }
                 start_install(shared, make_arc, report_arc, request, shown);
             }
+            Job::Search { payload } => send_search(&*fetch, &payload),
             Job::Preview { card, hours, shown } => {
                 if index.is_none() {
                     index = load_shown(&*fetch, shown);
@@ -840,6 +899,32 @@ fn send_download(fetch: &dyn StoreFetch, wallpaper: &WallpaperEntry, info: Optio
     }
 }
 
+/// The payload of the Search post as the legacy search box builds it: the text trimmed, the page name and this app's version.
+fn search_payload(page: SearchPageView, query: &str) -> SearchTelemetry {
+    SearchTelemetry {
+        query_text: query.trim().to_owned(),
+        active_page: match page {
+            SearchPageView::Library => "Library",
+            SearchPageView::Store => "Store",
+        }
+        .to_owned(),
+        app_version: app_version().to_string(),
+    }
+}
+
+/// Sends the Search post and logs how it went: the page and the length of the text, never the text and never the identity.
+/// The post is not tried again whatever the result.
+fn send_search(fetch: &dyn StoreFetch, payload: &SearchTelemetry) {
+    let page = payload.active_page.as_str();
+    let length = payload.query_text.chars().count();
+    match fetch.post_search(payload) {
+        Ok(status) => tracing::info!(status, page, length, "search post sent"),
+        Err(SearchPostError::NotSent(reason)) => tracing::info!(reason, page, length, "search post not sent"),
+        Err(SearchPostError::Http(HttpError::Status(status))) => tracing::info!(status, "search post refused"),
+        Err(SearchPostError::Http(error)) => tracing::info!(kind = ?error.kind(), "search post failed"),
+    }
+}
+
 /// The identity GUID of this computer (legacy: MD5 of user name, model and SID), worked out once per process. `None` on an OS
 /// that has no identity inputs yet (macOS and Linux until Phases 6 and 7): nothing is sent there. The three inputs are dropped
 /// at once; only the GUID is kept, and it is never logged.
@@ -1110,6 +1195,11 @@ impl StoreFetch for SystemStore {
         let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
         soferity::post_download(&self.client, SOFERITY, guid, payload)
     }
+
+    fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+        let guid = machine_guid().ok_or(SearchPostError::NotSent("identity"))?;
+        soferity::post_search(&self.client, SOFERITY, guid, payload)
+    }
 }
 
 #[cfg(test)]
@@ -1147,6 +1237,8 @@ mod tests {
         posts: Mutex<Vec<String>>,
         /// The folders the fake recycle bin was given.
         recycled: Mutex<Vec<PathBuf>>,
+        /// The Search posts the fake was asked to send.
+        searches: Mutex<Vec<SearchTelemetry>>,
     }
 
     type DownloadFn = dyn Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + Send + Sync;
@@ -1274,6 +1366,11 @@ mod tests {
                 .lock()
                 .expect("posts")
                 .push(payload.wallpaper_title.clone());
+            Ok(200)
+        }
+
+        fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+            self.counters.searches.lock().expect("searches").push(payload.clone());
             Ok(200)
         }
     }
@@ -1809,6 +1906,10 @@ mod tests {
             self.posts.lock().expect("posts").push(payload.clone());
             self.post_answer.clone()
         }
+
+        fn post_search(&self, _payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+            Err(SearchPostError::NotSent("identity"))
+        }
     }
 
     fn install_with(stub: &Stub, scratch: &Scratch) -> Result<String, StoreInstallFailure> {
@@ -2189,6 +2290,97 @@ mod tests {
 
         wait_until("the install to end", || !finished(&rig).is_empty());
         assert!(rig.counters.posts.lock().expect("posts").is_empty());
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_search_with_telemetry_off_sends_nothing() {
+        let rig = rig(Duration::from_secs(30), None, 0);
+
+        rig.worker.search(SearchPageView::Store, "rain", params());
+        rig.worker.search(SearchPageView::Library, "rain", params());
+
+        assert_eq!(
+            rig.counters.makes.load(Ordering::SeqCst),
+            0,
+            "with the setting off nothing is queued and the worker is not even started"
+        );
+        assert!(rig.counters.searches.lock().expect("searches").is_empty());
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_search_with_telemetry_on_posts_once() {
+        let rig = rig(Duration::from_secs(30), None, 0);
+
+        rig.worker
+            .search(SearchPageView::Store, "  rain ", params_with_telemetry());
+        wait_until("the first post", || {
+            rig.counters.searches.lock().expect("searches").len() == 1
+        });
+        // What the server would refuse is not queued: a blank text and one over fifty characters.
+        rig.worker
+            .search(SearchPageView::Library, "   ", params_with_telemetry());
+        rig.worker
+            .search(SearchPageView::Library, &"x".repeat(51), params_with_telemetry());
+        // The same text again (typed again after clearing the box) is a new search: it posts again.
+        rig.worker
+            .search(SearchPageView::Library, "rain", params_with_telemetry());
+        wait_until("the second post", || {
+            rig.counters.searches.lock().expect("searches").len() == 2
+        });
+
+        let posts = rig.counters.searches.lock().expect("searches").clone();
+        assert_eq!(
+            posts[0].query_text, "rain",
+            "the text is trimmed and otherwise as typed"
+        );
+        assert_eq!(posts[0].active_page, "Store");
+        assert_eq!(posts[0].app_version, app_version().to_string());
+        assert_eq!(posts[1].query_text, "rain");
+        assert_eq!(posts[1].active_page, "Library");
+        assert!(posts.iter().all(|post| post.validate().is_ok()));
+        assert_eq!(rig.counters.makes.load(Ordering::SeqCst), 1, "one worker sent them all");
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_searches_wait_in_a_bounded_queue() {
+        let (started, release) = mpsc::channel();
+        let (let_go, held) = mpsc::channel();
+        let gate = Arc::new(Gate {
+            started: Mutex::new(started),
+            release: Mutex::new(held),
+        });
+        let rig = rig(Duration::from_secs(30), Some(gate), 0);
+        // A refresh holds the worker, so the searches queue up behind it.
+        rig.worker.refresh(params());
+        release
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the refresh started");
+
+        for number in 0..MAX_WAITING_SEARCHES + 3 {
+            rig.worker
+                .search(SearchPageView::Store, &format!("q{number}"), params_with_telemetry());
+        }
+        let_go.send(()).expect("let the refresh go");
+
+        wait_until("the queued posts", || {
+            rig.counters.searches.lock().expect("searches").len() == MAX_WAITING_SEARCHES
+        });
+        let texts: Vec<String> = rig
+            .counters
+            .searches
+            .lock()
+            .expect("searches")
+            .iter()
+            .map(|post| post.query_text.clone())
+            .collect();
+        assert_eq!(
+            texts.first().map(String::as_str),
+            Some("q3"),
+            "the oldest were dropped: {texts:?}"
+        );
         rig.worker.stop();
     }
 

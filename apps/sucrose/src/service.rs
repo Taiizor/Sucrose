@@ -3080,6 +3080,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         }
                                     }
                                 }
+                                // A settled search of the Portal: the Search post goes out only while Share Usage Statistics is
+                                // on, read now so what the person chose at the time of the search counts (SVC-06, D-32). The
+                                // text is passed on and never logged here.
+                                PortalRequest::Searched { page, query } => {
+                                    store.search(
+                                        page,
+                                        &query,
+                                        StoreParams {
+                                            hours: host.settings().portal.store_duration,
+                                            user_agent: host.settings().general.user_agent.clone(),
+                                            telemetry: host.settings().general.telemetry_data,
+                                        },
+                                    );
+                                }
                                 PortalRequest::SnoozeFallback { engine } => {
                                     // "Don't remind me for a day" (D-16): the quiet time goes into the Warehouse field of
                                     // that engine, by this thread, the only writer. Any other engine changes nothing on disk

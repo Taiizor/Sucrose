@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::ThemeMode;
-use sucrose_ipc::portal::{PortalRequest, SettingChange};
+use sucrose_ipc::portal::{PortalRequest, SearchPageView, SettingChange};
 
 use crate::{
     app::TopPage,
@@ -189,15 +189,33 @@ impl Header {
         let timer = cx.background_executor().timer(DEBOUNCE);
         self.pending = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            this.update(cx, |this, cx| this.apply(&query, cx)).ok();
+            this.update(cx, |this, cx| {
+                // The debounce is over: a page change must not apply (and report) this query a second time.
+                if let Some(done) = this.pending.take() {
+                    done.detach();
+                }
+                this.apply(&query, cx);
+            })
+            .ok();
         }));
     }
 
-    /// Hands the query to the page that is shown. It stays in this process: nothing is sent anywhere and it is not logged.
+    /// Hands the query to the page that is shown and, when the box holds text, tells the service that a search settled. The
+    /// Portal sends nothing itself and does not log the text; the service sends the Search post only while Share Usage
+    /// Statistics is on (SVC-06, D-32).
     fn apply(&mut self, query: &str, cx: &mut Context<Self>) {
         match self.page {
             TopPage::Library => self.library.update(cx, |library, cx| library.set_query(query, cx)),
             TopPage::Store => self.store.update(cx, |store, cx| store.set_query(query, cx)),
+        }
+        // The legacy box sent the text as typed, trimmed, once the debounce ended; an emptied box sends nothing.
+        let typed = self.search.read(cx).value().trim().to_owned();
+        if !typed.is_empty() {
+            let page = match self.page {
+                TopPage::Library => SearchPageView::Library,
+                TopPage::Store => SearchPageView::Store,
+            };
+            self.link.send(PortalRequest::Searched { page, query: typed });
         }
     }
 }
@@ -413,7 +431,9 @@ mod tests {
 
     use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
+    use crossbeam_channel::Receiver;
     use gpui_kit::component::input::InputEvent;
+    use sucrose_ipc::portal::{PortalRequest, SearchPageView};
     use sucrose_store::CacheLayout;
 
     use super::{DEBOUNCE, Header, PREMIUM_URL, SEARCH_MAX_CHARS, normalize_query, toggle_target};
@@ -472,17 +492,18 @@ mod tests {
     /// The header and the two pages it searches.
     type Pages = (Entity<Header>, Entity<LibraryView>, Entity<StoreView>);
 
-    /// A header over a library and a store, with the two pages' entities for the tests.
+    /// A header over a library and a store, with the two pages' entities and the queue of requests for the tests.
     fn header_over_both(
         cx: &mut TestAppContext,
     ) -> (
         Entity<Header>,
         Entity<LibraryView>,
         Entity<StoreView>,
+        Receiver<PortalRequest>,
         &mut VisualTestContext,
     ) {
         cx.update(gpui_kit::init);
-        let (link, _requests) = ServiceLink::recording();
+        let (link, requests) = ServiceLink::recording();
         let slot: Rc<RefCell<Option<Pages>>> = Rc::default();
         let handed = slot.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
@@ -499,7 +520,7 @@ mod tests {
         let (header, library, store) = slot.borrow().clone().expect("built with the window");
         window.simulate_resize(size(px(1000.), px(600.)));
         window.run_until_parked();
-        (header, library, store, window)
+        (header, library, store, requests, window)
     }
 
     fn type_into(header: &Entity<Header>, text: &str, window: &mut VisualTestContext) {
@@ -522,7 +543,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn store_and_library_keep_their_own_query(cx: &mut TestAppContext) {
-        let (header, library, store, window) = header_over_both(cx);
+        let (header, library, store, _requests, window) = header_over_both(cx);
 
         type_into(&header, "Rain", window);
         assert_eq!(
@@ -553,6 +574,68 @@ mod tests {
             "rain"
         );
         assert_eq!(store.read_with(window, |store, _| store.query().to_owned()), "tavern");
+    }
+
+    /// The `Searched` requests waiting in the queue; other requests (the store's own) are skipped.
+    fn searched(requests: &Receiver<PortalRequest>) -> Vec<(SearchPageView, String)> {
+        requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::Searched { page, query } => Some((page, query)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Types `text` into the box without waiting for the debounce.
+    fn type_without_waiting(header: &Entity<Header>, text: &str, window: &mut VisualTestContext) {
+        let search = header.read_with(window, |header, _| header.search_box().clone());
+        window.update(|window, cx| {
+            search.update(cx, |state, cx| {
+                state.set_value(text.to_owned(), window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn header_a_settled_search_sends_one_searched_request_per_page(cx: &mut TestAppContext) {
+        let (header, _library, _store, requests, window) = header_over_both(cx);
+
+        // Keystrokes inside the debounce send nothing; the settled text goes out once, as typed and trimmed.
+        type_without_waiting(&header, "R", window);
+        type_without_waiting(&header, "Ra", window);
+        type_without_waiting(&header, "  Rain ", window);
+        window.executor().advance_clock(DEBOUNCE / 2);
+        window.run_until_parked();
+        assert!(searched(&requests).is_empty(), "nothing is sent before the box settles");
+        window.executor().advance_clock(DEBOUNCE);
+        window.run_until_parked();
+        assert_eq!(
+            searched(&requests),
+            [(SearchPageView::Library, "Rain".to_owned())],
+            "one request for the Library page"
+        );
+
+        // An emptied box and a blank box send nothing.
+        type_into(&header, "", window);
+        type_into(&header, "   ", window);
+        assert!(searched(&requests).is_empty());
+
+        // The same text typed again after clearing is a new search.
+        type_into(&header, "Rain", window);
+        assert_eq!(searched(&requests), [(SearchPageView::Library, "Rain".to_owned())]);
+
+        // On the Store page the request names that page.
+        window.update(|window, cx| header.update(cx, |header, cx| header.set_page(TopPage::Store, window, cx)));
+        window.run_until_parked();
+        assert!(
+            searched(&requests).is_empty(),
+            "a page change alone sends nothing: the box of the Store page is empty"
+        );
+        type_into(&header, "Tavern", window);
+        assert_eq!(searched(&requests), [(SearchPageView::Store, "Tavern".to_owned())]);
     }
 
     #[test]

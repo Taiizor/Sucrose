@@ -1,5 +1,5 @@
-//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, D-32): the legacy identity and the Download post of a
-//! store install. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
+//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, D-32): the legacy identity, the Download post of a
+//! store install and the Search post of a settled search. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
 //!
 //! The identity is the legacy one so the server's statistics continue: MD5 of the UTF-8 text `<user name>-<model>-<SID>`, read
 //! as a .NET `Guid` (the first three groups little-endian) and written in the "D" form in lower case. MD5 is the pure Rust
@@ -127,8 +127,78 @@ pub fn post_download(
         return Err(DownloadPostError::NotSent("identity"));
     }
     payload.validate().map_err(DownloadPostError::NotSent)?;
+    send(client, base, "Download", guid, payload)
+}
+
+/// Serialises `payload` and posts it to `<base>/v8/Telemetry/<kind>/<guid>`; the caller has checked the identity and the payload.
+fn send<T: Serialize>(
+    client: &Client,
+    base: &str,
+    kind: &str,
+    guid: &str,
+    payload: &T,
+) -> Result<u16, DownloadPostError> {
     let body = serde_json::to_vec(payload).map_err(|_| DownloadPostError::NotSent("payload"))?;
-    let url = format!("{}/v8/Telemetry/Download/{guid}", base.trim_end_matches('/'));
+    let url = format!("{}/v8/Telemetry/{kind}/{guid}", base.trim_end_matches('/'));
     let (status, _) = client.post_json_with_status(&url, &body, ANSWER_CAP)?;
     Ok(status)
+}
+
+/// The payload of the Search post (legacy `SearchTelemetryData`); the JSON names and their order are the legacy ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SearchTelemetry {
+    /// The text the person typed, trimmed (at most 50 characters; the search box takes 20).
+    pub query_text: String,
+    /// The page it was typed on: `Library` or `Store` (at most 25 characters).
+    pub active_page: String,
+    /// The version of this app, as the C# app writes it (at most 15 characters).
+    pub app_version: String,
+}
+
+impl SearchTelemetry {
+    /// The fields with the most characters the server accepts, in payload order; the server counts UTF-16 code units.
+    fn limits(&self) -> [(&'static str, &str, usize); 3] {
+        [
+            ("QueryText", &self.query_text, 50),
+            ("ActivePage", &self.active_page, 25),
+            ("AppVersion", &self.app_version, 15),
+        ]
+    }
+
+    /// Checks what the server's controller checks: no empty field, and no field longer than its limit.
+    ///
+    /// # Errors
+    ///
+    /// The JSON name of the first field the server would refuse; never the text itself.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some((name, ..)) = self.limits().into_iter().find(|(_, value, _)| value.is_empty()) {
+            return Err(name);
+        }
+        match self
+            .limits()
+            .into_iter()
+            .find(|(_, value, limit)| value.encode_utf16().count() > *limit)
+        {
+            Some((name, ..)) => Err(name),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Why a Search post did not succeed: the same cases as the Download post's.
+pub type SearchPostError = DownloadPostError;
+
+/// Sends the Search post of one settled search to `<base>/v8/Telemetry/Search/<guid>` and returns the status the server answered.
+/// The post is validated first and never tried again; the all-zero GUID, which the server refuses, is never sent.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
+pub fn post_search(client: &Client, base: &str, guid: &str, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    payload.validate().map_err(DownloadPostError::NotSent)?;
+    send(client, base, "Search", guid, payload)
 }
