@@ -13,7 +13,8 @@
 //! An install (STOR-04) runs on a thread of its own, at most [`MAX_INSTALLS`] at once and the rest waiting in order (at most
 //! [`MAX_WAITING_INSTALLS`]), so the minutes a large theme takes never stop the cards and the previews of the page; the
 //! worker stays alive while an install runs. Before an install starts while no other runs, [`clean_leftovers`] clears what an
-//! interrupted install left. [`install_theme`] is the whole install: it
+//! interrupted install left. [`install_theme`] is the whole install: before anything is downloaded it sends the legacy Download
+//! post when `General.TelemetryData` is on (SVC-06, D-32; the post never fails or holds the install beyond its own timeouts), then it
 //! stages the download in `Cache/Store/Temporary/<key>` and the library's `<key>.tmp` folder, and every failure removes both,
 //! so the library holds a theme only when it is whole, checked and marked.
 
@@ -21,7 +22,7 @@ use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -32,7 +33,10 @@ use sucrose_core::{
     theme::{SucroseInfo, read_info},
     version::app_version,
 };
-use sucrose_http::Client;
+use sucrose_http::{
+    Client, HttpError,
+    soferity::{self, DownloadPostError, DownloadTelemetry},
+};
 use sucrose_ipc::portal::{
     MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
     StoreInstallView, StoreStageView,
@@ -89,6 +93,10 @@ pub trait StoreFetch: Sync {
         dest: &Path,
         progress: &mut dyn FnMut(u8),
     ) -> Result<u64, InstallError>;
+
+    /// Sends the legacy Download post of an install with the identity of this computer and returns the status the server answered.
+    /// The caller has checked the setting; this only sends.
+    fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError>;
 }
 
 /// The settings a store job reads when it starts.
@@ -98,6 +106,9 @@ pub struct StoreParams {
     pub hours: u8,
     /// `General.UserAgent`; the HTTP client sends it only when it matches the server's pattern.
     pub user_agent: String,
+    /// `General.TelemetryData`: an install sends its Download post only when this is on (D-024). The install takes the value
+    /// from the request that queued it, so a later request cannot change what an earlier click does.
+    pub telemetry: bool,
 }
 
 /// Builds the steps of a new worker from the user agent.
@@ -132,6 +143,8 @@ struct State {
 struct InstallRequest {
     card: StoreCardRef,
     library: PathBuf,
+    /// `General.TelemetryData` when the click was accepted.
+    telemetry: bool,
 }
 
 struct Shared {
@@ -173,6 +186,7 @@ impl StoreWorker {
                     params: StoreParams {
                         hours: 3,
                         user_agent: String::new(),
+                        telemetry: false,
                     },
                 }),
                 wake: Condvar::new(),
@@ -281,10 +295,12 @@ impl StoreWorker {
                 });
                 return;
             }
+            let telemetry = params.telemetry;
             state.params = params;
             state.installs.push_back(InstallRequest {
                 card: card.clone(),
                 library,
+                telemetry,
             });
             if self.ensure_running(&mut state) {
                 None
@@ -616,7 +632,14 @@ fn run_install(fetch: &dyn StoreFetch, shown: Option<IndexKind>, request: &Insta
     let result = match wallpaper {
         Some(wallpaper) => {
             let mut progress = progress_sender(card, report);
-            install_theme(fetch, &request.library, card, &wallpaper, &mut progress)
+            install_theme(
+                fetch,
+                &request.library,
+                card,
+                &wallpaper,
+                request.telemetry,
+                &mut progress,
+            )
         }
         None => {
             tracing::info!(reason = "not listed", "store install failed");
@@ -726,9 +749,11 @@ fn remove_staging(download: &Path, staging: &Path) {
 ///
 /// 1. a theme whose cached `SucroseInfo.json` says it needs a newer app is refused before any request;
 /// 2. a key of 25 letters and digits that no library folder, `<key>.tmp` or download folder uses is picked;
-/// 3. the files are downloaded into `Temporary/<key>`, copied into `<library>/<key>.tmp` and checked with the library's own
+/// 3. with `telemetry` on (`General.TelemetryData`) the Download post is sent, once, before the first listing request; with it
+///    off nothing is built or sent. The post's result is logged and never changes the install;
+/// 4. the files are downloaded into `Temporary/<key>`, copied into `<library>/<key>.tmp` and checked with the library's own
 ///    rules (a staged theme that needs a newer app is refused too);
-/// 4. `SucroseStore.json` is written last, and the folder is renamed to `<key>`.
+/// 5. `SucroseStore.json` is written last, and the folder is renamed to `<key>`.
 ///
 /// Every failure removes the download folder and the staging folder, so the library never holds a partial theme. Nothing of
 /// the theme is run or opened.
@@ -737,6 +762,7 @@ pub fn install_theme(
     library: &Path,
     card: &StoreCardRef,
     wallpaper: &WallpaperEntry,
+    telemetry: bool,
     progress: &mut dyn FnMut(u8),
 ) -> Result<String, StoreInstallFailure> {
     let fail = |failure: StoreInstallFailure| {
@@ -744,10 +770,8 @@ pub fn install_theme(
         failure
     };
     let app = app_version();
-    if fetch
-        .card_info(&card.category, wallpaper)
-        .is_some_and(|info| info.app_version > app)
-    {
+    let info = fetch.card_info(&card.category, wallpaper);
+    if info.as_ref().is_some_and(|info| info.app_version > app) {
         return Err(fail(StoreInstallFailure::Incompatible));
     }
     let Some(temporary) = fetch.temporary_dir() else {
@@ -765,6 +789,11 @@ pub fn install_theme(
             || temporary.join(key).exists()
     });
     tracing::info!(key = %key, "store install started");
+    if telemetry {
+        send_download(fetch, wallpaper, info.as_ref());
+    } else {
+        tracing::info!(telemetry = "off", "download post skipped");
+    }
     let download = temporary.join(&key);
     let staging = library.join(format!("{key}{STAGING_SUFFIX}"));
     match stage_theme(fetch, library, &download, &staging, &key, card, wallpaper, progress) {
@@ -781,6 +810,53 @@ pub fn install_theme(
             Err(fail(failure))
         }
     }
+}
+
+/// The payload of the Download post as the legacy store card builds it: this app's version, the store key, the theme's own version
+/// and the version of the app it was made with (from the card's cached `SucroseInfo.json`; empty when the card has none, which
+/// the server would refuse), and the last segment of the source with the key as the location.
+fn download_payload(wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>) -> DownloadTelemetry {
+    DownloadTelemetry {
+        app_version: app_version().to_string(),
+        wallpaper_title: wallpaper.key.clone(),
+        wallpaper_version: info.map(|info| info.version.to_string()).unwrap_or_default(),
+        wallpaper_location: format!(
+            "{}/{}",
+            wallpaper.source.rsplit('/').next().unwrap_or_default(),
+            wallpaper.key
+        ),
+        wallpaper_app_version: info.map(|info| info.app_version.to_string()).unwrap_or_default(),
+    }
+}
+
+/// Builds and sends the Download post and logs how it went: never the identity, never a path, and the install goes on whatever
+/// the result.
+fn send_download(fetch: &dyn StoreFetch, wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>) {
+    match fetch.post_download(&download_payload(wallpaper, info)) {
+        Ok(status) => tracing::info!(status, "download post sent"),
+        Err(DownloadPostError::NotSent(reason)) => tracing::info!(reason, "download post not sent"),
+        Err(DownloadPostError::Http(HttpError::Status(status))) => tracing::info!(status, "download post refused"),
+        Err(DownloadPostError::Http(error)) => tracing::info!(kind = ?error.kind(), "download post failed"),
+    }
+}
+
+/// The identity GUID of this computer (legacy: MD5 of user name, model and SID), worked out once per process. `None` on an OS
+/// that has no identity inputs yet (macOS and Linux until Phases 6 and 7): nothing is sent there. The three inputs are dropped
+/// at once; only the GUID is kept, and it is never logged.
+fn machine_guid() -> Option<&'static str> {
+    static GUID: OnceLock<Option<String>> = OnceLock::new();
+    GUID.get_or_init(|| match sucrose_sysinfo::identity::identity_inputs() {
+        Ok(inputs) => Some(soferity::identity_guid(
+            &inputs.user_name,
+            &inputs.model,
+            &inputs.identifier,
+        )),
+        Err(error) => {
+            tracing::info!(%error, "this OS has no identity for the download post");
+            None
+        }
+    })
+    .as_deref()
 }
 
 /// The steps of an install that leave something behind when they fail: download, copy, check, mark, rename.
@@ -1029,6 +1105,11 @@ impl StoreFetch for SystemStore {
             progress,
         )
     }
+
+    fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
+        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
+        soferity::post_download(&self.client, SOFERITY, guid, payload)
+    }
 }
 
 #[cfg(test)]
@@ -1062,6 +1143,8 @@ mod tests {
         downloads: AtomicU32,
         downloads_active: AtomicU32,
         downloads_max: AtomicU32,
+        /// The store keys of the Download posts the fake was asked to send.
+        posts: Mutex<Vec<String>>,
         /// The folders the fake recycle bin was given.
         recycled: Mutex<Vec<PathBuf>>,
     }
@@ -1184,6 +1267,15 @@ mod tests {
             counters.downloads_active.fetch_sub(1, Ordering::SeqCst);
             result
         }
+
+        fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
+            self.counters
+                .posts
+                .lock()
+                .expect("posts")
+                .push(payload.wallpaper_title.clone());
+            Ok(200)
+        }
     }
 
     struct Rig {
@@ -1196,6 +1288,14 @@ mod tests {
         StoreParams {
             hours: 3,
             user_agent: String::new(),
+            telemetry: false,
+        }
+    }
+
+    fn params_with_telemetry() -> StoreParams {
+        StoreParams {
+            telemetry: true,
+            ..params()
         }
     }
 
@@ -1634,6 +1734,12 @@ mod tests {
         info: Option<SucroseInfo>,
         download: Box<DownloadFn>,
         calls: AtomicU32,
+        /// What the steps did, in order: `post` and `download`.
+        steps: Mutex<Vec<&'static str>>,
+        /// The Download posts the stub was asked to send.
+        posts: Mutex<Vec<DownloadTelemetry>>,
+        /// What the stub answers to a post.
+        post_answer: Result<u16, DownloadPostError>,
     }
 
     impl Stub {
@@ -1646,6 +1752,9 @@ mod tests {
                 info: None,
                 download: Box::new(move |dest, _| download(dest)),
                 calls: AtomicU32::new(0),
+                steps: Mutex::new(Vec::new()),
+                posts: Mutex::new(Vec::new()),
+                post_answer: Ok(200),
             }
         }
     }
@@ -1690,17 +1799,29 @@ mod tests {
             progress: &mut dyn FnMut(u8),
         ) -> Result<u64, InstallError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.steps.lock().expect("steps").push("download");
             progress(0);
             (self.download)(dest, progress)
+        }
+
+        fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
+            self.steps.lock().expect("steps").push("post");
+            self.posts.lock().expect("posts").push(payload.clone());
+            self.post_answer.clone()
         }
     }
 
     fn install_with(stub: &Stub, scratch: &Scratch) -> Result<String, StoreInstallFailure> {
+        install_with_telemetry(stub, scratch, false)
+    }
+
+    fn install_with_telemetry(stub: &Stub, scratch: &Scratch, telemetry: bool) -> Result<String, StoreInstallFailure> {
         install_theme(
             stub,
             &scratch.library(),
             &card(),
             &wallpaper("k0".to_owned()),
+            telemetry,
             &mut |_| {},
         )
     }
@@ -1731,6 +1852,7 @@ mod tests {
             &scratch.library(),
             &card(),
             &wallpaper("k0".to_owned()),
+            false,
             &mut |percent| percents.push(percent),
         )
         .expect("the install works");
@@ -1904,8 +2026,187 @@ mod tests {
         assert!(names(&scratch.temporary()).is_empty());
     }
 
+    fn theme_info() -> SucroseInfo {
+        parse_info(
+            r#"{"AppVersion":"2.4.0.0","Version":"3.1.0.0","Title":"T","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}"#,
+        )
+        .expect("an info")
+    }
+
     #[test]
-    fn store_ops_install_a_theme_for_a_newer_app_is_refused_before_any_download() {
+    fn store_ops_install_with_telemetry_off_sends_no_download_post() {
+        let scratch = Scratch::new();
+        let mut stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        stub.info = Some(theme_info());
+
+        let result = install_with_telemetry(&stub, &scratch, false);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            stub.posts.lock().expect("posts").is_empty(),
+            "nothing was built or sent"
+        );
+        assert_eq!(*stub.steps.lock().expect("steps"), ["download"]);
+    }
+
+    #[test]
+    fn store_ops_install_with_telemetry_on_posts_once_before_the_listing() {
+        let scratch = Scratch::new();
+        let mut stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        stub.info = Some(theme_info());
+
+        let result = install_with_telemetry(&stub, &scratch, true);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            *stub.steps.lock().expect("steps"),
+            ["post", "download"],
+            "one post, and it goes before the download starts (the listing is its first request)"
+        );
+        let posts = stub.posts.lock().expect("posts");
+        assert_eq!(
+            posts[0],
+            DownloadTelemetry {
+                app_version: app_version().to_string(),
+                wallpaper_title: "k0".to_owned(),
+                wallpaper_version: "3.1.0.0".to_owned(),
+                wallpaper_location: "C/k0".to_owned(),
+                wallpaper_app_version: "2.4.0.0".to_owned(),
+            },
+            "the legacy payload: the key, the last segment of the source and the key, the card's versions"
+        );
+        assert_eq!(posts[0].validate(), Ok(()), "the server accepts it");
+    }
+
+    #[test]
+    fn store_ops_a_post_that_fails_does_not_stop_the_install() {
+        let answers = [
+            Err(DownloadPostError::NotSent("identity")),
+            Err(DownloadPostError::Http(HttpError::Status(422))),
+            Err(DownloadPostError::Http(HttpError::Unreachable("down".to_owned()))),
+            Ok(200),
+        ];
+        for answer in answers {
+            let scratch = Scratch::new();
+            let mut stub = Stub::new(&scratch, |dest| {
+                write_theme(dest, "26.10.19.0");
+                Ok(1)
+            });
+            stub.post_answer = answer.clone();
+
+            let result = install_with_telemetry(&stub, &scratch, true);
+
+            assert!(result.is_ok(), "{answer:?}: {result:?}");
+            assert_eq!(stub.calls.load(Ordering::SeqCst), 1, "{answer:?}: the download went on");
+        }
+    }
+
+    #[test]
+    fn store_ops_a_theme_for_a_newer_app_sends_no_download_post() {
+        let scratch = Scratch::new();
+        let mut stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        stub.info = Some(
+            parse_info(r#"{"AppVersion":"99.1.1.0","Title":"T","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}"#)
+                .expect("an info"),
+        );
+
+        assert_eq!(
+            install_with_telemetry(&stub, &scratch, true),
+            Err(StoreInstallFailure::Incompatible)
+        );
+        assert!(
+            stub.posts.lock().expect("posts").is_empty(),
+            "no install, no download to report"
+        );
+    }
+
+    #[test]
+    fn store_ops_the_location_is_the_last_segment_of_the_source_and_the_key() {
+        let mut entry = wallpaper("k9".to_owned());
+        for (source, location) in [
+            ("src/C", "C/k9"),
+            ("a/b/Wallpaper", "Wallpaper/k9"),
+            ("Plain", "Plain/k9"),
+        ] {
+            source.clone_into(&mut entry.source);
+            assert_eq!(download_payload(&entry, None).wallpaper_location, location);
+        }
+        let payload = download_payload(&entry, None);
+        assert_eq!(
+            payload.wallpaper_version, "",
+            "a card without cached details has no version to report"
+        );
+        assert_eq!(
+            payload.validate(),
+            Err("WallpaperVersion"),
+            "so the server's rules refuse it and it is not sent"
+        );
+    }
+
+    #[test]
+    fn store_ops_three_installs_send_three_posts_one_each() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 3);
+        set_download(&rig, &scratch, |dest, _| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        for number in 0..3 {
+            rig.worker
+                .install(card_of(number), scratch.library(), params_with_telemetry());
+        }
+        // A second click on a card that is queued or installing is ignored and sends nothing.
+        rig.worker
+            .install(card_of(0), scratch.library(), params_with_telemetry());
+
+        wait_until("the installs to end", || finished(&rig).len() == 3);
+        let mut posts = rig.counters.posts.lock().expect("posts").clone();
+        posts.sort();
+        assert_eq!(posts, ["k0", "k1", "k2"], "one post per card");
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_an_install_with_telemetry_off_through_the_worker_posts_nothing() {
+        let scratch = Scratch::new();
+        let rig = rig(Duration::from_secs(30), None, 1);
+        set_download(&rig, &scratch, |dest, _| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(0), scratch.library(), params());
+
+        wait_until("the install to end", || !finished(&rig).is_empty());
+        assert!(rig.counters.posts.lock().expect("posts").is_empty());
+        rig.worker.stop();
+    }
+
+    /// Prints the identity GUID of this computer for the one comparison with .NET (plan 05-27 Task 1): the line goes into the
+    /// test's own log under target/, never anywhere else.
+    #[test]
+    #[ignore = "prints the identity of the maintainer's computer; run only by the plan's verify, whose log stays under target/"]
+    #[allow(
+        clippy::print_stdout,
+        reason = "the line is read from the test's own log under target/ for the comparison with .NET"
+    )]
+    fn store_ops_identity_of_this_machine_prints_its_guid() {
+        let guid = machine_guid().expect("this OS has identity inputs");
+        println!("identity guid={guid}");
+    }
+
+    #[test]
+    fn store_ops_a_theme_for_a_newer_app_is_refused_before_any_download() {
         let scratch = Scratch::new();
         let mut stub = Stub::new(&scratch, |dest| {
             write_theme(dest, "26.10.19.0");

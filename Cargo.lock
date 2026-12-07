@@ -7725,6 +7725,8 @@ dependencies = [
 name = "sucrose-http"
 version = "26.11.22+1"
 dependencies = [
+ "md-5",
+ "serde",
  "serde_json",
  "sucrose-config",
  "sucrose-http",

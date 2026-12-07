@@ -3027,6 +3027,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     store.refresh(StoreParams {
                                         hours: host.settings().portal.store_duration,
                                         user_agent: host.settings().general.user_agent.clone(),
+                                        telemetry: host.settings().general.telemetry_data,
                                     });
                                 }
                                 PortalRequest::StoreCards { cards } => {
@@ -3035,6 +3036,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         StoreParams {
                                             hours: host.settings().portal.store_duration,
                                             user_agent: host.settings().general.user_agent.clone(),
+                                            telemetry: host.settings().general.telemetry_data,
                                         },
                                     );
                                 }
@@ -3045,6 +3047,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             StoreParams {
                                                 hours: host.settings().portal.store_duration,
                                                 user_agent: host.settings().general.user_agent.clone(),
+                                                telemetry: host.settings().general.telemetry_data,
                                             },
                                         );
                                     }
@@ -3062,6 +3065,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             StoreParams {
                                                 hours: host.settings().portal.store_duration,
                                                 user_agent: host.settings().general.user_agent.clone(),
+                                                telemetry: host.settings().general.telemetry_data,
                                             },
                                         ),
                                         (_, library) => {

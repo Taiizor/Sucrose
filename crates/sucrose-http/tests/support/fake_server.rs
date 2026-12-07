@@ -80,7 +80,12 @@ pub struct Recorded {
     pub path: String,
     /// Header names lower-cased.
     pub headers: HashMap<String, String>,
+    /// The request body (a POST's; empty for a GET).
+    pub body: Vec<u8>,
 }
+
+/// What answers a request: the routes of `start`, or the function of `start_handler`.
+type Handler = dyn Fn(&Recorded) -> Route + Send + Sync;
 
 pub struct FakeServer {
     address: SocketAddr,
@@ -103,9 +108,27 @@ impl FakeServer {
     /// Starts the server on a free port with the routes `make` builds from the origin (`http://127.0.0.1:<port>`), for
     /// answers that name the server's own address, such as a folder listing with download addresses.
     pub fn start_with(make: impl FnOnce(&str) -> Vec<(String, Route)>) -> Self {
+        Self::start_answering(|origin| {
+            let routes: HashMap<String, Route> = make(origin).into_iter().collect();
+            Arc::new(move |request: &Recorded| {
+                routes
+                    .get(request.path.split('?').next().unwrap_or_default())
+                    .cloned()
+                    .unwrap_or_else(|| Route::status(404))
+            })
+        })
+    }
+
+    /// Starts the server on a free port; `handler` decides every answer from the recorded request, so a test can apply the rules
+    /// of a server controller (a write is answered by what it carries).
+    pub fn start_handler(handler: impl Fn(&Recorded) -> Route + Send + Sync + 'static) -> Self {
+        Self::start_answering(|_| Arc::new(handler))
+    }
+
+    fn start_answering(make: impl FnOnce(&str) -> Arc<Handler>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port on 127.0.0.1");
         let address = listener.local_addr().expect("the bound address");
-        let routes: Arc<HashMap<String, Route>> = Arc::new(make(&format!("http://{address}")).into_iter().collect());
+        let handler = make(&format!("http://{address}"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -116,8 +139,8 @@ impl FakeServer {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
-                    let (routes, seen) = (Arc::clone(&routes), Arc::clone(&seen));
-                    thread::spawn(move || serve(stream, &routes, &seen));
+                    let (handler, seen) = (Arc::clone(&handler), Arc::clone(&seen));
+                    thread::spawn(move || serve(stream, &*handler, &seen));
                 }
             })
         };
@@ -156,7 +179,7 @@ impl Drop for FakeServer {
     }
 }
 
-fn serve(mut stream: TcpStream, routes: &HashMap<String, Route>, seen: &Mutex<Vec<Recorded>>) {
+fn serve(mut stream: TcpStream, handler: &Handler, seen: &Mutex<Vec<Recorded>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];
@@ -171,20 +194,28 @@ fn serve(mut stream: TcpStream, routes: &HashMap<String, Route>, seen: &Mutex<Ve
     let mut request_line = lines.next().unwrap_or_default().split(' ');
     let method = request_line.next().unwrap_or_default().to_owned();
     let path = request_line.next().unwrap_or_default().to_owned();
-    let headers = lines
+    let headers: HashMap<String, String> = lines
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
         .collect();
-    seen.lock().expect("requests").push(Recorded {
+    // A write carries its body after the head, as many bytes as Content-Length says.
+    let length = headers
+        .get("content-length")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    if length > 0 && stream.read_exact(&mut body).is_err() {
+        return;
+    }
+    let recorded = Recorded {
         method,
-        path: path.clone(),
+        path,
         headers,
-    });
+        body,
+    };
+    seen.lock().expect("requests").push(recorded.clone());
 
-    let route = routes
-        .get(path.split('?').next().unwrap_or_default())
-        .cloned()
-        .unwrap_or_else(|| Route::status(404));
+    let route = handler(&recorded);
     let mut response = format!("HTTP/1.1 {} Fake\r\nConnection: close\r\n", route.status);
     for (name, value) in &route.headers {
         response.push_str(&format!("{name}: {value}\r\n"));

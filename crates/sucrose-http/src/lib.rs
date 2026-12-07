@@ -11,6 +11,8 @@
 //! - rustls speaks TLS 1.2 and 1.3 only: SSL 2, SSL 3, TLS 1.0 and TLS 1.1 do not exist in this stack;
 //! - every call has a byte cap that is counted on the bytes read (never trusted from `Content-Length`), and timeouts on
 //!   the name lookup, on connecting and on every read;
+//! - a write ([`Client::post_json`], the Soferity posts of [`soferity`]) goes through the same address policy, is never retried (a
+//!   second try could double it) and ends after [`POST_TIMEOUT`], so a server that does not answer never holds the caller long;
 //! - a whole request, body included, may take [`TOTAL_TIMEOUT`]; a download may take as long as its cap needs at
 //!   [`MIN_BYTES_PER_SECOND`] (64 KiB/s, the slowest average rate a download is given time for) when that is longer, so a
 //!   large file on a slow line still arrives and no call runs without an end;
@@ -49,6 +51,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod soferity;
+
 use ureq::{
     Agent, Body, RequestBuilder,
     http::{Response, Uri},
@@ -73,6 +77,10 @@ pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// needs at this rate, and at least [`TOTAL_TIMEOUT`]: about 34 minutes for the 128 MiB cap of an installer and about 4.5
 /// hours for a 1 GiB cap.
 pub const MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
+
+/// How long one write (a POST) may take, body and answer included: a post is a few hundred bytes, so a server that holds it
+/// longer is treated as not answering and the caller goes on.
+pub const POST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The most redirects a request follows; the next one is an error.
 pub const MAX_REDIRECTS: u32 = 3;
@@ -290,25 +298,43 @@ impl Client {
     }
 
     fn get_bytes_once(&self, url: &str, cap: u64) -> Result<Vec<u8>, HttpError> {
-        let response = self.open(url, TOTAL_TIMEOUT)?;
-        let total = response.body().content_length();
-        if total.is_some_and(|total| total > cap) {
-            return Err(HttpError::TooLarge { cap });
+        read_body(self.open(url, TOTAL_TIMEOUT)?, cap)
+    }
+
+    /// POSTs `body` as JSON (`Content-Type: application/json; charset=utf-8`) to `url` and returns the answer's body. The address
+    /// must pass the same policy as a GET (https only). A write is never tried again, not even after a failed connection: the
+    /// server may have taken it, and nothing here makes a post safe to double. A redirect is not followed. An answer of more than
+    /// `cap` bytes is [`ErrorKind::TooLarge`], any status outside 200 to 299 is [`ErrorKind::Status`], and the whole request ends
+    /// after [`POST_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// An [`HttpError`] of the class that says what happened.
+    pub fn post_json(&self, url: &str, body: &[u8], cap: u64) -> Result<Vec<u8>, HttpError> {
+        self.post_json_with_status(url, body, cap).map(|(_, bytes)| bytes)
+    }
+
+    /// [`Client::post_json`] that also returns the status the server answered (a 2xx), for a caller that logs it.
+    ///
+    /// # Errors
+    ///
+    /// An [`HttpError`] of the class that says what happened.
+    pub fn post_json_with_status(&self, url: &str, body: &[u8], cap: u64) -> Result<(u16, Vec<u8>), HttpError> {
+        let uri = self.check(url)?;
+        let response = self
+            .agent
+            .post(url)
+            .config()
+            .timeout_global(Some(POST_TIMEOUT))
+            .build()
+            .content_type("application/json; charset=utf-8")
+            .send(body)
+            .map_err(|error| classify(error, || lookup_fails(&uri)))?;
+        let status = response.status().as_u16();
+        if !(200..=299).contains(&status) {
+            return Err(HttpError::Status(status));
         }
-        let mut body = response.into_body();
-        let mut reader = body.with_config().limit(cap.saturating_add(1)).reader();
-        let mut bytes = Vec::new();
-        let mut buffer = vec![0_u8; READ_CHUNK];
-        loop {
-            let count = reader.read(&mut buffer).map_err(read_error)?;
-            if count == 0 {
-                return Ok(bytes);
-            }
-            if bytes.len() as u64 + count as u64 > cap {
-                return Err(HttpError::TooLarge { cap });
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-        }
+        read_body(response, cap).map(|bytes| (status, bytes))
     }
 
     /// GETs `url` into `dest` through `<dest>.part`, which is renamed on success and removed on any failure. `cancel` is looked at
@@ -422,6 +448,28 @@ impl Client {
                 uri.scheme_str().unwrap_or("none")
             )))
         }
+    }
+}
+
+/// Reads the body of a 2xx response into memory, counting the bytes (never trusting `Content-Length`).
+fn read_body(response: Response<Body>, cap: u64) -> Result<Vec<u8>, HttpError> {
+    let total = response.body().content_length();
+    if total.is_some_and(|total| total > cap) {
+        return Err(HttpError::TooLarge { cap });
+    }
+    let mut body = response.into_body();
+    let mut reader = body.with_config().limit(cap.saturating_add(1)).reader();
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0_u8; READ_CHUNK];
+    loop {
+        let count = reader.read(&mut buffer).map_err(read_error)?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        if bytes.len() as u64 + count as u64 > cap {
+            return Err(HttpError::TooLarge { cap });
+        }
+        bytes.extend_from_slice(&buffer[..count]);
     }
 }
 
