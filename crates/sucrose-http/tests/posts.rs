@@ -20,7 +20,8 @@ use serde_json::Value;
 use sucrose_http::{
     Client, ErrorKind, HttpError, is_valid_user_agent,
     soferity::{
-        DownloadPostError, DownloadTelemetry, SearchTelemetry, ZERO_GUID, identity_guid, post_download, post_search,
+        DownloadPostError, DownloadTelemetry, ReportPayload, SearchTelemetry, ZERO_GUID, check_report, identity_guid,
+        post_download, post_report, post_search,
     },
 };
 
@@ -474,4 +475,229 @@ fn an_answer_over_the_cap_is_refused() {
 
     assert_eq!(at_cap.len(), 17);
     assert_eq!(over.expect_err("one byte over").kind(), ErrorKind::TooLarge);
+}
+
+/// What the server's controller answers to `GET /v8/Optional/Report/Check/<guid>` and `POST /v8/Optional/Report/<guid>`
+/// (`ReportOptionalController`): 422 for the zero GUID and an invalid User-Agent, 415 without a JSON body, 422 for a missing or empty
+/// field and a field over its limit (lengths in UTF-16 code units, as C# counts), else 200.
+fn report_rules(request: &Recorded) -> Route {
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| is_valid_user_agent(agent));
+    if let Some(guid) = request.path.strip_prefix("/v8/Optional/Report/Check/") {
+        if request.method != "GET" {
+            return Route::status(405);
+        }
+        return if guid == ZERO_GUID || !agent_ok {
+            Route::status(422)
+        } else {
+            Route::ok("{\"Success\":true}")
+        };
+    }
+    let Some(guid) = request.path.strip_prefix("/v8/Optional/Report/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    if guid == ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&request.body) else {
+        return Route::status(422);
+    };
+    let texts: Vec<Option<&str>> = REPORT_LIMITS.iter().map(|(name, _)| value[*name].as_str()).collect();
+    if texts.iter().any(|text| text.is_none_or(str::is_empty)) {
+        return Route::status(422);
+    }
+    let too_long = REPORT_LIMITS
+        .iter()
+        .zip(&texts)
+        .any(|((_, limit), text)| text.is_some_and(|text| text.encode_utf16().count() > *limit));
+    if too_long {
+        return Route::status(422);
+    }
+    Route::ok("{\"Success\":true}")
+}
+
+/// The report fields in the legacy order with the limits of the controller.
+const REPORT_LIMITS: [(&str, usize); 8] = [
+    ("AppVersion", 15),
+    ("ContactEmail", 250),
+    ("WallpaperTitle", 100),
+    ("RelatedCategory", 100),
+    ("WallpaperVersion", 15),
+    ("WallpaperLocation", 200),
+    ("DescriptionMessage", 2500),
+    ("WallpaperAppVersion", 15),
+];
+
+fn report() -> ReportPayload {
+    ReportPayload {
+        app_version: "26.11.22.1".to_owned(),
+        contact_email: "someone@example.com".to_owned(),
+        wallpaper_title: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+        related_category: "CopyrightViolation".to_owned(),
+        wallpaper_version: "1.0.0.0".to_owned(),
+        wallpaper_location: "Wallpaper/AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+        description_message: "It is not theirs.".to_owned(),
+        wallpaper_app_version: "2.4.0.0".to_owned(),
+    }
+}
+
+/// The report with one field replaced.
+fn report_with(name: &str, value: String) -> ReportPayload {
+    let mut payload = report();
+    match name {
+        "AppVersion" => payload.app_version = value,
+        "ContactEmail" => payload.contact_email = value,
+        "WallpaperTitle" => payload.wallpaper_title = value,
+        "RelatedCategory" => payload.related_category = value,
+        "WallpaperVersion" => payload.wallpaper_version = value,
+        "WallpaperLocation" => payload.wallpaper_location = value,
+        "DescriptionMessage" => payload.description_message = value,
+        "WallpaperAppVersion" => payload.wallpaper_app_version = value,
+        other => panic!("no field {other}"),
+    }
+    payload
+}
+
+#[test]
+fn report_check_then_post_follow_the_controller_rules() {
+    let server = FakeServer::start_handler(report_rules);
+    let client = client_for(&server);
+
+    let checked = check_report(&client, &server.url(), GUID).expect("the server agrees");
+    let sent = post_report(&client, &server.url(), GUID, &report()).expect("the server accepts it");
+
+    assert_eq!((checked, sent), (200, 200));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "one check and one post, no retry");
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, format!("/v8/Optional/Report/Check/{GUID}"));
+    let post = &requests[1];
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.path, format!("/v8/Optional/Report/{GUID}"));
+    assert_eq!(
+        post.headers.get("content-type").map(String::as_str),
+        Some("application/json; charset=utf-8")
+    );
+    assert!(is_valid_user_agent(&post.headers["user-agent"]));
+    let text = String::from_utf8(post.body.clone()).expect("the body is text");
+    let positions: Vec<usize> = REPORT_LIMITS
+        .iter()
+        .map(|(name, _)| text.find(&format!("\"{name}\":")).expect("the field is there"))
+        .collect();
+    assert!(positions.is_sorted(), "the fields are in the legacy order: {text}");
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["RelatedCategory"], "CopyrightViolation");
+    assert_eq!(value["WallpaperLocation"], "Wallpaper/AbCdEfGhIjKlMnOpQrStUvWxY");
+}
+
+#[test]
+fn a_report_over_a_limit_is_not_sent() {
+    let server = FakeServer::start_handler(report_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Optional/Report/{guid}"));
+    let status_of = |result: Result<Vec<u8>, HttpError>| result.expect_err("refused").kind();
+
+    assert_eq!(report().validate(), Ok(()));
+    for (name, limit) in REPORT_LIMITS {
+        assert_eq!(report_with(name, String::new()).validate(), Err(name));
+        assert_eq!(report_with(name, "x".repeat(limit + 1)).validate(), Err(name));
+        assert_eq!(report_with(name, "x".repeat(limit)).validate(), Ok(()));
+        assert_eq!(
+            post_report(&client, &server.url(), GUID, &report_with(name, String::new())),
+            Err(DownloadPostError::NotSent(name))
+        );
+        assert_eq!(
+            post_report(&client, &server.url(), GUID, &report_with(name, "x".repeat(limit + 1))),
+            Err(DownloadPostError::NotSent(name))
+        );
+    }
+    assert!(server.requests().is_empty(), "nothing was sent");
+    // The fixture applies the server's own rules: what the client refuses the server refuses too, and the limit itself passes.
+    let body = |payload: &ReportPayload| serde_json::to_vec(payload).expect("json");
+    assert_eq!(
+        status_of(client.post_json(&url(ZERO_GUID), &body(&report()), 1024)),
+        ErrorKind::Status(422),
+        "the zero GUID"
+    );
+    for (name, limit) in REPORT_LIMITS {
+        assert_eq!(
+            status_of(client.post_json(&url(GUID), &body(&report_with(name, "x".repeat(limit + 1))), 1024)),
+            ErrorKind::Status(422),
+            "{name} one over"
+        );
+        client
+            .post_json(&url(GUID), &body(&report_with(name, "x".repeat(limit))), 1024)
+            .unwrap_or_else(|error| panic!("{name} at the limit: {error}"));
+    }
+    // The server counts UTF-16 code units: 1250 characters outside the basic plane are 2500 units, 1251 are 2502.
+    assert_eq!(
+        report_with("DescriptionMessage", "\u{1F600}".repeat(1250)).validate(),
+        Ok(())
+    );
+    assert_eq!(
+        report_with("DescriptionMessage", "\u{1F600}".repeat(1251)).validate(),
+        Err("DescriptionMessage")
+    );
+}
+
+#[test]
+fn a_report_never_goes_out_with_the_zero_identity_or_an_address_that_is_not_a_guid() {
+    let server = FakeServer::start_handler(report_rules);
+    let client = client_for(&server);
+
+    for guid in [ZERO_GUID, "../../x"] {
+        assert_eq!(
+            check_report(&client, &server.url(), guid),
+            Err(DownloadPostError::NotSent("identity"))
+        );
+        assert_eq!(
+            post_report(&client, &server.url(), guid, &report()),
+            Err(DownloadPostError::NotSent("identity"))
+        );
+    }
+    assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn a_refused_check_and_a_failed_post_are_told_apart_and_made_once() {
+    let refused = FakeServer::start_handler(|_| Route::status(422));
+    let client = client_for(&refused);
+    assert_eq!(
+        check_report(&client, &refused.url(), GUID),
+        Err(DownloadPostError::Http(HttpError::Status(422)))
+    );
+    assert_eq!(
+        post_report(&client, &refused.url(), GUID, &report()),
+        Err(DownloadPostError::Http(HttpError::Status(422)))
+    );
+    assert_eq!(refused.requests().len(), 2, "one request each, no retry of the post");
+
+    let broken = FakeServer::start_handler(|_| Route::status(500));
+    let client = client_for(&broken);
+    assert_eq!(
+        post_report(&client, &broken.url(), GUID, &report()),
+        Err(DownloadPostError::Http(HttpError::Status(500)))
+    );
+    assert_eq!(broken.requests().len(), 1, "a write is never tried again");
+}
+
+#[test]
+fn the_report_debug_text_leaves_out_the_email_and_the_notes() {
+    let text = format!("{:?}", report());
+
+    assert!(!text.contains("someone@example.com"), "{text}");
+    assert!(!text.contains("It is not theirs."), "{text}");
+    assert!(text.contains("AbCdEfGhIjKlMnOpQrStUvWxY"), "{text}");
 }

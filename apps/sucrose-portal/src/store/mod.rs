@@ -40,6 +40,7 @@ use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex, WallpaperEnt
 
 use crate::{
     atlas,
+    dialogs::report::open_report,
     i18n::{applied_locale, tr, tr_with},
     ipc::ServiceLink,
     library::{
@@ -54,7 +55,7 @@ use crate::{
     theme, toast,
 };
 
-use card::{Body, InstallControl, InstallHandler, StoreCardData, Text};
+use card::{Body, InstallControl, InstallHandler, ReportHandler, StoreCardData, Text};
 
 /// Binds the keys the store page adds to gpui-kit's own (the Menu key opens a card's menu). Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
@@ -1179,6 +1180,29 @@ impl StoreView {
         );
     }
 
+    /// What the menu item Report Theme of `entry` does: the report dialog opens with the theme's title and the cover the page shows. A
+    /// card whose details are not loaded has no title to show and does nothing (its menu item is disabled too).
+    fn report_handler(&self, entry: &PageCard) -> ReportHandler {
+        let (CardState::Ready(details), Some(request)) = (&entry.state, &entry.request) else {
+            return Rc::new(|_, _| {});
+        };
+        let key = self.thumb_key(details);
+        let thumbnail = self.cache.peek(&key);
+        let title = SharedString::from(details.title.clone());
+        let request = request.clone();
+        let link = self.link.clone();
+        Rc::new(move |window, cx| {
+            open_report(
+                request.clone(),
+                title.clone(),
+                thumbnail.clone(),
+                link.clone(),
+                window,
+                cx,
+            );
+        })
+    }
+
     /// The cards of the page, ready to draw. `this` is the page the pointer events go back to.
     fn card_data(&self, this: &WeakEntity<Self>) -> Vec<StoreCardData> {
         self.cards
@@ -1199,16 +1223,17 @@ impl StoreView {
                     view.update(cx, |view, cx| view.install_card(&category, &key, cx)).ok();
                 });
                 let folder = folder_of(&entry.category, &entry.key);
+                let on_report = self.report_handler(entry);
                 let preview = self.preview.image_of(&folder).cloned();
                 let install = self
                     .installs
                     .get(&folder)
                     .map_or(InstallControl::Idle, |install| install.control);
                 let focus = self.card_focus[index].clone();
-                (index, entry, on_hover, preview, install, on_install, focus)
+                (index, entry, on_hover, preview, install, on_install, on_report, focus)
             })
             .map(
-                |(index, entry, on_hover, preview, install, on_install, focus)| match &entry.state {
+                |(index, entry, on_hover, preview, install, on_install, on_report, focus)| match &entry.state {
                     CardState::Waiting => StoreCardData {
                         index,
                         body: Body::Waiting,
@@ -1218,6 +1243,7 @@ impl StoreView {
                         on_hover,
                         install,
                         on_install,
+                        on_report,
                         incompatible: false,
                         focus,
                     },
@@ -1230,6 +1256,7 @@ impl StoreView {
                         on_hover,
                         install,
                         on_install,
+                        on_report,
                         incompatible: false,
                         focus,
                     },
@@ -1242,6 +1269,7 @@ impl StoreView {
                             on_hover,
                             install,
                             on_install,
+                            on_report,
                             incompatible: details.incompatible,
                             focus,
                             body: Body::Ready(Text {
@@ -2717,6 +2745,33 @@ mod tests {
             !has(window, "store-menu-install-0"),
             "choosing the item closes the menu"
         );
+    }
+
+    #[gpui_kit::test]
+    fn store_card_menu_report_theme_opens_the_report_dialog_and_sends_nothing(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (_scratch, _view, window, requests) = installing_store(cx, "menu-report");
+        let _ = requests_so_far(&requests);
+
+        right_click_on(window, "store-card-0");
+        assert!(
+            has(window, "store-menu-report-0"),
+            "the menu has Report Theme next to Install Theme"
+        );
+        assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+        click_on(window, "store-menu-report-0");
+        window.run_until_parked();
+        draw(window);
+
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "Report Theme opened the dialog"
+        );
+        assert!(
+            requests_so_far(&requests).is_empty(),
+            "opening the dialog asks the service for nothing: only Send Report does"
+        );
+        assert!(!has(window, "store-menu-report-0"), "choosing the item closed the menu");
     }
 
     #[gpui_kit::test]

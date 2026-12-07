@@ -56,6 +56,8 @@ const PREFIXES: &[&str] = &[
     "Portal.UnknownStorePage.",
     "Portal.SearchStorePage.",
     "Portal.StoreCard.",
+    // The theme report dialog (Round B, STOR-05).
+    "Portal.ThemeReport.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -94,6 +96,16 @@ const REPLACED_KEYS: &[&str] = &[
     // Copywriting "Store").
     "Portal.BrokenStorePage.DescriptionText",
     "Portal.UnknownStorePage.DescriptionText",
+    // The report dialog's states say what happened and what to do (UI-SPEC Copywriting "Report states"), the generic Report button
+    // is Send Report, and the failure line names its reason as %{reason}, not {0}.
+    "Portal.ThemeReport.Reporter.Report",
+    "Portal.ThemeReport.Reporter.Checking",
+    "Portal.ThemeReport.Reporter.Checking.Status",
+    "Portal.ThemeReport.Reporter.Checking.Error",
+    "Portal.ThemeReport.Reporter.Sending",
+    "Portal.ThemeReport.Reporter.Sending.Error",
+    "Portal.ThemeReport.Reporter.Sending.Errored",
+    "Portal.ThemeReport.Reporter.Network",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.

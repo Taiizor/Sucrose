@@ -19,6 +19,7 @@ use crate::{
     dialogs::{
         display::DisplayPreferences,
         install::{self, open_install_dialog},
+        report,
         tray_hint::{self, TrayHint, should_hint},
     },
     header::{Header, HeaderEvent, HeaderPage},
@@ -965,6 +966,7 @@ impl PortalApp {
                         self.library.update(cx, |library, cx| library.reload(cx));
                     }
                 }
+                PortalEvent::Report(state) => report::on_state(state, cx),
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

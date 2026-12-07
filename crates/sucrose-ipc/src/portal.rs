@@ -251,6 +251,94 @@ pub enum PortalRequest {
         /// The text as typed, trimmed (the box takes at most 20 characters).
         query: String,
     },
+    /// Report a store theme to Soferity (Round B, STOR-05, D-020): the service asks the server whether this identity may report
+    /// (`GET /v8/Optional/Report/Check/<guid>`), then posts the legacy report, and tells the dialog each step with
+    /// [`PortalEvent::Report`]. One report runs at a time; a request while one runs is refused and logged. It is sent only on the
+    /// person's click on Send Report. The email and the notes are the person's own words: never log them (log `kind()` only).
+    /// Appended after [`PortalRequest::Searched`].
+    ReportTheme {
+        /// The card of the reported theme.
+        card: StoreCardRef,
+        /// The reason the person chose.
+        reason: ReportReasonView,
+        /// The contact email the person gave.
+        email: String,
+        /// The notes the person wrote.
+        notes: String,
+    },
+}
+
+/// Why a store theme is reported; the order is the legacy `ReportThemeType` order and `tag` is the legacy name the server stores
+/// as `RelatedCategory`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportReasonView {
+    /// Spam.
+    Spam,
+    /// Another reason (the default).
+    Other,
+    /// Nudity.
+    Nudity,
+    /// Harmful content.
+    Harmful,
+    /// Violence.
+    Violence,
+    /// Malicious content.
+    Malicious,
+    /// Copyright violation.
+    CopyrightViolation,
+    /// Misleading information.
+    MisleadingInformation,
+}
+
+impl ReportReasonView {
+    /// Every reason in the legacy order.
+    pub const ALL: [Self; 8] = [
+        Self::Spam,
+        Self::Other,
+        Self::Nudity,
+        Self::Harmful,
+        Self::Violence,
+        Self::Malicious,
+        Self::CopyrightViolation,
+        Self::MisleadingInformation,
+    ];
+
+    /// The legacy tag: the `ReportThemeType` name, which the report carries as `RelatedCategory`.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Spam => "Spam",
+            Self::Other => "Other",
+            Self::Nudity => "Nudity",
+            Self::Harmful => "Harmful",
+            Self::Violence => "Violence",
+            Self::Malicious => "Malicious",
+            Self::CopyrightViolation => "CopyrightViolation",
+            Self::MisleadingInformation => "MisleadingInformation",
+        }
+    }
+}
+
+/// Where a [`PortalRequest::ReportTheme`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportStateView {
+    /// The server is asked whether this identity may report now.
+    Checking,
+    /// The check passed and the report is being sent.
+    Sending,
+    /// The server took the report.
+    Sent,
+    /// The check was refused (legacy `Checking.Status`: the person may not report now).
+    LimitReached,
+    /// The check could not be made (the server answered with something else than a refusal, or the answer was not understood).
+    CheckFailed,
+    /// The report was not sent or the server refused it; the status is the server's when it answered.
+    Failed {
+        /// The status the server answered, when it did.
+        status: Option<u16>,
+    },
+    /// The server cannot be reached.
+    Offline,
 }
 
 /// The page a [`PortalRequest::Searched`] was typed on; the legacy `ActivePage` names are "Library" and "Store".
@@ -298,6 +386,7 @@ impl PortalRequest {
             Self::StorePreview { .. } => "StorePreview",
             Self::StoreInstall { .. } => "StoreInstall",
             Self::Searched { .. } => "Searched",
+            Self::ReportTheme { .. } => "ReportTheme",
         }
     }
 }
@@ -480,6 +569,9 @@ pub enum PortalEvent {
         /// The stage.
         stage: StoreInstallView,
     },
+    /// Where a [`PortalRequest::ReportTheme`] is (Round B, STOR-05): each step of the check and the post, and how it ended.
+    /// Appended after [`PortalEvent::StoreInstall`].
+    Report(ReportStateView),
 }
 
 /// Where a store install is.
@@ -1873,6 +1965,15 @@ mod tests {
                 page: SearchPageView::Library,
                 query: String::new(),
             },
+            PortalRequest::ReportTheme {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+                reason: ReportReasonView::Spam,
+                email: String::new(),
+                notes: String::new(),
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1991,6 +2092,7 @@ mod tests {
                 },
                 stage: StoreInstallView::Downloading { percent: 0 },
             },
+            PortalEvent::Report(ReportStateView::Checking),
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -2759,6 +2861,17 @@ mod tests {
             PortalRequest::StoreInstall { card: cards[0].clone() }.kind(),
             "StoreInstall"
         );
+        for reason in ReportReasonView::ALL {
+            let report = PortalRequest::ReportTheme {
+                card: cards[0].clone(),
+                reason,
+                email: "someone@example.com".to_owned(),
+                notes: "\u{fc}n notes".to_owned(),
+            };
+            let bytes = postcard::to_stdvec(&report).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), report);
+            assert_eq!(report.kind(), "ReportTheme");
+        }
         for page in [SearchPageView::Library, SearchPageView::Store] {
             let searched = PortalRequest::Searched {
                 page,
@@ -2773,6 +2886,14 @@ mod tests {
                 card: cards[0].clone(),
                 ready: true,
             },
+            PortalEvent::Report(ReportStateView::Checking),
+            PortalEvent::Report(ReportStateView::Sending),
+            PortalEvent::Report(ReportStateView::Sent),
+            PortalEvent::Report(ReportStateView::LimitReached),
+            PortalEvent::Report(ReportStateView::CheckFailed),
+            PortalEvent::Report(ReportStateView::Failed { status: None }),
+            PortalEvent::Report(ReportStateView::Failed { status: Some(500) }),
+            PortalEvent::Report(ReportStateView::Offline),
             PortalEvent::StorePreview {
                 card: cards[1].clone(),
                 ready: true,
@@ -2805,6 +2926,28 @@ mod tests {
         for event in events {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn the_report_reasons_keep_the_legacy_order_and_tags() {
+        let tags: Vec<&str> = ReportReasonView::ALL.iter().map(|reason| reason.tag()).collect();
+
+        assert_eq!(
+            tags,
+            [
+                "Spam",
+                "Other",
+                "Nudity",
+                "Harmful",
+                "Violence",
+                "Malicious",
+                "CopyrightViolation",
+                "MisleadingInformation"
+            ]
+        );
+        for (expected, reason) in ReportReasonView::ALL.iter().enumerate() {
+            assert_eq!(usize::from(index(reason)), expected, "{reason:?}");
         }
     }
 

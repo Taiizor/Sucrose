@@ -32,8 +32,8 @@ use sucrose_ipc::{
     portal::{
         DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
         MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView,
-        UseOutcome, UseRefusal,
+        ReportStateView, RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure,
+        StoreInstallView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3094,6 +3094,31 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         },
                                     );
                                 }
+                                // The person's click on Send Report (STOR-05, D-020): the worker checks, then posts, and tells the dialog each
+                                // step. It is not Share Usage Statistics: the person asked for this one. The email and the notes are
+                                // passed on and never logged here (only `request.kind()` is).
+                                PortalRequest::ReportTheme {
+                                    card,
+                                    reason,
+                                    email,
+                                    notes,
+                                } => match take_preview(card) {
+                                    Some(card) => store.report(
+                                        card,
+                                        reason,
+                                        email,
+                                        notes,
+                                        StoreParams {
+                                            hours: host.settings().portal.store_duration,
+                                            user_agent: host.settings().general.user_agent.clone(),
+                                            telemetry: host.settings().general.telemetry_data,
+                                        },
+                                    ),
+                                    None => {
+                                        tracing::info!(reason = "name too long", "report refused");
+                                        portals.send(PortalEvent::Report(ReportStateView::Failed { status: None }));
+                                    }
+                                },
                                 PortalRequest::SnoozeFallback { engine } => {
                                     // "Don't remind me for a day" (D-16): the quiet time goes into the Warehouse field of
                                     // that engine, by this thread, the only writer. Any other engine changes nothing on disk

@@ -21,6 +21,11 @@
 //! A settled search of the Portal (SVC-06, D-32) is the Search post: [`StoreWorker::search`] queues it, only while
 //! `General.TelemetryData` is on (with it off nothing is built, queued or sent and the worker is not started for it), and the
 //! worker sends it between its other jobs. At most [`MAX_WAITING_SEARCHES`] wait; the post is never retried and the text is never logged.
+//!
+//! A theme report (STOR-05, D-020) is [`StoreWorker::report`]: the person's click on Send Report. The worker asks the server whether
+//! this identity may report (the check creates the identity's record on the server), then posts the legacy report, and tells the
+//! dialog each step. One report is queued or running at a time; another one is refused and logged. A report is checked against the
+//! server's limits before the check is made, never retried, and its email and notes are never logged.
 
 use std::{
     collections::VecDeque,
@@ -38,12 +43,14 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_http::{
-    Client, HttpError,
-    soferity::{self, DownloadPostError, DownloadTelemetry, SearchPostError, SearchTelemetry},
+    Client, ErrorKind, HttpError,
+    soferity::{
+        self, DownloadPostError, DownloadTelemetry, ReportPayload, ReportPostError, SearchPostError, SearchTelemetry,
+    },
 };
 use sucrose_ipc::portal::{
-    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, SearchPageView, StoreCardRef, StoreIndexSource, StoreIndexView,
-    StoreInstallFailure, StoreInstallView, StoreStageView,
+    MAX_STORE_CARDS, MAX_STORE_NAME, PortalEvent, ReportReasonView, ReportStateView, SearchPageView, StoreCardRef,
+    StoreIndexSource, StoreIndexView, StoreInstallFailure, StoreInstallView, StoreStageView,
 };
 use sucrose_store::{
     CacheLayout, CardOutcome, IndexKind, IndexOutcome, SOFERITY, Stage, StoreIndex, WallpaperEntry,
@@ -109,6 +116,14 @@ pub trait StoreFetch: Sync {
     /// Sends the legacy Search post of a settled search with the identity of this computer and returns the status the server
     /// answered. The caller has checked the setting and the payload; this only sends.
     fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError>;
+
+    /// Asks the server whether this identity may report now (the legacy check) and returns the status it answered. Only a person's
+    /// click on Send Report reaches this: the check creates the identity's record on the server.
+    fn check_report(&self) -> Result<u16, ReportPostError>;
+
+    /// Sends the legacy report with the identity of this computer and returns the status the server answered. The caller has
+    /// checked the payload; this only sends.
+    fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError>;
 }
 
 /// The settings a store job reads when it starts.
@@ -146,6 +161,10 @@ struct State {
     shown: Option<IndexKind>,
     /// The Search posts that wait for their turn, oldest first (at most [`MAX_WAITING_SEARCHES`]).
     searches: VecDeque<SearchTelemetry>,
+    /// The report that waits for its turn.
+    report: Option<ReportRequest>,
+    /// Whether a report is queued or runs: a second one is refused until the first ends.
+    reporting: bool,
     /// The installs that wait for their turn, oldest first.
     installs: VecDeque<InstallRequest>,
     /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one.
@@ -159,6 +178,14 @@ struct InstallRequest {
     library: PathBuf,
     /// `General.TelemetryData` when the click was accepted.
     telemetry: bool,
+}
+
+/// A report the person sent: the card, the reason and the person's own words.
+struct ReportRequest {
+    card: StoreCardRef,
+    reason: ReportReasonView,
+    email: String,
+    notes: String,
 }
 
 struct Shared {
@@ -196,6 +223,8 @@ impl StoreWorker {
                     preview: None,
                     shown: None,
                     searches: VecDeque::new(),
+                    report: None,
+                    reporting: false,
                     installs: VecDeque::new(),
                     installing: Vec::new(),
                     params: StoreParams {
@@ -370,6 +399,49 @@ impl StoreWorker {
         }
     }
 
+    /// Queues the report of one store theme (STOR-05): the check, then the post, each step told to the dialog with
+    /// [`PortalEvent::Report`]. One report is queued or running at a time: a request while one is refused and logged, and the dialog
+    /// that is open keeps following the first. The log says the steps and the status, never the email or the notes.
+    pub fn report(
+        &self,
+        card: StoreCardRef,
+        reason: ReportReasonView,
+        email: String,
+        notes: String,
+        params: StoreParams,
+    ) {
+        let refused = {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return;
+            }
+            if state.reporting {
+                tracing::info!(reason = "another report is on its way", "report refused");
+                return;
+            }
+            state.params = params;
+            state.reporting = true;
+            state.report = Some(ReportRequest {
+                card,
+                reason,
+                email,
+                notes,
+            });
+            if self.ensure_running(&mut state) {
+                false
+            } else {
+                state.report = None;
+                state.reporting = false;
+                true
+            }
+        };
+        if refused {
+            (self.report)(PortalEvent::Report(ReportStateView::Failed { status: None }));
+        } else {
+            self.shared.wake.notify_all();
+        }
+    }
+
     /// The service closes: the worker ends after its current job and takes no new work.
     pub fn stop(&self) {
         lock(&self.shared).stopping = true;
@@ -457,6 +529,10 @@ enum Job {
     Search {
         payload: SearchTelemetry,
     },
+    Report {
+        request: ReportRequest,
+        shown: Option<IndexKind>,
+    },
     End,
 }
 
@@ -496,6 +572,13 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 request,
                 shown: state.shown,
                 clean,
+            };
+        }
+        // A report is the person's click: it goes before the hover previews and the cards.
+        if let Some(request) = state.report.take() {
+            return Job::Report {
+                request,
+                shown: state.shown,
             };
         }
         // A hover waits for a person: its preview goes before the cards of the page.
@@ -587,6 +670,12 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                 start_install(shared, make_arc, report_arc, request, shown);
             }
             Job::Search { payload } => send_search(&*fetch, &payload),
+            Job::Report { request, shown } => {
+                let end = run_report(&*fetch, shown, &request, report);
+                // The next report is accepted before the dialog hears how this one ended.
+                lock(shared).reporting = false;
+                report(PortalEvent::Report(end));
+            }
             Job::Preview { card, hours, shown } => {
                 if index.is_none() {
                     index = load_shown(&*fetch, shown);
@@ -879,12 +968,105 @@ fn download_payload(wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>) -> D
         app_version: app_version().to_string(),
         wallpaper_title: wallpaper.key.clone(),
         wallpaper_version: info.map(|info| info.version.to_string()).unwrap_or_default(),
-        wallpaper_location: format!(
-            "{}/{}",
-            wallpaper.source.rsplit('/').next().unwrap_or_default(),
-            wallpaper.key
-        ),
+        wallpaper_location: wallpaper_location(wallpaper),
         wallpaper_app_version: info.map(|info| info.app_version.to_string()).unwrap_or_default(),
+    }
+}
+
+/// The location the legacy payloads carry: the last segment of the theme's store source, a slash and the key.
+fn wallpaper_location(wallpaper: &WallpaperEntry) -> String {
+    format!(
+        "{}/{}",
+        wallpaper.source.rsplit('/').next().unwrap_or_default(),
+        wallpaper.key
+    )
+}
+
+/// The payload of a report as the legacy Theme Reporting dialog builds it: this app's version, the person's email, the store key,
+/// the reason's legacy tag, the theme's own version, the location, the notes and the version of the app the theme was made with
+/// (the versions come from the card's cached `SucroseInfo.json`; empty when the card has none, which the server would refuse).
+fn report_payload(wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>, request: &ReportRequest) -> ReportPayload {
+    ReportPayload {
+        app_version: app_version().to_string(),
+        contact_email: request.email.clone(),
+        wallpaper_title: wallpaper.key.clone(),
+        related_category: request.reason.tag().to_owned(),
+        wallpaper_version: info.map(|info| info.version.to_string()).unwrap_or_default(),
+        wallpaper_location: wallpaper_location(wallpaper),
+        description_message: request.notes.clone(),
+        wallpaper_app_version: info.map(|info| info.app_version.to_string()).unwrap_or_default(),
+    }
+}
+
+/// Runs one report and tells the dialog the steps before the end: Checking, then (when the server agrees) Sending; the caller sends the
+/// returned end state. A report the server would refuse is not sent and does not make the check. The log has the status of each step
+/// and never the email, the notes or the identity. Nothing is tried again.
+fn run_report(
+    fetch: &dyn StoreFetch,
+    shown: Option<IndexKind>,
+    request: &ReportRequest,
+    report: &Report,
+) -> ReportStateView {
+    let say = |state: ReportStateView| report(PortalEvent::Report(state));
+    let card = &request.card;
+    let wallpaper = load_shown(fetch, shown).and_then(|index| index.find(&card.category, &card.key).cloned());
+    let Some(wallpaper) = wallpaper else {
+        tracing::info!(reason = "the theme is not in the store index", "report refused");
+        return ReportStateView::Failed { status: None };
+    };
+    let info = fetch.card_info(&card.category, &wallpaper);
+    let payload = report_payload(&wallpaper, info.as_ref(), request);
+    if let Err(field) = payload.validate() {
+        tracing::info!(reason = field, "report refused");
+        return ReportStateView::Failed { status: None };
+    }
+    say(ReportStateView::Checking);
+    match fetch.check_report() {
+        Ok(status) => tracing::info!(status, "report check"),
+        Err(DownloadPostError::NotSent(reason)) => {
+            tracing::info!(reason, "report check not made");
+            return ReportStateView::CheckFailed;
+        }
+        Err(DownloadPostError::Http(HttpError::Status(status))) => {
+            tracing::info!(status, "report check refused");
+            // Legacy `Checking.Status`: any answer of 400 or above is shown as the limit.
+            return if status >= 400 {
+                ReportStateView::LimitReached
+            } else {
+                ReportStateView::CheckFailed
+            };
+        }
+        Err(DownloadPostError::Http(error)) => {
+            tracing::info!(kind = ?error.kind(), "report check failed");
+            return if error.kind() == ErrorKind::Unreachable {
+                ReportStateView::Offline
+            } else {
+                ReportStateView::CheckFailed
+            };
+        }
+    }
+    say(ReportStateView::Sending);
+    match fetch.post_report(&payload) {
+        Ok(status) => {
+            tracing::info!(status, "report sent");
+            ReportStateView::Sent
+        }
+        Err(DownloadPostError::NotSent(reason)) => {
+            tracing::info!(reason, "report not sent");
+            ReportStateView::Failed { status: None }
+        }
+        Err(DownloadPostError::Http(HttpError::Status(status))) => {
+            tracing::info!(status, "report refused");
+            ReportStateView::Failed { status: Some(status) }
+        }
+        Err(DownloadPostError::Http(error)) => {
+            tracing::info!(kind = ?error.kind(), "report failed");
+            if error.kind() == ErrorKind::Unreachable {
+                ReportStateView::Offline
+            } else {
+                ReportStateView::Failed { status: None }
+            }
+        }
     }
 }
 
@@ -1200,6 +1382,16 @@ impl StoreFetch for SystemStore {
         let guid = machine_guid().ok_or(SearchPostError::NotSent("identity"))?;
         soferity::post_search(&self.client, SOFERITY, guid, payload)
     }
+
+    fn check_report(&self) -> Result<u16, ReportPostError> {
+        let guid = machine_guid().ok_or(ReportPostError::NotSent("identity"))?;
+        soferity::check_report(&self.client, SOFERITY, guid)
+    }
+
+    fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError> {
+        let guid = machine_guid().ok_or(ReportPostError::NotSent("identity"))?;
+        soferity::post_report(&self.client, SOFERITY, guid, payload)
+    }
 }
 
 #[cfg(test)]
@@ -1239,6 +1431,16 @@ mod tests {
         recycled: Mutex<Vec<PathBuf>>,
         /// The Search posts the fake was asked to send.
         searches: Mutex<Vec<SearchTelemetry>>,
+        /// The card info the fake serves (none unless a test sets it).
+        info: Mutex<Option<SucroseInfo>>,
+        /// How many report checks were made and the reports the fake was asked to send.
+        report_checks: AtomicU32,
+        reports: Mutex<Vec<ReportPayload>>,
+        /// What the check and the post answer; none answers 200.
+        report_check: Mutex<Option<Result<u16, ReportPostError>>>,
+        report_post: Mutex<Option<Result<u16, ReportPostError>>>,
+        /// A check that waits: it says it started and blocks until the test lets it go.
+        report_gate: Mutex<Option<Arc<Gate>>>,
     }
 
     type DownloadFn = dyn Fn(&Path, &mut dyn FnMut(u8)) -> Result<u64, InstallError> + Send + Sync;
@@ -1332,7 +1534,7 @@ mod tests {
         }
 
         fn card_info(&self, _category: &str, _wallpaper: &WallpaperEntry) -> Option<SucroseInfo> {
-            None
+            self.counters.info.lock().expect("info").clone()
         }
 
         fn recycle(&self, path: &Path) -> Result<(), String> {
@@ -1372,6 +1574,31 @@ mod tests {
         fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
             self.counters.searches.lock().expect("searches").push(payload.clone());
             Ok(200)
+        }
+
+        fn check_report(&self) -> Result<u16, ReportPostError> {
+            self.counters.report_checks.fetch_add(1, Ordering::SeqCst);
+            let gate = self.counters.report_gate.lock().expect("gate").clone();
+            if let Some(gate) = gate {
+                gate.started
+                    .lock()
+                    .expect("started")
+                    .send(())
+                    .expect("the test listens");
+                gate.release
+                    .lock()
+                    .expect("release")
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the test lets the check go");
+            }
+            let answer = self.counters.report_check.lock().expect("check").clone();
+            answer.unwrap_or(Ok(200))
+        }
+
+        fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError> {
+            self.counters.reports.lock().expect("reports").push(payload.clone());
+            let answer = self.counters.report_post.lock().expect("post").clone();
+            answer.unwrap_or(Ok(200))
         }
     }
 
@@ -1910,6 +2137,14 @@ mod tests {
         fn post_search(&self, _payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
             Err(SearchPostError::NotSent("identity"))
         }
+
+        fn check_report(&self) -> Result<u16, ReportPostError> {
+            Err(ReportPostError::NotSent("identity"))
+        }
+
+        fn post_report(&self, _payload: &ReportPayload) -> Result<u16, ReportPostError> {
+            Err(ReportPostError::NotSent("identity"))
+        }
     }
 
     fn install_with(stub: &Stub, scratch: &Scratch) -> Result<String, StoreInstallFailure> {
@@ -2381,6 +2616,211 @@ mod tests {
             Some("q3"),
             "the oldest were dropped: {texts:?}"
         );
+        rig.worker.stop();
+    }
+
+    /// What the check answers, what the post answers (none answers 200), and the states the dialog is told.
+    type ReportCase = (
+        Option<Result<u16, ReportPostError>>,
+        Option<Result<u16, ReportPostError>>,
+        Vec<ReportStateView>,
+    );
+
+    fn report_request(rig: &Rig, reason: ReportReasonView, notes: &str) {
+        rig.worker.report(
+            card(),
+            reason,
+            "someone@example.com".to_owned(),
+            notes.to_owned(),
+            params(),
+        );
+    }
+
+    /// The report states the Portal was told so far, in order.
+    fn report_states(rig: &Rig) -> Vec<ReportStateView> {
+        rig.events
+            .lock()
+            .expect("events")
+            .iter()
+            .filter_map(|event| match event {
+                PortalEvent::Report(state) => Some(*state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Waits until the Portal was told `count` report states in all.
+    fn wait_for_report_states(rig: &Rig, count: usize) -> Vec<ReportStateView> {
+        wait_until("the report states", || report_states(rig).len() >= count);
+        report_states(rig)
+    }
+
+    #[test]
+    fn store_ops_report_states_follow_the_check_and_the_post() {
+        use ReportStateView::{CheckFailed, Checking, Failed, LimitReached, Offline, Sending, Sent};
+
+        let rig = rig(Duration::from_secs(30), None, 1);
+        *rig.counters.info.lock().expect("info") = Some(theme_info());
+        let unreachable = || Err(ReportPostError::Http(HttpError::Unreachable("down".to_owned())));
+        let status = |status| Err(ReportPostError::Http(HttpError::Status(status)));
+        // (what the check answers, what the post answers, the states the dialog is told after the earlier cases)
+        let cases: Vec<ReportCase> = vec![
+            (None, None, vec![Checking, Sending, Sent]),
+            (Some(status(422)), None, vec![Checking, LimitReached]),
+            (Some(status(500)), None, vec![Checking, LimitReached]),
+            (Some(unreachable()), None, vec![Checking, Offline]),
+            (
+                Some(Err(ReportPostError::Http(HttpError::Tls("bad".to_owned())))),
+                None,
+                vec![Checking, CheckFailed],
+            ),
+            (
+                Some(Err(ReportPostError::NotSent("identity"))),
+                None,
+                vec![Checking, CheckFailed],
+            ),
+            (
+                None,
+                Some(status(500)),
+                vec![Checking, Sending, Failed { status: Some(500) }],
+            ),
+            (None, Some(unreachable()), vec![Checking, Sending, Offline]),
+            (
+                None,
+                Some(Err(ReportPostError::Http(HttpError::Io("cut".to_owned())))),
+                vec![Checking, Sending, Failed { status: None }],
+            ),
+        ];
+
+        let mut told = 0;
+        for (number, (check, post, expected)) in cases.into_iter().enumerate() {
+            *rig.counters.report_check.lock().expect("check") = check;
+            *rig.counters.report_post.lock().expect("post") = post;
+            report_request(&rig, ReportReasonView::Nudity, "It breaks the rules.");
+            let states = wait_for_report_states(&rig, told + expected.len());
+            assert_eq!(states[told..], expected[..], "case {number}");
+            told = states.len();
+        }
+
+        let reports = rig.counters.reports.lock().expect("reports").clone();
+        let first = &reports[0];
+        assert_eq!(first.related_category, "Nudity", "the reason's legacy tag");
+        assert_eq!(first.contact_email, "someone@example.com");
+        assert_eq!(first.description_message, "It breaks the rules.");
+        assert_eq!(first.wallpaper_title, "k0", "the store key");
+        assert_eq!(
+            first.wallpaper_location, "C/k0",
+            "the last segment of the source, a slash, the key"
+        );
+        assert_eq!(first.wallpaper_version, "3.1.0.0");
+        assert_eq!(first.wallpaper_app_version, "2.4.0.0");
+        assert_eq!(first.app_version, app_version().to_string());
+        assert!(reports.iter().all(|report| report.validate().is_ok()));
+        // A refused check sends no report; the cases that reached the post are the first, the seventh, eighth and ninth.
+        assert_eq!(reports.len(), 4);
+        assert_eq!(
+            rig.counters.report_checks.load(Ordering::SeqCst),
+            9,
+            "one check per report"
+        );
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_report_the_server_would_refuse_makes_no_request() {
+        let rig = rig(Duration::from_secs(30), None, 1);
+        // No cached info: the theme's versions are empty, which the server refuses.
+        report_request(&rig, ReportReasonView::Other, "Notes.");
+        assert_eq!(
+            wait_for_report_states(&rig, 1),
+            [ReportStateView::Failed { status: None }]
+        );
+        *rig.counters.info.lock().expect("info") = Some(theme_info());
+        // Notes over 2500 characters, and an empty email.
+        report_request(&rig, ReportReasonView::Other, &"n".repeat(2501));
+        assert_eq!(
+            wait_for_report_states(&rig, 2)[1],
+            ReportStateView::Failed { status: None }
+        );
+        rig.worker.report(
+            card(),
+            ReportReasonView::Other,
+            String::new(),
+            "Notes.".to_owned(),
+            params(),
+        );
+        assert_eq!(
+            wait_for_report_states(&rig, 3)[2],
+            ReportStateView::Failed { status: None }
+        );
+        // A card that is not in the index.
+        rig.worker.report(
+            StoreCardRef {
+                category: "C".to_owned(),
+                key: "unknown".to_owned(),
+            },
+            ReportReasonView::Other,
+            "someone@example.com".to_owned(),
+            "Notes.".to_owned(),
+            params(),
+        );
+        assert_eq!(
+            wait_for_report_states(&rig, 4)[3],
+            ReportStateView::Failed { status: None }
+        );
+
+        assert_eq!(
+            rig.counters.report_checks.load(Ordering::SeqCst),
+            0,
+            "no check was made"
+        );
+        assert!(rig.counters.reports.lock().expect("reports").is_empty());
+        assert!(
+            report_states(&rig)
+                .iter()
+                .all(|state| *state != ReportStateView::Checking),
+            "the dialog was never told it is checking"
+        );
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_second_report_while_one_runs_is_refused() {
+        let (started, release) = mpsc::channel();
+        let (let_go, held) = mpsc::channel();
+        let rig = rig(Duration::from_secs(30), None, 1);
+        *rig.counters.info.lock().expect("info") = Some(theme_info());
+        *rig.counters.report_gate.lock().expect("gate") = Some(Arc::new(Gate {
+            started: Mutex::new(started),
+            release: Mutex::new(held),
+        }));
+
+        report_request(&rig, ReportReasonView::Spam, "First.");
+        release
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the check of the first report started");
+        report_request(&rig, ReportReasonView::Spam, "Second.");
+        let_go.send(()).expect("let the check go");
+
+        let states = wait_for_report_states(&rig, 3);
+        assert_eq!(
+            states,
+            [
+                ReportStateView::Checking,
+                ReportStateView::Sending,
+                ReportStateView::Sent
+            ]
+        );
+        let reports = rig.counters.reports.lock().expect("reports").clone();
+        assert_eq!(reports.len(), 1, "the second report was refused, not queued");
+        assert_eq!(reports[0].description_message, "First.");
+        assert_eq!(rig.counters.report_checks.load(Ordering::SeqCst), 1);
+
+        // The next report after the first ended is accepted.
+        *rig.counters.report_gate.lock().expect("gate") = None;
+        report_request(&rig, ReportReasonView::Spam, "Third.");
+        wait_for_report_states(&rig, 6);
+        assert_eq!(rig.counters.reports.lock().expect("reports").len(), 2);
         rig.worker.stop();
     }
 

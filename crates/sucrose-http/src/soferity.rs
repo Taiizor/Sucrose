@@ -1,5 +1,5 @@
-//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, D-32): the legacy identity, the Download post of a
-//! store install and the Search post of a settled search. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
+//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, STOR-05, D-32): the legacy identity, the Download post of a
+//! store install, the Search post of a settled search and the check and the post of a theme report. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
 //!
 //! The identity is the legacy one so the server's statistics continue: MD5 of the UTF-8 text `<user name>-<model>-<SID>`, read
 //! as a .NET `Guid` (the first three groups little-endian) and written in the "D" form in lower case. MD5 is the pure Rust
@@ -138,8 +138,19 @@ fn send<T: Serialize>(
     guid: &str,
     payload: &T,
 ) -> Result<u16, DownloadPostError> {
+    send_to(client, base, &format!("Telemetry/{kind}"), guid, payload)
+}
+
+/// Serialises `payload` and posts it to `<base>/v8/<path>/<guid>`; the caller has checked the identity and the payload.
+fn send_to<T: Serialize>(
+    client: &Client,
+    base: &str,
+    path: &str,
+    guid: &str,
+    payload: &T,
+) -> Result<u16, DownloadPostError> {
     let body = serde_json::to_vec(payload).map_err(|_| DownloadPostError::NotSent("payload"))?;
-    let url = format!("{}/v8/Telemetry/{kind}/{guid}", base.trim_end_matches('/'));
+    let url = format!("{}/v8/{path}/{guid}", base.trim_end_matches('/'));
     let (status, _) = client.post_json_with_status(&url, &body, ANSWER_CAP)?;
     Ok(status)
 }
@@ -201,4 +212,108 @@ pub fn post_search(client: &Client, base: &str, guid: &str, payload: &SearchTele
     }
     payload.validate().map_err(DownloadPostError::NotSent)?;
     send(client, base, "Search", guid, payload)
+}
+
+/// The payload of a theme report (legacy `ReportOptionalData`); the JSON names and their order are the legacy ones. The contact
+/// email and the notes are the person's own words: `Debug` leaves them out, and nothing here logs them.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ReportPayload {
+    /// The version of this app, as the C# app writes it (at most 15 characters).
+    pub app_version: String,
+    /// The email address the person gave (at most 250 characters).
+    pub contact_email: String,
+    /// The store key of the reported theme (at most 100 characters).
+    pub wallpaper_title: String,
+    /// The reason, as its legacy tag: the `ReportThemeType` name (at most 100 characters).
+    pub related_category: String,
+    /// The theme's own version (at most 15 characters).
+    pub wallpaper_version: String,
+    /// The last segment of the theme's store source, a slash and the key (at most 200 characters).
+    pub wallpaper_location: String,
+    /// What the person wrote (at most 2500 characters).
+    pub description_message: String,
+    /// The app version the theme was made with (at most 15 characters).
+    pub wallpaper_app_version: String,
+}
+
+impl std::fmt::Debug for ReportPayload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReportPayload")
+            .field("wallpaper_title", &self.wallpaper_title)
+            .field("related_category", &self.related_category)
+            .field("contact_email", &"<not shown>")
+            .field("description_message", &"<not shown>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReportPayload {
+    /// The fields with the most characters the server accepts, in payload order; the server counts UTF-16 code units.
+    fn limits(&self) -> [(&'static str, &str, usize); 8] {
+        [
+            ("AppVersion", &self.app_version, 15),
+            ("ContactEmail", &self.contact_email, 250),
+            ("WallpaperTitle", &self.wallpaper_title, 100),
+            ("RelatedCategory", &self.related_category, 100),
+            ("WallpaperVersion", &self.wallpaper_version, 15),
+            ("WallpaperLocation", &self.wallpaper_location, 200),
+            ("DescriptionMessage", &self.description_message, 2500),
+            ("WallpaperAppVersion", &self.wallpaper_app_version, 15),
+        ]
+    }
+
+    /// Checks what the server's controller checks: no empty field, and no field longer than its limit.
+    ///
+    /// # Errors
+    ///
+    /// The JSON name of the first field the server would refuse; never the text itself.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some((name, ..)) = self.limits().into_iter().find(|(_, value, _)| value.is_empty()) {
+            return Err(name);
+        }
+        match self
+            .limits()
+            .into_iter()
+            .find(|(_, value, limit)| value.encode_utf16().count() > *limit)
+        {
+            Some((name, ..)) => Err(name),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Why a report check or a report post did not succeed: the same cases as the Download post's.
+pub type ReportPostError = DownloadPostError;
+
+/// Asks the server whether this identity may report now: `GET <base>/v8/Optional/Report/Check/<guid>`. The server answers 200, or 422
+/// when it refuses the identity or its limit; the check creates the person's record on the server, so it is made only when the person
+/// asked to send a report. Returns 200 when the server agreed.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request (the all-zero GUID, which the server refuses, is never sent), or
+/// [`DownloadPostError::Http`] with the request's error (a refusal is [`HttpError::Status`]).
+pub fn check_report(client: &Client, base: &str, guid: &str) -> Result<u16, ReportPostError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    let url = format!("{}/v8/Optional/Report/Check/{guid}", base.trim_end_matches('/'));
+    client.get_bytes(&url, ANSWER_CAP)?;
+    Ok(200)
+}
+
+/// Sends one report to `<base>/v8/Optional/Report/<guid>` and returns the status the server answered. The report is validated
+/// first and never tried again; the all-zero GUID, which the server refuses, is never sent.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
+pub fn post_report(client: &Client, base: &str, guid: &str, payload: &ReportPayload) -> Result<u16, ReportPostError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    payload.validate().map_err(DownloadPostError::NotSent)?;
+    send_to(client, base, "Optional/Report", guid, payload)
 }

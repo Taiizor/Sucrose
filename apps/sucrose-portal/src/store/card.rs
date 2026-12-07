@@ -10,8 +10,8 @@
 //! clickable and installs, with a hand cursor, as in legacy), a 28 px determinate ring around a `Download` glyph while it
 //! installs, a `CloudCheck` in the success color or a `CloudOff` in the destructive color for 3 s after it ended.
 //!
-//! The card menu (one item, Install Theme) opens on a right click at the pointer, from the More button below it and with
-//! Shift+F10 or the Menu key while the card has the focus. Install Theme is disabled while the card installs, while its details
+//! The card menu (Install Theme and Report Theme) opens on a right click at the pointer, from the More button below it and with
+//! Shift+F10 or the Menu key while the card has the focus. Report Theme is enabled once the card's details are loaded. Install Theme is disabled while the card installs, while its details
 //! are missing and, with its own suffix, while the theme needs a newer Sucrose.
 
 use std::{rc::Rc, sync::Arc};
@@ -38,6 +38,9 @@ use crate::{
 
 /// What a click on the card, on its install control or on the menu item Install Theme does.
 pub type InstallHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What the menu item Report Theme does: it opens the report dialog of the card.
+pub type ReportHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Binds the Menu key to the context menu of the focused element, next to the Shift+F10 binding gpui-kit makes.
 pub fn init(cx: &mut App) {
@@ -79,11 +82,23 @@ impl MenuInstall {
     }
 }
 
-/// The card menu: the one item, Install Theme. The item is drawn as an element so the view tests can find it.
-fn card_menu(menu: PopupMenu, index: usize, state: MenuInstall, on_install: &InstallHandler) -> PopupMenu {
+/// The card menu: Install Theme and Report Theme. The items are drawn as elements so the view tests can find them. Report Theme is
+/// enabled once the card's details are loaded (`can_report`), whether or not the theme can be installed (a theme for a newer Sucrose
+/// can still be reported, and a theme that installs can be reported while it installs).
+fn card_menu(
+    menu: PopupMenu,
+    index: usize,
+    state: MenuInstall,
+    can_report: bool,
+    on_install: &InstallHandler,
+    on_report: &ReportHandler,
+) -> PopupMenu {
     let label = state.label();
     let shown = label.clone();
     let on_install = Rc::clone(on_install);
+    let report_label = tr("Portal.StorePage.MenuReport");
+    let report_shown = report_label.clone();
+    let on_report = Rc::clone(on_report);
     menu.item(
         PopupMenuItem::element(move |_, _| {
             div()
@@ -94,6 +109,17 @@ fn card_menu(menu: PopupMenu, index: usize, state: MenuInstall, on_install: &Ins
         .accessibility_label(label)
         .disabled(!state.enabled())
         .on_click(move |_, window, cx| on_install(window, cx)),
+    )
+    .item(
+        PopupMenuItem::element(move |_, _| {
+            div()
+                .debug_selector(move || format!("store-menu-report-{index}"))
+                .child(report_shown.clone())
+        })
+        .icon(IconName::Flag)
+        .accessibility_label(report_label)
+        .disabled(!can_report)
+        .on_click(move |_, window, cx| on_report(window, cx)),
     )
 }
 
@@ -153,6 +179,8 @@ pub struct StoreCardData {
     pub install: InstallControl,
     /// What a click does: the page installs the theme unless it is already installing.
     pub on_install: InstallHandler,
+    /// What the menu item Report Theme does: the page opens the report dialog of the card.
+    pub on_report: ReportHandler,
     /// Whether the theme needs a newer Sucrose than this one (its cached `SucroseInfo.json` says so): the card shows the red
     /// pill, has no install control and cannot be installed.
     pub incompatible: bool,
@@ -182,6 +210,8 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
     // A theme for a newer Sucrose is told by its pill, has no install control and is not installed by a click.
     let incompatible = data.incompatible && matches!(data.body, Body::Ready(_));
     let menu_state = MenuInstall::of(&data.body, data.install, incompatible);
+    // Report Theme is enabled once the card's details are loaded: its report carries the theme's versions.
+    let can_report = matches!(data.body, Body::Ready(_));
     // A card whose details are still on their way has no menu yet.
     let has_menu = !matches!(data.body, Body::Waiting);
     let install = match &data.body {
@@ -203,7 +233,9 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
     let group = SharedString::from(format!("store-card-group-{index}"));
     let focus_ring = theme.primary;
     let menu_install = Rc::clone(&on_install);
-    let more = has_menu.then(|| render_more(index, menu_state, &on_install, group.clone()));
+    let on_report = data.on_report;
+    let menu_report = Rc::clone(&on_report);
+    let more = has_menu.then(|| render_more(index, menu_state, can_report, &on_install, &on_report, group.clone()));
     let card = div()
         .id(("store-card", index))
         .group(group)
@@ -273,7 +305,7 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
         });
     if has_menu {
         // The menu opens on a right click at the pointer and, while the card has the focus, on Shift+F10 and the Menu key.
-        card.context_menu(move |menu, _, _| card_menu(menu, index, menu_state, &menu_install))
+        card.context_menu(move |menu, _, _| card_menu(menu, index, menu_state, can_report, &menu_install, &menu_report))
             .into_any_element()
     } else {
         card.into_any_element()
@@ -311,9 +343,17 @@ fn render_incompatible(index: usize, cx: &App) -> Stateful<Div> {
 
 /// The More button: a 32 px hit area at the end edge holding a 28 px circle. It shows while the card is hovered or has the focus
 /// and opens the card menu below it, aligned to the end edge.
-fn render_more(index: usize, state: MenuInstall, on_install: &InstallHandler, group: SharedString) -> Div {
+fn render_more(
+    index: usize,
+    state: MenuInstall,
+    can_report: bool,
+    on_install: &InstallHandler,
+    on_report: &ReportHandler,
+    group: SharedString,
+) -> Div {
     let tip = tr("Portal.MainWindow.MenuOtherOptionsTip");
     let on_install = Rc::clone(on_install);
+    let on_report = Rc::clone(on_report);
     div()
         .debug_selector(move || format!("store-more-{index}"))
         .absolute()
@@ -336,7 +376,7 @@ fn render_more(index: usize, state: MenuInstall, on_install: &InstallHandler, gr
                 .group_hover(group, |style| style.opacity(1.))
                 .focus_visible(|style| style.opacity(1.))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    card_menu(menu, index, state, &on_install)
+                    card_menu(menu, index, state, can_report, &on_install, &on_report)
                 }),
         )
 }
