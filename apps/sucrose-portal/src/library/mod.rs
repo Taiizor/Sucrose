@@ -2,10 +2,10 @@
 //! shown one page at a time as theme cards. Thumbnails are decoded at card size on the background executor into a bounded
 //! cache; what the cache pushes out is dropped from GPUI's image atlas.
 
-mod card;
-mod grid;
+pub(crate) mod card;
+pub(crate) mod grid;
 pub mod layout;
-mod pagination;
+pub(crate) mod pagination;
 pub mod preview;
 pub mod thumbs;
 
@@ -1053,7 +1053,7 @@ impl Render for LibraryView {
 
 /// What a card shows for its thumbnail: the image when it is cached, the failure when it could not be decoded, the
 /// animated skeleton while a wanted thumbnail waits for its decode, and a static fill for a card nothing was requested for.
-fn thumb_for(cached: Option<Arc<RenderImage>>, failed: bool, wanted: bool) -> Thumb {
+pub(crate) fn thumb_for(cached: Option<Arc<RenderImage>>, failed: bool, wanted: bool) -> Thumb {
     match cached {
         Some(image) => Thumb::Ready(image),
         None if failed => Thumb::Failed,

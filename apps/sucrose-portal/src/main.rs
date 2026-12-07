@@ -29,6 +29,7 @@ mod ipc;
 mod library;
 mod settings;
 mod status_bar;
+mod store;
 mod theme;
 mod toast;
 

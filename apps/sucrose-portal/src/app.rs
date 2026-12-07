@@ -21,7 +21,7 @@ use crate::{
         install::{self, open_install_dialog},
         tray_hint::{self, TrayHint, should_hint},
     },
-    header::{Header, HeaderEvent},
+    header::{Header, HeaderEvent, HeaderPage},
     i18n::{self, tr, tr_count_with, tr_with},
     ipc::{ConnectionState, LinkEvent, ServiceLink, next_state},
     library::{ChangeLocation, Customize, LibraryView, ScanFinished, bin_name},
@@ -35,8 +35,19 @@ use crate::{
         wallpaper::{WallpaperPage, engine_install_action, engine_label_key},
     },
     status_bar::StatusBar,
+    store::StoreView,
     theme, toast,
 };
+
+/// The page of the library mode that the window shows: the theme library or the theme store. Settings are a mode of their
+/// own ([`Mode`]); coming back from them shows the page that was left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopPage {
+    /// The theme library.
+    Library,
+    /// The theme store (STOR-02, STOR-03).
+    Store,
+}
 
 /// The adapters the service listed (`PortalRequest::GetAdapters`), kept for the Performance page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,8 +84,12 @@ pub struct PortalApp {
     pub mode: Mode,
     /// Sends requests to the service.
     pub link: ServiceLink,
+    /// Which page of the library mode is shown: the library or the store.
+    pub page: TopPage,
     /// The library page.
     pub library: Entity<LibraryView>,
+    /// The store page; it reads the cache the service fills and sends nothing to the network.
+    pub store: Entity<StoreView>,
     /// The header row: the Library tab and the search box, or the settings tabs.
     pub header: Entity<Header>,
     /// What the Display Preferences dialog shows; the header's button opens the dialog over it.
@@ -97,6 +112,8 @@ pub struct PortalApp {
     _keys: Subscription,
     /// Follows the gear, Back and the settings tabs of the header.
     _header_events: Subscription,
+    /// Follows the Library and Store tabs of the header.
+    _page_events: Subscription,
     /// Follows the library's Change Library Location buttons.
     _library_events: Subscription,
     /// Follows the OS light/dark setting while the theme mode is System.
@@ -207,6 +224,12 @@ impl PortalApp {
             |cx| LibraryView::new(link, window, cx)
         });
         let mode = Mode::from_page(page);
+        let store = cx.new({
+            let link = link.clone();
+            // The cache folder is the one the service fills; without a data folder the page reads nothing and shows Unknown.
+            let layout = sucrose_store::CacheLayout::new(&sucrose_core::paths::cache_dir().unwrap_or_default());
+            |cx| StoreView::new(link, layout, window, cx)
+        });
         let display = cx.new({
             let library = library.clone();
             let link = link.clone();
@@ -248,6 +271,9 @@ impl PortalApp {
         });
         let header_events = cx.subscribe_in(&header, window, |this, _, event: &HeaderEvent, window, cx| {
             this.set_mode(event.0, window, cx);
+        });
+        let page_events = cx.subscribe_in(&header, window, |this, _, event: &HeaderPage, window, cx| {
+            this.set_page(event.0, window, cx);
         });
         // Ctrl+F (Cmd+F on macOS) puts the cursor in the search box from anywhere in the window.
         let keys = cx.observe_keystrokes(|this, event, window, cx| {
@@ -300,7 +326,9 @@ impl PortalApp {
             announced_fallbacks: Vec::new(),
             mode,
             link,
+            page: TopPage::Library,
             library,
+            store,
             header,
             display,
             general,
@@ -312,6 +340,7 @@ impl PortalApp {
             _events: task,
             _keys: keys,
             _header_events: header_events,
+            _page_events: page_events,
             _library_events: library_events,
             _appearance: appearance,
             window_backdrop,
@@ -418,6 +447,7 @@ impl PortalApp {
             self.library.update(cx, |library, cx| library.suspend(cx));
         }
         self.mode = mode;
+        self.sync_store(cx);
         self.header.update(cx, |header, cx| header.set_mode(mode, cx));
         // The General page reads the start entries each time it opens (D-08).
         if mode == Mode::Settings(SettingsTab::General) {
@@ -432,6 +462,27 @@ impl PortalApp {
             self.link.send(PortalRequest::GetAdapters);
         }
         cx.notify();
+    }
+
+    /// Shows `page` of the library mode (the Library and Store tabs). Leaving the library stops its hover preview; the store
+    /// asks the service for its index when it is chosen and lets go of its covers when it is left.
+    pub fn set_page(&mut self, page: TopPage, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        if page == TopPage::Store {
+            self.library.update(cx, |library, cx| library.suspend(cx));
+        }
+        self.page = page;
+        self.header.update(cx, |header, cx| header.set_page(page, cx));
+        self.sync_store(cx);
+        cx.notify();
+    }
+
+    /// Tells the store page whether it is the page on screen: the store tab of the library mode, not a settings page.
+    fn sync_store(&mut self, cx: &mut Context<Self>) {
+        let shown = self.mode == Mode::Library && self.page == TopPage::Store;
+        self.store.update(cx, |store, cx| store.set_shown(shown, cx));
     }
 
     /// Whether the cursor is in a field of the settings page that is shown.
@@ -604,6 +655,7 @@ impl PortalApp {
         let connected = self.state == ConnectionState::Connected;
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
+        self.store.update(cx, |store, cx| store.set_connected(connected, cx));
         self.personal.update(cx, |page, cx| page.set_connected(connected, cx));
         self.general
             .update(cx, |page, cx| page.set_connected(connected, window, cx));
@@ -623,6 +675,7 @@ impl PortalApp {
                         library.load(&settings, cx);
                         library.set_runtime(runtime.clone(), cx);
                     });
+                    self.store.update(cx, |store, cx| store.update_settings(&settings, cx));
                     self.personal.update(cx, |page, cx| page.load(&settings, window, cx));
                     self.performance.update(cx, |page, cx| page.load(&settings, window, cx));
                     // The Performance page lists the adapters of the machine each time it is shown, also when the Portal
@@ -672,6 +725,7 @@ impl PortalApp {
                         settings.apply(&change);
                         self.library
                             .update(cx, |library, cx| library.update_settings(settings, cx));
+                        self.store.update(cx, |store, cx| store.update_settings(settings, cx));
                         self.personal
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.general
@@ -891,8 +945,13 @@ impl PortalApp {
                     self.performance
                         .update(cx, |page, cx| page.set_adapters(&adapters, window, cx));
                 }
-                // The store page that reads these arrives with the next plan; the answers name the cache files it will read.
-                PortalEvent::StoreIndex(_) | PortalEvent::StoreCard { .. } => {}
+                // The answers name the cache files the store page reads (STOR-02); the page decides what they mean.
+                PortalEvent::StoreIndex(view) => {
+                    self.store.update(cx, |store, cx| store.on_index(&view, cx));
+                }
+                PortalEvent::StoreCard { card, ready } => {
+                    self.store.update(cx, |store, cx| store.on_card(&card, ready, cx));
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),
@@ -989,7 +1048,10 @@ impl Render for PortalApp {
                     |column, banner| column.child(banner),
                 )
                 .child(v_flex().flex_1().min_h_0().child(match self.mode {
-                    Mode::Library => self.library.clone().into_any_element(),
+                    Mode::Library => match self.page {
+                        TopPage::Library => self.library.clone().into_any_element(),
+                        TopPage::Store => self.store.clone().into_any_element(),
+                    },
                     Mode::Settings(SettingsTab::Personal) => self.personal.clone().into_any_element(),
                     Mode::Settings(SettingsTab::General) => self.general.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Performance) => self.performance.clone().into_any_element(),
@@ -1018,7 +1080,7 @@ mod tests {
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
     use sucrose_core::{
         language::{Language, Source},
         settings::EngineType,
@@ -1032,7 +1094,9 @@ mod tests {
 
     use std::time::Duration;
 
-    use super::{EDITOR_REQUEST_WAIT, PortalApp, UnseenWindow, dwm_result_text, editor, should_quit, theme_on};
+    use super::{
+        EDITOR_REQUEST_WAIT, PortalApp, TopPage, UnseenWindow, dwm_result_text, editor, should_quit, theme_on,
+    };
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
         i18n,
@@ -1096,6 +1160,66 @@ mod tests {
         window
             .debug_bounds(name)
             .unwrap_or_else(|| panic!("the window has {name}"))
+    }
+
+    /// The Store tab shows the store page and asks the service for the index once; the search box and Display Preferences
+    /// are the library's and are not drawn there. The Library tab brings them back and the store lets go of its page.
+    #[gpui_kit::test]
+    fn store_tab_opens_the_store_and_asks_for_the_index(cx: &mut TestAppContext) {
+        let (app, window, _events, requests) = portal_started_with(vec![welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+        assert!(
+            window.debug_bounds("header-search").is_some()
+                && window.debug_bounds("display-preferences-button").is_some()
+        );
+        assert!(
+            window.debug_bounds("header-store-tab").is_some(),
+            "the header has the Store tab"
+        );
+        assert!(
+            bounds_of("header-library-tab", window).right() <= bounds_of("header-store-tab", window).left(),
+            "the Store tab follows the Library tab"
+        );
+
+        let tab = bounds_of("header-store-tab", window);
+        window.simulate_click(tab.center(), Modifiers::none());
+        draw(window);
+
+        let asked = requests
+            .try_iter()
+            .filter(|request| matches!(request, PortalRequest::StoreRefresh))
+            .count();
+        assert_eq!(asked, 1, "choosing the Store tab sends one StoreRefresh");
+        assert_eq!(app.read_with(window, |app, _| app.page), TopPage::Store);
+        assert!(
+            window.debug_bounds("header-search").is_none()
+                && window.debug_bounds("display-preferences-button").is_none(),
+            "the store page has no search box and no Display Preferences"
+        );
+        assert!(
+            window.debug_bounds("store-loading").is_some(),
+            "the first load shows the skeleton"
+        );
+
+        let tab = bounds_of("header-library-tab", window);
+        window.simulate_click(tab.center(), Modifiers::none());
+        draw(window);
+
+        assert_eq!(app.read_with(window, |app, _| app.page), TopPage::Library);
+        assert!(
+            window.debug_bounds("header-search").is_some()
+                && window.debug_bounds("display-preferences-button").is_some()
+        );
+        assert!(window.debug_bounds("store-loading").is_none());
+        assert_eq!(
+            requests
+                .try_iter()
+                .filter(|request| matches!(request, PortalRequest::StoreRefresh))
+                .count(),
+            0,
+            "going back to the library asks for nothing"
+        );
     }
 
     /// The cold start (docs/GPUI.md "Right-to-left (D-23)"): the Portal had to start the service, so its window opened in

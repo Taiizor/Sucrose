@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, skeleton::Skeleton, spinner::Spinner, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, skeleton::Skeleton, spinner::Spinner, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -400,76 +400,9 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
     };
     let ring = theme.primary.opacity(0.55);
     let focus_ring = theme.primary;
-    let layer = match data.thumb {
-        Thumb::Ready(image) => img(image)
-            .absolute()
-            .inset_0()
-            .size_full()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        Thumb::Loading => Skeleton::new().absolute().inset_0().size_full().into_any_element(),
-        Thumb::Idle => div()
-            .absolute()
-            .inset_0()
-            .size_full()
-            .bg(theme.skeleton)
-            .into_any_element(),
-        Thumb::Failed => div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.secondary)
-            .child(
-                Icon::new(IconName::ImageOff)
-                    .with_size(px(28.))
-                    .text_color(theme.muted_foreground),
-            )
-            .into_any_element(),
-    };
-    // The strip sits on the image: its colors are the overlay exceptions of the UI-SPEC. It spans the whole width, so it
-    // has no start or end edge to mirror. The title and the description are drawn in their own direction, whatever the
-    // language of the Portal (the legacy card did the same); the accessible label above keeps the plain title.
-    let strip = div()
-        .absolute()
-        .left_0() // rtl: physical
-        .right_0() // rtl: physical
-        .bottom_0()
-        .text_start()
-        .h(px(STRIP_HEIGHT))
-        .flex()
-        .flex_col()
-        .justify_end()
-        .overflow_hidden()
-        .px_3()
-        .py_2()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(black().opacity(0.30), 0.),
-            linear_color_stop(black().opacity(0.75), 1.),
-        ))
-        .child(
-            div()
-                .w_full()
-                .text_size(px(16.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(white())
-                .truncate()
-                .child(own_direction(&data.title)),
-        )
-        .when_some(data.description, |strip, description| {
-            strip.child(
-                div()
-                    .w_full()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(white().opacity(0.82))
-                    .truncate()
-                    .child(own_direction(&description)),
-            )
-        });
+    let layer = cover_layer(data.thumb, theme);
+    // The strip sits on the image (see [`title_strip`]); the accessible label above keeps the plain title.
+    let strip = title_strip(&data.title, data.description.as_ref(), None);
     div()
         .id(("library-card", index))
         .group(group)
@@ -664,6 +597,103 @@ fn render_badge(card: usize, position: usize, badge: Badge) -> Stateful<Div> {
         .when_some(list, |pill, text| {
             pill.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
         })
+}
+
+/// What fills a card where the thumbnail goes: the cover-fit image, the animated skeleton, the static fill or the failure
+/// mark. The library card and the store card draw it the same way.
+pub(crate) fn cover_layer(thumb: Thumb, theme: &Theme) -> AnyElement {
+    match thumb {
+        Thumb::Ready(image) => img(image)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        Thumb::Loading => Skeleton::new().absolute().inset_0().size_full().into_any_element(),
+        Thumb::Idle => div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .bg(theme.skeleton)
+            .into_any_element(),
+        Thumb::Failed => div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.secondary)
+            .child(
+                Icon::new(IconName::ImageOff)
+                    .with_size(px(28.))
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element(),
+    }
+}
+
+/// The strip at the bottom of a card: the title over the description, on a dark gradient (the colors are the image-overlay
+/// exceptions of the UI-SPEC). It spans the whole width, so it has no start or end edge to mirror. The title and the
+/// description are drawn in their own direction, whatever the language of the Portal (the legacy card did the same).
+/// `tips` is the card's index when the two lines also carry a tooltip with the plain text (the store card), `None` when the
+/// card has no tooltip of its own on them (the library card).
+pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedString>, tips: Option<usize>) -> Div {
+    let title_line = div()
+        .w_full()
+        .text_size(px(16.))
+        .line_height(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(white())
+        .truncate()
+        .child(own_direction(title));
+    let title_line = match tips {
+        Some(index) => {
+            let tip = title.clone();
+            title_line
+                .id(("store-card-title", index))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+        }
+        None => title_line.into_any_element(),
+    };
+    let description_line = description.map(|description| {
+        let line = div()
+            .w_full()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(white().opacity(0.82))
+            .truncate()
+            .child(own_direction(description));
+        match tips {
+            Some(index) => {
+                let tip = description.clone();
+                line.id(("store-card-description", index))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .into_any_element()
+            }
+            None => line.into_any_element(),
+        }
+    });
+    div()
+        .absolute()
+        .left_0() // rtl: physical
+        .right_0() // rtl: physical
+        .bottom_0()
+        .text_start()
+        .h(px(STRIP_HEIGHT))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .overflow_hidden()
+        .px_3()
+        .py_2()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(black().opacity(0.30), 0.),
+            linear_color_stop(black().opacity(0.75), 1.),
+        ))
+        .child(title_line)
+        .children(description_line)
 }
 
 /// A card-sized placeholder for the grid that shows while the library is scanned.

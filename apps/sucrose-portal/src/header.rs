@@ -13,11 +13,13 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
     tooltip::Tooltip,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::ThemeMode;
 use sucrose_ipc::portal::{PortalRequest, SettingChange};
 
 use crate::{
+    app::TopPage,
     dialogs::{
         self,
         display::{DisplayPreferences, open_display_preferences},
@@ -56,10 +58,17 @@ pub struct HeaderEvent(pub Mode);
 
 impl EventEmitter<HeaderEvent> for Header {}
 
+/// The Library or the Store tab was pressed: the window shows that page of the library mode.
+pub struct HeaderPage(pub TopPage);
+
+impl EventEmitter<HeaderPage> for Header {}
+
 /// The header row. The search text lives here, so it survives a visit to the settings.
 pub struct Header {
     /// Which mode's row is drawn.
     mode: Mode,
+    /// Which page of the library mode the row belongs to: the store page has no search box and no Display Preferences.
+    page: TopPage,
     library: Entity<LibraryView>,
     /// Sends the theme change to the service.
     link: ServiceLink,
@@ -112,6 +121,7 @@ impl Header {
         });
         Self {
             mode,
+            page: TopPage::Library,
             library,
             link,
             display,
@@ -138,9 +148,19 @@ impl Header {
         }
     }
 
-    /// Puts the cursor in the search box (Ctrl+F).
+    /// The window now shows `page` of the library mode: the tabs and the row follow.
+    pub fn set_page(&mut self, page: TopPage, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
+        }
+    }
+
+    /// Puts the cursor in the search box (Ctrl+F). The store page has no search box before the store search of 05-24.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |state, cx| state.focus(window, cx));
+        if self.page == TopPage::Library {
+            self.search.update(cx, |state, cx| state.focus(window, cx));
+        }
     }
 
     /// The box text changed: filter after the debounce, or at once when the box was emptied (clear button, Escape).
@@ -226,6 +246,11 @@ impl Header {
         let premium_tip = tr("Portal.MainWindow.MenuPremiumStoreTip");
         let display_tip = tr("Portal.MainWindow.MenuDisplayPreferencesTip");
         let more_tip = tr("Portal.MainWindow.MenuOtherOptionsTip");
+        let library_tip = tr("Portal.MainWindow.MenuLibraryTip");
+        let store_tip = tr("Portal.MainWindow.MenuStoreTip");
+        let header = cx.entity();
+        // Display Preferences belongs to the library: it is not drawn on the store page.
+        let library_page = self.page == TopPage::Library;
         theme::row()
             .w_full()
             .h(px(HEADER_HEIGHT))
@@ -234,32 +259,51 @@ impl Header {
             .gap_3()
             .items_center()
             .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "header-library-tab".to_string())
-                    .child(
-                        TabBar::new("header-tabs").underline().selected_index(0).child(
+                div().flex_none().child(
+                    TabBar::new("header-tabs")
+                        .underline()
+                        .selected_index(match self.page {
+                            TopPage::Library => 0,
+                            TopPage::Store => 1,
+                        })
+                        .on_click(move |index, _, cx| {
+                            let page = if *index == 1 { TopPage::Store } else { TopPage::Library };
+                            header.update(cx, |_, cx| cx.emit(HeaderPage(page)));
+                        })
+                        .child(
                             Tab::new()
+                                .debug_selector(|| "header-library-tab".to_string())
+                                .tooltip(move |window, cx| Tooltip::new(library_tip.clone()).build(window, cx))
                                 .prefix(Icon::new(IconName::Library).small())
                                 .label(tr("Portal.MainWindow.MenuLibrary")),
+                        )
+                        .child(
+                            Tab::new()
+                                .debug_selector(|| "header-store-tab".to_string())
+                                .tooltip(move |window, cx| Tooltip::new(store_tip.clone()).build(window, cx))
+                                .prefix(Icon::new(IconName::Store).small())
+                                .label(tr("Portal.MainWindow.MenuStore")),
                         ),
-                    ),
+                ),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("search-box")
-                    .w(px(SEARCH_WIDTH))
-                    .min_w(px(SEARCH_MIN_WIDTH))
-                    .flex_shrink(1.)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(
-                        Input::new(&self.search)
-                            .prefix(theme::flip_icon(IconName::Search).small())
-                            .cleanable(true)
-                            .aria_label(tr("Portal.MainWindow.SearchBoxHint")),
-                    ),
-            )
+            .when(library_page, |row| {
+                row.child(
+                    div()
+                        .id("search-box")
+                        .debug_selector(|| "header-search".to_string())
+                        .w(px(SEARCH_WIDTH))
+                        .min_w(px(SEARCH_MIN_WIDTH))
+                        .flex_shrink(1.)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(
+                            Input::new(&self.search)
+                                .prefix(theme::flip_icon(IconName::Search).small())
+                                .cleanable(true)
+                                .aria_label(tr("Portal.MainWindow.SearchBoxHint")),
+                        ),
+                )
+            })
             .child(
                 theme::row()
                     .flex_none()
@@ -283,23 +327,25 @@ impl Header {
                             .accessibility_label(premium_tip)
                             .on_click(|_, _, cx| dialogs::open_link(PREMIUM_URL, cx)),
                     )
-                    .child(
-                        // The wrapper gives the view tests the button's bounds.
-                        div()
-                            .flex_none()
-                            .debug_selector(|| "display-preferences-button".to_string())
-                            .child(
-                                Button::new("display-preferences")
-                                    .ghost()
-                                    .icon(IconName::Monitor)
-                                    .tooltip(display_tip.clone())
-                                    .accessibility_label(display_tip)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        let display = this.display.clone();
-                                        open_display_preferences(&display, window, cx);
-                                    })),
-                            ),
-                    )
+                    .when(library_page, |row| {
+                        row.child(
+                            // The wrapper gives the view tests the button's bounds.
+                            div()
+                                .flex_none()
+                                .debug_selector(|| "display-preferences-button".to_string())
+                                .child(
+                                    Button::new("display-preferences")
+                                        .ghost()
+                                        .icon(IconName::Monitor)
+                                        .tooltip(display_tip.clone())
+                                        .accessibility_label(display_tip)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            let display = this.display.clone();
+                                            open_display_preferences(&display, window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new("more")
                             .ghost()

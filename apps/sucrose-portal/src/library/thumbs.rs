@@ -242,6 +242,19 @@ impl<T: Release + Clone> ThumbCache<T> {
         evicted
     }
 
+    /// Empties the cache and returns every image it held, for the caller to release (the store page drops its covers when the
+    /// page, the category or the whole store page changes).
+    pub fn drain(&mut self) -> Vec<T> {
+        self.bytes = 0;
+        self.entries.drain(..).map(|(_, value)| value).collect()
+    }
+
+    /// The images that are kept, for the view tests.
+    #[cfg(test)]
+    pub fn values(&self) -> Vec<T> {
+        self.entries.iter().map(|(_, value)| value.clone()).collect()
+    }
+
     fn evict_over_caps(&mut self, keep: &impl Fn(&ThumbKey) -> bool, evicted: &mut Vec<T>) {
         while self.entries.len() > self.max_images || self.bytes > self.max_bytes {
             let Some(position) = self.entries.iter().position(|(key, _)| !keep(key)) else {
@@ -526,6 +539,22 @@ mod tests {
         assert_eq!(cache.len(), CACHE_IMAGES);
         assert!(!cache.contains(&key("t0")), "the first image is the one that went");
         assert!(cache.contains(&key("t64")));
+    }
+
+    #[test]
+    fn thumbs_cache_drain_returns_every_image_and_leaves_the_cache_empty() {
+        let mut cache = ThumbCache::new(10, 100);
+        cache.insert(key("a"), Pic("a", 40));
+        cache.insert(key("b"), Pic("b", 40));
+
+        let drained = cache.drain();
+
+        assert_eq!(names(&drained), ["a", "b"], "the oldest first");
+        assert_eq!((cache.len(), cache.total_bytes()), (0, 0));
+        assert!(cache.values().is_empty());
+        // The bytes are counted again from zero.
+        assert!(cache.insert(key("c"), Pic("c", 100)).is_empty());
+        assert_eq!(cache.total_bytes(), 100);
     }
 
     #[test]

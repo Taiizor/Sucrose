@@ -49,6 +49,14 @@ const PREFIXES: &[&str] = &[
     "Portal.SearchLibraryPage.",
     "Portal.LibraryCard.",
     "Portal.Pagination.",
+    // The store page (Round B): its stages, the card and the category names with their icon map.
+    "Portal.StorePage.",
+    "Portal.FullStorePage.",
+    "Portal.BrokenStorePage.",
+    "Portal.UnknownStorePage.",
+    "Portal.SearchStorePage.",
+    "Portal.StoreCard.",
+    "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
     "Portal.OtherAbout.",
@@ -82,6 +90,10 @@ const REPLACED_KEYS: &[&str] = &[
     // The generic "Understood" becomes "Keep Current Startup", the button of the Priority confirmation that sends
     // nothing (UI-SPEC forced-generic rule).
     "Portal.GeneralSettingPage.ApplicationStartup.Warning.Close",
+    // The Broken and Unknown store pages tell the user what to do next: their texts end with the reload sentence (UI-SPEC
+    // Copywriting "Store").
+    "Portal.BrokenStorePage.DescriptionText",
+    "Portal.UnknownStorePage.DescriptionText",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -926,6 +938,29 @@ mod tests {
     }
 
     #[test]
+    fn keep_key_keeps_the_store_prefixes_and_drops_the_two_texts_round_b_rewords() {
+        for key in [
+            "Portal.StorePage.Title",
+            "Portal.FullStorePage.Title",
+            "Portal.BrokenStorePage.TitleText",
+            "Portal.UnknownStorePage.TitleText",
+            "Portal.SearchStorePage.DescriptionText",
+            "Portal.StoreCard.VersionTip",
+            "Portal.Category.All",
+            "Portal.Category.ArtandAbstract",
+        ] {
+            assert!(keep_key(&PORTAL, key), "{key} should be kept");
+        }
+        // The Broken and Unknown bodies end with the reload sentence, so the Portal words them itself.
+        for key in [
+            "Portal.BrokenStorePage.DescriptionText",
+            "Portal.UnknownStorePage.DescriptionText",
+        ] {
+            assert!(!keep_key(&PORTAL, key), "{key} should be dropped");
+        }
+    }
+
+    #[test]
     fn keep_key_keeps_the_performance_page_and_drops_the_counter_hint_phase_4_rewords() {
         assert!(keep_key(&PORTAL, "Portal.PerformanceSettingPage.Processor"));
         assert!(keep_key(&PORTAL, "Portal.PerformanceSettingPage.Counter.Description"));
@@ -981,6 +1016,10 @@ mod tests {
             "Portal.Enum.SortMode.Name",
             "Portal.Quoting0",
             "Portal.Quoting85",
+            "Portal.StorePage.Title",
+            "Portal.StoreCard.MenuReport",
+            "Portal.Category.LineArt",
+            "Portal.BrokenStorePage.TitleText",
             "Portal.Release",
             "Portal.Copyright",
             "Portal.DisplayPreferences.Title",
@@ -992,7 +1031,6 @@ mod tests {
             assert!(keep_key(&PORTAL, key), "{key} should be kept");
         }
         for key in [
-            "Portal.StorePage.Title",
             "Portal.LibraryPage.Title",
             "Portal.ReleaseNotes",
             "Portal.WallpaperCycling.Title",
@@ -1345,11 +1383,57 @@ mod tests {
         }
     }
 
+    /// The prefixes of the English keys of Round B that wait for their 24 translations: 05-31 and 05-32 write them and empty
+    /// this list. Until then a Rust-only language file that lacks one of these keys is expected (the Portal shows the English
+    /// text), and `--check` still reports it.
+    const AWAITING_TRANSLATION: &[&str] = &[
+        "Portal.StorePage.",
+        "Portal.BrokenStorePage.",
+        "Portal.UnknownStorePage.",
+        "Portal.StoreCard.",
+        "Portal.ThemeReport.",
+    ];
+
+    /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].
+    fn is_awaiting_translation(problem: &str) -> bool {
+        let Some((_, rest)) = problem.split_once(": ") else {
+            return false;
+        };
+        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
+        else {
+            return false;
+        };
+        AWAITING_TRANSLATION.iter().any(|prefix| key.starts_with(prefix))
+    }
+
+    #[test]
+    fn an_awaited_translation_is_told_from_any_other_problem() {
+        let missing = "a Rust-only language file has every key of the English file";
+        assert!(is_awaiting_translation(&format!(
+            "sucrose.ar.yml: Portal.StorePage.Reload is missing ({missing})"
+        )));
+        assert!(is_awaiting_translation(&format!(
+            "sucrose.zh.yml: Portal.BrokenStorePage.DescriptionText is missing ({missing})"
+        )));
+        // Another key, another kind of problem and a file that is not a language file are not awaited.
+        assert!(!is_awaiting_translation(&format!(
+            "sucrose.ar.yml: Portal.LibraryPage.TryAgain is missing ({missing})"
+        )));
+        assert!(!is_awaiting_translation(
+            "sucrose.ar.yml: Portal.StorePage.Reload is the English text"
+        ));
+        assert!(!is_awaiting_translation("Portal.StorePage.Reload is missing"));
+    }
+
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found = problems(&root, target).unwrap();
+            let found: Vec<String> = problems(&root, target)
+                .unwrap()
+                .into_iter()
+                .filter(|problem| !is_awaiting_translation(problem))
+                .collect();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }

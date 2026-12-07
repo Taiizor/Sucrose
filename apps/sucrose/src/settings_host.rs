@@ -565,6 +565,8 @@ fn view_of(settings: &Settings) -> PortalSettings {
         disable_slideshow: settings.engine.disable_slideshow,
         disable_slideshow_live: settings.engine.disable_slideshow_live,
         user_agent: clip(&shown_user_agent(&settings.general.user_agent)),
+        store_adult: settings.portal.store_adult,
+        store_pagination: settings.portal.store_pagination,
     }
 }
 

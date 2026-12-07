@@ -1,0 +1,1580 @@
+//! The store page (STOR-02, STOR-03, UI-SPEC "Store page (Round B)"): the category sidebar and the card grid of the index that
+//! the service downloaded into the legacy `Cache/Store` folder. The Portal makes no network request: it sends
+//! `StoreRefresh` and `StoreCards` to the service and reads the files the service names, on the background executor
+//! (the index is parsed there, each card's `SucroseInfo.json` is read there and each cover is decoded there at card size).
+//!
+//! The memory of the page is bounded (05-CONTEXT D-01 "Planner confirmations" item 4): the Portal holds one parsed index, replaced and
+//! not added to by a refresh; the covers go through the library's thumbnail cache (64 images, 48 MiB) and leave GPUI's image atlas
+//! through [`atlas::release_image`] whenever the page, the category or the whole store page changes; the details of a page's cards
+//! are at most one page of short texts.
+
+mod browse;
+mod card;
+mod sidebar;
+
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    fs::File,
+    io::Read as _,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::SystemTime,
+};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    button::Button,
+    input::{InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use sucrose_core::library::{display_description, display_title};
+use sucrose_ipc::portal::{
+    PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
+};
+use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex};
+
+use crate::{
+    atlas,
+    i18n::{applied_locale, tr},
+    ipc::ServiceLink,
+    library::{
+        card::Thumb,
+        grid, layout, pagination, thumb_for,
+        thumbs::{
+            Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail,
+        },
+    },
+    theme,
+};
+
+use card::{Body, StoreCardData, Text};
+
+/// How many rows above and below the rows in view get their covers too, so a slow scroll finds them ready.
+const LOOKAHEAD_ROWS: usize = 1;
+/// The most bytes a card's `SucroseInfo.json` may have (the service caps its download at the same size).
+const INFO_CAP: u64 = 1 << 20;
+/// The most characters of a title and of a description the page keeps; the card draws one line of each anyway.
+const TITLE_CHARS: usize = 200;
+const DESCRIPTION_CHARS: usize = 500;
+/// The file of a card's details in its cache folder.
+const INFO_FILE: &str = "SucroseInfo.json";
+
+/// The settings the page reads, from what the service reported.
+#[derive(Debug, Clone, PartialEq)]
+struct StoreSettings {
+    /// Whether adult wallpapers show (`StoreAdult`, Unsafe Content).
+    adult: bool,
+    /// Cards per page, 1..=100 (`StorePagination`).
+    pagination: usize,
+    /// The most columns, 0 for no cap.
+    adaptive_layout: usize,
+    /// The gap between cards.
+    margin: f32,
+}
+
+impl StoreSettings {
+    fn from_portal(settings: &PortalSettings) -> Self {
+        Self {
+            adult: settings.store_adult,
+            pagination: usize::from(settings.store_pagination).clamp(1, 100),
+            adaptive_layout: usize::from(settings.adaptive_layout),
+            margin: f32::from(settings.adaptive_margin),
+        }
+    }
+}
+
+impl Default for StoreSettings {
+    fn default() -> Self {
+        Self::from_portal(&PortalSettings::default())
+    }
+}
+
+/// Where the page stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The store page was never opened: nothing was asked.
+    Idle,
+    /// The first index was asked for and has not arrived: the skeleton.
+    Loading,
+    /// An index is held (also while a refresh runs: the previous grid stays until the new index arrives).
+    Ready,
+    /// The Soferity host cannot be reached (D-37).
+    Broken,
+    /// The server answered with something that is not an index (D-37), or the file could not be read.
+    Unknown,
+}
+
+/// The details of a card, read from its cache folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Details {
+    title: String,
+    description: Option<String>,
+    cover: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+/// What the page knows of one card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CardState {
+    /// Asked for, no answer yet.
+    Waiting,
+    /// The service could not load the details (or the name is one it refuses).
+    Missing,
+    /// The details are read.
+    Ready(Details),
+}
+
+/// One card of the page that is shown.
+#[derive(Debug, Clone)]
+struct PageCard {
+    category: String,
+    key: String,
+    cover: String,
+    /// What the service is asked for; `None` for a name it refuses.
+    request: Option<StoreCardRef>,
+    state: CardState,
+}
+
+/// Reads a card's details from its cache folder: the title and the description of its `SucroseInfo.json` and the cover.
+/// `None` when the file is not there, is too large, is not a `SucroseInfo.json` or the cover name could leave the folder.
+fn read_details(dir: &Path, cover: &str, fallback_title: &str) -> Option<Details> {
+    if !sucrose_store::cache::is_plain_name(cover) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(dir.join(INFO_FILE))
+        .ok()?
+        .take(INFO_CAP + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > INFO_CAP {
+        return None;
+    }
+    let info = sucrose_core::theme::parse_info(&String::from_utf8(bytes).ok()?).ok()?;
+    let cover = dir.join(cover);
+    let modified = std::fs::metadata(&cover).and_then(|metadata| metadata.modified()).ok();
+    Some(Details {
+        title: display_title(&info, fallback_title).chars().take(TITLE_CHARS).collect(),
+        description: display_description(&info).map(|text| text.chars().take(DESCRIPTION_CHARS).collect()),
+        cover,
+        modified,
+    })
+}
+
+/// The store page: owned by the Portal's root entity, which feeds it the service's answers and the settings.
+pub struct StoreView {
+    link: ServiceLink,
+    layout: CacheLayout,
+    settings: StoreSettings,
+    phase: Phase,
+    /// Whether the store page is the one on screen.
+    shown: bool,
+    /// The parsed index; replaced, never added to, by a refresh.
+    index: Option<Arc<StoreIndex>>,
+    /// The sidebar rows and the locale they were built in.
+    rows: Vec<sidebar::Item>,
+    rows_locale: String,
+    /// The category on show; `None` is All.
+    category: Option<String>,
+    /// How many wallpapers the category shows with the adult setting.
+    count: usize,
+    /// The page shown, counted from 1.
+    page: usize,
+    /// The cards of that page, in the order of the index.
+    cards: Vec<PageCard>,
+    /// Bumped whenever the cards of the page are replaced, so an answer for an older page is ignored.
+    epoch: u64,
+    cache: ThumbCache<Arc<RenderImage>>,
+    queue: DecodeQueue,
+    failed: HashSet<ThumbKey>,
+    wanted: HashSet<ThumbKey>,
+    requested: Option<Vec<usize>>,
+    bucket: Bucket,
+    scroll: ScrollHandle,
+    /// Bumped by every parse so an older result is ignored.
+    generation: u64,
+    parse_task: Option<Task<()>>,
+    jump: Entity<InputState>,
+    jump_total: Rc<Cell<usize>>,
+    jump_synced: usize,
+    _jump_subscription: Subscription,
+}
+
+impl StoreView {
+    /// An empty page that reads the store cache of `layout`; the window's scale factor picks the cover bucket.
+    pub fn new(link: ServiceLink, layout: CacheLayout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let jump_total = Rc::new(Cell::new(1));
+        let jump = pagination::jump_state(&jump_total, window, cx);
+        let jump_subscription = cx.subscribe_in(&jump, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.jump_to_typed(window, cx);
+            }
+        });
+        Self {
+            link,
+            layout,
+            settings: StoreSettings::default(),
+            phase: Phase::Idle,
+            shown: false,
+            index: None,
+            rows: Vec::new(),
+            rows_locale: String::new(),
+            category: None,
+            count: 0,
+            page: 1,
+            cards: Vec::new(),
+            epoch: 0,
+            cache: ThumbCache::new(CACHE_IMAGES, CACHE_BYTES),
+            queue: DecodeQueue::new(DECODE_SLOTS),
+            failed: HashSet::new(),
+            wanted: HashSet::new(),
+            requested: None,
+            bucket: Bucket::for_scale(window.scale_factor()),
+            scroll: ScrollHandle::new(),
+            generation: 0,
+            parse_task: None,
+            jump,
+            jump_total,
+            jump_synced: 0,
+            _jump_subscription: jump_subscription,
+        }
+    }
+
+    /// The store page was chosen (`true`) or left (`false`, for the library or for the settings). Choosing it asks the
+    /// service for the index; the service reads it again only when the cache is older than `StoreDuration`. Leaving it releases
+    /// every cover from the image atlas; the parsed index stays, so coming back shows the page at once.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            if self.phase == Phase::Idle {
+                self.phase = Phase::Loading;
+            }
+            self.refresh();
+        } else {
+            self.release_covers(cx);
+        }
+        cx.notify();
+    }
+
+    /// The connection to the service came up or went down. A refresh that was in flight is lost with the connection, so a
+    /// page that is on screen asks again when the next one is up.
+    pub fn set_connected(&mut self, connected: bool, _cx: &mut Context<Self>) {
+        if connected && self.shown && matches!(self.phase, Phase::Loading) {
+            self.refresh();
+        }
+    }
+
+    /// Asks the service for the index. The Portal sends nothing else to the network.
+    fn refresh(&self) {
+        self.link.send(PortalRequest::StoreRefresh);
+    }
+
+    /// The Reload Store button of the Broken and Unknown pages: the skeleton shows and the service is asked again.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Broken | Phase::Unknown) {
+            self.phase = Phase::Loading;
+        }
+        self.refresh();
+        cx.notify();
+    }
+
+    /// The service answered a refresh: its stage and the file to read.
+    pub fn on_index(&mut self, view: &StoreIndexView, cx: &mut Context<Self>) {
+        match (view.stage, view.source) {
+            (StoreStageView::Full, Some(source)) => self.parse(source, cx),
+            (StoreStageView::Broken, _) => self.fail(Phase::Broken, cx),
+            // A Full answer without a file names nothing to read.
+            (StoreStageView::Unknown | StoreStageView::Full, _) => self.fail(Phase::Unknown, cx),
+        }
+    }
+
+    /// The page cannot show an index: the index, the sidebar and the cards of the page go, and the covers leave the atlas.
+    fn fail(&mut self, phase: Phase, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.parse_task = None;
+        self.index = None;
+        self.rows.clear();
+        self.category = None;
+        self.count = 0;
+        self.cards.clear();
+        self.epoch += 1;
+        self.release_covers(cx);
+        self.phase = phase;
+        cx.notify();
+    }
+
+    /// Reads the index file the service named, on the background executor.
+    fn parse(&mut self, source: StoreIndexSource, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let kind = match source {
+            StoreIndexSource::Store => IndexKind::Store,
+            StoreIndexSource::Pattern => IndexKind::Pattern,
+        };
+        let path = self.layout.index_file(kind);
+        let parsed = cx
+            .background_executor()
+            .spawn(async move { sucrose_store::read_index(&path) });
+        self.parse_task = Some(cx.spawn(async move |this, cx| {
+            let result = parsed.await;
+            this.update(cx, |this, cx| this.on_parsed(generation, result, cx)).ok();
+        }));
+    }
+
+    fn on_parsed(&mut self, generation: u64, result: Result<StoreIndex, StoreError>, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            return;
+        }
+        self.parse_task = None;
+        match result {
+            Ok(index) => self.set_index(index, cx),
+            Err(error) => {
+                tracing::warn!(%error, "the store index could not be read");
+                self.fail(Phase::Unknown, cx);
+            }
+        }
+    }
+
+    /// The parsed index replaces the one held. When the cards of the page are the same, they stay as they are and are asked for
+    /// again; otherwise the page starts over.
+    fn set_index(&mut self, index: StoreIndex, cx: &mut Context<Self>) {
+        tracing::info!(
+            categories = index.categories.len(),
+            wallpapers = index
+                .categories
+                .iter()
+                .map(|category| category.wallpapers.len())
+                .sum::<usize>(),
+            "store index loaded"
+        );
+        self.index = Some(Arc::new(index));
+        self.phase = Phase::Ready;
+        self.rebuild_rows();
+        self.recount();
+        self.page = self.page.clamp(1, self.pages().max(1));
+        let old = std::mem::take(&mut self.cards);
+        let fresh = self.build_page();
+        let same = old.len() == fresh.len()
+            && old
+                .iter()
+                .zip(&fresh)
+                .all(|(old, new)| old.category == new.category && old.key == new.key && old.cover == new.cover);
+        if same {
+            // What the page already knows stays on screen until the service answers again.
+            self.cards = old;
+            self.ask_cards();
+        } else {
+            self.cards = fresh;
+            self.reset_page(cx);
+        }
+        cx.notify();
+    }
+
+    /// The sidebar rows for the index, the adult setting and the language of the texts.
+    fn rebuild_rows(&mut self) {
+        self.rows_locale = applied_locale();
+        self.rows = match &self.index {
+            Some(index) => sidebar::items(index, self.settings.adult),
+            None => Vec::new(),
+        };
+    }
+
+    /// Keeps the category on show when the sidebar still lists it (else All) and counts what it shows.
+    fn recount(&mut self) {
+        let Some(index) = &self.index else {
+            self.count = 0;
+            return;
+        };
+        self.category = browse::effective_category(index, self.category.as_deref(), self.settings.adult);
+        self.count = browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult).len();
+    }
+
+    /// The number of pages the category fills.
+    fn pages(&self) -> usize {
+        layout::page_count(self.count, self.settings.pagination)
+    }
+
+    /// The cards of the page that is shown, none of them answered yet.
+    fn build_page(&self) -> Vec<PageCard> {
+        let Some(index) = &self.index else {
+            return Vec::new();
+        };
+        let range = layout::page_slice(self.count, self.page, self.settings.pagination);
+        browse::visible_wallpapers(index, self.category.as_deref(), self.settings.adult)
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .map(|(category, wallpaper)| {
+                let request = browse::card_ref(category, wallpaper);
+                PageCard {
+                    category: category.to_owned(),
+                    key: wallpaper.key.clone(),
+                    cover: wallpaper.cover.clone(),
+                    state: if request.is_some() {
+                        CardState::Waiting
+                    } else {
+                        CardState::Missing
+                    },
+                    request,
+                }
+            })
+            .collect()
+    }
+
+    /// Replaces the cards of the page with the ones of the current page number and category.
+    fn show_page(&mut self, cx: &mut Context<Self>) {
+        self.cards = self.build_page();
+        self.reset_page(cx);
+    }
+
+    /// The cards of the page changed: the covers of the old ones leave the atlas, the view returns to the top and the service
+    /// is asked for the new cards (and only those).
+    fn reset_page(&mut self, cx: &mut Context<Self>) {
+        self.epoch += 1;
+        self.failed.clear();
+        self.release_covers(cx);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.ask_cards();
+    }
+
+    /// Sends the cards of the page in one request.
+    fn ask_cards(&self) {
+        let cards: Vec<StoreCardRef> = self.cards.iter().filter_map(|card| card.request.clone()).collect();
+        if !self.shown || cards.is_empty() {
+            return;
+        }
+        self.link.send(PortalRequest::StoreCards { cards });
+    }
+
+    /// Drops every cover from the cache and from GPUI's image atlas, and forgets what was wanted.
+    fn release_covers(&mut self, cx: &mut Context<Self>) {
+        let images = self.cache.drain();
+        atlas::release_images(cx, images);
+        self.wanted.clear();
+        self.requested = None;
+        self.queue.set_wanted(Vec::new());
+    }
+
+    /// A category was chosen in the sidebar (`None` is All): page 1 of it.
+    fn select_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        if self.category == category {
+            return;
+        }
+        self.category = category;
+        self.recount();
+        self.page = 1;
+        self.show_page(cx);
+        cx.notify();
+    }
+
+    /// Shows page `page` (counted from 1; out of range values are clamped).
+    fn set_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let page = page.clamp(1, self.pages().max(1));
+        if page == self.page {
+            return;
+        }
+        self.page = page;
+        self.show_page(cx);
+        cx.notify();
+    }
+
+    /// The jump field was confirmed: go to the page it holds. An empty field does nothing.
+    fn jump_to_typed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.jump.read(cx).value();
+        let Some(page) = pagination::clamp_jump(&text, self.pages()) else {
+            return;
+        };
+        self.jump_synced = 0;
+        self.set_page(page, cx);
+        cx.notify();
+    }
+
+    /// The service reported the settings (Welcome) or one changed: what concerns the store page is applied.
+    pub fn update_settings(&mut self, settings: &PortalSettings, cx: &mut Context<Self>) {
+        let new = StoreSettings::from_portal(settings);
+        if self.settings == new {
+            return;
+        }
+        let old = std::mem::replace(&mut self.settings, new.clone());
+        if self.index.is_some() && (old.adult != new.adult || old.pagination != new.pagination) {
+            if old.adult != new.adult {
+                self.rebuild_rows();
+            }
+            self.recount();
+            self.page = if old.pagination == new.pagination {
+                self.page.clamp(1, self.pages().max(1))
+            } else {
+                1
+            };
+            self.show_page(cx);
+        }
+        cx.notify();
+    }
+
+    /// The service answered a card of the page: ready, its files are in the cache; otherwise the card shows its details missing.
+    pub fn on_card(&mut self, card: &StoreCardRef, ready: bool, cx: &mut Context<Self>) {
+        let Some(position) = self.cards.iter().position(|entry| entry.request.as_ref() == Some(card)) else {
+            // A card of an earlier page.
+            return;
+        };
+        let dir = self.layout.card_dir(&card.category, &card.key);
+        let Some(dir) = dir.filter(|_| ready) else {
+            self.cards[position].state = CardState::Missing;
+            self.requested = None;
+            cx.notify();
+            return;
+        };
+        let (epoch, cover, fallback) = (self.epoch, self.cards[position].cover.clone(), card.key.clone());
+        let card = card.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_details(&dir, &cover, &fallback) });
+        cx.spawn(async move |this, cx| {
+            let details = task.await;
+            this.update(cx, |this, cx| this.on_details(epoch, &card, details, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The details of a card were read (or could not be).
+    fn on_details(&mut self, epoch: u64, card: &StoreCardRef, details: Option<Details>, cx: &mut Context<Self>) {
+        if epoch != self.epoch {
+            return;
+        }
+        let Some(entry) = self.cards.iter_mut().find(|entry| entry.request.as_ref() == Some(card)) else {
+            return;
+        };
+        entry.state = details.map_or(CardState::Missing, CardState::Ready);
+        // The cover of this card is wanted at the next render.
+        self.requested = None;
+        cx.notify();
+    }
+
+    /// The key of the cover of a card with these details.
+    fn thumb_key(&self, details: &Details) -> ThumbKey {
+        ThumbKey {
+            path: details.cover.clone(),
+            modified: details.modified,
+            bucket: self.bucket,
+        }
+    }
+
+    /// Requests the covers of the cards in view and the rows next to them when those changed since the last request.
+    fn request_visible(&mut self, columns: usize, window: &Window, cx: &mut Context<Self>) {
+        let count = self.cards.len();
+        let rows = count.div_ceil(columns.max(1));
+        let in_view = grid::visible_rows(&self.scroll, self.settings.margin, rows, window, cx);
+        let positions = layout::cards_to_request(in_view, rows, columns, count, LOOKAHEAD_ROWS);
+        if self.requested.as_ref() != Some(&positions) {
+            self.request_in_view(positions, cx);
+        }
+    }
+
+    /// Wants the covers at page `positions`: they are kept in the cache, the ones not decoded yet are queued in that
+    /// order, and whatever else exceeds the cache caps leaves the atlas.
+    fn request_in_view(&mut self, positions: Vec<usize>, cx: &mut Context<Self>) {
+        let keys: Vec<ThumbKey> = positions
+            .iter()
+            .filter_map(|&position| match &self.cards.get(position)?.state {
+                CardState::Ready(details) => Some(self.thumb_key(details)),
+                CardState::Waiting | CardState::Missing => None,
+            })
+            .collect();
+        self.wanted = keys.iter().cloned().collect();
+        for key in &keys {
+            self.cache.touch(key);
+        }
+        let queued: Vec<ThumbKey> = keys
+            .into_iter()
+            .filter(|key| !self.cache.contains(key) && !self.failed.contains(key))
+            .collect();
+        let wanted = &self.wanted;
+        let evicted = self.cache.trim(|key| wanted.contains(key));
+        atlas::release_images(cx, evicted);
+        // Numbers only: no path, key or title reaches the log (T-03-63).
+        tracing::debug!(
+            wanted = self.wanted.len(),
+            queued = queued.len(),
+            "store covers requested"
+        );
+        self.queue.set_wanted(queued);
+        self.requested = Some(positions);
+        self.pump(cx);
+    }
+
+    /// Starts decodes while a slot is free.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while let Some(key) = self.queue.next() {
+            let (path, bucket) = (key.path.clone(), key.bucket);
+            let task = cx
+                .background_executor()
+                .spawn(async move { decode_thumbnail(&path, bucket) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| this.on_decoded(key, result, cx)).ok();
+            })
+            .detach();
+        }
+    }
+
+    fn on_decoded(&mut self, key: ThumbKey, result: anyhow::Result<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        self.queue.finish(&key);
+        match result {
+            // A cover of a page that is gone is not kept: it never entered the atlas, and nothing wants it.
+            Ok(image) if !self.wanted.contains(&key) => atlas::release_image(cx, image),
+            Ok(image) => {
+                let wanted = &self.wanted;
+                let evicted = self.cache.insert_keeping(key, image, |key| wanted.contains(key));
+                atlas::release_images(cx, evicted);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a store cover could not be decoded");
+                tracing::debug!(path = %key.path.display(), "store cover not decoded");
+                self.failed.insert(key);
+            }
+        }
+        self.pump(cx);
+        cx.notify();
+    }
+
+    /// The cards of the page, ready to draw.
+    fn card_data(&self) -> Vec<StoreCardData> {
+        self.cards
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| match &entry.state {
+                CardState::Waiting => StoreCardData {
+                    index,
+                    body: Body::Waiting,
+                    thumb: Thumb::Loading,
+                },
+                CardState::Missing => StoreCardData {
+                    index,
+                    body: Body::DetailsMissing,
+                    thumb: Thumb::Idle,
+                },
+                CardState::Ready(details) => {
+                    let key = self.thumb_key(details);
+                    StoreCardData {
+                        index,
+                        body: Body::Ready(Text {
+                            title: SharedString::from(details.title.clone()),
+                            description: details.description.clone().map(SharedString::from),
+                        }),
+                        thumb: thumb_for(
+                            self.cache.peek(&key),
+                            self.failed.contains(&key),
+                            self.wanted.contains(&key),
+                        ),
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The images the cache holds, for the view tests.
+    #[cfg(test)]
+    fn cached_covers(&self) -> Vec<Arc<RenderImage>> {
+        self.cache.values()
+    }
+
+    /// The Broken and Unknown pages: an icon, the legacy title and text, and Reload Store.
+    fn failure(&self, phase: Phase, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let reload = Button::new("store-reload")
+            .label(tr("Portal.StorePage.Reload"))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |view, cx| view.reload(cx)).ok();
+            })
+            .into_any_element();
+        // The wrappers give the view tests the page and the button.
+        let reload = div().debug_selector(|| "store-reload".to_string()).child(reload);
+        if phase == Phase::Broken {
+            div()
+                .size_full()
+                .debug_selector(|| "store-broken".to_string())
+                .child(grid::state(
+                    IconName::WifiOff,
+                    tr("Portal.BrokenStorePage.TitleText"),
+                    tr("Portal.BrokenStorePage.DescriptionText"),
+                    Some(reload.into_any_element()),
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .debug_selector(|| "store-unknown".to_string())
+                .child(grid::state(
+                    IconName::CircleAlert,
+                    tr("Portal.UnknownStorePage.TitleText"),
+                    tr("Portal.UnknownStorePage.DescriptionText"),
+                    Some(reload.into_any_element()),
+                ))
+                .into_any_element()
+        }
+    }
+
+    /// The first load: a skeleton sidebar and a skeleton grid of `columns x 3` cards, no text.
+    fn loading(&self, content_width: f32, side: f32, cx: &App) -> AnyElement {
+        theme::row()
+            .size_full()
+            .debug_selector(|| "store-loading".to_string())
+            .child(sidebar::skeleton(side, cx))
+            .child(div().flex_1().min_w_0().h_full().child(grid::skeleton(
+                content_width,
+                self.settings.margin,
+                self.settings.adaptive_layout,
+                &self.scroll,
+            )))
+            .into_any_element()
+    }
+}
+
+/// The scroll area with the cards of a page in rows of `plan.columns`.
+fn page_grid(
+    cards: Vec<StoreCardData>,
+    content_width: f32,
+    gap: f32,
+    max_per_row: usize,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> AnyElement {
+    let plan = grid::plan(content_width, gap, max_per_row);
+    let mut block = v_flex().gap(px(gap)).w(px(plan.block_width));
+    let mut cards = cards.into_iter();
+    loop {
+        let row: Vec<StoreCardData> = cards.by_ref().take(plan.columns).collect();
+        if row.is_empty() {
+            break;
+        }
+        block = block.child(
+            theme::row().gap(px(gap)).children(
+                row.into_iter()
+                    .map(|data| card::render_store_card(data, px(plan.card_width), cx)),
+            ),
+        );
+    }
+    grid::scroll_area(scroll, block)
+}
+
+impl Render for StoreView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bucket = Bucket::for_scale(window.scale_factor());
+        if bucket != self.bucket {
+            self.bucket = bucket;
+            self.release_covers(cx);
+        }
+        if self.rows_locale != applied_locale() {
+            self.rebuild_rows();
+        }
+        // A page that is not on screen draws nothing and requests nothing.
+        if !self.shown {
+            return div().size_full();
+        }
+        let window_width = f32::from(window.viewport_size().width);
+        let side = sidebar::width_for(window_width);
+        let content_width = (window_width - side - 2.0 * grid::CONTENT_PADDING).max(0.0);
+        let body = match self.phase {
+            Phase::Idle => div().size_full().into_any_element(),
+            Phase::Loading => self.loading(content_width, side, cx),
+            Phase::Broken => self.failure(Phase::Broken, cx),
+            Phase::Unknown => self.failure(Phase::Unknown, cx),
+            Phase::Ready => self.ready(window, window_width, side, content_width, cx),
+        };
+        div().size_full().child(body)
+    }
+}
+
+impl StoreView {
+    /// The page of a parsed index: the Unknown page for an index without wallpapers, the search-empty page when Unsafe Content hides
+    /// them all, else the sidebar with the grid and the pagination bar.
+    fn ready(
+        &mut self,
+        window: &mut Window,
+        window_width: f32,
+        side: f32,
+        content_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = match &self.index {
+            Some(index) => browse::index_state(index, self.settings.adult),
+            None => browse::IndexState::Empty,
+        };
+        match state {
+            browse::IndexState::Empty => return self.failure(Phase::Unknown, cx),
+            browse::IndexState::AllHidden => {
+                return div()
+                    .size_full()
+                    .debug_selector(|| "store-search-empty".to_string())
+                    .child(grid::state(
+                        IconName::SearchX,
+                        tr("Portal.SearchStorePage.TitleText"),
+                        tr("Portal.SearchStorePage.DescriptionText"),
+                        None,
+                    ))
+                    .into_any_element();
+            }
+            browse::IndexState::Grid => {}
+        }
+        let settings = self.settings.clone();
+        let columns = layout::columns(content_width, settings.margin, settings.adaptive_layout);
+        self.request_visible(columns, window, cx);
+        let cards = page_grid(
+            self.card_data(),
+            content_width,
+            settings.margin,
+            settings.adaptive_layout,
+            &self.scroll,
+            cx,
+        );
+        let this = cx.entity().downgrade();
+        let on_select: sidebar::SelectHandler = Rc::new(move |category, _, cx| {
+            this.update(cx, |view, cx| view.select_category(category, cx)).ok();
+        });
+        let sidebar = sidebar::render(
+            &self.rows,
+            self.category.as_deref(),
+            sidebar::collapsed(window_width),
+            side,
+            &on_select,
+            cx,
+        );
+        let pages = self.pages();
+        self.jump_total.set(pages.max(1));
+        let bar = (pages > 1).then(|| {
+            if self.jump_synced != self.page {
+                self.jump_synced = self.page;
+                let text = SharedString::from(self.page.to_string());
+                self.jump.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+            let this = cx.entity().downgrade();
+            let on_page: pagination::PageHandler = Rc::new({
+                let this = this.clone();
+                move |page, _, cx| {
+                    this.update(cx, |view, cx| view.set_page(page, cx)).ok();
+                }
+            });
+            let on_jump: pagination::JumpHandler = Rc::new(move |window, cx| {
+                this.update(cx, |view, cx| view.jump_to_typed(window, cx)).ok();
+            });
+            pagination::bar(self.page, pages, &self.jump, on_page, on_jump)
+        });
+        theme::row()
+            .size_full()
+            .child(sidebar)
+            .child(
+                v_flex()
+                    .debug_selector(|| "store-content".to_string())
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(div().flex_1().min_h_0().w_full().child(cards))
+                    .when_some(bar, |column, bar| column.child(bar)),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::RefCell,
+        fs,
+        path::{Path, PathBuf},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    use crossbeam_channel::Receiver;
+    use gpui_kit::base::Root;
+    use gpui_kit::{
+        AppContext as _, Bounds, Entity, Modifiers, Pixels, RenderImage, TestAppContext, VisualTestContext, px, size,
+    };
+    use sucrose_core::language::{Language, Source};
+    use sucrose_ipc::portal::{
+        PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreStageView,
+    };
+    use sucrose_store::{CacheLayout, IndexKind};
+
+    use super::{CardState, Phase, StoreView, read_details};
+    use crate::{i18n, ipc::ServiceLink, library::thumbs::CACHE_IMAGES, theme};
+
+    /// A scratch folder of this test process that starts empty and is removed on drop: two runs at the same time never touch
+    /// each other's files, and none leaves a folder behind.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("sucrose-store-view-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("a scratch folder");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The 05-22 fixture of the store crate: Abstract, Ambience and Animals with three wallpapers each, and Tavern with
+    /// three adult ones.
+    fn fixture() -> Vec<u8> {
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sucrose-store/tests/fixtures/Pattern.json"))
+            .expect("the fixture of the store crate")
+    }
+
+    /// An index file with \`categories\` (key and wallpapers as key and adult flag), as the service would have written it.
+    fn index_json(categories: &[(&str, &[(&str, bool)])]) -> Vec<u8> {
+        let mut text = String::from("{\"Categories\":{");
+        for (position, (category, wallpapers)) in categories.iter().enumerate() {
+            if position > 0 {
+                text.push(',');
+            }
+            text.push_str(&format!("\"{category}\":{{\"Wallpapers\":{{"));
+            for (place, (key, adult)) in wallpapers.iter().enumerate() {
+                if place > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!(
+                    "\"{key}\":{{\"Size\":1,\"Adult\":{adult},\"Live\":\"preview.gif\",\"Cover\":\"thumbnail.jpg\",\"Source\":\"src/{category}\"}}"
+                ));
+            }
+            text.push_str("}}");
+        }
+        text.push_str("}}");
+        text.into_bytes()
+    }
+
+    fn write_index(layout: &CacheLayout, bytes: &[u8]) {
+        fs::create_dir_all(layout.store_dir()).expect("the store folder");
+        fs::write(layout.index_file(IndexKind::Pattern), bytes).expect("the index file");
+    }
+
+    /// The cache folder of a card as the service leaves it: its \`SucroseInfo.json\` and a cover (a PNG under the name the index
+    /// gives).
+    fn write_card(layout: &CacheLayout, category: &str, key: &str, title: &str) {
+        let dir = layout.card_dir(category, key).expect("a plain card folder");
+        fs::create_dir_all(&dir).expect("the card folder");
+        fs::write(
+            dir.join("SucroseInfo.json"),
+            format!(
+                "{{\"AppVersion\":\"26.10.19.0\",\"Version\":\"1.0.0.0\",\"Title\":\"{title}\",\"Thumbnail\":\"thumbnail.jpg\",\"Preview\":\"preview.gif\",\"Description\":\"About {title}\",\"Author\":\"A\",\"Contact\":\"\",\"Type\":3,\"Source\":\"video.mp4\"}}"
+            ),
+        )
+        .expect("the info file");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 160, 255]))
+            .save_with_format(dir.join("thumbnail.jpg"), image::ImageFormat::Png)
+            .expect("the cover");
+    }
+
+    type Requests = Receiver<PortalRequest>;
+
+    /// A window of \`width\` px holding a store view over \`layout\`, in English, with the requests the view sends.
+    fn store_window(
+        cx: &mut TestAppContext,
+        layout: CacheLayout,
+        width: f32,
+    ) -> (Entity<StoreView>, &mut VisualTestContext, Requests) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        let (link, requests) = ServiceLink::recording();
+        let slot: Rc<RefCell<Option<Entity<StoreView>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| StoreView::new(link, layout, window, cx));
+            *handed.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = slot.borrow().clone().expect("the view was built with the window");
+        window.simulate_resize(size(px(width), px(700.)));
+        draw(window);
+        (view, window, requests)
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn requests_so_far(requests: &Requests) -> Vec<PortalRequest> {
+        requests.try_iter().collect()
+    }
+
+    /// The cards of the last StoreCards request among \`requests\`, as (category, key).
+    fn last_cards(requests: &[PortalRequest]) -> Vec<(String, String)> {
+        requests
+            .iter()
+            .rev()
+            .find_map(|request| match request {
+                PortalRequest::StoreCards { cards } => Some(
+                    cards
+                        .iter()
+                        .map(|card| (card.category.clone(), card.key.clone()))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .expect("a StoreCards request")
+    }
+
+    fn full(source: StoreIndexSource) -> StoreIndexView {
+        StoreIndexView {
+            stage: StoreStageView::Full,
+            source: Some(source),
+        }
+    }
+
+    fn settings(adult: bool, pagination: u8) -> PortalSettings {
+        PortalSettings {
+            store_adult: adult,
+            store_pagination: pagination,
+            ..PortalSettings::default()
+        }
+    }
+
+    /// Opens the page, answers its refresh with the Pattern file and lets the parse finish.
+    fn open_with_index(view: &Entity<StoreView>, window: &mut VisualTestContext) {
+        view.update(window, |view, cx| view.set_shown(true, cx));
+        view.update(window, |view, cx| view.on_index(&full(StoreIndexSource::Pattern), cx));
+        draw(window);
+    }
+
+    fn has(window: &mut VisualTestContext, name: &'static str) -> bool {
+        window.debug_bounds(name).is_some()
+    }
+
+    fn bounds(window: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+        window
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("the window has {name}"))
+    }
+
+    fn names(view: &Entity<StoreView>, window: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(window, |view, _| {
+            view.rows.iter().map(|row| row.plain.clone()).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn store_page_lists_all_first_then_categories_by_name(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("names");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(
+            &layout,
+            &index_json(&[
+                ("Sky", &[("a", false)]),
+                ("Anime", &[("b", false)]),
+                ("Abstract", &[("c", false)]),
+                ("Line Art", &[("d", false)]),
+            ]),
+        );
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+
+        assert_eq!(names(&view, window), ["All", "Abstract", "Anime", "Line Art", "Sky"]);
+        assert!(has(window, "store-sidebar"), "the sidebar is on screen");
+        assert!(has(window, "store-category-selected"), "All is the selected row");
+    }
+
+    #[gpui_kit::test]
+    fn store_cards_request_only_the_page_shown(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("request");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+
+        let sent = requests_so_far(&requests);
+        assert!(
+            matches!(sent.first(), Some(PortalRequest::StoreRefresh)),
+            "choosing the store asks for the index first"
+        );
+        assert_eq!(
+            sent.iter()
+                .filter(|request| matches!(request, PortalRequest::StoreCards { .. }))
+                .count(),
+            1,
+            "one request for the page"
+        );
+        assert_eq!(
+            last_cards(&sent),
+            [
+                ("Abstract".to_owned(), "Firewatch Tower-1".to_owned()),
+                ("Abstract".to_owned(), "Tetra Time-1".to_owned())
+            ],
+            "the two cards of page 1 and no others"
+        );
+
+        view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        assert_eq!(
+            last_cards(&requests_so_far(&requests)),
+            [
+                ("Abstract".to_owned(), "Flames-1".to_owned()),
+                ("Ambience".to_owned(), "Wind Chimes-1".to_owned())
+            ],
+            "page 2 runs across the categories in index order"
+        );
+
+        view.update(window, |view, cx| view.select_category(Some("Animals".to_owned()), cx));
+        draw(window);
+        assert_eq!(
+            last_cards(&requests_so_far(&requests)),
+            [
+                ("Animals".to_owned(), "Cosmic Orcas-1".to_owned()),
+                ("Animals".to_owned(), "Jellyfish Abyss-1".to_owned())
+            ],
+            "a category starts at its first page"
+        );
+        assert_eq!(view.read_with(window, |view, _| view.page), 1);
+    }
+
+    #[gpui_kit::test]
+    fn store_adult_off_hides_adult_cards_and_categories_made_only_of_them(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("adult");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(false, 100), cx));
+        open_with_index(&view, window);
+
+        assert_eq!(
+            names(&view, window),
+            ["All", "Abstract", "Ambience", "Animals"],
+            "Tavern is only adult wallpapers"
+        );
+        let cards = last_cards(&requests_so_far(&requests));
+        assert_eq!(cards.len(), 9);
+        assert!(cards.iter().all(|(category, _)| category != "Tavern"));
+
+        view.update(window, |view, cx| view.update_settings(&settings(true, 100), cx));
+        draw(window);
+        assert_eq!(names(&view, window).len(), 5, "Tavern is listed again");
+        assert_eq!(last_cards(&requests_so_far(&requests)).len(), 12);
+    }
+
+    #[gpui_kit::test]
+    fn store_a_selected_category_the_adult_setting_hides_returns_to_all(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("fallback");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 100), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| view.select_category(Some("Tavern".to_owned()), cx));
+        assert_eq!(
+            view.read_with(window, |view, _| view.category.clone()).as_deref(),
+            Some("Tavern")
+        );
+
+        view.update(window, |view, cx| view.update_settings(&settings(false, 100), cx));
+
+        assert_eq!(view.read_with(window, |view, _| view.category.clone()), None);
+    }
+
+    #[gpui_kit::test]
+    fn store_page_shows_broken_and_unknown_with_reload_store(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("states");
+        let (view, window, requests) = store_window(cx, CacheLayout::new(&scratch.0), 1200.);
+        view.update(window, |view, cx| view.set_shown(true, cx));
+        draw(window);
+        assert!(has(window, "store-loading"), "the first load shows the skeleton");
+        let _ = requests_so_far(&requests);
+
+        view.update(window, |view, cx| {
+            view.on_index(
+                &StoreIndexView {
+                    stage: StoreStageView::Broken,
+                    source: None,
+                },
+                cx,
+            );
+        });
+        draw(window);
+        assert!(has(window, "store-broken") && !has(window, "store-unknown"));
+        let button = bounds(window, "store-reload");
+
+        window.simulate_click(button.center(), Modifiers::none());
+        draw(window);
+        assert!(
+            matches!(requests_so_far(&requests).as_slice(), [PortalRequest::StoreRefresh]),
+            "Reload Store asks for the index again"
+        );
+        assert!(has(window, "store-loading"), "and the skeleton shows while it waits");
+
+        view.update(window, |view, cx| {
+            view.on_index(
+                &StoreIndexView {
+                    stage: StoreStageView::Unknown,
+                    source: None,
+                },
+                cx,
+            );
+        });
+        draw(window);
+        assert!(has(window, "store-unknown") && !has(window, "store-broken"));
+        let button = bounds(window, "store-reload");
+        window.simulate_click(button.center(), Modifiers::none());
+        draw(window);
+        assert!(matches!(
+            requests_so_far(&requests).as_slice(),
+            [PortalRequest::StoreRefresh]
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn store_empty_index_is_unknown_and_all_adult_hidden_is_search_empty(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("empty");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, b"{\"Categories\":{}}");
+        let (view, window, _requests) = store_window(cx, layout.clone(), 1200.);
+        open_with_index(&view, window);
+        assert!(
+            has(window, "store-unknown"),
+            "an index with no category is the Unknown page"
+        );
+
+        write_index(&layout, &index_json(&[("Night", &[("x", true), ("y", true)])]));
+        view.update(window, |view, cx| view.update_settings(&settings(false, 30), cx));
+        view.update(window, |view, cx| view.on_index(&full(StoreIndexSource::Pattern), cx));
+        draw(window);
+        assert!(
+            has(window, "store-search-empty") && !has(window, "store-unknown"),
+            "wallpapers that Unsafe Content hides all show the search-empty page"
+        );
+
+        view.update(window, |view, cx| view.update_settings(&settings(true, 30), cx));
+        draw(window);
+        assert!(
+            has(window, "store-sidebar"),
+            "with Unsafe Content on the cards are back"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_a_broken_answer_drops_the_index_and_its_sidebar(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("drop");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+        assert!(view.read_with(window, |view, _| view.index.is_some()));
+
+        view.update(window, |view, cx| {
+            view.on_index(
+                &StoreIndexView {
+                    stage: StoreStageView::Broken,
+                    source: None,
+                },
+                cx,
+            );
+        });
+
+        view.read_with(window, |view, _| {
+            assert!(view.index.is_none() && view.rows.is_empty() && view.cards.is_empty());
+            assert_eq!(view.phase, Phase::Broken);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn store_page_keeps_the_grid_while_it_reloads(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("reload");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+        assert!(has(window, "store-sidebar") && !has(window, "store-loading"));
+        let first_epoch = view.read_with(window, |view, _| view.epoch);
+        let _ = requests_so_far(&requests);
+
+        // The user leaves for the library and comes back: the index is asked for again and the grid stays meanwhile.
+        view.update(window, |view, cx| view.set_shown(false, cx));
+        view.update(window, |view, cx| view.set_shown(true, cx));
+        draw(window);
+        assert!(matches!(
+            requests_so_far(&requests).as_slice(),
+            [PortalRequest::StoreRefresh]
+        ));
+        assert!(
+            has(window, "store-sidebar") && !has(window, "store-loading"),
+            "the previous grid shows until the new index arrives"
+        );
+
+        // The new index lists the same cards: nothing is reset, the service is asked for the cards again.
+        view.update(window, |view, cx| view.on_index(&full(StoreIndexSource::Pattern), cx));
+        draw(window);
+        assert_eq!(
+            view.read_with(window, |view, _| view.epoch),
+            first_epoch,
+            "the same page is not started over"
+        );
+        assert!(
+            requests_so_far(&requests)
+                .iter()
+                .any(|request| matches!(request, PortalRequest::StoreCards { .. }))
+        );
+    }
+
+    fn card_ref(category: &str, key: &str) -> StoreCardRef {
+        StoreCardRef {
+            category: category.to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn store_card_without_details_shows_the_ring(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("ring");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+
+        // The first card has details, the second does not.
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Firewatch Tower-1"), true, cx)
+        });
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Tetra Time-1"), false, cx)
+        });
+        draw(window);
+
+        assert!(has(window, "store-card-0") && has(window, "store-card-1"));
+        assert!(
+            !has(window, "store-card-warning-0"),
+            "a card with details has no warning"
+        );
+        assert!(
+            has(window, "store-card-warning-1"),
+            "a card the service answered not ready has the glyph"
+        );
+        view.read_with(window, |view, _| {
+            assert!(matches!(view.cards[0].state, CardState::Ready(_)));
+            assert_eq!(view.cards[1].state, CardState::Missing);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn store_an_answer_for_a_card_of_an_earlier_page_is_ignored(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("stale");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 1), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| view.set_page(2, cx));
+
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Firewatch Tower-1"), true, cx)
+        });
+        draw(window);
+
+        view.read_with(window, |view, _| {
+            assert_eq!(view.cards.len(), 1);
+            assert_eq!(
+                view.cards[0].state,
+                CardState::Waiting,
+                "page 2 is still waiting for its own card"
+            );
+        });
+    }
+
+    /// The bounds of the first and last rows of the sidebar and the content, in the language of \`code\`.
+    fn layout_in(
+        code: &str,
+        cx: &mut TestAppContext,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
+        let scratch = Scratch::new(&format!("dir-{code}"));
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(
+            &layout,
+            &index_json(&[("Sky", &[("a", false)]), ("Anime", &[("b", false)])]),
+        );
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        window
+            .update(|_, cx| i18n::apply_language(Language::from_code(code).expect("a language"), Source::Settings, cx));
+        open_with_index(&view, window);
+        draw(window);
+        (
+            bounds(window, "store-sidebar"),
+            bounds(window, "store-content"),
+            bounds(window, "store-category-selected"),
+            bounds(window, "store-indicator"),
+        )
+    }
+
+    #[gpui_kit::test]
+    fn store_rtl_puts_the_sidebar_at_the_start_edge(cx: &mut TestAppContext) {
+        let (sidebar, content, row, indicator) = layout_in("EN", cx);
+        assert!(
+            sidebar.right() <= content.left(),
+            "English: the sidebar {sidebar:?} is left of {content:?}"
+        );
+        assert!(
+            (indicator.left() - row.left()).abs() < px(1.),
+            "English: the indicator {indicator:?} is at the left edge of its row {row:?}"
+        );
+        for code in ["AR", "HE"] {
+            let (sidebar, content, row, indicator) = layout_in(code, cx);
+            assert!(
+                content.right() <= sidebar.left(),
+                "{code}: the sidebar {sidebar:?} is right of {content:?}"
+            );
+            assert!(
+                (indicator.right() - row.right()).abs() < px(1.),
+                "{code}: the indicator {indicator:?} is at the right edge of its row {row:?}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn store_sidebar_collapses_to_icons_below_one_thousand_pixels(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("collapse");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 900.);
+        open_with_index(&view, window);
+        assert_eq!(
+            bounds(window, "store-sidebar").size.width,
+            px(super::sidebar::COLLAPSED)
+        );
+
+        window.simulate_resize(size(px(1000.), px(700.)));
+        draw(window);
+        assert_eq!(bounds(window, "store-sidebar").size.width, px(super::sidebar::WIDE));
+    }
+
+    /// Whether any of \`images\` is in the atlas of the window.
+    fn in_atlas(window: &mut VisualTestContext, images: &[Arc<RenderImage>]) -> bool {
+        window.update(|window, _| images.iter().any(|image| window.has_image_atlas_entry(image)))
+    }
+
+    /// Answers every card of the last request as ready and lets the details be read, the covers be decoded and drawn.
+    fn answer_and_draw(view: &Entity<StoreView>, window: &mut VisualTestContext, requests: &Requests) {
+        for (category, key) in last_cards(&requests_so_far(requests)) {
+            view.update(window, |view, cx| view.on_card(&card_ref(&category, &key), true, cx));
+        }
+        for _ in 0..3 {
+            draw(window);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn store_covers_leave_the_atlas_when_the_page_changes(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("atlas");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        for (category, key) in [
+            ("Abstract", "Firewatch Tower-1"),
+            ("Abstract", "Tetra Time-1"),
+            ("Abstract", "Flames-1"),
+            ("Ambience", "Wind Chimes-1"),
+        ] {
+            write_card(&layout, category, key, key);
+        }
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        answer_and_draw(&view, window, &requests);
+
+        let page_one: Vec<Arc<RenderImage>> = view.read_with(window, |view, _| view.cached_covers());
+        assert_eq!(page_one.len(), 2, "both covers of page 1 are decoded");
+        assert!(in_atlas(window, &page_one), "and drawn into the atlas");
+
+        view.update(window, |view, cx| view.set_page(2, cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !in_atlas(window, &page_one),
+            "after a page change no cover of the previous page is left"
+        );
+        assert!(view.read_with(window, |view, _| view.cached_covers().len()) <= CACHE_IMAGES);
+
+        answer_and_draw(&view, window, &requests);
+        let page_two: Vec<Arc<RenderImage>> = view.read_with(window, |view, _| view.cached_covers());
+        assert_eq!(page_two.len(), 2);
+        assert!(in_atlas(window, &page_two));
+
+        view.update(window, |view, cx| view.select_category(Some("Ambience".to_owned()), cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !in_atlas(window, &page_two),
+            "a category change releases the covers too"
+        );
+
+        answer_and_draw(&view, window, &requests);
+        let shown: Vec<Arc<RenderImage>> = view.read_with(window, |view, _| view.cached_covers());
+        assert!(!shown.is_empty() && in_atlas(window, &shown));
+        view.update(window, |view, cx| view.set_shown(false, cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(!in_atlas(window, &shown), "leaving the store page releases every cover");
+        assert!(view.read_with(window, |view, _| view.cached_covers().is_empty()));
+    }
+
+    #[test]
+    fn store_details_come_from_the_info_file_and_the_cover_of_the_card_folder() {
+        let scratch = Scratch::new("details");
+        let layout = CacheLayout::new(&scratch.0);
+        write_card(&layout, "Sky", "Rain", "Rain Title");
+        let dir = layout.card_dir("Sky", "Rain").expect("a folder");
+
+        let details = read_details(&dir, "thumbnail.jpg", "fallback").expect("details");
+
+        assert_eq!(details.title, "Rain Title");
+        assert_eq!(details.description.as_deref(), Some("About Rain Title"));
+        assert_eq!(details.cover, dir.join("thumbnail.jpg"));
+        assert!(details.modified.is_some());
+        // A cover name that could leave the folder, a folder without info and an info that is no theme file have no details.
+        assert!(read_details(&dir, "../thumbnail.jpg", "fallback").is_none());
+        assert!(read_details(&dir, "..", "fallback").is_none());
+        assert!(read_details(&scratch.0.join("nowhere"), "thumbnail.jpg", "fallback").is_none());
+        fs::write(dir.join("SucroseInfo.json"), "not json").expect("a broken info");
+        assert!(read_details(&dir, "thumbnail.jpg", "fallback").is_none());
+    }
+
+    #[test]
+    fn store_details_of_a_file_over_the_cap_are_refused_and_long_texts_are_cut() {
+        let scratch = Scratch::new("cap");
+        let layout = CacheLayout::new(&scratch.0);
+        write_card(&layout, "Sky", "Rain", "T");
+        let dir = layout.card_dir("Sky", "Rain").expect("a folder");
+        let long = "x".repeat(super::TITLE_CHARS * 3);
+        fs::write(
+            dir.join("SucroseInfo.json"),
+            format!("{{\"Title\":\"{long}\",\"Description\":\"{long}\",\"Type\":3,\"Source\":\"v.mp4\"}}"),
+        )
+        .expect("an info file");
+        let details = read_details(&dir, "thumbnail.jpg", "fallback").expect("details");
+        assert_eq!(details.title.chars().count(), super::TITLE_CHARS);
+        assert_eq!(
+            details.description.expect("a description").chars().count(),
+            super::DESCRIPTION_CHARS
+        );
+
+        let padding = "y".repeat(usize::try_from(super::INFO_CAP).expect("a size") + 1);
+        fs::write(dir.join("SucroseInfo.json"), format!("{{\"Title\":\"{padding}\"}}")).expect("a large file");
+        assert!(read_details(&dir, "thumbnail.jpg", "fallback").is_none());
+    }
+}

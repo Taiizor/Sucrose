@@ -113,11 +113,7 @@ pub type PageHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type JumpHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The state of the jump field: it takes only what `total` (kept current by the view) allows.
-pub fn jump_state(
-    total: &Rc<Cell<usize>>,
-    window: &mut Window,
-    cx: &mut Context<super::LibraryView>,
-) -> Entity<InputState> {
+pub fn jump_state<V: 'static>(total: &Rc<Cell<usize>>, window: &mut Window, cx: &mut Context<V>) -> Entity<InputState> {
     let total = Rc::clone(total);
     cx.new(|cx| InputState::new(window, cx).validate(move |text, _| jump_text_allowed(text, total.get())))
 }

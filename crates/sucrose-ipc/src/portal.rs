@@ -1077,6 +1077,11 @@ pub struct PortalSettings {
     /// value outside the pattern this field and what the web engines send differ. Read-only: no `SettingChange` names it.
     /// Empty only in a default value nothing was reported to.
     pub user_agent: String,
+    /// Whether adult wallpapers of the store are shown (`Portal.StoreAdult`, Unsafe Content; Round B, the store page reads it).
+    /// Appended after `user_agent`; no `SettingChange` names it before the Personal page rows of Round E.
+    pub store_adult: bool,
+    /// How many cards a page of the store shows, 1..=100 (`Portal.StorePagination`). Appended after `store_adult`.
+    pub store_pagination: u8,
 }
 
 impl Default for PortalSettings {
@@ -1130,6 +1135,8 @@ impl Default for PortalSettings {
             disable_slideshow: false,
             disable_slideshow_live: false,
             user_agent: String::new(),
+            store_adult: true,
+            store_pagination: 30,
         }
     }
 }

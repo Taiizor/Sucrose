@@ -52,7 +52,7 @@ pub fn library_state(failed: bool, themes: usize, query: &str, matches: usize) -
 const STATE_OFFSET: f32 = 64.0;
 
 /// An empty-state block: an icon, a Display-size heading and a body, then `action`.
-fn state(icon: IconName, title: SharedString, body: SharedString, action: Option<AnyElement>) -> AnyElement {
+pub(crate) fn state(icon: IconName, title: SharedString, body: SharedString, action: Option<AnyElement>) -> AnyElement {
     let mut block = Empty::new().flex_none().max_w(px(560.)).header(
         EmptyHeader::new()
             .max_w(px(520.))
@@ -127,13 +127,13 @@ pub fn load_error(
 }
 
 /// How the cards of a page are placed.
-struct Plan {
-    columns: usize,
-    card_width: f32,
-    block_width: f32,
+pub(crate) struct Plan {
+    pub(crate) columns: usize,
+    pub(crate) card_width: f32,
+    pub(crate) block_width: f32,
 }
 
-fn plan(content_width: f32, gap: f32, max_per_row: usize) -> Plan {
+pub(crate) fn plan(content_width: f32, gap: f32, max_per_row: usize) -> Plan {
     let columns = layout::columns(content_width, gap, max_per_row);
     let card_width = layout::card_width(content_width, gap, columns);
     Plan {
@@ -149,7 +149,7 @@ fn plan(content_width: f32, gap: f32, max_per_row: usize) -> Plan {
 /// on a page change and reads for the rows in view (`overflow_y_scrollbar` would scroll a handle of its own). The bar follows
 /// `Theme.scrollbar_mode` as gpui-component syncs it from the OS at init (Windows: shown on hover while the OS auto-hides
 /// scrollbars, always with "Always show scrollbars" on).
-fn scroll_area(scroll: &ScrollHandle, block: impl IntoElement) -> AnyElement {
+pub(crate) fn scroll_area(scroll: &ScrollHandle, block: impl IntoElement) -> AnyElement {
     div()
         .relative()
         .size_full()

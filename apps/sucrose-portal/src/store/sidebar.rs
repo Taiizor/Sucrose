@@ -1,0 +1,372 @@
+//! The category sidebar of the store page (STOR-03, UI-SPEC "Store page (Round B)"): "All" first with the House icon, then the
+//! categories of the index sorted by their localized names, each with the Lucide icon that stands for the legacy icon of
+//! `Internal.CategoryIcons` (Image when a category has none). The sidebar is 240 px wide, and 56 px with only the icons
+//! below a window width of 1000 px; its end edge carries a 1 px border and the selected row a 3 px indicator at its start
+//! edge, both through the theme helpers so Arabic and Hebrew mirror them.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, skeleton::Skeleton, tooltip::Tooltip, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use sucrose_store::StoreIndex;
+
+use super::browse::{category_text_key, visible_categories};
+use crate::{
+    i18n::{tr, tr_plain},
+    theme::{self, Mirror as _, own_direction},
+};
+
+/// The width of the sidebar with the names.
+pub const WIDE: f32 = 240.0;
+/// The width of the sidebar with only the icons.
+pub const COLLAPSED: f32 = 56.0;
+/// The window width under which the sidebar shows only its icons.
+pub const COLLAPSE_BELOW: f32 = 1000.0;
+/// The height of one row.
+const ROW_HEIGHT: f32 = 40.0;
+/// How many skeleton rows the first load shows.
+const SKELETON_ROWS: usize = 8;
+
+/// Whether a window of `window_width` logical pixels shows the sidebar with icons only.
+pub fn collapsed(window_width: f32) -> bool {
+    window_width < COLLAPSE_BELOW
+}
+
+/// The width of the sidebar in a window of `window_width` logical pixels.
+pub fn width_for(window_width: f32) -> f32 {
+    if collapsed(window_width) { COLLAPSED } else { WIDE }
+}
+
+/// One row of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The category key of the index; `None` is the "All" row.
+    pub key: Option<String>,
+    /// The name as drawn (isolated in a right-to-left language).
+    pub name: SharedString,
+    /// The name as plain text, for the tooltip, the accessible name and the sort.
+    pub plain: String,
+    /// The icon.
+    pub icon: IconName,
+}
+
+/// What a click on a row does: it gets the category key, `None` for "All".
+pub type SelectHandler = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+/// The Lucide icon of a category: the legacy icon of `Internal.CategoryIcons` ported to the nearest Lucide drawing; a
+/// category the legacy map does not know gets Image (the legacy default icon was a wallpaper).
+pub fn icon_for(category: &str) -> IconName {
+    match category {
+        "Brands" => IconName::Tag,
+        "Game" => IconName::Gamepad2,
+        "Love" => IconName::Heart,
+        "Time" => IconName::Clock,
+        "Retro" => IconName::Palette,
+        "Sports" => IconName::Trophy,
+        "Software" => IconName::Code,
+        "Fantasy" => IconName::Crown,
+        "Line Art" => IconName::Spline,
+        "Galaxy" => IconName::Rocket,
+        "Persons" => IconName::User,
+        "Anime" => IconName::Clapperboard,
+        "Halloween" => IconName::Ghost,
+        "Science" => IconName::FlaskConical,
+        "Music" => IconName::Music,
+        "Nature" => IconName::Leaf,
+        "Workshop" => IconName::Wrench,
+        "Abstract" => IconName::Shapes,
+        "Animals" => IconName::Cat,
+        "Cute" => IconName::Rabbit,
+        "Seasons" => IconName::TreeDeciduous,
+        "Colorful" => IconName::Lightbulb,
+        "Digital Art" => IconName::Tablet,
+        "Medieval" => IconName::Hourglass,
+        "Vehicles" => IconName::Car,
+        "Comic Books" => IconName::BookOpen,
+        "Food and Drinks" => IconName::Utensils,
+        "Dynamic" => IconName::Zap,
+        "Horror" => IconName::Skull,
+        "Lifestyle" => IconName::Sofa,
+        "System" => IconName::Cpu,
+        "Fashion" => IconName::Shirt,
+        "Holidays" => IconName::TreePalm,
+        "Animation" => IconName::Sparkles,
+        "Cities and Places" => IconName::Building2,
+        "Education" => IconName::GraduationCap,
+        "Film and TV" => IconName::Tv,
+        "Technology" => IconName::Smartphone,
+        "Pixel Art" => IconName::PenTool,
+        "Science Fiction" => IconName::Brain,
+        "Black and White" => IconName::Contrast,
+        "Sky" => IconName::CloudSun,
+        "Geometric Patterns" => IconName::Triangle,
+        "Underwater and Marine" => IconName::Fish,
+        "Ambience" => IconName::Headphones,
+        "Colorful Gradients" => IconName::PaintBucket,
+        "Landscape" => IconName::Mountain,
+        "Clouds and Skies" => IconName::Cloud,
+        "Enchanted Forests" => IconName::TreePine,
+        "Minimalist" => IconName::Minimize2,
+        "Kids and Cartoon" => IconName::Baby,
+        _ => IconName::Image,
+    }
+}
+
+/// The name of a category in the language of the Portal: the text of `Portal.Category.<key without spaces>`, and the key
+/// itself only when the Portal has no text for it (a category the server added after this build). A name from the store
+/// never goes through as markup, and the raw key is drawn in its own direction.
+pub fn category_name(category: &str) -> (SharedString, String) {
+    let key = category_text_key(category);
+    let plain = tr_plain(&key);
+    if plain.is_empty() || plain == key || plain.ends_with(&key) {
+        (own_direction(category), category.to_owned())
+    } else {
+        (tr(&key), plain)
+    }
+}
+
+/// The rows for `index`: "All" first, then the visible categories sorted by their localized names compared without
+/// regard to letter case (the legacy menu sorted by the text of its items); two categories with the same name keep the order
+/// of the index.
+pub fn items(index: &StoreIndex, adult: bool) -> Vec<Item> {
+    let mut rows: Vec<Item> = visible_categories(index, adult)
+        .into_iter()
+        .map(|category| {
+            let (name, plain) = category_name(&category.key);
+            Item {
+                key: Some(category.key.clone()),
+                name,
+                plain,
+                icon: icon_for(&category.key),
+            }
+        })
+        .collect();
+    rows.sort_by_cached_key(|row| row.plain.to_lowercase());
+    let all = tr("Portal.Category.All");
+    rows.insert(
+        0,
+        Item {
+            key: None,
+            name: all,
+            plain: tr_plain("Portal.Category.All"),
+            icon: IconName::House,
+        },
+    );
+    rows
+}
+
+/// One row, `selected` when it is the category on show.
+fn row(
+    position: usize,
+    item: &Item,
+    selected: bool,
+    collapsed: bool,
+    on_select: &SelectHandler,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let key = item.key.clone();
+    let on_select = Rc::clone(on_select);
+    let tip = SharedString::from(item.plain.clone());
+    let mut row = div()
+        .id(("store-category", position))
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(tip.clone())
+        .hover(|style| style.bg(theme.secondary_hover))
+        .on_click(move |_, window, cx| on_select(key.clone(), window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+    if selected {
+        row = row
+            .bg(theme.secondary_active)
+            .debug_selector(|| "store-category-selected".to_string());
+    }
+    let icon = Icon::new(item.icon).with_size(px(16.)).text_color(theme.foreground);
+    let content = if collapsed {
+        theme::row().size_full().items_center().justify_center().child(icon)
+    } else {
+        theme::row()
+            .size_full()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .text_color(theme.foreground)
+                    .text_start()
+                    .truncate()
+                    .child(item.name.clone()),
+            )
+    };
+    row.child(content)
+        .when(selected, |row| {
+            // The 3 px accent indicator at the start edge of the row.
+            row.child(
+                div()
+                    .debug_selector(|| "store-indicator".to_string())
+                    .absolute()
+                    .inset_start(px(0.))
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(theme.primary),
+            )
+        })
+        .into_any_element()
+}
+
+/// The sidebar: a secondary surface at 55 % with a 1 px border on its end edge, scrolling when the rows do not fit.
+fn frame(width: f32, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .debug_selector(|| "store-sidebar".to_string())
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .bg(theme.secondary.opacity(0.55))
+        .border_end(px(1.))
+        .border_color(theme.border)
+        .child(
+            v_flex()
+                .id("store-sidebar-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .gap_1()
+                .p_2()
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+/// The sidebar with `items`; `selected` is the category on show (`None` is All).
+pub fn render(
+    items: &[Item],
+    selected: Option<&str>,
+    collapsed: bool,
+    width: f32,
+    on_select: &SelectHandler,
+    cx: &App,
+) -> AnyElement {
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| {
+            row(
+                position,
+                item,
+                item.key.as_deref() == selected,
+                collapsed,
+                on_select,
+                cx,
+            )
+        })
+        .collect();
+    frame(width, rows, cx)
+}
+
+/// The sidebar of the first load: skeleton rows and no text.
+pub fn skeleton(width: f32, cx: &App) -> AnyElement {
+    let rows = (0..SKELETON_ROWS)
+        .map(|_| {
+            Skeleton::new()
+                .flex_none()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .rounded(px(6.))
+                .into_any_element()
+        })
+        .collect();
+    frame(width, rows, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::assets::IconName;
+    use sucrose_store::{CategoryEntry, StoreIndex, WallpaperEntry};
+
+    use super::{COLLAPSED, WIDE, collapsed, icon_for, items, width_for};
+    use crate::i18n::test_log;
+
+    fn wallpaper(key: &str, adult: bool) -> WallpaperEntry {
+        WallpaperEntry {
+            key: key.to_owned(),
+            size: 1,
+            adult,
+            live: "p.gif".to_owned(),
+            cover: "c.jpg".to_owned(),
+            source: "src/X".to_owned(),
+            pattern: None,
+        }
+    }
+
+    fn index(keys: &[&str]) -> StoreIndex {
+        StoreIndex {
+            categories: keys
+                .iter()
+                .map(|key| CategoryEntry {
+                    key: (*key).to_owned(),
+                    wallpapers: vec![wallpaper("w", false)],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn store_sidebar_collapses_below_one_thousand_pixels() {
+        assert!(collapsed(999.0));
+        assert!(!collapsed(1000.0));
+        assert_eq!(width_for(900.0), COLLAPSED);
+        assert_eq!(width_for(1200.0), WIDE);
+    }
+
+    #[test]
+    fn store_icons_follow_the_legacy_map_with_image_as_the_default() {
+        assert_eq!(icon_for("Anime"), IconName::Clapperboard);
+        assert_eq!(icon_for("Line Art"), IconName::Spline);
+        assert_eq!(icon_for("Film and TV"), IconName::Tv);
+        assert_eq!(icon_for("A Category Of The Future"), IconName::Image);
+    }
+
+    #[test]
+    fn store_sidebar_lists_all_first_then_the_categories_by_their_names() {
+        test_log::set_locale("en");
+        let rows = items(&index(&["Sky", "Anime", "Abstract", "Line Art"]), true);
+        let plain: Vec<&str> = rows.iter().map(|row| row.plain.as_str()).collect();
+        assert_eq!(plain, ["All", "Abstract", "Anime", "Line Art", "Sky"]);
+        assert_eq!(rows[0].key, None, "All is the first row");
+        assert_eq!(rows[0].icon, IconName::House);
+        assert_eq!(rows[1].key.as_deref(), Some("Abstract"));
+    }
+
+    #[test]
+    fn store_sidebar_names_a_category_the_portal_has_no_text_for_by_its_key() {
+        test_log::set_locale("en");
+        let rows = items(&index(&["Brand New Category"]), true);
+        assert_eq!(rows[1].plain, "Brand New Category");
+        assert_eq!(rows[1].icon, IconName::Image);
+    }
+
+    #[test]
+    fn store_sidebar_leaves_out_what_the_adult_setting_hides() {
+        let mut data = index(&["Sky"]);
+        data.categories.push(CategoryEntry {
+            key: "Night".to_owned(),
+            wallpapers: vec![wallpaper("x", true)],
+        });
+        test_log::set_locale("en");
+        assert_eq!(items(&data, true).len(), 3);
+        assert_eq!(items(&data, false).len(), 2);
+    }
+}

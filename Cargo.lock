@@ -7791,6 +7791,7 @@ dependencies = [
  "sucrose-ipc",
  "sucrose-log",
  "sucrose-platform",
+ "sucrose-store",
  "tracing",
  "tracing-subscriber",
 ]

@@ -20,6 +20,7 @@ sucrose-core = { workspace = true }
 sucrose-ipc = { workspace = true }
 sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
+sucrose-store = { workspace = true }
 tracing = { workspace = true }
 
 # Verification only (UI-SPEC "Text expansion and clipping"): every English text is padded by 40% between a marker pair, to
