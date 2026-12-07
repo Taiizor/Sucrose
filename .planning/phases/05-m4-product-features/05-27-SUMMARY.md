@@ -192,6 +192,18 @@ Changed signature: `store_ops::install_theme(fetch, library, card, wallpaper, pr
 
 Ready for 05-28 (the Search post): the client, the identity and the validation pattern exist. SVC-06 stays partial and is not listed in `requirements-completed`; STOR-01's write part is proven only against the fake server and is marked by 05-33.
 
+## Post-execution review
+
+The phase gate after this plan found the `sucrose-sysinfo` lib test binary crashing: 0xc0000005 (STATUS_ACCESS_VIOLATION) in 9 of 20 runs, 2 hangs and one heap-corrupted test, always with `this_machine_has_three_inputs_and_the_sid_is_a_sid` in flight; `cargo xtask ci` of this plan had passed by chance. Debug session `.planning/debug/resolved/sysinfo-identity-wmi-crash.md`.
+
+- **Root cause:** `wmi_info::query::first_instance` (the identity's model read, new here) and `storage::drives::read` opened a `wmi::WMIConnection` on a thread that never initialised COM. While another thread held the multithreaded apartment, the wmi crate used it implicitly and skipped its own `CoIncrementMTAUsage`, so the audio or media worker's `CoUninitialize` (in the service also the per-call COM helpers of `sucrose-platform`) tore the apartment down in the middle of the read. The service's store worker had the same exposure.
+- **Fix:** `c1e59651`. `wmi_info::query` enters COM on the reading thread for the length of every read (an `Apartment` guard: `CoInitializeEx` MTA, `CoUninitialize` after the connection is released; a single-threaded caller keeps its apartment), through one entry point `query::rows` that `first_instance` and `storage::drives::read` both use. The values read are unchanged: the rows of all five WMI queries are byte-identical to the wmi crate's own path, and the identity GUID still equals the .NET GUID of 05-27 Task 1 (D-32). Regression test `wmi_info::tests::a_wmi_read_survives_another_thread_leaving_the_multithreaded_apartment` (red 10 of 10 before the fix); `.claude/rules/platform-ffi.md` now says never to lean on the implicit MTA.
+- **Proof:** the full lib test binary passed 100 of 100 runs (120 s timeout each, no crash, no hang); `cargo test --workspace --no-fail-fast` 3330 passed, 0 failed; clippy `-D warnings` and `cargo fmt` clean.
+
+### Names later plans rely on
+
+Unchanged: `store_ops::machine_guid`, `sucrose_sysinfo::identity::identity_inputs` and `wmi_info::query::first_instance` keep their names and signatures, so 05-28 reuses them as planned. New: `wmi_info::query::rows(query) -> Result<Vec<Instance>, SysInfoError>`, the one way the crate opens WMI; a later WMI read goes through it (or `first_instance`) and never opens `WMIConnection` itself.
+
 ## Self-Check: PASSED
 
 - Files exist: crates/sucrose-http/src/soferity.rs, crates/sucrose-http/tests/posts.rs, crates/sucrose-sysinfo/src/identity.rs.
