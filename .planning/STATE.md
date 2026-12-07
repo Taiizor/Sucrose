@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-29-PLAN.md
-last_updated: "2026-12-07T21:22:09.511Z"
+stopped_at: Completed 05-30-PLAN.md
+last_updated: "2026-12-07T21:41:48.349Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 05 execution started
-state_head: 16278568e58c1b5cc51f45f9b4cd961206a171ce
+state_head: ddf636d999b55baf95528a8e8fccf95f208a500d
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 203
-  completed_plans: 199
+  completed_plans: 200
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 30 of 33
+Plan: 31 of 33
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 05 execution started
 Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -255,6 +255,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P27 | 16 min | 2 tasks | 13 files |
 | Phase 05 P28 | 12 min | 2 tasks | 7 files |
 | Phase 05 P29 | 24 min | 2 tasks | 16 files |
+| Phase 05 P30 | 13 min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -576,6 +577,7 @@ Recent decisions affecting current work:
 - [Phase 05]: The identity GUID is cached once per process in a static OnceLock (not on the worker); only the GUID is kept and it is never logged; the identity has no SHA-256 fallback (pure Rust md-5)
 - [Phase 05]: 05-28: the Search post is gated in StoreWorker::search by General.TelemetryData read when Searched arrives; the worker is not started with it off
 - [Phase 05]: 05-29: Report Theme uses the new key Portal.StorePage.MenuReport; a report the server would refuse ends Failed without the check
+- [Phase 05]: 05-30: the Store group of the Personal page reuses the legacy key Portal.Area.Store, so no new locale key was added
 
 ### Pending Todos
 
@@ -662,6 +664,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-07T21:21:37.369Z
-Stopped at: Completed 05-29-PLAN.md
+Last session: 2026-12-07T21:41:15.025Z
+Stopped at: Completed 05-30-PLAN.md
 Resume file: None
