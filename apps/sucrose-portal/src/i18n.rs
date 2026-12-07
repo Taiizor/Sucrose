@@ -752,6 +752,29 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity",
     // The language row.
     "Portal.GeneralSettingPage.ApplicationLanguage.MachineNote",
+    // The store page and card (Round B): legacy keys it shows, then the English-only keys of sucrose.en.yml.
+    "Portal.MainWindow.MenuLibraryTip",
+    "Portal.MainWindow.MenuStore",
+    "Portal.MainWindow.MenuStoreTip",
+    "Portal.Category.All",
+    "Portal.BrokenStorePage.TitleText",
+    "Portal.UnknownStorePage.TitleText",
+    "Portal.SearchStorePage.TitleText",
+    "Portal.SearchStorePage.DescriptionText",
+    "Portal.BrokenStorePage.DescriptionText",
+    "Portal.UnknownStorePage.DescriptionText",
+    "Portal.StorePage.Reload",
+    "Portal.StorePage.Categories",
+    "Portal.StorePage.Install",
+    "Portal.StorePage.Installing",
+    "Portal.StorePage.Added",
+    "Portal.StorePage.Failed",
+    "Portal.StorePage.DetailsMissing",
+    "Portal.StorePage.OfflineToast",
+    "Portal.StorePage.InstallFailedToast",
+    "Portal.StorePage.SaveFailedToast",
+    "Portal.StorePage.Installed",
+    "Portal.StorePage.InstalledStarted",
 ];
 
 #[cfg(test)]

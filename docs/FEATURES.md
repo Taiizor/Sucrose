@@ -109,8 +109,8 @@ Actions Close / Pause / Resume per condition; trigger after 5 consecutive 1 s po
 |---|---|---|
 | Soferity server | Protocol per D-022. | ⬜ |
 | GitHub server and personal access token | Removed (D-020). | ➖ |
-| `Store.json` / `Pattern.json`, cache TTL, offline/broken/unknown states | | ⬜ |
-| Categories, adult filter, search, pagination, previews | | ⬜ |
+| `Store.json` / `Pattern.json`, cache TTL, offline/broken/unknown states | Rust (Phase 5 Round B, 05-22 and 05-23, not marked until 05-33): the service reads both files into the legacy `Cache\Store` (05-22); the Portal's Store tab sends `StoreRefresh`, parses the index file the service names on the background executor and shows the Broken page (title and text of `BrokenStorePage`, WifiOff, Reload Store), the Unknown page (also for an index with no wallpaper) or the search-empty page (every wallpaper hidden by Unsafe Content), with a skeleton sidebar and grid on the first load; a reload keeps the previous grid until the new index arrives. The Portal makes no network request. The Broken and Unknown texts end with the reload sentence (`REPLACED_KEYS`), a behavior change. | ⬜ |
+| Categories, adult filter, search, pagination, previews | Rust (Phase 5 Round B, 05-23, categories, adult filter and pagination only; search and previews follow in 05-24): the sidebar lists All (House icon) and the categories that have wallpapers and, with Unsafe Content off, not only adult ones, sorted by their localized names (`Portal.Category.<key without spaces>`; the legacy icons of `Internal.CategoryIcons` ported to Lucide, Image by default); the grid shows `StorePagination` cards per page with the library's pagination bar and asks the service for the cards of the shown page only. Below a window width of 1000 px the sidebar shows only icons. Sorting compares the localized names without regard to letter case, which can differ from the .NET culture order for a few letters in some languages. | ⬜ |
 | Install flow (temp download, copy, `SucroseStore.json` marker, auto-start) | | ⬜ |
 | Report a theme (Soferity API) | GitHub issue template removed (D-020). | ⬜ |
 
