@@ -1395,57 +1395,11 @@ mod tests {
         }
     }
 
-    /// The prefixes of the English keys of Round B that wait for their 24 translations: 05-31 and 05-32 write them and empty
-    /// this list. Until then a Rust-only language file that lacks one of these keys is expected (the Portal shows the English
-    /// text), and `--check` still reports it.
-    const AWAITING_TRANSLATION: &[&str] = &[
-        "Portal.StorePage.",
-        "Portal.BrokenStorePage.",
-        "Portal.UnknownStorePage.",
-        "Portal.StoreCard.",
-        "Portal.ThemeReport.",
-    ];
-
-    /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].
-    fn is_awaiting_translation(problem: &str) -> bool {
-        let Some((_, rest)) = problem.split_once(": ") else {
-            return false;
-        };
-        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
-        else {
-            return false;
-        };
-        AWAITING_TRANSLATION.iter().any(|prefix| key.starts_with(prefix))
-    }
-
-    #[test]
-    fn an_awaited_translation_is_told_from_any_other_problem() {
-        let missing = "a Rust-only language file has every key of the English file";
-        assert!(is_awaiting_translation(&format!(
-            "sucrose.ar.yml: Portal.StorePage.Reload is missing ({missing})"
-        )));
-        assert!(is_awaiting_translation(&format!(
-            "sucrose.zh.yml: Portal.BrokenStorePage.DescriptionText is missing ({missing})"
-        )));
-        // Another key, another kind of problem and a file that is not a language file are not awaited.
-        assert!(!is_awaiting_translation(&format!(
-            "sucrose.ar.yml: Portal.LibraryPage.TryAgain is missing ({missing})"
-        )));
-        assert!(!is_awaiting_translation(
-            "sucrose.ar.yml: Portal.StorePage.Reload is the English text"
-        ));
-        assert!(!is_awaiting_translation("Portal.StorePage.Reload is missing"));
-    }
-
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found: Vec<String> = problems(&root, target)
-                .unwrap()
-                .into_iter()
-                .filter(|problem| !is_awaiting_translation(problem))
-                .collect();
+            let found = problems(&root, target).unwrap();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }
