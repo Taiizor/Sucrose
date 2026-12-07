@@ -953,6 +953,9 @@ impl PortalApp {
                 PortalEvent::StoreCard { card, ready } => {
                     self.store.update(cx, |store, cx| store.on_card(&card, ready, cx));
                 }
+                PortalEvent::StorePreview { card, ready } => {
+                    self.store.update(cx, |store, cx| store.on_preview(&card, ready, cx));
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

@@ -12,6 +12,7 @@
 
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -42,6 +43,9 @@ pub trait StoreFetch: Sync {
 
     /// Fills the cache folder of one card unless it is fresh.
     fn card(&self, category: &str, wallpaper: &WallpaperEntry, hours: u8) -> Result<CardOutcome, Stage>;
+
+    /// Makes the hover preview of one wallpaper available in `Cache/Store/Temporary` unless a fresh one is there.
+    fn preview(&self, category: &str, wallpaper: &WallpaperEntry, hours: u8) -> Result<PathBuf, Stage>;
 }
 
 /// The settings a store job reads when it starts.
@@ -70,6 +74,8 @@ struct State {
     queue: VecDeque<StoreCardRef>,
     /// The cards being fetched now, so a card is not queued twice.
     in_flight: Vec<StoreCardRef>,
+    /// The preview that waits for its turn: one only, a newer request replaces it.
+    preview: Option<StoreCardRef>,
     /// The index the last refresh showed; one byte that outlives the worker.
     shown: Option<IndexKind>,
     params: StoreParams,
@@ -107,6 +113,7 @@ impl StoreWorker {
                     refresh_waiting: 0,
                     queue: VecDeque::new(),
                     in_flight: Vec::new(),
+                    preview: None,
                     shown: None,
                     params: StoreParams {
                         hours: 3,
@@ -173,6 +180,30 @@ impl StoreWorker {
         }
     }
 
+    /// Queues the preview of one card. Only one preview waits at a time: a newer request replaces one that has not started
+    /// (the Portal has moved on to another card), and one that runs is finished (its file stays in the cache).
+    pub fn preview(&self, card: StoreCardRef, params: StoreParams) {
+        let refused = {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return;
+            }
+            state.params = params;
+            if let Some(replaced) = state.preview.replace(card) {
+                tracing::debug!(category = %replaced.category, key = %replaced.key, "a store preview was replaced by a newer one");
+            }
+            if self.ensure_running(&mut state) {
+                None
+            } else {
+                state.preview.take()
+            }
+        };
+        match refused {
+            None => self.shared.wake.notify_all(),
+            Some(card) => (self.report)(PortalEvent::StorePreview { card, ready: false }),
+        }
+    }
+
     /// The service closes: the worker ends after its current job and takes no new work.
     pub fn stop(&self) {
         lock(&self.shared).stopping = true;
@@ -219,6 +250,11 @@ pub fn take_cards(cards: Vec<StoreCardRef>) -> Vec<StoreCardRef> {
     kept
 }
 
+/// The card of a preview request when its names are not longer than the service accepts ([`MAX_STORE_NAME`] bytes).
+pub fn take_preview(card: StoreCardRef) -> Option<StoreCardRef> {
+    (card.category.len() <= MAX_STORE_NAME && card.key.len() <= MAX_STORE_NAME).then_some(card)
+}
+
 /// Queues the cards that are neither queued nor in flight and cuts the queue to [`MAX_QUEUED_CARDS`], oldest first.
 /// Returns how many were dropped.
 fn enqueue(state: &mut State, cards: Vec<StoreCardRef>) -> usize {
@@ -238,6 +274,11 @@ enum Job {
     },
     Cards {
         cards: Vec<StoreCardRef>,
+        hours: u8,
+        shown: Option<IndexKind>,
+    },
+    Preview {
+        card: StoreCardRef,
         hours: u8,
         shown: Option<IndexKind>,
     },
@@ -268,6 +309,14 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         if state.refresh_waiting > 0 {
             return Job::Refresh {
                 hours: state.params.hours,
+            };
+        }
+        // A hover waits for a person: its preview goes before the cards of the page.
+        if let Some(card) = state.preview.take() {
+            return Job::Preview {
+                card,
+                hours: state.params.hours,
+                shown: state.shown,
             };
         }
         if !state.queue.is_empty() {
@@ -322,6 +371,17 @@ fn run(shared: &Shared, make: &Make, report: &Report, idle: Duration) {
                 for _ in 0..answers.max(1) {
                     report(PortalEvent::StoreIndex(view));
                 }
+            }
+            Job::Preview { card, hours, shown } => {
+                if index.is_none() {
+                    index = load_shown(&*fetch, shown);
+                }
+                let ready = index
+                    .as_ref()
+                    .and_then(|index| index.find(&card.category, &card.key))
+                    .is_some_and(|wallpaper| fetch.preview(&card.category, wallpaper, hours).is_ok());
+                tracing::debug!(category = %card.category, key = %card.key, ready, "store preview");
+                report(PortalEvent::StorePreview { card, ready });
             }
             Job::Cards { cards, hours, shown } => {
                 if index.is_none() {
@@ -406,9 +466,7 @@ fn fetch_batch(
     hours: u8,
 ) -> Vec<CardResult> {
     let one = |card: &StoreCardRef| -> CardResult {
-        let wallpaper = index
-            .and_then(|index| index.categories.iter().find(|category| category.key == card.category))
-            .and_then(|category| category.wallpapers.iter().find(|wallpaper| wallpaper.key == card.key));
+        let wallpaper = index.and_then(|index| index.find(&card.category, &card.key));
         let Some(wallpaper) = wallpaper else {
             return CardResult {
                 ready: false,
@@ -512,6 +570,19 @@ impl StoreFetch for SystemStore {
             SystemTime::now(),
         )
     }
+
+    fn preview(&self, category: &str, wallpaper: &WallpaperEntry, hours: u8) -> Result<PathBuf, Stage> {
+        let layout = self.layout.as_ref().ok_or(Stage::Unknown)?;
+        sucrose_store::fetch_preview(
+            &self.client,
+            SOFERITY,
+            layout,
+            category,
+            wallpaper,
+            hours,
+            SystemTime::now(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -537,6 +608,7 @@ mod tests {
         active: AtomicU32,
         max_active: AtomicU32,
         fetched_cards: Mutex<Vec<String>>,
+        previews: Mutex<Vec<String>>,
     }
 
     /// A refresh that waits: it says it started and then blocks until the test lets it go.
@@ -613,6 +685,15 @@ mod tests {
                 .push(wallpaper.key.clone());
             Ok(CardOutcome { fetched: true })
         }
+
+        fn preview(&self, _category: &str, wallpaper: &WallpaperEntry, _hours: u8) -> Result<PathBuf, Stage> {
+            self.counters
+                .previews
+                .lock()
+                .expect("previews")
+                .push(wallpaper.key.clone());
+            Ok(PathBuf::from(format!("Preview-{}", wallpaper.key)))
+        }
     }
 
     struct Rig {
@@ -673,6 +754,18 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 PortalEvent::StoreCard { card, ready } => Some((card.key.clone(), *ready)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn preview_events(rig: &Rig) -> Vec<(String, bool)> {
+        rig.events
+            .lock()
+            .expect("events")
+            .iter()
+            .filter_map(|event| match event {
+                PortalEvent::StorePreview { card, ready } => Some((card.key.clone(), *ready)),
                 _ => None,
             })
             .collect()
@@ -870,6 +963,91 @@ mod tests {
             refs(0..2),
             "a card with a name that is too long is refused"
         );
+    }
+
+    #[test]
+    fn store_ops_a_newer_preview_replaces_one_that_waits() {
+        let (gate, started, release) = gate();
+        let rig = rig(Duration::from_secs(30), Some(gate), 3);
+        // The worker is busy with a refresh, so the previews wait.
+        rig.worker.refresh(params());
+        started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the fetch started");
+
+        rig.worker.preview(refs(0..1).remove(0), params());
+        rig.worker.preview(refs(1..2).remove(0), params());
+        release.send(()).expect("let the fetch go");
+
+        wait_until("the preview answer", || preview_events(&rig).len() == 1);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            preview_events(&rig),
+            [("k1".to_owned(), true)],
+            "only the newest was fetched"
+        );
+        assert_eq!(*rig.counters.previews.lock().expect("previews"), ["k1"]);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_preview_of_a_card_the_index_does_not_list_is_not_ready() {
+        let rig = rig(Duration::from_secs(30), None, 1);
+        rig.worker.preview(
+            StoreCardRef {
+                category: "C".to_owned(),
+                key: "missing".to_owned(),
+            },
+            params(),
+        );
+        wait_until("the answer", || preview_events(&rig).len() == 1);
+        assert_eq!(preview_events(&rig), [("missing".to_owned(), false)]);
+        assert!(rig.counters.previews.lock().expect("previews").is_empty());
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_preview_goes_before_the_cards_that_wait() {
+        let (gate, started, release) = gate();
+        let rig = rig(Duration::from_secs(30), Some(gate), 8);
+        rig.worker.refresh(params());
+        started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the fetch started");
+        rig.worker.cards(refs(0..8), params());
+        rig.worker.preview(refs(5..6).remove(0), params());
+        release.send(()).expect("let the fetch go");
+
+        wait_until("all answers", || {
+            card_events(&rig).len() == 8 && preview_events(&rig).len() == 1
+        });
+        let order: Vec<&'static str> = rig
+            .events
+            .lock()
+            .expect("events")
+            .iter()
+            .filter_map(|event| match event {
+                PortalEvent::StorePreview { .. } => Some("preview"),
+                PortalEvent::StoreCard { .. } => Some("card"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order.first(),
+            Some(&"preview"),
+            "the preview answers before the first card"
+        );
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_preview_request_with_a_name_that_is_too_long_is_refused() {
+        let long = StoreCardRef {
+            category: "C".repeat(MAX_STORE_NAME + 1),
+            key: "k".to_owned(),
+        };
+        assert!(take_preview(long).is_none());
+        assert!(take_preview(refs(0..1).remove(0)).is_some());
     }
 
     #[test]

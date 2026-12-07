@@ -3,6 +3,8 @@
 //! direction. A card whose details the service could not load shows a 2 px ring in the destructive color and a
 //! `TriangleAlert` glyph in the circle where the install control goes; the install control itself arrives with 05-26.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,7 +13,7 @@ use gpui_kit::*;
 use crate::{
     i18n::tr,
     library::{
-        card::{Thumb, cover_layer, title_strip},
+        card::{HoverHandler, Thumb, cover_layer, strip_visible, title_strip},
         layout::CARD_HEIGHT,
     },
     theme::Mirror as _,
@@ -45,6 +47,14 @@ pub struct StoreCardData {
     pub body: Body,
     /// The cover, in the states the library thumbnails have.
     pub thumb: Thumb,
+    /// The animated preview that plays on this card, above the cover. It is painted with the element id
+    /// `("store-card-preview", index)`: the id is what makes GPUI advance the frames of a multi-frame image (and, with reduced
+    /// motion, keep the first frame).
+    pub preview: Option<Arc<RenderImage>>,
+    /// Whether the strip hides while the preview plays (`StorePreviewHide`).
+    pub preview_hide: bool,
+    /// What the pointer entering or leaving the card does (the hover preview).
+    pub on_hover: HoverHandler,
 }
 
 /// The card for `data`, `width` wide.
@@ -58,9 +68,13 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
         _ => data.thumb,
     };
     let strip = match &data.body {
-        Body::Ready(text) => Some(title_strip(&text.title, text.description.as_ref(), Some(index))),
-        Body::Waiting | Body::DetailsMissing => None,
+        Body::Ready(text) if strip_visible(data.preview.is_some(), data.preview_hide) => Some(
+            title_strip(&text.title, text.description.as_ref(), Some(index))
+                .debug_selector(move || format!("store-card-strip-{index}")),
+        ),
+        Body::Ready(_) | Body::Waiting | Body::DetailsMissing => None,
     };
+    let on_hover = data.on_hover;
     let label = match &data.body {
         Body::Ready(text) => Some(text.title.clone()),
         Body::Waiting | Body::DetailsMissing => None,
@@ -84,6 +98,7 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
         .bg(theme.secondary)
         .overflow_hidden()
         .role(Role::Image)
+        .on_hover(move |hovered, window, cx| on_hover(*hovered, window, cx))
         .when_some(label, |card, label| card.aria_label(label))
         .when_some(reason.clone(), |card, reason| {
             // The accessible description and the tooltip say why the card has no title.
@@ -91,6 +106,18 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
                 .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
         })
         .child(cover_layer(cover, theme))
+        // The preview plays above the static cover, which stays underneath.
+        .when_some(data.preview, |card, image| {
+            card.child(
+                img(image)
+                    .id(("store-card-preview", index))
+                    .debug_selector(move || format!("store-card-preview-{index}"))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
         .children(strip)
         .when(missing, |card| {
             // The install control is a circle at the top end; here it shows the warning glyph and does nothing.

@@ -334,3 +334,51 @@ fn live_store_reads_a_csharp_written_cache() {
         "no seeded file was rewritten or removed"
     );
 }
+
+#[test]
+#[ignore = "reads the real store server"]
+fn live_store_preview_downloads_one_gif() {
+    if !service_runs("live_store_preview_downloads_one_gif") {
+        return;
+    }
+    let service = service("store-live-preview", 3, Some("info,sucrose=debug"));
+    let layout = CacheLayout::new(&service.dir.join("Cache"));
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    portal.request(&PortalRequest::StoreRefresh);
+    let view = wait_for_index(&portal);
+    assert_eq!(view.stage, StoreStageView::Full, "{view:?}");
+    let index = read_shown(&layout, &view);
+    let card = first_cards(&index, 1).remove(0);
+    let live = index
+        .find(&card.category, &card.key)
+        .map(|wallpaper| wallpaper.live.clone())
+        .expect("the card is in the index");
+
+    portal.request(&PortalRequest::StorePreview { card: card.clone() });
+    let (answered, ready) = wait_for(&portal, "StorePreview", |event| match event {
+        PortalEvent::StorePreview { card, ready } => Some((card.clone(), *ready)),
+        _ => None,
+    });
+
+    assert_eq!(answered, card);
+    assert!(ready, "the preview was fetched");
+    let file = layout.temporary_dir().join(format!(
+        "Preview-{}-{}-{live}",
+        sucrose_store::sanitize_file_name(&card.category),
+        sucrose_store::sanitize_file_name(&card.key)
+    ));
+    let bytes = fs::read(&file).expect("the preview file is in Cache/Store/Temporary");
+    assert!(bytes.starts_with(b"GIF8"), "a GIF file: {} bytes", bytes.len());
+    let stamp = modified(&file);
+
+    // A second request within the TTL uses the file as it is.
+    portal.request(&PortalRequest::StorePreview { card });
+    let (_, again) = wait_for(&portal, "the second StorePreview", |event| match event {
+        PortalEvent::StorePreview { card, ready } => Some((card.clone(), *ready)),
+        _ => None,
+    });
+    assert!(again);
+    assert_eq!(modified(&file), stamp, "a fresh preview is not fetched again");
+    let log = service_log(&service);
+    assert!(log.contains("store preview"), "{log}");
+}

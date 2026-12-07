@@ -14,7 +14,8 @@ use std::{
 use fake_server::{FakeServer, Route};
 use sucrose_http::Client;
 use sucrose_store::{
-    CacheLayout, IndexKind, Stage, WallpaperEntry, classify, fetch_card, fetch_index, parse_index, read_index,
+    CacheLayout, IndexKind, Stage, WallpaperEntry, classify, fetch_card, fetch_index, fetch_preview, parse_index,
+    read_index,
 };
 
 /// The trimmed live Pattern list: Abstract, Ambience and Animals with three wallpapers each, and Tavern with three adult ones.
@@ -649,5 +650,103 @@ fn a_csharp_written_cache_is_used_as_it_is() {
     assert_eq!(
         read_index(&layout.index_file(IndexKind::Pattern)).expect("index"),
         parse_index(PATTERN).expect("fixture")
+    );
+}
+
+#[test]
+fn a_preview_is_kept_while_fresh_and_refused_when_unsafe() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let preview_path = "/Store/src/Abstract/Firewatch%20Tower-1/preview.gif";
+    let server = FakeServer::start(vec![(preview_path, Route::ok(b"GIF89a-bytes".to_vec()))]);
+    let client = Client::for_test(&server.url());
+    let now = SystemTime::now();
+
+    let file = fetch_preview(&client, &server.url(), &layout, &category, &wallpaper, 3, now).expect("fetched");
+
+    assert_eq!(requested(&server), [preview_path]);
+    assert_eq!(
+        file,
+        layout
+            .temporary_dir()
+            .join("Preview-Abstract-Firewatch Tower-1-preview.gif")
+    );
+    assert_eq!(fs::read(&file).expect("the preview"), b"GIF89a-bytes");
+
+    // Younger than the hours: used as it is, no request.
+    let again = fetch_preview(&client, &server.url(), &layout, &category, &wallpaper, 3, now).expect("kept");
+    assert_eq!(again, file);
+    assert_eq!(server.requests().len(), 1, "a fresh preview makes no request");
+
+    // Older than the hours: fetched again.
+    set_modified(&file, hours_ago(5));
+    fetch_preview(&client, &server.url(), &layout, &category, &wallpaper, 3, now).expect("fetched again");
+    assert_eq!(server.requests().len(), 2);
+
+    // Names that could leave the cache or the server folder are refused before any request.
+    let with = |change: &dyn Fn(&mut WallpaperEntry)| {
+        let mut entry = wallpaper.clone();
+        change(&mut entry);
+        entry
+    };
+    for live in ["", "..", "../x.gif", "a/b.gif", "a\\b.gif", "c:x.gif"] {
+        let entry = with(&|entry| entry.live = live.to_owned());
+        assert_eq!(
+            fetch_preview(&client, &server.url(), &layout, &category, &entry, 3, now),
+            Err(Stage::Unknown),
+            "live {live:?}"
+        );
+    }
+    for source in ["", "src/../../x", "src\\Abstract"] {
+        let entry = with(&|entry| entry.source = source.to_owned());
+        assert_eq!(
+            fetch_preview(&client, &server.url(), &layout, &category, &entry, 3, now),
+            Err(Stage::Unknown),
+            "source {source:?}"
+        );
+    }
+    for category in ["", "..", "a/b"] {
+        assert_eq!(
+            fetch_preview(&client, &server.url(), &layout, category, &wallpaper, 3, now),
+            Err(Stage::Unknown),
+            "category {category:?}"
+        );
+    }
+    assert_eq!(server.requests().len(), 2, "none of those reached the server");
+}
+
+#[test]
+fn a_preview_over_the_cap_or_that_fails_leaves_no_file() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let preview_path = "/Store/src/Abstract/Firewatch%20Tower-1/preview.gif";
+    let now = SystemTime::now();
+
+    // The server declares more than 64 MiB: refused before the body is read.
+    let server = FakeServer::start(vec![(
+        preview_path,
+        Route::truncated(b"x".to_vec(), (sucrose_store::PREVIEW_CAP + 1) as usize),
+    )]);
+    let client = Client::for_test(&server.url());
+    assert!(fetch_preview(&client, &server.url(), &layout, &category, &wallpaper, 3, now).is_err());
+    let leftovers = fs::read_dir(layout.temporary_dir())
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(leftovers, 0, "no preview and no part file is left");
+
+    // An error status is Unknown and leaves nothing either.
+    let server = FakeServer::start(vec![(preview_path, Route::status(404))]);
+    let client = Client::for_test(&server.url());
+    assert_eq!(
+        fetch_preview(&client, &server.url(), &layout, &category, &wallpaper, 3, now),
+        Err(Stage::Unknown)
+    );
+    assert_eq!(
+        fs::read_dir(layout.temporary_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0
     );
 }

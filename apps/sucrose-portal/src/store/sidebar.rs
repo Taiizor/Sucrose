@@ -55,6 +55,53 @@ pub struct Item {
 /// What a click on a row does: it gets the category key, `None` for "All".
 pub type SelectHandler = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
+/// A key the sidebar answers while it has the keyboard focus (UI-SPEC Keyboard): the whole list is one tab stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Home,
+    End,
+    Enter,
+}
+
+impl Key {
+    /// The key a GPUI key name stands for.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            "home" => Some(Self::Home),
+            "end" => Some(Self::End),
+            "enter" => Some(Self::Enter),
+            _ => None,
+        }
+    }
+}
+
+/// What a key does in the sidebar.
+pub type KeyHandler = Rc<dyn Fn(Key, &mut Window, &mut App)>;
+
+/// The row the keyboard cursor is on after `key`, from row `current` of `len` rows: Up and Down move one row and stop at the
+/// ends, Home and End jump, Enter stays where it is.
+pub fn step(key: Key, current: usize, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    match key {
+        Key::Up => current.saturating_sub(1).min(last),
+        Key::Down => (current + 1).min(last),
+        Key::Home => 0,
+        Key::End => last,
+        Key::Enter => current.min(last),
+    }
+}
+
+/// The keyboard of the sidebar: its focus handle, the row the cursor is on while the sidebar has the focus, and what a key does.
+pub struct Keyboard<'a> {
+    pub focus: &'a FocusHandle,
+    pub cursor: Option<usize>,
+    pub on_key: &'a KeyHandler,
+}
+
 /// The Lucide icon of a category: the legacy icon of `Internal.CategoryIcons` ported to the nearest Lucide drawing; a
 /// category the legacy map does not know gets Image (the legacy default icon was a wallpaper).
 pub fn icon_for(category: &str) -> IconName {
@@ -162,6 +209,7 @@ fn row(
     position: usize,
     item: &Item,
     selected: bool,
+    cursor: bool,
     collapsed: bool,
     on_select: &SelectHandler,
     cx: &App,
@@ -187,6 +235,10 @@ fn row(
         row = row
             .bg(theme.secondary_active)
             .debug_selector(|| "store-category-selected".to_string());
+    }
+    if cursor {
+        // The keyboard cursor: the same 2 px accent ring the focused cards have.
+        row = row.border_2().border_color(theme.primary);
     }
     let icon = Icon::new(item.icon).with_size(px(16.)).text_color(theme.foreground);
     let content = if collapsed {
@@ -228,8 +280,9 @@ fn row(
 }
 
 /// The sidebar: a secondary surface at 55 % with a 1 px border on its end edge, scrolling when the rows do not fit.
-fn frame(width: f32, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+fn frame(width: f32, rows: Vec<AnyElement>, keyboard: Option<Keyboard<'_>>, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let keys = keyboard.map(|keyboard| (keyboard.focus.clone(), Rc::clone(keyboard.on_key)));
     v_flex()
         .debug_selector(|| "store-sidebar".to_string())
         .flex_none()
@@ -245,6 +298,16 @@ fn frame(width: f32, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
                 .overflow_y_scroll()
                 .gap_1()
                 .p_2()
+                .when_some(keys, |list, (focus, on_key)| {
+                    list.track_focus(&focus)
+                        .tab_stop(true)
+                        .on_key_down(move |event, window, cx| {
+                            if let Some(key) = Key::from_key(&event.keystroke.key) {
+                                cx.stop_propagation();
+                                on_key(key, window, cx);
+                            }
+                        })
+                })
                 .children(rows),
         )
         .into_any_element()
@@ -257,8 +320,10 @@ pub fn render(
     collapsed: bool,
     width: f32,
     on_select: &SelectHandler,
+    keyboard: Keyboard<'_>,
     cx: &App,
 ) -> AnyElement {
+    let cursor = keyboard.cursor;
     let rows = items
         .iter()
         .enumerate()
@@ -267,13 +332,14 @@ pub fn render(
                 position,
                 item,
                 item.key.as_deref() == selected,
+                cursor == Some(position),
                 collapsed,
                 on_select,
                 cx,
             )
         })
         .collect();
-    frame(width, rows, cx)
+    frame(width, rows, Some(keyboard), cx)
 }
 
 /// The sidebar of the first load: skeleton rows and no text.
@@ -288,7 +354,7 @@ pub fn skeleton(width: f32, cx: &App) -> AnyElement {
                 .into_any_element()
         })
         .collect();
-    frame(width, rows, cx)
+    frame(width, rows, None, cx)
 }
 
 #[cfg(test)]
@@ -321,6 +387,29 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn store_sidebar_keys_move_one_row_jump_and_stop_at_the_ends() {
+        use super::{Key, step};
+        assert_eq!(step(Key::Down, 0, 5), 1);
+        assert_eq!(step(Key::Down, 4, 5), 4, "Down stops at the last row");
+        assert_eq!(step(Key::Up, 3, 5), 2);
+        assert_eq!(step(Key::Up, 0, 5), 0, "Up stops at the first row");
+        assert_eq!(step(Key::Home, 3, 5), 0);
+        assert_eq!(step(Key::End, 1, 5), 4);
+        assert_eq!(step(Key::Enter, 2, 5), 2);
+        assert_eq!(step(Key::Down, 0, 0), 0, "an empty list has no row to move to");
+        for (name, key) in [
+            ("up", Key::Up),
+            ("down", Key::Down),
+            ("home", Key::Home),
+            ("end", Key::End),
+            ("enter", Key::Enter),
+        ] {
+            assert_eq!(Key::from_key(name), Some(key));
+        }
+        assert_eq!(Key::from_key("tab"), None, "Tab leaves the list");
     }
 
     #[test]

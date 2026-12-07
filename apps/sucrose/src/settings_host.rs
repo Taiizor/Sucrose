@@ -567,6 +567,8 @@ fn view_of(settings: &Settings) -> PortalSettings {
         user_agent: clip(&shown_user_agent(&settings.general.user_agent)),
         store_adult: settings.portal.store_adult,
         store_pagination: settings.portal.store_pagination,
+        store_preview: settings.portal.store_preview,
+        store_preview_hide: settings.portal.store_preview_hide,
     }
 }
 
@@ -661,6 +663,20 @@ mod tests {
                 "{invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_view_reports_the_store_preview_settings() {
+        let mut settings = Settings::default();
+        let shown = view_of(&settings);
+        assert!(
+            !shown.store_preview && !shown.store_preview_hide,
+            "both are off by default"
+        );
+        settings.portal.store_preview = true;
+        settings.portal.store_preview_hide = true;
+        let shown = view_of(&settings);
+        assert!(shown.store_preview && shown.store_preview_hide);
     }
 
     #[test]

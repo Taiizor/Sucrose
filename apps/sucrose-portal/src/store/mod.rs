@@ -42,8 +42,10 @@ use crate::{
     i18n::{applied_locale, tr},
     ipc::ServiceLink,
     library::{
-        card::Thumb,
-        grid, layout, pagination, thumb_for,
+        card::{HoverHandler, Thumb},
+        grid, layout, pagination,
+        preview::{Finish, HOVER_DWELL, PreviewState, load_preview},
+        thumb_for,
         thumbs::{
             Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail,
         },
@@ -74,6 +76,10 @@ struct StoreSettings {
     adaptive_layout: usize,
     /// The gap between cards.
     margin: f32,
+    /// Whether a card the pointer rests on plays its preview (`StorePreview`).
+    preview: bool,
+    /// Whether the title strip hides while a preview plays (`StorePreviewHide`).
+    preview_hide: bool,
 }
 
 impl StoreSettings {
@@ -83,6 +89,8 @@ impl StoreSettings {
             pagination: usize::from(settings.store_pagination).clamp(1, 100),
             adaptive_layout: usize::from(settings.adaptive_layout),
             margin: f32::from(settings.adaptive_margin),
+            preview: settings.store_preview,
+            preview_hide: settings.store_preview_hide,
         }
     }
 }
@@ -115,6 +123,17 @@ struct Details {
     description: Option<String>,
     cover: PathBuf,
     modified: Option<SystemTime>,
+}
+
+/// A preview decode that waits for a free decode slot.
+struct PreviewJob {
+    folder: String,
+    path: PathBuf,
+}
+
+/// The name a card's preview state is keyed by: `<category>/<key>` (a category never holds a separator).
+fn folder_of(category: &str, key: &str) -> String {
+    format!("{category}/{key}")
 }
 
 /// What the page knows of one card.
@@ -188,6 +207,18 @@ pub struct StoreView {
     /// Bumped whenever what is listed is asked for again, so a search result for an older query or category is dropped.
     search_generation: u64,
     search_task: Option<Task<()>>,
+    /// The single live hover preview; its frames never enter `cache` (they are not covers).
+    preview: PreviewState<Arc<RenderImage>>,
+    /// The dwell timer of the card the pointer rests on; dropping it cancels the wait.
+    preview_timer: Option<Task<()>>,
+    /// The preview decode that waits for a decode slot.
+    preview_job: Option<PreviewJob>,
+    /// Cards whose preview could not be fetched or decoded, so the page does not try (and log) them again.
+    preview_failed: HashSet<String>,
+    _visibility: Subscription,
+    /// The focus of the category sidebar, which is one tab stop, and the row its keyboard cursor is on while it has the focus.
+    sidebar_focus: FocusHandle,
+    sidebar_cursor: Option<usize>,
     /// How many wallpapers the category shows with the adult setting.
     count: usize,
     /// The page shown, counted from 1.
@@ -222,6 +253,13 @@ impl StoreView {
                 this.jump_to_typed(window, cx);
             }
         });
+        // A window that is no longer visible shows no preview.
+        let weak = cx.weak_entity();
+        let visibility = window.observe_window_visibility(move |visibility, _, cx| {
+            if !visibility.is_visible() {
+                weak.update(cx, |this, cx| this.stop_preview(cx)).ok();
+            }
+        });
         Self {
             link,
             layout,
@@ -237,6 +275,13 @@ impl StoreView {
             hits: None,
             search_generation: 0,
             search_task: None,
+            preview: PreviewState::Idle,
+            preview_timer: None,
+            preview_job: None,
+            preview_failed: HashSet::new(),
+            _visibility: visibility,
+            sidebar_focus: cx.focus_handle(),
+            sidebar_cursor: None,
             count: 0,
             page: 1,
             cards: Vec::new(),
@@ -372,6 +417,7 @@ impl StoreView {
         );
         self.index = Some(Arc::new(index));
         self.phase = Phase::Ready;
+        self.preview_failed.clear();
         self.rebuild_rows();
         self.relist(true, cx);
         cx.notify();
@@ -536,6 +582,9 @@ impl StoreView {
         self.release_covers(cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.ask_cards();
+        if self.shown {
+            self.log_page();
+        }
     }
 
     /// Sends the cards of the page in one request.
@@ -549,6 +598,8 @@ impl StoreView {
 
     /// Drops every cover from the cache and from GPUI's image atlas, and forgets what was wanted.
     fn release_covers(&mut self, cx: &mut Context<Self>) {
+        // The preview belongs to a card of the page that goes: its frames leave the atlas with the covers.
+        self.stop_preview(cx);
         let images = self.cache.drain();
         atlas::release_images(cx, images);
         self.wanted.clear();
@@ -564,6 +615,29 @@ impl StoreView {
         self.category = category;
         self.page = 1;
         self.relist(false, cx);
+        cx.notify();
+    }
+
+    /// The row of the sidebar that shows the category on show.
+    fn selected_row(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|row| row.key.as_deref() == self.category.as_deref())
+            .unwrap_or(0)
+    }
+
+    /// A key reached the sidebar: Up, Down, Home and End move the keyboard cursor, Enter selects the row it is on.
+    fn on_sidebar_key(&mut self, key: sidebar::Key, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let current = self.sidebar_cursor.unwrap_or_else(|| self.selected_row());
+        let next = sidebar::step(key, current, self.rows.len());
+        self.sidebar_cursor = Some(next);
+        if key == sidebar::Key::Enter {
+            let category = self.rows[next].key.clone();
+            self.select_category(category, cx);
+        }
         cx.notify();
     }
 
@@ -596,6 +670,10 @@ impl StoreView {
             return;
         }
         let old = std::mem::replace(&mut self.settings, new.clone());
+        // Turning Store Preview off ends a playing preview at once; Hide Details is read when the card is drawn.
+        if old.preview && !new.preview {
+            self.stop_preview(cx);
+        }
         if self.index.is_some() && (old.adult != new.adult || old.pagination != new.pagination) {
             if old.adult != new.adult {
                 self.rebuild_rows();
@@ -698,8 +776,24 @@ impl StoreView {
         self.pump(cx);
     }
 
-    /// Starts decodes while a slot is free.
+    /// Starts decodes while a slot is free: the preview of the hovered card first, then the covers.
     fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.preview_job.is_some()
+            && self.queue.reserve()
+            && let Some(PreviewJob { folder, path }) = self.preview_job.take()
+        {
+            let bucket = self.bucket;
+            let decode_path = path.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { load_preview(&decode_path, bucket) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| this.on_preview_decoded(&folder, &path, result, cx))
+                    .ok();
+            })
+            .detach();
+        }
         while let Some(key) = self.queue.next() {
             let (path, bucket) = (key.path.clone(), key.bucket);
             let task = cx
@@ -733,26 +827,231 @@ impl StoreView {
         cx.notify();
     }
 
-    /// The cards of the page, ready to draw.
-    fn card_data(&self) -> Vec<StoreCardData> {
+    /// The pointer entered (`true`) or left (`false`) the card `category`/`key`: with Store Preview on, a card the pointer rests on
+    /// for [`HOVER_DWELL`] asks the service for its preview and plays it; leaving releases it.
+    fn hover_card(&mut self, category: &str, key: &str, hovered: bool, cx: &mut Context<Self>) {
+        let folder = folder_of(category, key);
+        if !hovered {
+            let released = self.preview.leave(&folder);
+            self.after_preview_change(released, cx);
+            return;
+        }
+        // Values only in these lines: no category, key, title or path reaches the log (T-03-63).
+        if !self.settings.preview {
+            tracing::debug!(reason = "preview switched off", "store hover preview not started");
+            return;
+        }
+        if !self.shown || self.phase != Phase::Ready {
+            tracing::debug!(reason = "store page not ready", "store hover preview not started");
+            return;
+        }
+        if self.preview.folder() == Some(folder.as_str()) {
+            tracing::debug!(reason = "already this card", "store hover preview not started");
+            return;
+        }
+        let known = self.cards.iter().any(|entry| {
+            entry.category == category
+                && entry.key == key
+                && entry.request.is_some()
+                && matches!(entry.state, CardState::Ready(_))
+        });
+        if !known {
+            tracing::debug!(reason = "card not ready", "store hover preview not started");
+            return;
+        }
+        if self.preview_failed.contains(&folder) {
+            tracing::debug!(reason = "preview failed before", "store hover preview not started");
+            return;
+        }
+        // Another card's preview is released before this one starts.
+        let released = self.preview.hover(&folder);
+        let timer = cx.background_executor().timer(HOVER_DWELL);
+        self.preview_timer = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| this.on_dwell(&folder, cx)).ok();
+        }));
+        self.after_preview_change(released, cx);
+    }
+
+    /// Stops the preview wherever it stands (waiting, fetching, decoding or playing) and releases its frames from GPUI's atlas.
+    /// A result that is still on its way ends as a stale one and is released too.
+    fn stop_preview(&mut self, cx: &mut Context<Self>) {
+        let released = self.preview.stop();
+        self.after_preview_change(released, cx);
+    }
+
+    /// Releases `released` from GPUI's atlas, drops a decode request nothing waits for any more and redraws.
+    fn after_preview_change(&mut self, released: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        if let Some(image) = released {
+            atlas::release_image(cx, image);
+        }
+        if !matches!(self.preview, PreviewState::Waiting { .. }) {
+            self.preview_timer = None;
+        }
+        if !matches!(self.preview, PreviewState::Decoding { .. }) {
+            self.preview_job = None;
+        }
+        cx.notify();
+    }
+
+    /// The pointer rested on the card of `folder` for the whole dwell: the service is asked for its preview file.
+    fn on_dwell(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if !self.preview.dwell_elapsed(folder) {
+            tracing::debug!(
+                reason = "pointer left during the dwell",
+                "store hover preview not started"
+            );
+            return;
+        }
+        let card = self
+            .cards
+            .iter()
+            .find(|entry| folder_of(&entry.category, &entry.key) == folder)
+            .and_then(|entry| entry.request.clone());
+        match card {
+            Some(card) => self.link.send(PortalRequest::StorePreview { card }),
+            // The card went away during the dwell.
+            None => {
+                tracing::debug!(reason = "card left during the dwell", "store hover preview not started");
+                let released = self.preview.leave(folder);
+                self.after_preview_change(released, cx);
+            }
+        }
+    }
+
+    /// The service answered a preview request: with `ready` the file is in the cache and is decoded, otherwise the card keeps its
+    /// cover. An answer for a card the pointer has left is ignored.
+    pub fn on_preview(&mut self, card: &StoreCardRef, ready: bool, cx: &mut Context<Self>) {
+        let folder = folder_of(&card.category, &card.key);
+        if !matches!(&self.preview, PreviewState::Decoding { folder: waiting } if *waiting == folder) {
+            tracing::debug!("a store preview answer for a card the pointer left");
+            return;
+        }
+        let path = self
+            .index
+            .as_ref()
+            .and_then(|index| index.find(&card.category, &card.key))
+            .and_then(|wallpaper| self.layout.preview_file(&card.category, &card.key, &wallpaper.live))
+            .filter(|_| ready);
+        match path {
+            Some(path) => {
+                self.preview_job = Some(PreviewJob { folder, path });
+                self.pump(cx);
+            }
+            None => {
+                tracing::debug!(reason = "service has no preview", "store hover preview not started");
+                self.preview_failed.insert(folder.clone());
+                let released = match self.preview.finished(&folder, None) {
+                    Finish::Stale(image) => image,
+                    Finish::Playing | Finish::Failed => None,
+                };
+                self.after_preview_change(released, cx);
+            }
+        }
+    }
+
+    /// The preview decode of `folder` ended. A result the pointer has moved away from is released at once.
+    fn on_preview_decoded(
+        &mut self,
+        folder: &str,
+        path: &Path,
+        result: anyhow::Result<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue.unreserve();
+        let image = match result {
+            Ok(image) => Some(image),
+            Err(error) => {
+                // The card keeps its cover and shows no message; the path stays out of info.
+                tracing::warn!(%error, "a store preview could not be decoded");
+                tracing::debug!(path = %path.display(), "store preview not decoded");
+                self.preview_failed.insert(folder.to_owned());
+                None
+            }
+        };
+        let frames = image.as_ref().map(|image| image.frame_count());
+        let stale = match self.preview.finished(folder, image) {
+            Finish::Stale(image) => {
+                tracing::debug!("store preview decoded for a card the pointer left");
+                image
+            }
+            Finish::Playing => {
+                tracing::debug!(
+                    frames = frames.unwrap_or_default(),
+                    reduce_motion = cx.reduce_motion(),
+                    "store preview playing"
+                );
+                None
+            }
+            Finish::Failed => None,
+        };
+        self.after_preview_change(stale, cx);
+        self.pump(cx);
+    }
+
+    /// The page shown and what the Portal holds for it, at debug level: the lines `cargo xtask measure --portal-log` splits a
+    /// store browsing series into rounds by (the library logs the same fields).
+    fn log_page(&self) {
+        // The memory reading costs a heap walk and a DXGI query, so only a run that logs it pays (UI-07 diagnosis).
+        let memory = if tracing::enabled!(tracing::Level::DEBUG) {
+            sucrose_platform::memory_detail()
+        } else {
+            sucrose_platform::MemoryDetail::default()
+        };
+        let mib = |bytes: Option<u64>| bytes.map(|bytes| bytes / (1024 * 1024));
+        tracing::debug!(
+            page = self.page,
+            pages = self.pages(),
+            thumbs = self.cache.len(),
+            thumb_bytes = self.cache.total_bytes(),
+            preview_playing = matches!(self.preview, PreviewState::Playing { .. }),
+            heap_allocated_mb = mib(memory.heap_allocated),
+            heap_committed_mb = mib(memory.heap_committed),
+            gpu_local_mb = mib(memory.gpu_local),
+            gpu_non_local_mb = mib(memory.gpu_non_local),
+            "page shown"
+        );
+    }
+
+    /// The cards of the page, ready to draw. `this` is the page the pointer events go back to.
+    fn card_data(&self, this: &WeakEntity<Self>) -> Vec<StoreCardData> {
         self.cards
             .iter()
             .enumerate()
-            .map(|(index, entry)| match &entry.state {
+            .map(|(index, entry)| {
+                let (category, key) = (entry.category.clone(), entry.key.clone());
+                let view = this.clone();
+                let on_hover: HoverHandler = Rc::new(move |hovered, _, cx| {
+                    view.update(cx, |view, cx| view.hover_card(&category, &key, hovered, cx))
+                        .ok();
+                });
+                let preview = self.preview.image_of(&folder_of(&entry.category, &entry.key)).cloned();
+                (index, entry, on_hover, preview)
+            })
+            .map(|(index, entry, on_hover, preview)| match &entry.state {
                 CardState::Waiting => StoreCardData {
                     index,
                     body: Body::Waiting,
                     thumb: Thumb::Loading,
+                    preview,
+                    preview_hide: self.settings.preview_hide,
+                    on_hover,
                 },
                 CardState::Missing => StoreCardData {
                     index,
                     body: Body::DetailsMissing,
                     thumb: Thumb::Idle,
+                    preview,
+                    preview_hide: self.settings.preview_hide,
+                    on_hover,
                 },
                 CardState::Ready(details) => {
                     let key = self.thumb_key(details);
                     StoreCardData {
                         index,
+                        preview,
+                        preview_hide: self.settings.preview_hide,
+                        on_hover,
                         body: Body::Ready(Text {
                             title: SharedString::from(details.title.clone()),
                             description: details.description.clone().map(SharedString::from),
@@ -937,7 +1236,7 @@ impl StoreView {
             let columns = layout::columns(content_width, settings.margin, settings.adaptive_layout);
             self.request_visible(columns, window, cx);
             page_grid(
-                self.card_data(),
+                self.card_data(&cx.entity().downgrade()),
                 content_width,
                 settings.margin,
                 settings.adaptive_layout,
@@ -949,12 +1248,29 @@ impl StoreView {
         let on_select: sidebar::SelectHandler = Rc::new(move |category, _, cx| {
             this.update(cx, |view, cx| view.select_category(category, cx)).ok();
         });
+        let on_key: sidebar::KeyHandler = {
+            let this = cx.entity().downgrade();
+            Rc::new(move |key, _, cx| {
+                this.update(cx, |view, cx| view.on_sidebar_key(key, cx)).ok();
+            })
+        };
+        // The keyboard cursor shows only while the sidebar has the focus, starting on the row of the category on show.
+        let focused = self.sidebar_focus.is_focused(window);
+        if !focused {
+            self.sidebar_cursor = None;
+        }
+        let cursor = focused.then(|| self.sidebar_cursor.unwrap_or_else(|| self.selected_row()));
         let sidebar = sidebar::render(
             &self.rows,
             self.category.as_deref(),
             sidebar::collapsed(window_width),
             side,
             &on_select,
+            sidebar::Keyboard {
+                focus: &self.sidebar_focus,
+                cursor,
+                on_key: &on_key,
+            },
             cx,
         );
         let pages = self.pages();
@@ -1014,7 +1330,7 @@ mod tests {
     };
     use sucrose_store::{CacheLayout, IndexKind};
 
-    use super::{CardState, Phase, StoreView, read_details};
+    use super::{CardState, HOVER_DWELL, Phase, StoreView, read_details};
     use crate::{i18n, ipc::ServiceLink, library::thumbs::CACHE_IMAGES, theme};
 
     /// A scratch folder of this test process that starts empty and is removed on drop: two runs at the same time never touch
@@ -1494,6 +1810,376 @@ mod tests {
         assert_eq!(view.read_with(window, |view, _| view.query().to_owned()), "tavern");
     }
 
+    /// A three-frame GIF under the name the service leaves a card's preview with.
+    fn write_preview(layout: &CacheLayout, category: &str, key: &str) {
+        let path = layout
+            .preview_file(category, key, "preview.gif")
+            .expect("a plain preview name");
+        fs::create_dir_all(path.parent().expect("the Temporary folder")).expect("the Temporary folder");
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for step in 0..3u8 {
+                let frame = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, step * 50, 0, 255]));
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        frame,
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(100, 1),
+                    ))
+                    .expect("a frame");
+            }
+        }
+        fs::write(path, bytes).expect("the preview file");
+    }
+
+    fn preview_settings(hide: bool) -> PortalSettings {
+        PortalSettings {
+            store_preview: true,
+            store_preview_hide: hide,
+            ..settings(true, 2)
+        }
+    }
+
+    /// A store of the fixture whose first two wallpapers have details and a preview, page size 2, with the covers and the
+    /// details of page 1 already read.
+    fn previewing<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        settings: PortalSettings,
+    ) -> (Scratch, Entity<StoreView>, &'a mut VisualTestContext, Requests) {
+        let scratch = Scratch::new(tag);
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        for key in ["Firewatch Tower-1", "Tetra Time-1"] {
+            write_card(&layout, "Abstract", key, key);
+            write_preview(&layout, "Abstract", key);
+        }
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings, cx));
+        open_with_index(&view, window);
+        answer_and_draw(&view, window, &requests);
+        (scratch, view, window, requests)
+    }
+
+    fn hover(view: &Entity<StoreView>, window: &mut VisualTestContext, key: &str, hovered: bool) {
+        view.update(window, |view, cx| view.hover_card("Abstract", key, hovered, cx));
+    }
+
+    /// Lets the dwell pass.
+    fn dwell(window: &mut VisualTestContext) {
+        window
+            .executor()
+            .advance_clock(HOVER_DWELL + std::time::Duration::from_millis(20));
+        window.run_until_parked();
+    }
+
+    /// The previews the page asked the service for, as keys.
+    fn asked_previews(requests: &[PortalRequest]) -> Vec<String> {
+        requests
+            .iter()
+            .filter_map(|request| match request {
+                PortalRequest::StorePreview { card } => Some(card.key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Hovers `key`, lets the dwell pass, answers the preview request as ready and lets the frames be decoded and drawn.
+    fn play(view: &Entity<StoreView>, window: &mut VisualTestContext, key: &str) {
+        hover(view, window, key, true);
+        dwell(window);
+        view.update(window, |view, cx| view.on_preview(&card_ref("Abstract", key), true, cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+    }
+
+    fn playing(view: &Entity<StoreView>, window: &mut VisualTestContext) -> Option<String> {
+        view.read_with(window, |view, _| view.preview.playing().map(str::to_owned))
+    }
+
+    #[gpui_kit::test]
+    fn store_preview_plays_only_the_hovered_card_and_releases_on_leave(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = previewing(cx, "preview-play", preview_settings(false));
+        let _ = requests_so_far(&requests);
+
+        // Leaving before the dwell has passed asks for nothing.
+        hover(&view, window, "Firewatch Tower-1", true);
+        hover(&view, window, "Firewatch Tower-1", false);
+        dwell(window);
+        assert!(
+            asked_previews(&requests_so_far(&requests)).is_empty(),
+            "a sweep across the card asks for nothing"
+        );
+
+        play(&view, window, "Firewatch Tower-1");
+        assert_eq!(
+            asked_previews(&requests_so_far(&requests)),
+            ["Firewatch Tower-1"],
+            "the card the pointer rested on asked for its preview, and only that card"
+        );
+        assert_eq!(playing(&view, window).as_deref(), Some("Abstract/Firewatch Tower-1"));
+        assert!(
+            has(window, "store-card-preview-0"),
+            "the hovered card shows its preview"
+        );
+        assert!(!has(window, "store-card-preview-1"), "the other card keeps its cover");
+
+        // Another card takes over: the first one's frames are released.
+        let first = view.read_with(window, |view, _| {
+            view.preview.image_of("Abstract/Firewatch Tower-1").cloned()
+        });
+        play(&view, window, "Tetra Time-1");
+        assert_eq!(playing(&view, window).as_deref(), Some("Abstract/Tetra Time-1"));
+        assert!(has(window, "store-card-preview-1") && !has(window, "store-card-preview-0"));
+        assert!(!some_frame_in_atlas(window, &first.into_iter().collect::<Vec<_>>()));
+
+        hover(&view, window, "Tetra Time-1", false);
+        draw(window);
+        assert_eq!(playing(&view, window), None);
+        assert!(!has(window, "store-card-preview-0") && !has(window, "store-card-preview-1"));
+    }
+
+    #[gpui_kit::test]
+    fn store_preview_is_not_asked_for_when_it_is_off_or_the_store_is_broken(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = previewing(cx, "preview-off", settings(true, 2));
+        let _ = requests_so_far(&requests);
+        hover(&view, window, "Firewatch Tower-1", true);
+        dwell(window);
+        assert!(
+            asked_previews(&requests_so_far(&requests)).is_empty(),
+            "Store Preview is off"
+        );
+        assert_eq!(
+            view.read_with(window, |view, _| view.preview.folder().map(str::to_owned)),
+            None
+        );
+
+        view.update(window, |view, cx| view.update_settings(&preview_settings(false), cx));
+        view.update(window, |view, cx| {
+            view.on_index(
+                &StoreIndexView {
+                    stage: StoreStageView::Broken,
+                    source: None,
+                },
+                cx,
+            )
+        });
+        draw(window);
+        let _ = requests_so_far(&requests);
+        hover(&view, window, "Firewatch Tower-1", true);
+        dwell(window);
+        assert!(
+            asked_previews(&requests_so_far(&requests)).is_empty(),
+            "nothing is asked while the store is Broken"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_preview_a_late_answer_for_a_card_the_pointer_left_is_dropped(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = previewing(cx, "preview-late", preview_settings(false));
+        let _ = requests_so_far(&requests);
+        hover(&view, window, "Firewatch Tower-1", true);
+        dwell(window);
+        hover(&view, window, "Firewatch Tower-1", false);
+        view.update(window, |view, cx| {
+            view.on_preview(&card_ref("Abstract", "Firewatch Tower-1"), true, cx);
+        });
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert_eq!(playing(&view, window), None);
+        assert!(view.read_with(window, |view, _| view.preview_job.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn store_preview_hide_details_hides_the_strip(cx: &mut TestAppContext) {
+        let (_scratch, view, window, _requests) = previewing(cx, "preview-hide", preview_settings(true));
+        assert!(
+            has(window, "store-card-strip-0"),
+            "the strip shows before a preview plays"
+        );
+        play(&view, window, "Firewatch Tower-1");
+        assert!(has(window, "store-card-preview-0"));
+        assert!(
+            !has(window, "store-card-strip-0"),
+            "Hide Details hides the strip of the playing card"
+        );
+        assert!(has(window, "store-card-strip-1"), "the other card keeps its strip");
+        hover(&view, window, "Firewatch Tower-1", false);
+        draw(window);
+        assert!(
+            has(window, "store-card-strip-0"),
+            "the strip returns when the preview ends"
+        );
+
+        // With Hide Details off the strip stays while the preview plays.
+        view.update(window, |view, cx| view.update_settings(&preview_settings(false), cx));
+        play(&view, window, "Firewatch Tower-1");
+        assert!(has(window, "store-card-preview-0") && has(window, "store-card-strip-0"));
+    }
+
+    #[gpui_kit::test]
+    fn store_preview_frames_leave_the_atlas_on_leave_and_page_change(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = previewing(cx, "preview-atlas", preview_settings(false));
+        let _ = requests_so_far(&requests);
+        let frames = |view: &Entity<StoreView>, window: &mut VisualTestContext| -> Vec<Arc<RenderImage>> {
+            view.read_with(window, |view, _| {
+                view.preview
+                    .image_of("Abstract/Firewatch Tower-1")
+                    .cloned()
+                    .into_iter()
+                    .collect()
+            })
+        };
+
+        play(&view, window, "Firewatch Tower-1");
+        let shown = frames(&view, window);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].frame_count() > 1, "a multi-frame image");
+        assert!(
+            some_frame_in_atlas(window, &shown),
+            "the playing preview is in the atlas"
+        );
+        hover(&view, window, "Firewatch Tower-1", false);
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !some_frame_in_atlas(window, &shown),
+            "after the hover ends no frame is left"
+        );
+
+        play(&view, window, "Firewatch Tower-1");
+        let shown = frames(&view, window);
+        assert!(some_frame_in_atlas(window, &shown));
+        view.update(window, |view, cx| view.set_page(2, cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !some_frame_in_atlas(window, &shown),
+            "a page change releases the frames"
+        );
+        assert_eq!(playing(&view, window), None);
+
+        view.update(window, |view, cx| view.set_page(1, cx));
+        answer_and_draw(&view, window, &requests);
+        play(&view, window, "Firewatch Tower-1");
+        let shown = frames(&view, window);
+        assert!(some_frame_in_atlas(window, &shown));
+        view.update(window, |view, cx| view.select_category(Some("Ambience".to_owned()), cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !some_frame_in_atlas(window, &shown),
+            "a category change releases the frames"
+        );
+
+        view.update(window, |view, cx| view.select_category(None, cx));
+        answer_and_draw(&view, window, &requests);
+        play(&view, window, "Firewatch Tower-1");
+        let shown = frames(&view, window);
+        assert!(some_frame_in_atlas(window, &shown));
+        view.update(window, |view, cx| view.set_shown(false, cx));
+        for _ in 0..3 {
+            draw(window);
+        }
+        assert!(
+            !some_frame_in_atlas(window, &shown),
+            "leaving the store page releases the frames"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_state_survives_a_switch_to_library_and_back(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("survive");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| view.select_category(Some("Abstract".to_owned()), cx));
+        view.update(window, |view, cx| view.set_query("live", cx));
+        draw(window);
+        view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        // Paging scrolls the grid back to the top.
+        view.read_with(window, |view, _| {
+            view.scroll.set_offset(gpui_kit::point(px(0.), px(-40.)))
+        });
+        view.update(window, |view, cx| view.set_page(1, cx));
+        assert_eq!(view.read_with(window, |view, _| view.scroll.offset().y), px(0.));
+        view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        let before = view.read_with(window, |view, _| (view.category.clone(), view.query.clone(), view.page));
+        assert_eq!(before, (Some("Abstract".to_owned()), "live".to_owned(), 2));
+
+        // The Library tab: the page is left. The Store tab: it is shown again and the service answers the refresh.
+        view.update(window, |view, cx| view.set_shown(false, cx));
+        draw(window);
+        let _ = requests_so_far(&requests);
+        view.update(window, |view, cx| view.set_shown(true, cx));
+        view.update(window, |view, cx| view.on_index(&full(StoreIndexSource::Pattern), cx));
+        draw(window);
+
+        let after = view.read_with(window, |view, _| (view.category.clone(), view.query.clone(), view.page));
+        assert_eq!(
+            after, before,
+            "the category, the query and the page are where they were left"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn store_sidebar_arrow_keys_move_and_enter_selects(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("keys");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        open_with_index(&view, window);
+        let rows: Vec<Option<String>> =
+            view.read_with(window, |view, _| view.rows.iter().map(|row| row.key.clone()).collect());
+        assert!(rows.len() >= 4, "All and the categories: {rows:?}");
+        let handle = view.read_with(window, |view, _| view.sidebar_focus.clone());
+        window.update(|window, cx| window.focus(&handle, cx));
+        draw(window);
+        let category = |view: &Entity<StoreView>, window: &mut VisualTestContext| {
+            view.read_with(window, |view, _| view.category.clone())
+        };
+
+        window.simulate_keystrokes("down down");
+        draw(window);
+        assert_eq!(category(&view, window), None, "moving the cursor selects nothing yet");
+        assert_eq!(view.read_with(window, |view, _| view.sidebar_cursor), Some(2));
+        window.simulate_keystrokes("enter");
+        draw(window);
+        assert_eq!(
+            category(&view, window),
+            rows[2],
+            "Enter selects the row the cursor is on"
+        );
+
+        window.simulate_keystrokes("end enter");
+        draw(window);
+        assert_eq!(
+            category(&view, window),
+            rows[rows.len() - 1],
+            "End jumps to the last row"
+        );
+        window.simulate_keystrokes("home enter");
+        draw(window);
+        assert_eq!(category(&view, window), None, "Home jumps to All");
+        window.simulate_keystrokes("up");
+        assert_eq!(
+            view.read_with(window, |view, _| view.sidebar_cursor),
+            Some(0),
+            "Up stops at the first row"
+        );
+    }
+
     #[gpui_kit::test]
     fn store_a_broken_answer_drops_the_index_and_its_sidebar(cx: &mut TestAppContext) {
         let scratch = Scratch::new("drop");
@@ -1693,6 +2379,16 @@ mod tests {
     /// Whether any of \`images\` is in the atlas of the window.
     fn in_atlas(window: &mut VisualTestContext, images: &[Arc<RenderImage>]) -> bool {
         window.update(|window, _| images.iter().any(|image| window.has_image_atlas_entry(image)))
+    }
+
+    /// Whether any frame of any of `images` is in the atlas of the window: a playing preview has only the frames it painted so
+    /// far there, so the check of one whole image (`has_image_atlas_entry`) is not the right question for it.
+    fn some_frame_in_atlas(window: &mut VisualTestContext, images: &[Arc<RenderImage>]) -> bool {
+        window.update(|window, _| {
+            images
+                .iter()
+                .any(|image| (0..image.frame_count()).any(|frame| window.has_image_frame_atlas_entry(image.id, frame)))
+        })
     }
 
     /// Answers every card of the last request as ready and lets the details be read, the covers be decoded and drawn.

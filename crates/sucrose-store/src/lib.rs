@@ -16,7 +16,7 @@ use std::{
     fmt, fs,
     io::Read,
     net::ToSocketAddrs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, SystemTime},
@@ -41,6 +41,9 @@ const INFO_CAP: u64 = 1 << 20;
 
 /// The most bytes a card's cover may have.
 const COVER_CAP: u64 = 16 << 20;
+
+/// The most bytes a hover preview may have (the Portal's decoder reads at most the same).
+pub const PREVIEW_CAP: u64 = 64 << 20;
 
 /// How long the name lookup of the host may take before the host counts as not found.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -195,6 +198,19 @@ pub fn parse_index(bytes: &[u8]) -> Result<StoreIndex, StoreError> {
         })
         .collect();
     Ok(StoreIndex { categories })
+}
+
+impl StoreIndex {
+    /// The wallpaper `key` of the category `category`, when the index lists it.
+    #[must_use]
+    pub fn find(&self, category: &str, key: &str) -> Option<&WallpaperEntry> {
+        self.categories
+            .iter()
+            .find(|entry| entry.key == category)?
+            .wallpapers
+            .iter()
+            .find(|wallpaper| wallpaper.key == key)
+    }
 }
 
 /// Reads and parses the index file at `path`; a file of more than [`INDEX_CAP`] bytes is refused before it is read whole.
@@ -435,4 +451,59 @@ pub fn fetch_card(
         return Err(stage);
     }
     Ok(CardOutcome { fetched: true })
+}
+
+/// Makes the hover preview of one wallpaper available (`<base>/Store/<Source>/<Key>/<Live>`) as the file
+/// `Temporary/Preview-<category>-<key>-<live>` of the store cache, each part with the characters of a file name that are not
+/// allowed removed. A file that is younger than `hours` is used as it is, without a request; an older one is fetched again. A
+/// body over [`PREVIEW_CAP`] is refused and leaves no file. Names that could leave the cache or the server folder (a category,
+/// key, source or `Live` with a separator or `..`) are refused before any request ([`Stage::Unknown`]).
+///
+/// # Errors
+///
+/// The [`Stage`] a failed preview means.
+pub fn fetch_preview(
+    client: &Client,
+    base: &str,
+    layout: &CacheLayout,
+    category: &str,
+    wallpaper: &WallpaperEntry,
+    hours: u8,
+    now: SystemTime,
+) -> Result<PathBuf, Stage> {
+    if !cache::is_plain_name(category)
+        || !cache::is_plain_name(&wallpaper.live)
+        || !plain_url_part(&wallpaper.source)
+        || !plain_url_part(&wallpaper.key)
+    {
+        tracing::debug!("a store preview names a path it must not, so it is not fetched");
+        return Err(Stage::Unknown);
+    }
+    let file = layout
+        .preview_file(category, &wallpaper.key, &wallpaper.live)
+        .ok_or(Stage::Unknown)?;
+    let temporary = layout.temporary_dir();
+    if let Ok(metadata) = fs::metadata(&file) {
+        let fresh = metadata.is_file()
+            && metadata
+                .modified()
+                .is_ok_and(|modified| cache::is_fresh(modified, now, hours));
+        if fresh {
+            return Ok(file);
+        }
+        let _ = fs::remove_file(&file);
+    }
+    fs::create_dir_all(&temporary).map_err(|_| Stage::Unknown)?;
+    let url = encode_spaces(&format!(
+        "{base}/Store/{}/{}/{}",
+        wallpaper.source, wallpaper.key, wallpaper.live
+    ));
+    let never = AtomicBool::new(false);
+    client
+        .download_to(&url, &file, PREVIEW_CAP, &never, &mut |_, _| {})
+        .map_err(|error| {
+            tracing::debug!(%error, "a store preview could not be downloaded");
+            classify(&error)
+        })?;
+    Ok(file)
 }

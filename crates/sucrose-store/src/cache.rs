@@ -84,6 +84,24 @@ impl CacheLayout {
     }
 }
 
+impl CacheLayout {
+    /// The file of a wallpaper's hover preview: `<cache>/Store/Temporary/Preview-<category>-<key>-<live>`, each part with the
+    /// characters of a file name that are not allowed removed. `None` when the category or the `Live` name is not one plain
+    /// name, or when a part is left with nothing (so no name from the store can reach a path outside the folder).
+    #[must_use]
+    pub fn preview_file(&self, category: &str, key: &str, live: &str) -> Option<PathBuf> {
+        if !is_plain_name(category) || !is_plain_name(live) {
+            return None;
+        }
+        let key = sanitize_file_name(key);
+        if !is_plain_name(&key) {
+            return None;
+        }
+        let name = format!("Preview-{category}-{key}-{live}");
+        Some(self.temporary_dir().join(name))
+    }
+}
+
 /// Removes exactly the characters of .NET's `Path.GetInvalidFileNameChars()` on Windows (`"`, `<`, `>`, `|`, `:`, `*`, `?`, `\`,
 /// `/` and U+0000..U+001F), as the legacy `Clean.FileName` does.
 #[must_use]
@@ -149,6 +167,28 @@ mod tests {
             layout.temporary_dir(),
             Path::new("cache").join("Store").join("Temporary")
         );
+        assert_eq!(
+            layout.preview_file("Anime", "a:b?c", "preview.gif"),
+            Some(
+                Path::new("cache")
+                    .join("Store")
+                    .join("Temporary")
+                    .join("Preview-Anime-abc-preview.gif")
+            )
+        );
+        for (category, key, live) in [
+            ("..", "k", "p.gif"),
+            ("A", "k", "../p.gif"),
+            ("A", "?:", "p.gif"),
+            ("A/b", "k", "p.gif"),
+            ("A", "k", ""),
+        ] {
+            assert_eq!(
+                layout.preview_file(category, key, live),
+                None,
+                "{category:?} {key:?} {live:?}"
+            );
+        }
     }
 
     #[test]

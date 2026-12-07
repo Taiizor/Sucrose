@@ -226,6 +226,13 @@ pub enum PortalRequest {
         /// The cards, as the Portal shows them.
         cards: Vec<StoreCardRef>,
     },
+    /// Fetch the hover preview of one store card into `Cache/Store/Temporary` unless a fresh one is there (Round B, STOR-03).
+    /// One preview is fetched at a time and a newer request replaces one that still waits; the answer is
+    /// [`PortalEvent::StorePreview`] for the request that was fetched. Appended after [`PortalRequest::StoreCards`].
+    StorePreview {
+        /// The card whose preview is wanted.
+        card: StoreCardRef,
+    },
 }
 
 impl PortalRequest {
@@ -261,6 +268,7 @@ impl PortalRequest {
             Self::SetDesktopIcons(..) => "SetDesktopIcons",
             Self::StoreRefresh => "StoreRefresh",
             Self::StoreCards { .. } => "StoreCards",
+            Self::StorePreview { .. } => "StorePreview",
         }
     }
 }
@@ -423,6 +431,15 @@ pub enum PortalEvent {
         /// The card.
         card: StoreCardRef,
         /// Whether the card's files are in the cache now.
+        ready: bool,
+    },
+    /// The preview of a [`PortalRequest::StorePreview`] was handled: with `ready` the file
+    /// `Cache/Store/Temporary/Preview-<category>-<key>-<live>` (the names with the characters a file name cannot hold removed)
+    /// exists. Appended after [`PortalEvent::StoreCard`].
+    StorePreview {
+        /// The card.
+        card: StoreCardRef,
+        /// Whether the preview file is in the cache now.
         ready: bool,
     },
 }
@@ -1082,6 +1099,12 @@ pub struct PortalSettings {
     pub store_adult: bool,
     /// How many cards a page of the store shows, 1..=100 (`Portal.StorePagination`). Appended after `store_adult`.
     pub store_pagination: u8,
+    /// Whether a store card the pointer rests on plays its preview (`Portal.StorePreview`). Appended after `store_pagination`;
+    /// no `SettingChange` names it before the Personal page rows of Round E.
+    pub store_preview: bool,
+    /// Whether the title strip of a store card hides while its preview plays (`Portal.StorePreviewHide`). Appended after
+    /// `store_preview`.
+    pub store_preview_hide: bool,
 }
 
 impl Default for PortalSettings {
@@ -1137,6 +1160,8 @@ impl Default for PortalSettings {
             user_agent: String::new(),
             store_adult: true,
             store_pagination: 30,
+            store_preview: false,
+            store_preview_hide: false,
         }
     }
 }
@@ -1755,6 +1780,12 @@ mod tests {
             PortalRequest::SetDesktopIcons(true),
             PortalRequest::StoreRefresh,
             PortalRequest::StoreCards { cards: Vec::new() },
+            PortalRequest::StorePreview {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1853,6 +1884,13 @@ mod tests {
                 source: None,
             }),
             PortalEvent::StoreCard {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+                ready: false,
+            },
+            PortalEvent::StorePreview {
                 card: StoreCardRef {
                     category: String::new(),
                     key: String::new(),
@@ -2603,16 +2641,27 @@ mod tests {
         for request in [
             PortalRequest::StoreRefresh,
             PortalRequest::StoreCards { cards: cards.clone() },
+            PortalRequest::StorePreview { card: cards[1].clone() },
         ] {
             let bytes = postcard::to_stdvec(&request).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
         }
+        assert_eq!(
+            PortalRequest::StorePreview { card: cards[1].clone() }.kind(),
+            "StorePreview"
+        );
         assert_eq!(PortalRequest::StoreRefresh.kind(), "StoreRefresh");
         assert_eq!(PortalRequest::StoreCards { cards: cards.clone() }.kind(), "StoreCards");
-        let mut events = vec![PortalEvent::StoreCard {
-            card: cards[0].clone(),
-            ready: true,
-        }];
+        let mut events = vec![
+            PortalEvent::StoreCard {
+                card: cards[0].clone(),
+                ready: true,
+            },
+            PortalEvent::StorePreview {
+                card: cards[1].clone(),
+                ready: true,
+            },
+        ];
         for stage in [StoreStageView::Full, StoreStageView::Broken, StoreStageView::Unknown] {
             for source in [None, Some(StoreIndexSource::Store), Some(StoreIndexSource::Pattern)] {
                 events.push(PortalEvent::StoreIndex(StoreIndexView { stage, source }));

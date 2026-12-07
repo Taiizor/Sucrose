@@ -67,7 +67,8 @@ const USAGE: &str = "usage:
   --rounds    rounds between the warm-up and the idle window (default 3); --idle: final idle window (default 20)
   --portal-row      print the docs/MEASUREMENTS.md row for the real-library and synthetic-library series
   --portal-log      split the rounds by the Portal's own 'page shown' debug lines (start the Portal with
-                    SUCROSE_LOG=info,sucrose_portal::library=debug) instead of fixed windows: the first-page value
+                    SUCROSE_LOG=info,sucrose_portal::library=debug, or sucrose_portal::store=debug for the store
+                    page) instead of fixed windows: the first-page value
                     is the median of the 10 s before the first page change, a round ends at the first page-1 event
                     after the last page, its end value is the median of the next 5 s, the final value runs from 10 s
                     after the last round to 1 s before the series ends (at least 20 s of idle needed); --portal-logs
@@ -93,9 +94,12 @@ const FINAL_SKIP_MS: i64 = 10_000;
 const FINAL_TAIL_MS: i64 = 1_000;
 /// With the page log, the series must run at least this long after the last round's end (the maintainer idles on page 1).
 const MIN_LOG_IDLE_MS: i64 = 20_000;
-/// The message of the Portal's page event and the target that logs it (apps/sucrose-portal/src/library/mod.rs).
+/// The message of the Portal's page event and the targets that log it: the library page
+/// (apps/sucrose-portal/src/library/mod.rs) and the store page (apps/sucrose-portal/src/store/mod.rs, 05-24), which logs the same
+/// fields. A run browses one of them, so one page log has one kind of line.
 const PAGE_SHOWN: &str = "page shown";
 const PAGE_LOG_TARGET: &str = "sucrose_portal::library";
+const STORE_PAGE_LOG_TARGET: &str = "sucrose_portal::store";
 /// How a portal series ended: the planned time ran out, or the Portal process went away.
 const ENDED_BY_TIME: &str = "time";
 const ENDED_BY_EXIT: &str = "portal-exit";
@@ -2033,7 +2037,7 @@ pub struct PageMemory {
     pub gpu_non_local_mb: Option<u64>,
 }
 
-/// The "page shown" events of a Portal log (target `sucrose_portal::library`), in file order. Other lines, a line
+/// The "page shown" events of a Portal log (target `sucrose_portal::library` or `sucrose_portal::store`), in file order. Other lines, a line
 /// without a readable `page=` and a last line that was cut off (no newline yet) are ignored.
 pub fn page_events(log: &str) -> Vec<PageEvent> {
     let complete = if log.ends_with('\n') {
@@ -2048,7 +2052,7 @@ fn page_event(line: &str) -> Option<PageEvent> {
     let (stamp, rest) = line.trim_start().split_once(char::is_whitespace)?;
     let at_ms = parse_utc_ms(stamp)?;
     let (head, fields) = rest.split_once(PAGE_SHOWN)?;
-    if !head.contains(PAGE_LOG_TARGET) {
+    if !head.contains(PAGE_LOG_TARGET) && !head.contains(STORE_PAGE_LOG_TARGET) {
         return None;
     }
     let (mut page, mut pages, mut memory) = (None, None, PageMemory::default());
@@ -2266,7 +2270,7 @@ fn log_summaries(
     let events = rebase_events(&page_events(log), start);
     if events.is_empty() {
         return Err(format!(
-            "the log has no \"{PAGE_SHOWN}\" lines; start the Portal with SUCROSE_LOG=\"info,{PAGE_LOG_TARGET}=debug\""
+            "the log has no \"{PAGE_SHOWN}\" lines; start the Portal with SUCROSE_LOG=\"info,{PAGE_LOG_TARGET}=debug\" (\"info,{STORE_PAGE_LOG_TARGET}=debug\" for the store page)"
         ));
     }
     let pick = |f: fn(&PortalSample) -> f64| -> Vec<(u64, f64)> {
@@ -3942,6 +3946,31 @@ mod tests {
         assert_eq!(events[1].at_ms - events[0].at_ms, 2000);
         assert_eq!(page_events("no newline at all").len(), 0);
     }
+
+    #[test]
+    fn portal_log_of_the_store_page_splits_into_rounds_like_the_library_page() {
+        let library = page_log(&ROUND_SHAPE, 3);
+        let store = library.replace("sucrose_portal::library", "sucrose_portal::store");
+        let from_library = elapsed_events(&ROUND_SHAPE, 3);
+        let from_store = rebase_events(&page_events(&store), start_ms());
+        assert_eq!(from_store.len(), ROUND_SHAPE.len());
+        assert_eq!(
+            from_store, from_library,
+            "the store lines are read exactly as the library's"
+        );
+        let (rounds, open) = split_rounds(&from_store);
+        assert_eq!((rounds.len(), open), (1, None), "one round from page 1 to page 1");
+        let mixed =
+            format!("{store}2026-11-24T10:00:09.000000Z DEBUG sucrose_portal::other: page shown page=7 pages=3\n");
+        assert_eq!(
+            page_events(&mixed).len(),
+            ROUND_SHAPE.len(),
+            "another target is still ignored"
+        );
+    }
+
+    /// One round of paging: page 1, then 2 and 3, then back to 2 and 1.
+    const ROUND_SHAPE: [(u64, u32); 5] = [(1, 1), (5, 2), (10, 3), (15, 2), (20, 1)];
 
     #[test]
     fn portal_log_rounds_end_when_page_one_follows_the_last_page() {

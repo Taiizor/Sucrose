@@ -76,7 +76,7 @@ use crate::{
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
     startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
-    store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore, take_cards},
+    store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore, take_cards, take_preview},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -3036,6 +3036,17 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             user_agent: host.settings().general.user_agent.clone(),
                                         },
                                     );
+                                }
+                                PortalRequest::StorePreview { card } => {
+                                    if let Some(card) = take_preview(card) {
+                                        store.preview(
+                                            card,
+                                            StoreParams {
+                                                hours: host.settings().portal.store_duration,
+                                                user_agent: host.settings().general.user_agent.clone(),
+                                            },
+                                        );
+                                    }
                                 }
                                 PortalRequest::SnoozeFallback { engine } => {
                                     // "Don't remind me for a day" (D-16): the quiet time goes into the Warehouse field of
@@ -14653,6 +14664,12 @@ mod tests {
         };
         let startup = PortalRequest::SetStartup(StartupMode::Normal);
         let store_cards = PortalRequest::StoreCards { cards: Vec::new() };
+        let store_preview = PortalRequest::StorePreview {
+            card: sucrose_ipc::portal::StoreCardRef {
+                category: String::new(),
+                key: String::new(),
+            },
+        };
         for request in [
             change,
             used,
@@ -14661,6 +14678,7 @@ mod tests {
             startup,
             PortalRequest::StoreRefresh,
             store_cards,
+            store_preview,
         ] {
             assert!(
                 !acts_while_quitting(&request),
