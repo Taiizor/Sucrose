@@ -7365,7 +7365,6 @@ dependencies = [
  "image",
  "realfft",
  "serde_json",
- "sucrose-core",
  "sucrose-platform",
  "thiserror 2.0.21",
  "tracing",

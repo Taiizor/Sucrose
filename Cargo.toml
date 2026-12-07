@@ -8,7 +8,7 @@ exclude = ["src", "exp"]
 version = "26.11.22+1"
 edition = "2024"
 license = "GPL-3.0-only"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # Central dependency versions (like Directory.Packages.props). Members use `dep = { workspace = true }`.
