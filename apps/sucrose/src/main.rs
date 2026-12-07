@@ -28,6 +28,7 @@ mod settings_host;
 mod signals;
 mod sound;
 mod startup;
+mod store_ops;
 mod supervisor;
 mod topology;
 mod tray_menu;

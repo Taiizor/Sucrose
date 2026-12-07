@@ -27,6 +27,8 @@ sucrose-http = { path = "crates/sucrose-http" }
 sucrose-ipc = { path = "crates/sucrose-ipc" }
 sucrose-log = { path = "crates/sucrose-log" }
 sucrose-platform = { path = "crates/sucrose-platform" }
+# STOR-01, FMT-05: the store protocol (index, Pattern, per-card reads) and the legacy Cache/Store layout; platform-neutral, through sucrose-http.
+sucrose-store = { path = "crates/sucrose-store" }
 sucrose-sysinfo = { path = "crates/sucrose-sysinfo" }
 
 anyhow = "1"

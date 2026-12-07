@@ -18,7 +18,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 14;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 15;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -214,6 +214,11 @@ pub enum PortalRequest {
     /// Show (`true`) or hide (`false`) the desktop icons. The state is the OS's and is never stored; the answer is
     /// [`PortalEvent::DesktopIcons`] with the state read back. Appended after [`PortalRequest::GetDesktopIcons`].
     SetDesktopIcons(bool),
+    /// Read the store index again (Round B, STOR-01, STOR-02): the service fetches `Store.json` and `Pattern.json` into its
+    /// `Cache/Store` unless they are fresh, and answers [`PortalEvent::StoreIndex`] to every request, also to ones that
+    /// arrive while a fetch runs. The Portal makes no store request itself. Appended after
+    /// [`PortalRequest::SetDesktopIcons`].
+    StoreRefresh,
 }
 
 impl PortalRequest {
@@ -247,6 +252,7 @@ impl PortalRequest {
             Self::GetAdapters => "GetAdapters",
             Self::GetDesktopIcons => "GetDesktopIcons",
             Self::SetDesktopIcons(..) => "SetDesktopIcons",
+            Self::StoreRefresh => "StoreRefresh",
         }
     }
 }
@@ -400,6 +406,38 @@ pub enum PortalEvent {
     /// off (DESK-09); it comes right after the `Changed(WallpaperBackgroundImage(false))` of that. The Portal tells the
     /// user the setting was turned off. Appended after [`PortalEvent::DesktopIcons`].
     BackgroundImageFailed,
+    /// The answer to a [`PortalRequest::StoreRefresh`]: the stage of the store page and the index file in the service's
+    /// `Cache/Store` that the Portal reads. Appended after [`PortalEvent::BackgroundImageFailed`].
+    StoreIndex(StoreIndexView),
+}
+
+/// How the store page looks (D-37).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreStageView {
+    /// The index is there.
+    Full,
+    /// The Soferity host does not resolve or the network cannot be reached.
+    Broken,
+    /// The server answered with an error or something that is not an index.
+    Unknown,
+}
+
+/// Which index file the Portal reads.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreIndexSource {
+    /// `Cache/Store/Store.json`.
+    Store,
+    /// `Cache/Store/Pattern.json`, which is shown when it is valid.
+    Pattern,
+}
+
+/// The answer to a store refresh.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreIndexView {
+    /// The stage.
+    pub stage: StoreStageView,
+    /// The file to read; `None` unless the stage is Full.
+    pub source: Option<StoreIndexSource>,
 }
 
 /// The most adapter names one [`PortalEvent::Adapters`] carries per list; a machine has a handful.
@@ -1374,8 +1412,8 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_is_at_version_fourteen_since_the_view_carries_the_culture() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 14);
+    fn the_portal_protocol_is_at_version_fifteen_since_the_store_messages_were_appended() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 15);
     }
 
     #[test]
@@ -1676,6 +1714,7 @@ mod tests {
             PortalRequest::GetAdapters,
             PortalRequest::GetDesktopIcons,
             PortalRequest::SetDesktopIcons(true),
+            PortalRequest::StoreRefresh,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1769,6 +1808,10 @@ mod tests {
                 failed: false,
             },
             PortalEvent::BackgroundImageFailed,
+            PortalEvent::StoreIndex(StoreIndexView {
+                stage: StoreStageView::Full,
+                source: None,
+            }),
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -2495,6 +2538,23 @@ mod tests {
             let event = PortalEvent::InstallProgress(stage);
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn store_messages_survive_the_wire() {
+        let bytes = postcard::to_stdvec(&PortalRequest::StoreRefresh).expect("encode");
+        assert_eq!(
+            postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"),
+            PortalRequest::StoreRefresh
+        );
+        assert_eq!(PortalRequest::StoreRefresh.kind(), "StoreRefresh");
+        for stage in [StoreStageView::Full, StoreStageView::Broken, StoreStageView::Unknown] {
+            for source in [None, Some(StoreIndexSource::Store), Some(StoreIndexSource::Pattern)] {
+                let event = PortalEvent::StoreIndex(StoreIndexView { stage, source });
+                let bytes = postcard::to_stdvec(&event).expect("encode");
+                assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+            }
         }
     }
 

@@ -76,6 +76,7 @@ use crate::{
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
     startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
+    store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -143,6 +144,9 @@ enum Event {
     StartupChange(StartupDone),
     /// The install worker reached a stage of the install the Portal asked for.
     Install(InstallStage),
+    /// The store worker answered a store request of the Portal (STOR-01, STOR-02): a [`PortalEvent::StoreIndex`] or a
+    /// [`PortalEvent::StoreCard`], sent to the Portal as it is.
+    Store(PortalEvent),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
@@ -2403,6 +2407,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // so a second request is answered with where the running one is.
     let mut install: Option<InstallWorker> = None;
     let mut install_stage: Option<InstallStage> = None;
+    // The store worker (STOR-01, STOR-02): a thread that exists only while store work is queued and ends when idle (D-008).
+    let store = {
+        let reporter = notifier.clone();
+        StoreWorker::new(
+            Arc::new(|user_agent: &str| Box::new(SystemStore::new(user_agent)) as Box<dyn StoreFetch>),
+            Arc::new(move |event| {
+                reporter.send(Event::Store(event));
+            }),
+        )
+    };
     // The legacy Launcher rule (D-12): what the service itself starts besides the wallpaper that the plan already
     // started above.
     let start = start_actions(plan.selected_exists, plan.app_visible, portal_wanted);
@@ -3007,6 +3021,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         worker.cancel();
                                     }
                                 }
+                                // The store is read by the service only; the Portal reads the cache files the answers name.
+                                PortalRequest::StoreRefresh => {
+                                    store.refresh(StoreParams {
+                                        hours: host.settings().portal.store_duration,
+                                        user_agent: host.settings().general.user_agent.clone(),
+                                    });
+                                }
                                 PortalRequest::SnoozeFallback { engine } => {
                                     // "Don't remind me for a day" (D-16): the quiet time goes into the Warehouse field of
                                     // that engine, by this thread, the only writer. Any other engine changes nothing on disk
@@ -3218,6 +3239,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             install_stage = Some(stage);
                         }
                     }
+                    Event::Store(event) => {
+                        portals.send(event);
+                    }
                     Event::StartupLegacy(read) => {
                         if let Some(info) = startup.on_read(read, &host) {
                             portals.send(PortalEvent::Startup(info));
@@ -3403,6 +3427,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             if let Some(worker) = &install {
                                 worker.cancel();
                             }
+                            store.stop();
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
                             for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                                 timers.kill(id);
@@ -3672,6 +3697,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 if let Some(worker) = &install {
                     worker.cancel();
                 }
+                store.stop();
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
                 for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
@@ -14617,7 +14643,14 @@ mod tests {
             destination: "C:/Library".to_owned(),
         };
         let startup = PortalRequest::SetStartup(StartupMode::Normal);
-        for request in [change, used, PortalRequest::MaintainLibrary, moved, startup] {
+        for request in [
+            change,
+            used,
+            PortalRequest::MaintainLibrary,
+            moved,
+            startup,
+            PortalRequest::StoreRefresh,
+        ] {
             assert!(
                 !acts_while_quitting(&request),
                 "{request:?} must not be acted on while quitting"

@@ -27,6 +27,7 @@ sucrose-http = { workspace = true }
 sucrose-ipc = { workspace = true }
 sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
+sucrose-store = { workspace = true }
 sucrose-sysinfo = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }

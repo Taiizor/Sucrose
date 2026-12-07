@@ -7582,6 +7582,7 @@ dependencies = [
  "sucrose-ipc",
  "sucrose-log",
  "sucrose-platform",
+ "sucrose-store",
  "sucrose-sysinfo",
  "sysinfo 0.40.4",
  "tracing",
@@ -7792,6 +7793,17 @@ dependencies = [
  "sucrose-platform",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "sucrose-store"
+version = "26.11.22+1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sucrose-http",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
