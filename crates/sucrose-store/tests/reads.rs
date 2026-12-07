@@ -13,7 +13,9 @@ use std::{
 
 use fake_server::{FakeServer, Route};
 use sucrose_http::Client;
-use sucrose_store::{CacheLayout, IndexKind, Stage, classify, fetch_index, parse_index, read_index};
+use sucrose_store::{
+    CacheLayout, IndexKind, Stage, WallpaperEntry, classify, fetch_card, fetch_index, parse_index, read_index,
+};
 
 /// The trimmed live Pattern list: Abstract, Ambience and Animals with three wallpapers each, and Tavern with three adult ones.
 const PATTERN: &[u8] = include_bytes!("fixtures/Pattern.json");
@@ -94,6 +96,12 @@ fn index_routes() -> Vec<(&'static str, Route)> {
         ("/Store/src/Store.json", Route::ok(STORE)),
         ("/v8/Kernel/Pattern", Route::ok(PATTERN)),
     ]
+}
+
+fn first_wallpaper() -> (String, WallpaperEntry) {
+    let index = parse_index(PATTERN).expect("the fixture is an index");
+    let category = &index.categories[0];
+    (category.key.clone(), category.wallpapers[0].clone())
 }
 
 fn requested(server: &FakeServer) -> Vec<String> {
@@ -372,4 +380,274 @@ fn a_store_list_that_is_not_an_index_is_unknown_and_deleted() {
     );
     assert!(!layout.index_file(IndexKind::Store).exists());
     assert!(read_index(&layout.index_file(IndexKind::Store)).is_err());
+}
+
+/// Writes a card folder the way the C# app does: the server's bytes under the legacy names.
+fn write_card(layout: &CacheLayout, category: &str, wallpaper: &WallpaperEntry) -> PathBuf {
+    let dir = layout.card_dir(category, &wallpaper.key).expect("a plain card");
+    fs::create_dir_all(&dir).expect("the card folder");
+    fs::write(dir.join("SucroseInfo.json"), b"{\"AppVersion\":\"1.0.0.0\"}").expect("info");
+    fs::write(dir.join(&wallpaper.cover), b"cover-bytes").expect("cover");
+    dir
+}
+
+fn card_routes() -> Vec<(&'static str, Route)> {
+    vec![
+        (
+            "/Store/src/Abstract/Firewatch%20Tower-1/SucroseInfo.json",
+            Route::ok(b"{\"AppVersion\":\"1.0.0.0\"}".to_vec()),
+        ),
+        (
+            "/Store/src/Abstract/Firewatch%20Tower-1/thumbnail.jpg",
+            Route::ok(b"cover-bytes".to_vec()),
+        ),
+    ]
+}
+
+#[test]
+fn a_card_is_fetched_with_spaces_as_percent_twenty_and_then_read_from_its_folder() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let server = FakeServer::start(card_routes());
+    let client = Client::for_test(&server.url());
+
+    let first = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+
+    assert_eq!(first.map(|outcome| outcome.fetched), Ok(true));
+    assert_eq!(
+        requested(&server),
+        [
+            "/Store/src/Abstract/Firewatch%20Tower-1/SucroseInfo.json",
+            "/Store/src/Abstract/Firewatch%20Tower-1/thumbnail.jpg"
+        ]
+    );
+    let dir = layout.card_dir(&category, &wallpaper.key).expect("a plain card");
+    assert_eq!(
+        fs::read(dir.join("SucroseInfo.json")).expect("info"),
+        b"{\"AppVersion\":\"1.0.0.0\"}"
+    );
+    assert_eq!(fs::read(dir.join("thumbnail.jpg")).expect("cover"), b"cover-bytes");
+    assert!(dir.ends_with(Path::new("Store").join("Abstract").join("Firewatch Tower-1")));
+
+    let second = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+
+    assert_eq!(second.map(|outcome| outcome.fetched), Ok(false));
+    assert_eq!(server.requests().len(), 2, "the second read makes no request");
+}
+
+#[test]
+fn a_fresh_card_is_read_without_a_request() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let dir = write_card(&layout, &category, &wallpaper);
+    let stamps = (
+        modified(&dir),
+        modified(&dir.join("SucroseInfo.json")),
+        modified(&dir.join("thumbnail.jpg")),
+    );
+    let server = FakeServer::start(card_routes());
+    let client = Client::for_test(&server.url());
+
+    let outcome = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+
+    assert_eq!(outcome.map(|outcome| outcome.fetched), Ok(false));
+    assert!(server.requests().is_empty());
+    assert_eq!(
+        (
+            modified(&dir),
+            modified(&dir.join("SucroseInfo.json")),
+            modified(&dir.join("thumbnail.jpg"))
+        ),
+        stamps
+    );
+}
+
+#[test]
+fn an_old_card_folder_or_one_with_a_missing_file_is_fetched_again() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let server = FakeServer::start(card_routes());
+    let client = Client::for_test(&server.url());
+
+    // The folder's own modified time decides, not its files' (legacy).
+    let dir = write_card(&layout, &category, &wallpaper);
+    fs::write(dir.join("thumbnail.jpg"), b"old").expect("old cover");
+    set_modified(&dir, hours_ago(4));
+    let old = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+    assert_eq!(old.map(|outcome| outcome.fetched), Ok(true));
+    assert_eq!(fs::read(dir.join("thumbnail.jpg")).expect("cover"), b"cover-bytes");
+    assert_eq!(server.requests().len(), 2);
+
+    // One file missing: both are fetched again.
+    fs::remove_file(dir.join("SucroseInfo.json")).expect("remove");
+    let missing = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+    assert_eq!(missing.map(|outcome| outcome.fetched), Ok(true));
+    assert_eq!(server.requests().len(), 4);
+    assert!(dir.join("SucroseInfo.json").is_file());
+}
+
+#[test]
+fn a_card_that_cannot_be_fetched_leaves_neither_file() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    // The info arrives, the cover is missing on the server.
+    let server = FakeServer::start(vec![card_routes().remove(0)]);
+    let client = Client::for_test(&server.url());
+
+    let outcome = fetch_card(
+        &client,
+        &server.url(),
+        &layout,
+        &category,
+        &wallpaper,
+        3,
+        SystemTime::now(),
+    );
+
+    assert_eq!(outcome.map(|outcome| outcome.fetched), Err(Stage::Unknown));
+    let dir = layout.card_dir(&category, &wallpaper.key).expect("a plain card");
+    assert!(!dir.join("SucroseInfo.json").exists());
+    assert!(!dir.join("thumbnail.jpg").exists());
+}
+
+#[test]
+fn names_that_could_leave_the_cache_are_refused_before_any_request() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    let (category, wallpaper) = first_wallpaper();
+    let server = FakeServer::start(card_routes());
+    let client = Client::for_test(&server.url());
+    let now = SystemTime::now();
+    let with = |change: &dyn Fn(&mut WallpaperEntry)| {
+        let mut entry = wallpaper.clone();
+        change(&mut entry);
+        entry
+    };
+
+    for cover in ["", ".", "..", "../x.jpg", "a/b.jpg", "a\\b.jpg", "c:x.jpg"] {
+        let entry = with(&|entry| entry.cover = cover.to_owned());
+        assert_eq!(
+            fetch_card(&client, &server.url(), &layout, &category, &entry, 3, now),
+            Err(Stage::Unknown),
+            "cover {cover:?}"
+        );
+    }
+    for source in ["", "src/../../x", "..", "src\\Abstract"] {
+        let entry = with(&|entry| entry.source = source.to_owned());
+        assert_eq!(
+            fetch_card(&client, &server.url(), &layout, &category, &entry, 3, now),
+            Err(Stage::Unknown),
+            "source {source:?}"
+        );
+    }
+    for key in ["", "..", "a/../b", "?"] {
+        let entry = with(&|entry| entry.key = key.to_owned());
+        assert_eq!(
+            fetch_card(&client, &server.url(), &layout, &category, &entry, 3, now),
+            Err(Stage::Unknown),
+            "key {key:?}"
+        );
+    }
+    for category in ["", "..", "a/b", "..\\x"] {
+        assert_eq!(
+            fetch_card(&client, &server.url(), &layout, category, &wallpaper, 3, now),
+            Err(Stage::Unknown),
+            "category {category:?}"
+        );
+    }
+    assert!(server.requests().is_empty(), "{:?}", requested(&server));
+    assert!(!layout.store_dir().exists() || fs::read_dir(layout.store_dir()).expect("store").next().is_none());
+}
+
+#[test]
+fn a_csharp_written_cache_is_used_as_it_is() {
+    let scratch = Scratch::new();
+    let layout = scratch.layout();
+    // What the C# app leaves: the server's bytes under the legacy names, young modified times.
+    fs::create_dir_all(layout.store_dir()).expect("the store folder");
+    fs::write(layout.index_file(IndexKind::Store), STORE).expect("store");
+    fs::write(layout.index_file(IndexKind::Pattern), PATTERN).expect("pattern");
+    let (category, wallpaper) = first_wallpaper();
+    let dir = write_card(&layout, &category, &wallpaper);
+    let server = FakeServer::start(index_routes());
+    let client = Client::for_test(&server.url());
+    let now = SystemTime::now();
+    let stamps = (
+        modified(&layout.index_file(IndexKind::Store)),
+        modified(&layout.index_file(IndexKind::Pattern)),
+        modified(&dir),
+    );
+
+    let index = fetch_index(&client, &server.url(), &layout, 3, now);
+    let card = fetch_card(&client, &server.url(), &layout, &category, &wallpaper, 3, now);
+
+    assert_eq!((index.stage, index.fetched), (Stage::Full, false));
+    assert_eq!(card.map(|outcome| outcome.fetched), Ok(false));
+    assert!(server.requests().is_empty());
+    assert_eq!(
+        fs::read(layout.index_file(IndexKind::Store)).expect("store"),
+        STORE.as_bytes()
+    );
+    assert_eq!(
+        fs::read(layout.index_file(IndexKind::Pattern)).expect("pattern"),
+        PATTERN
+    );
+    assert_eq!(fs::read(dir.join("thumbnail.jpg")).expect("cover"), b"cover-bytes");
+    assert_eq!(
+        (
+            modified(&layout.index_file(IndexKind::Store)),
+            modified(&layout.index_file(IndexKind::Pattern)),
+            modified(&dir)
+        ),
+        stamps
+    );
+    // The index the cache holds reads as the fixture does.
+    assert_eq!(
+        read_index(&layout.index_file(IndexKind::Pattern)).expect("index"),
+        parse_index(PATTERN).expect("fixture")
+    );
 }

@@ -67,6 +67,21 @@ impl CacheLayout {
     pub fn temporary_dir(&self) -> PathBuf {
         self.store.join(TEMPORARY_FOLDER)
     }
+
+    /// The folder of one card: `<cache>/Store/<category>/<sanitized key>`. `None` when a name is empty, only dots or spaces,
+    /// or (for the category, which the legacy app does not sanitize) holds a character a file name cannot hold, so no name
+    /// from the store can reach a path outside the store cache.
+    #[must_use]
+    pub fn card_dir(&self, category: &str, key: &str) -> Option<PathBuf> {
+        if !is_plain_name(category) {
+            return None;
+        }
+        let key = sanitize_file_name(key);
+        if !is_plain_name(&key) {
+            return None;
+        }
+        Some(self.store.join(category).join(key))
+    }
 }
 
 /// Removes exactly the characters of .NET's `Path.GetInvalidFileNameChars()` on Windows (`"`, `<`, `>`, `|`, `:`, `*`, `?`, `\`,
@@ -109,6 +124,47 @@ mod tests {
         assert_eq!(sanitize_file_name("a\\b/c\"d<e>f|g*h"), "abcdefgh");
         assert_eq!(sanitize_file_name("tab\there\u{1f}"), "tabhere");
         assert_eq!(sanitize_file_name("Spaced Name (1) - ü"), "Spaced Name (1) - ü");
+    }
+
+    #[test]
+    fn card_dirs_use_the_legacy_names() {
+        let layout = CacheLayout::new(Path::new("cache"));
+        assert_eq!(
+            layout.card_dir("Anime", "a:b?c"),
+            Some(Path::new("cache").join("Store").join("Anime").join("abc"))
+        );
+        assert_eq!(
+            layout.card_dir("Nature Scenes", "Key 1"),
+            Some(Path::new("cache").join("Store").join("Nature Scenes").join("Key 1"))
+        );
+        assert_eq!(
+            layout.index_file(IndexKind::Store),
+            Path::new("cache").join("Store").join("Store.json")
+        );
+        assert_eq!(
+            layout.index_file(IndexKind::Pattern),
+            Path::new("cache").join("Store").join("Pattern.json")
+        );
+        assert_eq!(
+            layout.temporary_dir(),
+            Path::new("cache").join("Store").join("Temporary")
+        );
+    }
+
+    #[test]
+    fn a_name_that_could_leave_the_store_cache_is_not_a_path() {
+        let layout = CacheLayout::new(Path::new("cache"));
+        for category in ["", ".", "..", "...", " ", "a/b", "a\\b", "..\\x", "../x", "C:", "a:b"] {
+            assert_eq!(layout.card_dir(category, "key"), None, "category {category:?}");
+        }
+        for key in ["", ".", "..", "...", "/", "\\", "?:", "<>"] {
+            assert_eq!(layout.card_dir("Anime", key), None, "key {key:?}");
+        }
+        // The separators of a key are removed first, so what is left is one plain name inside the category.
+        assert_eq!(
+            layout.card_dir("Anime", "../x"),
+            Some(Path::new("cache").join("Store").join("Anime").join("..x"))
+        );
     }
 
     #[test]

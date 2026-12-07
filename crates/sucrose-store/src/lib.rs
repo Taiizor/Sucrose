@@ -36,8 +36,17 @@ pub const SOFERITY: &str = "https://sucrose.soferity.com";
 /// The most bytes an index file may have (Store.json and Pattern.json are far smaller; this bounds memory).
 pub const INDEX_CAP: u64 = 16 << 20;
 
+/// The most bytes a card's `SucroseInfo.json` may have.
+const INFO_CAP: u64 = 1 << 20;
+
+/// The most bytes a card's cover may have.
+const COVER_CAP: u64 = 16 << 20;
+
 /// How long the name lookup of the host may take before the host counts as not found.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The file name of a card's details.
+const INFO_FILE: &str = "SucroseInfo.json";
 
 /// Why an index could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +243,13 @@ pub struct IndexOutcome {
     pub fetched: bool,
 }
 
+/// What [`fetch_card`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardOutcome {
+    /// Whether the card's files were requested (false: the folder was fresh and used as it is).
+    pub fetched: bool,
+}
+
 /// Whether the host of `base` resolves to an address. Nothing is sent to it. The lookup runs on a thread of its own and
 /// is given up after [`RESOLVE_TIMEOUT`], which counts as not found.
 fn host_resolves(base: &str) -> bool {
@@ -267,6 +283,20 @@ fn host_resolves(base: &str) -> bool {
         return false;
     }
     receiver.recv_timeout(RESOLVE_TIMEOUT).unwrap_or(false)
+}
+
+/// Spaces in a store path are sent as `%20` and nothing else is encoded (the legacy `EncodeSpacesOnly`).
+fn encode_spaces(path: &str) -> String {
+    path.replace(' ', "%20")
+}
+
+/// Whether a part of an address is plain: no `..` segment, no backslash and no control character, so it cannot step out
+/// of the folder the store gives it.
+fn plain_url_part(part: &str) -> bool {
+    !part.is_empty()
+        && !part.contains('\\')
+        && !part.chars().any(char::is_control)
+        && part.split('/').all(|segment| segment != "..")
 }
 
 /// Reads one index through the cache: a fresh, valid file is used with no request; anything else is deleted and
@@ -346,4 +376,63 @@ pub fn fetch_index(client: &Client, base: &str, layout: &CacheLayout, hours: u8,
         shown: Some(shown),
         fetched,
     }
+}
+
+/// Fills one card's folder (`SucroseInfo.json` and the cover, from `<base>/Store/<Source>/<Key>/`) unless the folder is
+/// fresh and holds both: then it is used as it is. A name that could leave the store cache, or a cover name with a
+/// separator or `..`, is refused before any request ([`Stage::Unknown`]). When a file cannot be fetched neither stays, so
+/// a card is whole or absent.
+///
+/// # Errors
+///
+/// The [`Stage`] a failed card means.
+pub fn fetch_card(
+    client: &Client,
+    base: &str,
+    layout: &CacheLayout,
+    category: &str,
+    wallpaper: &WallpaperEntry,
+    hours: u8,
+    now: SystemTime,
+) -> Result<CardOutcome, Stage> {
+    let dir = layout.card_dir(category, &wallpaper.key).ok_or(Stage::Unknown)?;
+    if !cache::is_plain_name(&wallpaper.cover) || !plain_url_part(&wallpaper.source) || !plain_url_part(&wallpaper.key)
+    {
+        tracing::debug!("a store card names a path it must not, so it is not fetched");
+        return Err(Stage::Unknown);
+    }
+    let info = dir.join(INFO_FILE);
+    let cover = dir.join(&wallpaper.cover);
+    if dir.is_dir() {
+        if info.is_file() && cover.is_file() {
+            let fresh = fs::metadata(&dir)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| cache::is_fresh(modified, now, hours));
+            if fresh {
+                return Ok(CardOutcome { fetched: false });
+            }
+        }
+        let _ = fs::remove_file(&info);
+        let _ = fs::remove_file(&cover);
+    } else if fs::create_dir_all(&dir).is_err() {
+        return Err(Stage::Unknown);
+    }
+    let root = format!("{base}/Store/{}/{}", wallpaper.source, wallpaper.key);
+    let never = AtomicBool::new(false);
+    let get = |name: &str, dest: &Path, cap: u64| {
+        let url = encode_spaces(&format!("{root}/{name}"));
+        client
+            .download_to(&url, dest, cap, &never, &mut |_, _| {})
+            .map_err(|error| {
+                tracing::debug!(%error, "a store card file could not be downloaded");
+                classify(&error)
+            })
+    };
+    let result = get(INFO_FILE, &info, INFO_CAP).and_then(|()| get(&wallpaper.cover, &cover, COVER_CAP));
+    if let Err(stage) = result {
+        let _ = fs::remove_file(&info);
+        let _ = fs::remove_file(&cover);
+        return Err(stage);
+    }
+    Ok(CardOutcome { fetched: true })
 }

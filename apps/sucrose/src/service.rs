@@ -76,7 +76,7 @@ use crate::{
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
     startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
-    store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore},
+    store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore, take_cards},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
@@ -3027,6 +3027,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         hours: host.settings().portal.store_duration,
                                         user_agent: host.settings().general.user_agent.clone(),
                                     });
+                                }
+                                PortalRequest::StoreCards { cards } => {
+                                    store.cards(
+                                        take_cards(cards),
+                                        StoreParams {
+                                            hours: host.settings().portal.store_duration,
+                                            user_agent: host.settings().general.user_agent.clone(),
+                                        },
+                                    );
                                 }
                                 PortalRequest::SnoozeFallback { engine } => {
                                     // "Don't remind me for a day" (D-16): the quiet time goes into the Warehouse field of
@@ -14643,6 +14652,7 @@ mod tests {
             destination: "C:/Library".to_owned(),
         };
         let startup = PortalRequest::SetStartup(StartupMode::Normal);
+        let store_cards = PortalRequest::StoreCards { cards: Vec::new() };
         for request in [
             change,
             used,
@@ -14650,6 +14660,7 @@ mod tests {
             moved,
             startup,
             PortalRequest::StoreRefresh,
+            store_cards,
         ] {
             assert!(
                 !acts_while_quitting(&request),

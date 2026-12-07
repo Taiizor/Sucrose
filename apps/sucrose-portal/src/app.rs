@@ -892,7 +892,7 @@ impl PortalApp {
                         .update(cx, |page, cx| page.set_adapters(&adapters, window, cx));
                 }
                 // The store page that reads these arrives with the next plan; the answers name the cache files it will read.
-                PortalEvent::StoreIndex(_) => {}
+                PortalEvent::StoreIndex(_) | PortalEvent::StoreCard { .. } => {}
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

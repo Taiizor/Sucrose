@@ -219,6 +219,13 @@ pub enum PortalRequest {
     /// arrive while a fetch runs. The Portal makes no store request itself. Appended after
     /// [`PortalRequest::SetDesktopIcons`].
     StoreRefresh,
+    /// Fill the cache folders of these store cards (`SucroseInfo.json` and the cover) unless they are fresh. At most
+    /// [`MAX_STORE_CARDS`] cards are taken from one request (the rest are cut); each card is answered with
+    /// [`PortalEvent::StoreCard`]. Appended after [`PortalRequest::StoreRefresh`].
+    StoreCards {
+        /// The cards, as the Portal shows them.
+        cards: Vec<StoreCardRef>,
+    },
 }
 
 impl PortalRequest {
@@ -253,6 +260,7 @@ impl PortalRequest {
             Self::GetDesktopIcons => "GetDesktopIcons",
             Self::SetDesktopIcons(..) => "SetDesktopIcons",
             Self::StoreRefresh => "StoreRefresh",
+            Self::StoreCards { .. } => "StoreCards",
         }
     }
 }
@@ -409,6 +417,30 @@ pub enum PortalEvent {
     /// The answer to a [`PortalRequest::StoreRefresh`]: the stage of the store page and the index file in the service's
     /// `Cache/Store` that the Portal reads. Appended after [`PortalEvent::BackgroundImageFailed`].
     StoreIndex(StoreIndexView),
+    /// A card of a [`PortalRequest::StoreCards`] was handled: with `ready` its folder holds `SucroseInfo.json` and the cover.
+    /// Appended after [`PortalEvent::StoreIndex`].
+    StoreCard {
+        /// The card.
+        card: StoreCardRef,
+        /// Whether the card's files are in the cache now.
+        ready: bool,
+    },
+}
+
+/// The most cards one [`PortalRequest::StoreCards`] is taken for; a page of the store shows fewer.
+pub const MAX_STORE_CARDS: usize = 100;
+
+/// The longest category or wallpaper key, in bytes, the service accepts in a [`StoreCardRef`]; with [`MAX_STORE_CARDS`] it
+/// keeps the largest [`PortalRequest::StoreCards`] under [`crate::frame::MAX_FRAME`].
+pub const MAX_STORE_NAME: usize = 256;
+
+/// A store card as the Portal and the service name it: the category key and the wallpaper key of the index.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StoreCardRef {
+    /// The category key.
+    pub category: String,
+    /// The wallpaper key.
+    pub key: String,
 }
 
 /// How the store page looks (D-37).
@@ -1715,6 +1747,7 @@ mod tests {
             PortalRequest::GetDesktopIcons,
             PortalRequest::SetDesktopIcons(true),
             PortalRequest::StoreRefresh,
+            PortalRequest::StoreCards { cards: Vec::new() },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -1812,6 +1845,13 @@ mod tests {
                 stage: StoreStageView::Full,
                 source: None,
             }),
+            PortalEvent::StoreCard {
+                card: StoreCardRef {
+                    category: String::new(),
+                    key: String::new(),
+                },
+                ready: false,
+            },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -2543,19 +2583,55 @@ mod tests {
 
     #[test]
     fn store_messages_survive_the_wire() {
-        let bytes = postcard::to_stdvec(&PortalRequest::StoreRefresh).expect("encode");
-        assert_eq!(
-            postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"),
-            PortalRequest::StoreRefresh
-        );
+        let cards = vec![
+            StoreCardRef {
+                category: "Nature Scenes".to_owned(),
+                key: "Key 1".to_owned(),
+            },
+            StoreCardRef {
+                category: "Anime".to_owned(),
+                key: "Ünïcode-2".to_owned(),
+            },
+        ];
+        for request in [
+            PortalRequest::StoreRefresh,
+            PortalRequest::StoreCards { cards: cards.clone() },
+        ] {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
         assert_eq!(PortalRequest::StoreRefresh.kind(), "StoreRefresh");
+        assert_eq!(PortalRequest::StoreCards { cards: cards.clone() }.kind(), "StoreCards");
+        let mut events = vec![PortalEvent::StoreCard {
+            card: cards[0].clone(),
+            ready: true,
+        }];
         for stage in [StoreStageView::Full, StoreStageView::Broken, StoreStageView::Unknown] {
             for source in [None, Some(StoreIndexSource::Store), Some(StoreIndexSource::Pattern)] {
-                let event = PortalEvent::StoreIndex(StoreIndexView { stage, source });
-                let bytes = postcard::to_stdvec(&event).expect("encode");
-                assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+                events.push(PortalEvent::StoreIndex(StoreIndexView { stage, source }));
             }
         }
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn the_largest_store_cards_request_fits_one_frame() {
+        let card = StoreCardRef {
+            category: "C".repeat(MAX_STORE_NAME),
+            key: "K".repeat(MAX_STORE_NAME),
+        };
+        let request = PortalRequest::StoreCards {
+            cards: vec![card; MAX_STORE_CARDS],
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert!(
+            u32::try_from(bytes.len()).is_ok_and(|size| size < crate::frame::MAX_FRAME),
+            "{} bytes",
+            bytes.len()
+        );
     }
 
     #[test]
