@@ -115,6 +115,8 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
     Ok(match change {
         SettingChange::BackgroundOpacity(value) => SettingChange::BackgroundOpacity(value.min(100)),
         SettingChange::LibraryPagination(value) => SettingChange::LibraryPagination(value.clamp(1, 100)),
+        SettingChange::StoreDuration(value) => SettingChange::StoreDuration(value.clamp(1, 24)),
+        SettingChange::StorePagination(value) => SettingChange::StorePagination(value.clamp(1, 100)),
         SettingChange::AdaptiveLayout(value) => SettingChange::AdaptiveLayout(value.min(100)),
         SettingChange::AdaptiveMargin(value) => SettingChange::AdaptiveMargin(value.clamp(5, 25)),
         SettingChange::BackgroundImage(path) => {
@@ -449,6 +451,12 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::WallpaperBackgroundImage(value) => settings.engine.background_image = *value,
         SettingChange::DisableSlideshow(value) => settings.engine.disable_slideshow = *value,
         SettingChange::DisableSlideshowLive(value) => settings.engine.disable_slideshow_live = *value,
+        SettingChange::StoreDuration(value) => settings.portal.store_duration = *value,
+        SettingChange::StoreStart(value) => settings.engine.store_start = *value,
+        SettingChange::StoreAdult(value) => settings.portal.store_adult = *value,
+        SettingChange::StorePreview(value) => settings.portal.store_preview = *value,
+        SettingChange::StorePreviewHide(value) => settings.portal.store_preview_hide = *value,
+        SettingChange::StorePagination(value) => settings.portal.store_pagination = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -569,6 +577,8 @@ fn view_of(settings: &Settings) -> PortalSettings {
         store_pagination: settings.portal.store_pagination,
         store_preview: settings.portal.store_preview,
         store_preview_hide: settings.portal.store_preview_hide,
+        store_duration: settings.portal.store_duration,
+        store_start: settings.engine.store_start,
     }
 }
 
@@ -699,10 +709,70 @@ mod tests {
             (SettingChange::AdaptiveMargin(2), SettingChange::AdaptiveMargin(5)),
             (SettingChange::AdaptiveMargin(30), SettingChange::AdaptiveMargin(25)),
             (SettingChange::AdaptiveMargin(12), SettingChange::AdaptiveMargin(12)),
+            (SettingChange::StoreDuration(0), SettingChange::StoreDuration(1)),
+            (SettingChange::StoreDuration(30), SettingChange::StoreDuration(24)),
+            (SettingChange::StoreDuration(12), SettingChange::StoreDuration(12)),
+            (SettingChange::StorePagination(0), SettingChange::StorePagination(1)),
+            (SettingChange::StorePagination(250), SettingChange::StorePagination(100)),
+            (SettingChange::StorePagination(45), SettingChange::StorePagination(45)),
         ];
         for (asked, stored) in cases {
             assert_eq!(validate(asked.clone()), Ok(stored), "{asked:?}");
         }
+    }
+
+    #[test]
+    fn validate_passes_the_store_switches() {
+        for change in [
+            SettingChange::StoreStart(false),
+            SettingChange::StoreAdult(false),
+            SettingChange::StorePreview(true),
+            SettingChange::StorePreviewHide(true),
+        ] {
+            assert_eq!(validate(change.clone()), Ok(change));
+        }
+    }
+
+    #[test]
+    fn the_store_changes_are_stored_under_their_legacy_keys_and_the_view_reports_them() {
+        let scratch = Scratch::new("store-keys");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert_eq!(
+            (shown.store_duration, shown.store_start, shown.store_adult),
+            (3, true, true)
+        );
+        assert_eq!(shown.store_pagination, 30);
+
+        // A number comes back clamped, and that is what is stored and shown.
+        assert_eq!(
+            host.apply(SettingChange::StoreDuration(48)),
+            Ok(SettingChange::StoreDuration(24))
+        );
+        assert_eq!(
+            host.apply(SettingChange::StorePagination(0)),
+            Ok(SettingChange::StorePagination(1))
+        );
+        for change in [
+            SettingChange::StoreStart(false),
+            SettingChange::StoreAdult(false),
+            SettingChange::StorePreview(true),
+            SettingChange::StorePreviewHide(true),
+        ] {
+            assert_eq!(host.apply(change.clone()), Ok(change));
+        }
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Portal"]["StoreDuration"], 24);
+        assert_eq!(json["Portal"]["StorePagination"], 1);
+        assert_eq!(json["Portal"]["StoreAdult"], false);
+        assert_eq!(json["Portal"]["StorePreview"], true);
+        assert_eq!(json["Portal"]["StorePreviewHide"], true);
+        assert_eq!(json["Engine"]["StoreStart"], false);
+
+        let shown = host.view();
+        assert_eq!((shown.store_duration, shown.store_pagination), (24, 1));
+        assert!(!shown.store_start && !shown.store_adult && shown.store_preview && shown.store_preview_hide);
     }
 
     #[test]

@@ -1551,13 +1551,13 @@ mod tests {
     };
     use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{
-        PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
-        StoreInstallView, StoreStageView,
+        PortalRequest, PortalSettings, SettingChange, StoreCardRef, StoreIndexSource, StoreIndexView,
+        StoreInstallFailure, StoreInstallView, StoreStageView,
     };
     use sucrose_store::{CacheLayout, IndexKind};
 
     use super::{CardState, HOVER_DWELL, InstallControl, Phase, StoreView, read_details};
-    use crate::{i18n, ipc::ServiceLink, library::thumbs::CACHE_IMAGES, theme};
+    use crate::{i18n, ipc::ServiceLink, library::thumbs::CACHE_IMAGES, settings::personal::PersonalPage, theme};
 
     /// A scratch folder of this test process that starts empty and is removed on drop: two runs at the same time never touch
     /// each other's files, and none leaves a folder behind.
@@ -1823,6 +1823,75 @@ mod tests {
         draw(window);
         assert_eq!(names(&view, window).len(), 5, "Tavern is listed again");
         assert_eq!(last_cards(&requests_so_far(&requests)).len(), 12);
+    }
+
+    /// Unsafe Content on the Personal page: the switch sends the change and keeps showing the broadcast value; when the service
+    /// broadcast the change, the page shows it and the store page hides the adult cards and their categories without a reload.
+    #[gpui_kit::test]
+    fn personal_unsafe_content_refilters_the_store(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        // The Personal page, as the service's broadcast reaches it.
+        let broadcast = {
+            let (link, queue) = ServiceLink::recording();
+            let (page, window) = cx.add_window_view(move |window, cx| PersonalPage::new(link, window, cx));
+            page.update_in(window, |page, window, cx| {
+                page.set_connected(true, cx);
+                page.load(&PortalSettings::default(), window, cx);
+            });
+            draw(window);
+            let at = bounds(window, "store-adult").center();
+            window.simulate_click(at, Modifiers::none());
+            window.run_until_parked();
+            assert_eq!(
+                requests_so_far(&queue),
+                [PortalRequest::Change(SettingChange::StoreAdult(false))],
+                "the switch sends the opposite of what it shows"
+            );
+            let shown = page
+                .read_with(window, |page, _| page.shown_settings())
+                .expect("settings");
+            assert!(
+                shown.store_adult,
+                "until the service answers the switch keeps the broadcast value"
+            );
+
+            // The service stores the change and tells the Portal.
+            let mut settings = PortalSettings::default();
+            settings.apply(&SettingChange::StoreAdult(false));
+            page.update_in(window, |page, window, cx| {
+                page.on_setting(&settings, &SettingChange::StoreAdult(false), window, cx);
+            });
+            assert!(
+                !page
+                    .read_with(window, |page, _| page.shown_settings())
+                    .expect("settings")
+                    .store_adult
+            );
+            settings
+        };
+
+        let scratch = Scratch::new("personal-adult");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 100), cx));
+        open_with_index(&view, window);
+        assert_eq!(
+            names(&view, window).len(),
+            5,
+            "Tavern is listed while Unsafe Content is on"
+        );
+        assert_eq!(last_cards(&requests_so_far(&requests)).len(), 12);
+
+        view.update(window, |view, cx| view.update_settings(&broadcast, cx));
+        draw(window);
+
+        assert_eq!(names(&view, window), ["All", "Abstract", "Ambience", "Animals"]);
+        let cards = last_cards(&requests_so_far(&requests));
+        assert_eq!(cards.len(), 9);
+        assert!(cards.iter().all(|(category, _)| category != "Tavern"));
     }
 
     #[gpui_kit::test]

@@ -463,6 +463,81 @@ fn an_out_of_range_change_comes_back_clamped() {
 }
 
 #[test]
+fn store_settings_round_trip_through_the_service() {
+    if !service_runs("store_settings_round_trip_through_the_service") {
+        return;
+    }
+    let service = TestService::start("store-settings", &json!({}));
+    let (mut portal, welcome) = PortalClient::hello(&service, None);
+    let PortalEvent::Welcome { settings, .. } = welcome else {
+        panic!("the first answer is not a Welcome");
+    };
+    assert_eq!(
+        (settings.store_duration, settings.store_start, settings.store_adult),
+        (3, true, true)
+    );
+    assert_eq!(settings.store_pagination, 30);
+
+    // Each change is broadcast as it was stored (the numbers clamped) and written under its legacy key.
+    let cases = [
+        (
+            SettingChange::StoreDuration(0),
+            SettingChange::StoreDuration(1),
+            "Portal",
+            "StoreDuration",
+            json!(1),
+        ),
+        (
+            SettingChange::StoreDuration(30),
+            SettingChange::StoreDuration(24),
+            "Portal",
+            "StoreDuration",
+            json!(24),
+        ),
+        (
+            SettingChange::StoreStart(false),
+            SettingChange::StoreStart(false),
+            "Engine",
+            "StoreStart",
+            json!(false),
+        ),
+        (
+            SettingChange::StoreAdult(false),
+            SettingChange::StoreAdult(false),
+            "Portal",
+            "StoreAdult",
+            json!(false),
+        ),
+        (
+            SettingChange::StorePreview(true),
+            SettingChange::StorePreview(true),
+            "Portal",
+            "StorePreview",
+            json!(true),
+        ),
+        (
+            SettingChange::StorePreviewHide(true),
+            SettingChange::StorePreviewHide(true),
+            "Portal",
+            "StorePreviewHide",
+            json!(true),
+        ),
+        (
+            SettingChange::StorePagination(250),
+            SettingChange::StorePagination(100),
+            "Portal",
+            "StorePagination",
+            json!(100),
+        ),
+    ];
+    for (asked, stored, section, key, value) in cases {
+        portal.request(&PortalRequest::Change(asked.clone()));
+        assert_eq!(portal.next_event(), Some(PortalEvent::Changed(stored)), "{asked:?}");
+        assert_eq!(service.settings_file()[section][key], value, "{asked:?}");
+    }
+}
+
+#[test]
 fn a_refused_image_is_rejected_and_nothing_is_stored() {
     if !service_runs("a_refused_image_is_rejected_and_nothing_is_stored") {
         return;

@@ -1039,6 +1039,24 @@ pub enum SettingChange {
     /// on while a wallpaper is applied and the slideshow is active turns the slideshow off first; when that fails the
     /// change is answered with [`PortalEvent::Rejected`]. Appended after [`SettingChange::DisableSlideshow`].
     DisableSlideshowLive(bool),
+    /// Hours the store listing and its cards stay cached, 1..=24 (`Portal.StoreDuration`, Store Refresh). Appended after
+    /// [`SettingChange::DisableSlideshowLive`]; the service reads it at the next index or card fetch.
+    StoreDuration(u8),
+    /// Whether a finished store install becomes the wallpaper where Use would put it (`Engine.StoreStart`, Auto Start of the
+    /// store). Appended after [`SettingChange::StoreDuration`]; the service reads it when an install finishes.
+    StoreStart(bool),
+    /// Whether adult wallpapers of the store are shown (`Portal.StoreAdult`, Unsafe Content). Appended after
+    /// [`SettingChange::StoreStart`].
+    StoreAdult(bool),
+    /// Whether a store card the pointer rests on plays its preview (`Portal.StorePreview`). Appended after
+    /// [`SettingChange::StoreAdult`].
+    StorePreview(bool),
+    /// Whether the title strip of a store card hides while its preview plays (`Portal.StorePreviewHide`, Hide Details of Store
+    /// Preview). Appended after [`SettingChange::StorePreview`].
+    StorePreviewHide(bool),
+    /// How many cards a page of the store shows, 1..=100 (`Portal.StorePagination`). Appended after
+    /// [`SettingChange::StorePreviewHide`].
+    StorePagination(u8),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -1264,16 +1282,21 @@ pub struct PortalSettings {
     /// Empty only in a default value nothing was reported to.
     pub user_agent: String,
     /// Whether adult wallpapers of the store are shown (`Portal.StoreAdult`, Unsafe Content; Round B, the store page reads it).
-    /// Appended after `user_agent`; no `SettingChange` names it before the Personal page rows of Round E.
+    /// Appended after `user_agent`; `SettingChange::StoreAdult` changes it.
     pub store_adult: bool,
     /// How many cards a page of the store shows, 1..=100 (`Portal.StorePagination`). Appended after `store_adult`.
     pub store_pagination: u8,
-    /// Whether a store card the pointer rests on plays its preview (`Portal.StorePreview`). Appended after `store_pagination`;
-    /// no `SettingChange` names it before the Personal page rows of Round E.
+    /// Whether a store card the pointer rests on plays its preview (`Portal.StorePreview`). Appended after `store_pagination`.
     pub store_preview: bool,
     /// Whether the title strip of a store card hides while its preview plays (`Portal.StorePreviewHide`). Appended after
     /// `store_preview`.
     pub store_preview_hide: bool,
+    /// Hours the store listing and its cards stay cached, 1..=24 (`Portal.StoreDuration`, Store Refresh). Appended after
+    /// `store_preview_hide`.
+    pub store_duration: u8,
+    /// Whether a finished store install becomes the wallpaper where Use would put it (`Engine.StoreStart`). Appended after
+    /// `store_duration`.
+    pub store_start: bool,
 }
 
 impl Default for PortalSettings {
@@ -1331,6 +1354,8 @@ impl Default for PortalSettings {
             store_pagination: 30,
             store_preview: false,
             store_preview_hide: false,
+            store_duration: 3,
+            store_start: true,
         }
     }
 }
@@ -1383,6 +1408,12 @@ impl PortalSettings {
             SettingChange::WallpaperBackgroundImage(value) => self.wallpaper_background_image = *value,
             SettingChange::DisableSlideshow(value) => self.disable_slideshow = *value,
             SettingChange::DisableSlideshowLive(value) => self.disable_slideshow_live = *value,
+            SettingChange::StoreDuration(value) => self.store_duration = *value,
+            SettingChange::StoreStart(value) => self.store_start = *value,
+            SettingChange::StoreAdult(value) => self.store_adult = *value,
+            SettingChange::StorePreview(value) => self.store_preview = *value,
+            SettingChange::StorePreviewHide(value) => self.store_preview_hide = *value,
+            SettingChange::StorePagination(value) => self.store_pagination = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -1684,6 +1715,76 @@ mod tests {
             );
         }
         assert!(!view().stay_awake, "Stay Awake is off until the user turns it on");
+    }
+
+    #[test]
+    fn the_six_store_changes_round_trip_and_change_only_their_own_field() {
+        let from = PortalSettings {
+            store_duration: 5,
+            store_start: false,
+            store_adult: false,
+            store_preview: false,
+            store_preview_hide: false,
+            store_pagination: 12,
+            ..view()
+        };
+        let cases = [
+            (
+                SettingChange::StoreDuration(9),
+                PortalSettings {
+                    store_duration: 9,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::StoreStart(true),
+                PortalSettings {
+                    store_start: true,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::StoreAdult(true),
+                PortalSettings {
+                    store_adult: true,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::StorePreview(true),
+                PortalSettings {
+                    store_preview: true,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::StorePreviewHide(true),
+                PortalSettings {
+                    store_preview_hide: true,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::StorePagination(40),
+                PortalSettings {
+                    store_pagination: 40,
+                    ..from.clone()
+                },
+            ),
+        ];
+        for (change, expected) in cases {
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let mut shown = from.clone();
+            shown.apply(&change);
+            assert_eq!(shown, expected, "{change:?} changes only its own field");
+        }
+        let defaults = PortalSettings::default();
+        assert_eq!(
+            (defaults.store_duration, defaults.store_start),
+            (3, true),
+            "the legacy defaults"
+        );
     }
 
     #[test]
@@ -2320,6 +2421,12 @@ mod tests {
             SettingChange::WallpaperBackgroundImage(false),
             SettingChange::DisableSlideshow(false),
             SettingChange::DisableSlideshowLive(false),
+            SettingChange::StoreDuration(0),
+            SettingChange::StoreStart(false),
+            SettingChange::StoreAdult(false),
+            SettingChange::StorePreview(false),
+            SettingChange::StorePreviewHide(false),
+            SettingChange::StorePagination(0),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");

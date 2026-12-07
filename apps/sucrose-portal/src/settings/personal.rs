@@ -148,6 +148,12 @@ impl PersonalPage {
         ]
     }
 
+    /// The settings the page shows now: the last ones the service broadcast.
+    #[cfg(test)]
+    pub fn shown_settings(&self) -> Option<PortalSettings> {
+        self.settings.clone()
+    }
+
     /// Whether the service is connected.
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {
@@ -202,7 +208,7 @@ impl PersonalPage {
         }
     }
 
-    /// A switch that shows `checked` and sends the change `make` builds from the new value.
+    /// A switch that shows `checked` and sends the change `make` builds from the new value. The view tests find it by `id`.
     fn switch(
         &self,
         id: &'static str,
@@ -211,12 +217,14 @@ impl PersonalPage {
         label: SharedString,
         make: fn(bool) -> SettingChange,
         cx: &mut Context<Self>,
-    ) -> Switch {
-        Switch::new(id)
-            .checked(checked)
-            .disabled(disabled)
-            .accessibility_label(label)
-            .on_click(cx.listener(move |this, value: &bool, _, _| this.send(make(*value))))
+    ) -> Div {
+        div().flex_none().debug_selector(move || id.to_owned()).child(
+            Switch::new(id)
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, value: &bool, _, _| this.send(make(*value)))),
+        )
     }
 
     fn state(&self) -> ControlState {
@@ -348,6 +356,24 @@ impl Render for PersonalPage {
         .state(state)
         .build(cx);
 
+        let adult = SettingRow::new(
+            tr("Portal.PersonalSettingPage.Adult"),
+            Some(tr("Portal.PersonalSettingPage.Adult.Description")),
+        )
+        .control(
+            self.switch(
+                "store-adult",
+                flag(|s| s.store_adult),
+                disabled,
+                tr("Portal.PersonalSettingPage.Adult"),
+                SettingChange::StoreAdult,
+                cx,
+            ),
+            40.,
+        )
+        .state(state)
+        .build(cx);
+
         let pagination = SettingRow::new(
             tr("Portal.PersonalSettingPage.Library"),
             Some(tr("Portal.PersonalSettingPage.Library.Description")),
@@ -359,6 +385,7 @@ impl Render for PersonalPage {
         super::column(
             "settings-personal",
             vec![
+                super::group(tr("Portal.Area.Store"), vec![adult]),
                 super::group(tr("Portal.SettingsPage.GroupLibrary"), vec![corrupt]),
                 super::group(
                     tr("Portal.SettingsPage.GroupAppearance"),
@@ -395,6 +422,7 @@ pub fn sort_kind_choices() -> Vec<Choice<SortKind>> {
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
 pub const KEYS: &[&str] = &[
+    "Portal.PersonalSettingPage.Adult",
     "Portal.PersonalSettingPage.Delete",
     "Portal.PersonalSettingPage.Preview",
     "Portal.PersonalSettingPage.Preview.LibraryPreview",
