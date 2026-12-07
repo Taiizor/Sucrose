@@ -2,11 +2,11 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
-status: verifying
+status: executing
 stopped_at: Completed 05-33-PLAN.md
 last_updated: "2026-12-07T23:20:42.891Z"
-last_activity: 2026-12-07
-last_activity_desc: Phase 05 execution started
+last_activity: 2026-12-08
+last_activity_desc: Executed Phase 5 Round B (05-21..05-33, store); STOR-04, STOR-05, FMT-05 Complete
 state_head: 9069ec1b8f45a6bc27a048f0a51b4ce902496cdb
 progress:
   total_phases: 8
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 05 (M4 — Product features) — EXECUTING
+Phase: 05 (M4 — Product features) — Round B executed
 Plan: 33 of 33
-Status: Phase complete — ready for verification
-Last activity: 2026-12-07 — Phase 05 execution started
-Next step: `/gsd-execute-phase 5` runs Round B. 05-21 goes first: its Task 1 gate needs gpui-kit 0.13 on crates.io (expected Monday 2026-12-07) with Zed PRs #67281 and #67847 in the published gpui-pre-windows source, otherwise it stops at a checkpoint:decision. Round B ends with the 05-33 maintainer checkpoint (two parts; real Soferity writes asked for at each step; the FMT-05 C# cache copy keeps its backup under target/csharp-store-backups/). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Status: Round A (05-01..05-20) and Round B (05-21..05-33, store) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Round B Complete: STOR-04, STOR-05, FMT-05; case 2 (flagged for /gsd-verify-work): STOR-01, STOR-02, STOR-03, UI-06; SVC-06 and UI-04 stay partial (Rounds D, E)
+Last activity: 2026-12-08 - Executed Round B: 13 plans on Rust 1.100.1 + gpui-kit 0.13.0 (D-056), the store crate and worker, the store page, search, previews, install with auto-start, the Download and Search posts, the theme report, the Personal store rows and 24 translations; one post-plan fix (c1e59651, WMI reads enter COM on their own thread); 05-33 maintainer run with real Soferity writes (one unplanned second Download post) and the FMT-05 two-way proof (backup target/csharp-store-backups/20261207T225953Z kept)
+Next step: fix the Round B defects first: `/gsd-debug` for D1 (store categories sorted by byte order, ç/ş after z), D2 (store cards ignore the theme's Localization data and show English in a Turkish UI), the right-to-left period (docs/GPUI.md limit 2, A2 FAIL) and the M4 service margin (+10.8 MB against 10 MB after `store worker stopped`); `/gsd-quick` for the missing `icons/flag.svg` asset of Report Theme (207 Portal ERROR lines) and the `cargo deny` advisories (RUSTSEC-2026-0649/-0650 on serde_json 1.0.154, yanked pin-project-lite 0.2.18; the only red job of CI run 47933974493). Then `/gsd-verify-work` re-checks STOR-01, STOR-02, STOR-03 and UI-06 (05-33 case 2; M1 had one page round instead of three), and `/gsd-plan-phase 5` → "Add more plans" plans Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
