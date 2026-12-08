@@ -780,7 +780,7 @@ fn create_theme(
 mod tests {
     use std::sync::Mutex;
 
-    use sucrose_core::theme::read_info;
+    use sucrose_core::theme::{check_selected, read_info};
 
     use super::*;
 
@@ -1800,5 +1800,44 @@ mod tests {
             "the second create starts after the first ended"
         );
         assert_eq!(folders(&dirs.library).len(), 2);
+    }
+
+    #[test]
+    fn theme_ops_create_youtube_follows_is_youtube_all() {
+        let scratch = Scratch::new("create-youtube");
+        let library = scratch.path("Library");
+        let youtube = |source: &str| {
+            let mut view = url_view();
+            view.kind = WallpaperType::YouTube;
+            source.clone_into(&mut view.source);
+            view
+        };
+
+        // Legacy: the C# dialog checked IsYouTubeAll only, so an address with no id in it is created (the Use gate of Phase 4
+        // refuses to play it later, T-04-72).
+        let folder = created_folder(&run_create(&youtube("https://www.youtube.com/watch?v="), &library));
+        let info = read_info(&library.join(&folder)).expect("the info");
+        assert_eq!(info.kind, WallpaperType::YouTube);
+        assert_eq!(info.source, "https://www.youtube.com/watch?v=");
+        assert!(
+            check_selected(&library, &folder, &app_version(), &[WallpaperType::YouTube]).is_err(),
+            "the Use gate refuses an address without an id"
+        );
+
+        // An address IsYouTubeAll refuses is Failed(Invalid(YouTube)) and nothing more is written.
+        let before = folders(&library);
+        for refused in [
+            "https://example.com/watch?v=abc",
+            "https://www.youtube.com/channel/abc",
+            "youtube.com",
+            "",
+        ] {
+            assert_eq!(
+                run_create(&youtube(refused), &library),
+                [CreateStageView::Failed(CreateFailure::Invalid(FieldError::YouTube))],
+                "{refused:?}"
+            );
+        }
+        assert_eq!(folders(&library), before, "nothing was written");
     }
 }

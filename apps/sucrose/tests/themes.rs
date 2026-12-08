@@ -21,7 +21,7 @@ use serde_json::json;
 use sucrose_core::archive::{CompatibilityType, compress_theme};
 use sucrose_core::{
     author::FieldError,
-    theme::{WallpaperType, read_info},
+    theme::{WallpaperType, check_selected, read_info},
     version::app_version,
 };
 use sucrose_ipc::portal::{
@@ -190,6 +190,34 @@ fn themes_create_a_url_theme_through_the_service() {
     );
     let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Url"), 10);
     assert!(log.contains("theme worker started"), "{log}");
+}
+
+#[test]
+fn themes_create_a_youtube_theme_through_the_service() {
+    const NAME: &str = "themes_create_a_youtube_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-youtube");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let library = service.dir.join("Library");
+
+    for address in [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com/playlist?list=PL0123456789abcdef",
+    ] {
+        let stages = create(&mut portal, create_view(WallpaperType::YouTube, address));
+        let Some(CreateStageView::Done { folder }) = stages.last() else {
+            panic!("the create ends Done (Auto Start is off): {stages:?}");
+        };
+        assert_eq!(stages.len(), 5, "four stages, then Done: {stages:?}");
+        let info = read_info(&library.join(folder)).expect("the created theme parses");
+        assert_eq!(info.kind, WallpaperType::YouTube);
+        assert_eq!(info.source, address);
+        // The Use gate of Phase 4 accepts the theme as a YouTube theme.
+        let selected = check_selected(&library, folder, &app_version(), &[WallpaperType::YouTube]);
+        assert!(selected.is_ok(), "{address}: {selected:?}");
+    }
 }
 
 #[test]
