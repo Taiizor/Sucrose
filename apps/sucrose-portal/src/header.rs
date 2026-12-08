@@ -11,7 +11,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,7 +28,7 @@ use crate::{
     library::LibraryView,
     settings::{Mode, SettingsTab},
     store::StoreView,
-    theme,
+    theme::{self, text_tooltip},
 };
 
 /// The premium theme store, opened in the OS browser (legacy value of `Url.PremiumStore`; fixed at build time, T-03-42).
@@ -309,14 +308,14 @@ impl Header {
                         .child(
                             Tab::new()
                                 .debug_selector(|| "header-library-tab".to_string())
-                                .tooltip(move |window, cx| Tooltip::new(library_tip.clone()).build(window, cx))
+                                .tooltip(text_tooltip(library_tip.clone()))
                                 .prefix(Icon::new(IconName::Library).small())
                                 .label(tr("Portal.MainWindow.MenuLibrary")),
                         )
                         .child(
                             Tab::new()
                                 .debug_selector(|| "header-store-tab".to_string())
-                                .tooltip(move |window, cx| Tooltip::new(store_tip.clone()).build(window, cx))
+                                .tooltip(text_tooltip(store_tip.clone()))
                                 .prefix(Icon::new(IconName::Store).small())
                                 .label(tr("Portal.MainWindow.MenuStore")),
                         ),
@@ -330,7 +329,7 @@ impl Header {
                     .w(px(SEARCH_WIDTH))
                     .min_w(px(SEARCH_MIN_WIDTH))
                     .flex_shrink(1.)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(text_tooltip(tip.clone()))
                     .child(
                         Input::new(&self.search)
                             .prefix(theme::flip_icon(IconName::Search).small())

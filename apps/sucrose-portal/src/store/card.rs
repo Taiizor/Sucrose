@@ -22,7 +22,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu},
     progress::ProgressCircle,
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,7 +32,7 @@ use crate::{
         card::{HoverHandler, Strip, Thumb, cover_layer, strip_visible, title_strip},
         layout::CARD_HEIGHT,
     },
-    theme::Mirror as _,
+    theme::{Mirror as _, text_tooltip},
 };
 
 /// What a click on the card, on its install control or on the menu item Install Theme does.
@@ -262,7 +261,7 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
         .when_some(reason.clone(), |card, reason| {
             // The accessible description and the tooltip say why the card has no title.
             card.aria_description(reason.clone())
-                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                .tooltip(text_tooltip(reason.clone()))
         })
         .child(cover_layer(cover, theme))
         // The preview plays above the static cover, which stays underneath.
@@ -338,7 +337,7 @@ fn render_incompatible(index: usize, cx: &App) -> Stateful<Div> {
         .role(Role::Image)
         .aria_label(label)
         .child(Icon::new(IconName::PackageX).with_size(px(14.)))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(text_tooltip(tip.clone()))
 }
 
 /// The More button: a 32 px hit area at the end edge holding a 28 px circle. It shows while the card is hovered or has the focus
@@ -454,6 +453,6 @@ fn render_install(index: usize, control: InstallControl, title: &SharedString, c
         })
         .role(Role::Image)
         .aria_label(tip)
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .tooltip(text_tooltip(tooltip.clone()))
         .child(circle)
 }

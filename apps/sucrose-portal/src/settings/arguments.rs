@@ -11,7 +11,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +23,7 @@ use crate::{
     dialogs::restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
     i18n::{tr, tr_with},
     ipc::ServiceLink,
+    theme::{own_direction_tooltip, text_tooltip},
 };
 
 /// Height of one row (UI-SPEC: argument row height 40).
@@ -470,9 +470,7 @@ impl ArgumentsEditor {
             .flex_shrink_0()
             .when(width.is_none(), |this| this.flex_1().min_w_0())
             .when_some(width, |this, width| this.w(px(width)))
-            .when_some(tip, |this, tip| {
-                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when_some(tip, |this, tip| this.tooltip(own_direction_tooltip(&tip)))
             .child(input)
             .into_any_element()
     }
@@ -488,7 +486,7 @@ impl ArgumentsEditor {
             .gap_2()
             .items_center()
             .opacity(0.7)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(text_tooltip(tip.clone()))
             .child(
                 div()
                     .flex_none()

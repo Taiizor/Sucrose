@@ -9,7 +9,6 @@ use gpui_kit::component::{
     button::Button,
     input::{Input, InputEvent, InputState},
     switch::Switch,
-    tooltip::Tooltip,
 };
 use gpui_kit::*;
 use sucrose_core::settings::EngineType;
@@ -26,6 +25,7 @@ use crate::{
     dialogs::restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
     i18n::tr,
     ipc::ServiceLink,
+    theme::{own_direction_tooltip, text_tooltip},
 };
 
 /// What the Open DevTools button can do for the wallpapers that run now (UI-SPEC E10: empty and partial).
@@ -304,7 +304,7 @@ impl OtherPage {
             let reason = tr("Portal.OtherSettingPage.Developer.OpenDevTools.Disabled");
             div()
                 .id("open-devtools-box")
-                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                .tooltip(text_tooltip(reason.clone()))
                 .child(button)
                 .into_any_element()
         } else {
@@ -334,9 +334,7 @@ impl OtherPage {
             .w_full()
             .child(Input::new(&self.agent).readonly(true));
         let field = match full {
-            Some(full) => field
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                .into_any_element(),
+            Some(full) => field.tooltip(own_direction_tooltip(&full)).into_any_element(),
             None => field.into_any_element(),
         };
         let row = SettingRow::new(

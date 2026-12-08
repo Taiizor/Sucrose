@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, skeleton::Skeleton, spinner::Spinner, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, skeleton::Skeleton, spinner::Spinner};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -516,7 +516,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
                     .bg(theme.danger)
                     .text_color(theme.danger_foreground)
                     .child(Icon::new(IconName::PackageX).with_size(px(14.)))
-                    .tooltip(|window, cx| Tooltip::new(tr("Portal.LibraryCard.VersionTip")).build(window, cx)),
+                    .tooltip(text_tooltip(tr("Portal.LibraryCard.VersionTip"))),
             )
         })
         .children(customize)
@@ -546,7 +546,7 @@ fn render_customize(index: usize, right: Pixels, group: SharedString, on_customi
         .tab_stop(true)
         .role(Role::Button)
         .aria_label(label)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(text_tooltip(tip.clone()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -594,9 +594,7 @@ fn render_badge(card: usize, position: usize, badge: Badge) -> Stateful<Div> {
             pill.child(Icon::new(IconName::Monitor).with_size(px(12.)))
         })
         .child(badge.text())
-        .when_some(list, |pill, text| {
-            pill.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-        })
+        .when_some(list, |pill, text| pill.tooltip(text_tooltip(text.clone())))
 }
 
 /// What fills a card where the thumbnail goes: the cover-fit image, the animated skeleton, the static fill or the failure

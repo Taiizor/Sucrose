@@ -7,14 +7,14 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_ipc::portal::MemoryReport;
 
 use crate::{
     i18n::{composed_line, isolated_value, tr, tr_plain},
-    theme::{self, Mirror as _},
+    theme::{self, Mirror as _, text_tooltip},
 };
 
 /// Height of the bar (UI-SPEC spacing).
@@ -229,19 +229,18 @@ impl Render for StatusBar {
                     .id("status-memory")
                     .flex_none()
                     .whitespace_nowrap()
-                    .when_some(memory_tip, |item, tip| {
-                        item.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    })
+                    .when_some(memory_tip, |item, tip| item.tooltip(text_tooltip(tip.clone())))
                     .child(memory_text(self.memory.as_ref())),
             )
             .child(if groups.quote {
                 div()
                     .id("status-quote")
+                    .debug_selector(|| "status-quote".to_string())
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(quote_tip.clone()).build(window, cx))
+                    .tooltip(text_tooltip(quote_tip.clone()))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_quote(cx)))
                     .child(div().truncate().child(quote_shown))
                     .into_any_element()
@@ -260,10 +259,12 @@ mod tests {
     use sucrose_ipc::portal::MemoryReport;
 
     use super::{
-        CopyState, QUOTE_COUNT, arch_text, copy_outcome, memory_text, memory_tooltip, memory_total, quote_index,
-        visible_groups,
+        CopyState, QUOTE_COUNT, StatusBar, arch_text, copy_outcome, memory_text, memory_tooltip, memory_total,
+        quote_index, quote_key, visible_groups,
     };
     use crate::i18n::{test_log, tr};
+    use gpui_kit::{Modifiers, TestAppContext};
+    use std::time::Duration;
 
     const MIB: u64 = 1024 * 1024;
 
@@ -391,6 +392,45 @@ mod tests {
         assert_eq!(quote_index(0), 0);
         assert_eq!(quote_index(86), 0);
         assert_eq!(quote_index(85), 85);
+    }
+
+    #[gpui_kit::test]
+    fn the_quote_tooltip_is_a_text_tooltip(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for code in ["en", "ar"] {
+            test_log::set_locale(code);
+            let (bar, window) = cx.add_window_view(|_, _| StatusBar::new());
+            window.run_until_parked();
+            window.update(|window, cx| _ = window.draw(cx));
+            let quote = bar.read_with(window, |bar, _| tr(&quote_key(bar.quote)).to_string());
+            let at = window
+                .debug_bounds("status-quote")
+                .unwrap_or_else(|| panic!("{code}: the bar shows the quote"))
+                .center();
+            test_log::start();
+            window.simulate_mouse_move(at, None, Modifiers::none());
+            window.executor().advance_clock(Duration::from_secs(1));
+            window.run_until_parked();
+            let log = test_log::take();
+            let of = |key: &str| -> Vec<String> {
+                log.iter()
+                    .filter(|(logged, _)| logged == key)
+                    .map(|(_, text)| text.clone())
+                    .collect()
+            };
+            assert_eq!(
+                of("tooltip"),
+                vec![quote],
+                "{code}: the tooltip is the quote the bar draws"
+            );
+            let start_edge = if code == "ar" { "right" } else { "left" };
+            assert_eq!(
+                of("tooltip-align"),
+                vec![start_edge.to_owned()],
+                "{code}: at the UI's start edge"
+            );
+        }
+        test_log::set_locale("en");
     }
 
     #[test]

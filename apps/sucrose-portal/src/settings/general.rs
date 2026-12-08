@@ -11,7 +11,6 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputEvent},
     slider::{Slider, SliderEvent, SliderState},
-    tooltip::Tooltip,
 };
 use gpui_kit::*;
 use sucrose_core::{
@@ -32,7 +31,9 @@ use crate::{
     dialogs::{move_library, priority::PriorityDialog},
     i18n::{self, tr, tr_with},
     ipc::ServiceLink,
-    library, toast,
+    library,
+    theme::own_direction_tooltip,
+    toast,
 };
 
 /// Why a backdrop cannot be chosen on this machine.
@@ -1110,6 +1111,7 @@ fn path_text(id: &'static str, path: &str, width: Option<f32>, cx: &App) -> AnyE
     let full = SharedString::from(path.to_owned());
     let mut text = div()
         .id(id)
+        .debug_selector(|| id.to_owned())
         .min_w_0()
         .truncate()
         .text_xs()
@@ -1119,8 +1121,7 @@ fn path_text(id: &'static str, path: &str, width: Option<f32>, cx: &App) -> AnyE
         Some(width) => text.w(px(width)).flex_none(),
         None => text.flex_1(),
     };
-    text.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-        .into_any_element()
+    text.tooltip(own_direction_tooltip(&full)).into_any_element()
 }
 
 impl Render for GeneralPage {
@@ -1443,7 +1444,64 @@ mod tests {
         precheck_destination, priority_note_shown, reason_text, startup_answer_toast, startup_description,
         startup_note, startup_options, startup_refusal_text, truncate_path,
     };
-    use crate::{background::BackgroundError, i18n::tr};
+    use crate::{
+        background::BackgroundError,
+        i18n::{test_log, tr},
+    };
+    use gpui_kit::{Context, IntoElement, Modifiers, Render, TestAppContext, Window};
+    use std::time::Duration;
+
+    /// A window root with the path text of a row, 240 px wide.
+    struct PathHost {
+        path: String,
+    }
+
+    impl Render for PathHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            super::path_text("library-path", &self.path, Some(240.), cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn settings_library_path_tooltip_is_in_its_own_direction(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let long = format!("D:\\Themes\\{}\\Library", "Folder".repeat(14));
+        assert!(long.chars().count() > super::PATH_CHARS, "the row cuts this path");
+        // (language of the Portal, path, the edge its tooltip is aligned to)
+        for (code, path, align) in [
+            ("en", long.clone(), "left"),
+            ("ar", long.clone(), "left"),
+            ("ar", "\u{0645}\u{0643}\u{062A}\u{0628}\u{0629}".to_owned(), "right"),
+        ] {
+            test_log::set_locale(code);
+            let shown = path.clone();
+            let (_, window) = cx.add_window_view(move |_, _| PathHost { path: shown });
+            window.run_until_parked();
+            window.update(|window, cx| _ = window.draw(cx));
+            let at = window
+                .debug_bounds("library-path")
+                .unwrap_or_else(|| panic!("{code}: the row shows the path"))
+                .center();
+            test_log::start();
+            window.simulate_mouse_move(at, None, Modifiers::none());
+            window.executor().advance_clock(Duration::from_secs(1));
+            window.run_until_parked();
+            let log = test_log::take();
+            let of = |key: &str| -> Vec<String> {
+                log.iter()
+                    .filter(|(logged, _)| logged == key)
+                    .map(|(_, text)| text.clone())
+                    .collect()
+            };
+            assert_eq!(
+                of("tooltip"),
+                vec![crate::theme::own_direction(&path).to_string()],
+                "{code}: the whole path, in its own direction"
+            );
+            assert_eq!(of("tooltip-align"), vec![align.to_owned()], "{code}");
+        }
+        test_log::set_locale("en");
+    }
 
     fn disabled(options: &[super::BackdropOption]) -> Vec<Backdrop> {
         options.iter().filter(|o| o.reason.is_some()).map(|o| o.value).collect()

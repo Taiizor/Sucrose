@@ -7,12 +7,14 @@ use gpui_kit::component::{
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::*;
 
-use crate::{i18n::tr_label, theme::Mirror as _};
+use crate::{
+    i18n::tr_label,
+    theme::{Mirror as _, text_tip, text_tooltip},
+};
 
 /// Width of a select (UI-SPEC: settings row controls).
 pub const SELECT_WIDTH: f32 = 200.0;
@@ -424,7 +426,7 @@ impl<T: Clone + PartialEq + 'static> SelectItem for Choice<T> {
                 .tooltip(move |window, cx| {
                     #[cfg(test)]
                     crate::i18n::test_log::note("select-tooltip", &full);
-                    Tooltip::new(full.clone()).build(window, cx)
+                    text_tip(full.clone()).build(window, cx)
                 })
                 .into_any_element(),
         )
@@ -446,7 +448,7 @@ impl<T: Clone + PartialEq + 'static> SelectItem for Choice<T> {
                 div()
                     .id(self.title.clone())
                     .child(self.titled())
-                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .tooltip(text_tooltip(reason.clone()))
                     .into_any_element()
             }
         }
