@@ -33,10 +33,10 @@ use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
     frame::{MAX_FRAME, encoded_len},
     portal::{
-        DeleteOutcome, DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport,
-        MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView,
-        PropertyFileOutcome, ReportStateView, RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef,
-        StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
+        DeleteOutcome, DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES,
+        MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest,
+        PropertiesFailure, PropertiesView, PropertyFileOutcome, ReportStateView, RuleState, RuntimeState,
+        SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3194,6 +3194,27 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             );
                                         }
                                         (None, None) => {}
+                                    }
+                                }
+                                PortalRequest::ImportThemes { mut paths } => {
+                                    if paths.len() > MAX_IMPORT_FILES {
+                                        tracing::warn!(
+                                            asked = paths.len(),
+                                            kept = MAX_IMPORT_FILES,
+                                            "an import asked for more files than one run takes; the rest are cut"
+                                        );
+                                        paths.truncate(MAX_IMPORT_FILES);
+                                    }
+                                    match legacy_root.as_deref() {
+                                        Some(root) if fleet.library_move.is_none() => {
+                                            themes.import(paths, host.settings().library_location(root));
+                                        }
+                                        _ => {
+                                            tracing::info!("an import is refused: the library is being moved or has no place");
+                                            for event in theme_ops::import_unavailable(&paths) {
+                                                portals.send(event);
+                                            }
+                                        }
                                     }
                                 }
                                 PortalRequest::MaintainLibrary => {

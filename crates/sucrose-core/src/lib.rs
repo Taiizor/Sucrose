@@ -2,6 +2,8 @@
 //!
 //! This crate must not contain OS-specific code (see `docs/ARCHITECTURE.md`).
 
+/// Theme archives: the legacy check, safe extraction and export (THEM-04, THEM-05, FMT-04).
+pub mod archive;
 /// The alphabetical order of a UI language (D-057).
 pub mod collation;
 /// Live-data templates of themes (`SucroseCompatible.json`).

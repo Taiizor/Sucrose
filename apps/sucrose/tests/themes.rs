@@ -1,4 +1,5 @@
-//! Theme operations through a running service (Round C, THEM-03, D-27): the delete of a theme from the library.
+//! Theme operations through a running service (Round C, THEM-03, THEM-04, D-27): the delete of a theme from the library and the
+//! import of `.zip` themes.
 //!
 //! Every test starts the real `sucrose` binary on a scratch data folder under the target directory and ends it when the test ends
 //! (the service is killed when its handle drops). The recycle bin is not faked in a running service, so only the one ignored
@@ -17,7 +18,8 @@ use common::{
     wait_for_service_log, write_gif_theme,
 };
 use serde_json::json;
-use sucrose_ipc::portal::{DeleteOutcome, PortalEvent, PortalRequest, UseOutcome};
+use sucrose_core::archive::{CompatibilityType, compress_theme};
+use sucrose_ipc::portal::{DeleteOutcome, ImportOutcome, PortalEvent, PortalRequest, UseOutcome};
 
 /// How long the service gets to answer a delete.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
@@ -47,6 +49,145 @@ fn delete(portal: &mut PortalClient, folder: &str) -> DeleteOutcome {
         }
     }
     panic!("no ThemeDeleted for {folder:?} within {ANSWER_WAIT:?}");
+}
+
+/// Makes a valid Gif theme folder `<service>/Source/<name>` (every file its info names) and packs it as `<service>/Archives/<name>.zip`
+/// with the exporter; returns the archive's absolute path.
+fn make_archive(service: &TestService, name: &str) -> String {
+    let source = service.dir.join("Source").join(name);
+    fs::create_dir_all(&source).expect("the source folder can be created");
+    let info = json!({
+        "AppVersion": "1.0.0.0",
+        "Version": "1.0.0.0",
+        "Title": format!("Import fixture {name}"),
+        "Thumbnail": "thumbnail.png",
+        "Preview": "preview.gif",
+        "Description": "A theme made to be imported by a test.",
+        "Author": "Sucrose",
+        "License": null,
+        "Contact": "https://example.com/import",
+        "Type": 0,
+        "Source": "animation.gif",
+        "Tags": ["fixture"],
+        "Arguments": null,
+    });
+    fs::write(
+        source.join("SucroseInfo.json"),
+        serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+    )
+    .expect("the theme info can be written");
+    for file in ["thumbnail.png", "preview.gif", "animation.gif"] {
+        fs::write(source.join(file), file.as_bytes()).expect("a theme file can be written");
+    }
+    let archives = service.dir.join("Archives");
+    fs::create_dir_all(&archives).expect("the archive folder can be created");
+    let archive = archives.join(format!("{name}.zip"));
+    compress_theme(&source, &archive).expect("the theme is compressed");
+    archive.to_string_lossy().into_owned()
+}
+
+/// Sends an import of `paths` and returns the rows and the summary it ends with, skipping the other events.
+fn import(portal: &mut PortalClient, paths: &[String]) -> Vec<PortalEvent> {
+    portal.request(&PortalRequest::ImportThemes { paths: paths.to_vec() });
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + ANSWER_WAIT;
+    while Instant::now() < deadline {
+        match portal.next_event_any() {
+            Some(event @ PortalEvent::ImportDone { .. }) => {
+                seen.push(event);
+                return seen;
+            }
+            Some(event @ PortalEvent::ImportRow { .. }) => seen.push(event),
+            _ => {}
+        }
+    }
+    panic!("no ImportDone within {ANSWER_WAIT:?}: {seen:?}");
+}
+
+#[test]
+fn themes_import_one_archive_through_the_service() {
+    const NAME: &str = "themes_import_one_archive_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-import-one");
+    let archive = make_archive(&service, "one");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    let events = import(&mut portal, &[archive]);
+
+    let [
+        PortalEvent::ImportRow {
+            index: 0,
+            total: 1,
+            file,
+            outcome: ImportOutcome::Running,
+        },
+        PortalEvent::ImportRow {
+            outcome: ImportOutcome::Imported {
+                folder,
+                duplicate: false,
+            },
+            ..
+        },
+        PortalEvent::ImportDone { imported: 1, total: 1 },
+    ] = events.as_slice()
+    else {
+        panic!("a Running row, an Imported row and the summary: {events:?}");
+    };
+    assert_eq!(file, "one.zip");
+    let theme = service.dir.join("Library").join(folder);
+    for name in ["SucroseInfo.json", "thumbnail.png", "preview.gif", "animation.gif"] {
+        assert!(theme.join(name).is_file(), "{name} is in the imported folder");
+    }
+    let names: Vec<_> = fs::read_dir(service.dir.join("Library"))
+        .expect("the library reads")
+        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.as_slice(),
+        std::slice::from_ref(folder),
+        "the library holds the finished folder only, no .tmp"
+    );
+    let log = wait_for_service_log(&service, &format!("theme imported folder={folder}"), 10);
+    assert!(log.contains("theme worker started"), "{log}");
+}
+
+#[test]
+fn themes_import_of_a_text_file_is_refused_with_its_code() {
+    const NAME: &str = "themes_import_of_a_text_file_is_refused_with_its_code";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-import-text");
+    let text = service.dir.join("not-a-theme.zip");
+    fs::write(&text, "this is not an archive").expect("a text file can be written");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    let events = import(&mut portal, &[text.to_string_lossy().into_owned()]);
+
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                PortalEvent::ImportRow {
+                    outcome: ImportOutcome::Running,
+                    ..
+                },
+                PortalEvent::ImportRow {
+                    outcome: ImportOutcome::Refused(CompatibilityType::ZipType),
+                    ..
+                },
+                PortalEvent::ImportDone { imported: 0, total: 1 },
+            ]
+        ),
+        "{events:?}"
+    );
+    let library = service.dir.join("Library");
+    let left = fs::read_dir(&library).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "a refused archive leaves nothing in the library");
+    let log = wait_for_service_log(&service, "theme import file=not-a-theme.zip code=ZipType", 10);
+    assert!(!log.contains("theme imported"), "{log}");
 }
 
 #[test]

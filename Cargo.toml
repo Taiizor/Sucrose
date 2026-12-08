@@ -96,6 +96,8 @@ widestring = "1.2.1"
 windows = "0.62.2"
 # D-039: system data from WMI queries (Win32_Processor, Win32_BIOS, Win32_BaseBoard) behind sucrose-sysinfo, Windows only; verdict OK in the 04-RESEARCH package audit.
 wmi = "0.18.4"
+# THEM-04, THEM-05, FMT-04: theme archives (check, safe extraction, export) in sucrose-core only. Approved by the maintainer on 2026-12-08 (05-CONTEXT D-01, Round C scope, Planner confirmations item 1, and its 2026-12-09 addendum for nix); brings constant_time_eq, typed-path and, on macOS and the BSDs only, nix. Default features off: only deflate through flate2 is needed, no encryption, bzip2, zstd, lzma or time. The deflate-flate2-zlib-rs feature (deflate-flate2 plus flate2's zlib-rs backend, already in Cargo.lock) is the backend choice flate2 needs when sucrose-core builds alone.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
 # D-011, D-039: only sucrose-platform, sucrose-sysinfo and engine/FFI crates may opt out with #![allow(unsafe_code)].

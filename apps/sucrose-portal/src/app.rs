@@ -971,6 +971,10 @@ impl PortalApp {
                     let library = self.library.clone();
                     library.update(cx, |library, cx| library.on_theme_deleted(&folder, outcome, window, cx));
                 }
+                // The Theme Import dialog that shows these rows arrives with the next plan; the Portal sends no ImportThemes before.
+                PortalEvent::ImportRow { .. } | PortalEvent::ImportDone { .. } => {
+                    tracing::debug!("the service sent an import row the Portal does not show yet");
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

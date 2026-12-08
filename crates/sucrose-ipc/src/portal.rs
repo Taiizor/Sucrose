@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
+    archive::CompatibilityType,
     settings::{
         Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
         PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
@@ -274,7 +275,20 @@ pub enum PortalRequest {
         /// The theme's folder name in the library (never a path).
         folder: String,
     },
+    /// Import the theme archives at these absolute paths (Round C, THEM-04, FMT-04), in the order given: the service's theme
+    /// worker checks each with the legacy archive check, extracts it into a staging folder of the library and renames it. At
+    /// most [`MAX_IMPORT_FILES`] paths are taken (the rest are cut and logged); a path that is not absolute, is longer than
+    /// [`MAX_PATH_TEXT`] bytes or is not a regular file is answered as not found. Each file is answered with
+    /// [`PortalEvent::ImportRow`] and the run ends with [`PortalEvent::ImportDone`]. A request is one frame
+    /// ([`crate::frame::MAX_FRAME`]), so the sender splits a long list. Appended after [`PortalRequest::DeleteTheme`].
+    ImportThemes {
+        /// The absolute paths of the archives, in the order they are imported.
+        paths: Vec<String>,
+    },
 }
+
+/// The most archives one [`PortalRequest::ImportThemes`] imports; the service cuts a longer list.
+pub const MAX_IMPORT_FILES: usize = 100;
 
 /// Why a store theme is reported; the order is the legacy `ReportThemeType` order and `tag` is the legacy name the server stores
 /// as `RelatedCategory`.
@@ -396,6 +410,7 @@ impl PortalRequest {
             Self::Searched { .. } => "Searched",
             Self::ReportTheme { .. } => "ReportTheme",
             Self::DeleteTheme { .. } => "DeleteTheme",
+            Self::ImportThemes { .. } => "ImportThemes",
         }
     }
 }
@@ -589,8 +604,44 @@ pub enum PortalEvent {
         /// How the delete ended.
         outcome: DeleteOutcome,
     },
+    /// Where one file of a [`PortalRequest::ImportThemes`] is (Round C, THEM-04): it is being checked and extracted, or how it
+    /// ended. Appended after [`PortalEvent::ThemeDeleted`].
+    ImportRow {
+        /// The place of the file in the request, from 0.
+        index: u32,
+        /// How many files the run has.
+        total: u32,
+        /// The file name (not the path), at most 255 bytes.
+        file: String,
+        /// Where the file is.
+        outcome: ImportOutcome,
+    },
+    /// A [`PortalRequest::ImportThemes`] is finished. Appended after [`PortalEvent::ImportRow`].
+    ImportDone {
+        /// How many files became themes.
+        imported: u32,
+        /// How many files the run had.
+        total: u32,
+    },
 }
 
+/// Where one archive of an import is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum ImportOutcome {
+    /// The archive is being checked and extracted.
+    Running,
+    /// The archive is a theme of the library now.
+    Imported {
+        /// The name of the theme's folder in the library.
+        folder: String,
+        /// A theme with the same title and author was in the library already.
+        duplicate: bool,
+    },
+    /// The archive is not a theme: the legacy code of the check (or `InvalidFile` for an extraction the service refused).
+    Refused(CompatibilityType),
+    /// The library folder could not be written, so the archive was not imported.
+    LocationError,
+}
 /// How a [`PortalRequest::DeleteTheme`] ended.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteOutcome {
@@ -2106,6 +2157,7 @@ mod tests {
                 notes: String::new(),
             },
             PortalRequest::DeleteTheme { folder: String::new() },
+            PortalRequest::ImportThemes { paths: Vec::new() },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2229,6 +2281,13 @@ mod tests {
                 folder: String::new(),
                 outcome: DeleteOutcome::Deleted,
             },
+            PortalEvent::ImportRow {
+                index: 0,
+                total: 0,
+                file: String::new(),
+                outcome: ImportOutcome::Running,
+            },
+            PortalEvent::ImportDone { imported: 0, total: 0 },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -3086,6 +3145,54 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn import_messages_round_trip_and_keep_their_kinds() {
+        let request = PortalRequest::ImportThemes {
+            paths: vec!["C:\\Themes\\One.zip".to_owned(), "/home/someone/Two.zip".to_owned()],
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "ImportThemes");
+
+        let mut outcomes = vec![
+            ImportOutcome::Running,
+            ImportOutcome::Imported {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+                duplicate: false,
+            },
+            ImportOutcome::Imported {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+                duplicate: true,
+            },
+            ImportOutcome::LocationError,
+        ];
+        outcomes.extend(CompatibilityType::ALL.into_iter().map(ImportOutcome::Refused));
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            let row = PortalEvent::ImportRow {
+                index: u32::try_from(index).expect("small"),
+                total: 60,
+                file: "Theme \u{fc}.zip".to_owned(),
+                outcome,
+            };
+            let bytes = postcard::to_stdvec(&row).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), row);
+        }
+        let done = PortalEvent::ImportDone { imported: 3, total: 4 };
+        let bytes = postcard::to_stdvec(&done).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), done);
+    }
+
+    #[test]
+    fn an_import_request_of_the_most_files_fits_a_frame_with_ordinary_paths() {
+        assert_eq!(MAX_IMPORT_FILES, 100);
+        let paths = vec![format!("C:\\{}", "p".repeat(600)); MAX_IMPORT_FILES];
+        let request = PortalRequest::ImportThemes { paths };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+
+        assert!(bytes.len() < MAX_FRAME as usize, "{} bytes", bytes.len());
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
     }
 
     #[test]

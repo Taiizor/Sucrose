@@ -1,6 +1,7 @@
 //! The theme worker of the service (Round C, THEM-03, D-27): everything that changes a theme of the library on disk runs
 //! here, in the service, which is the only writer of the library (D-032); the Portal reads the library and sends requests.
-//! Round C adds create, import, edit, export and publish to the jobs of this worker; this plan adds the delete.
+//! Round C adds create, import, edit, export and publish to the jobs of this worker; the delete (05-39) and the import
+//! (05-40) are in.
 //!
 //! The worker is an optional module (D-008): no thread exists while no job is queued. The first job starts the thread (log
 //! `theme worker started`), the thread ends [`IDLE_END`] after its queue empties (log `theme worker stopped`) and the
@@ -22,8 +23,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sucrose_core::library::is_staging;
-use sucrose_ipc::portal::{DeleteOutcome, PortalEvent};
+use sucrose_core::{
+    archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
+    library::{check_theme, is_staging, scan},
+    version::{LegacyVersion, app_version},
+};
+use sucrose_ipc::portal::{DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent};
+use sucrose_store::install::install_key;
 
 use crate::{
     library_ops::Trash,
@@ -55,6 +61,8 @@ pub struct ThemeDirs {
 enum ThemeJob {
     /// Move the theme `folder` to the bin and delete its property files.
     Delete { folder: String, dirs: ThemeDirs },
+    /// Import the theme archives at `paths` into `library`, one after the other.
+    Import { paths: Vec<String>, library: PathBuf },
 }
 
 /// Where the worker's answers go (the service sends them to the Portal).
@@ -79,6 +87,17 @@ struct Shared {
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What [`ThemeWorker::queue`] did with a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Queued {
+    /// The job waits for its turn (or runs).
+    Taken,
+    /// The queue is full or the thread cannot start.
+    Refused,
+    /// The worker is closing and takes no new work.
+    Closing,
 }
 
 /// The theme worker as the service holds it: jobs go in, the thread starts when there is work and ends when it is idle.
@@ -115,35 +134,56 @@ impl ThemeWorker {
     /// name and that the theme does not play; [`delete`] checks the name again. A full queue or a thread that cannot start
     /// answers [`DeleteOutcome::Failed`] at once; a worker that is closing answers nothing.
     pub fn delete(&self, folder: String, dirs: ThemeDirs) {
-        let refused = {
-            let mut state = lock(&self.shared);
-            if state.stopping {
-                return;
-            }
-            if state.queue.len() >= MAX_QUEUED {
-                true
-            } else {
-                state.queue.push_back(ThemeJob::Delete {
-                    folder: folder.clone(),
-                    dirs,
-                });
-                if self.ensure_running(&mut state) {
-                    false
-                } else {
-                    state.queue.pop_back();
-                    true
-                }
-            }
+        let job = ThemeJob::Delete {
+            folder: folder.clone(),
+            dirs,
         };
-        if refused {
+        if self.queue(job) == Queued::Refused {
             tracing::warn!(%folder, "theme delete failed, the theme worker cannot take it");
             (self.report)(PortalEvent::ThemeDeleted {
                 folder,
                 outcome: DeleteOutcome::Failed,
             });
-        } else {
+        }
+    }
+
+    /// Queues the import of the archives at `paths` (absolute paths, at most [`MAX_IMPORT_FILES`] of them: the caller cuts
+    /// the list) into `library`; the answers are [`PortalEvent::ImportRow`]s and one [`PortalEvent::ImportDone`]. One import
+    /// runs at a time: a second request waits behind the first. A full queue or a thread that cannot start answers every
+    /// file as a location error at once; a worker that is closing answers nothing.
+    pub fn import(&self, paths: Vec<String>, library: PathBuf) {
+        let rejected = paths.clone();
+        if self.queue(ThemeJob::Import { paths, library }) == Queued::Refused {
+            tracing::warn!("theme import failed, the theme worker cannot take it");
+            for event in import_unavailable(&rejected) {
+                (self.report)(event);
+            }
+        }
+    }
+
+    /// Puts `job` in the queue and wakes the thread, starting it when none runs.
+    fn queue(&self, job: ThemeJob) -> Queued {
+        let queued = {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return Queued::Closing;
+            }
+            if state.queue.len() >= MAX_QUEUED {
+                Queued::Refused
+            } else {
+                state.queue.push_back(job);
+                if self.ensure_running(&mut state) {
+                    Queued::Taken
+                } else {
+                    state.queue.pop_back();
+                    Queued::Refused
+                }
+            }
+        };
+        if queued == Queued::Taken {
             self.shared.wake.notify_all();
         }
+        queued
     }
 
     /// The service closes: the worker ends after its current job and takes no new work.
@@ -238,6 +278,10 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, idle: Duration) {
                 });
                 report(PortalEvent::ThemeDeleted { folder, outcome });
             }
+            ThemeJob::Import { paths, library } => {
+                let stopping = || lock(shared).stopping;
+                import_files(&paths, &library, report, &stopping, &ExtractCaps::DEFAULT);
+            }
         }
     }
     tracing::info!("theme worker stopped");
@@ -316,6 +360,134 @@ fn delete_property_files(folder: &str, dirs: &ThemeDirs) {
             Err(error) => tracing::debug!(%folder, %error, "a property file of a deleted theme could not be deleted"),
         }
     }
+}
+
+/// The rows and the end of an import that cannot run (a full queue, a library that is being moved or has no place): every
+/// file is answered as a location error, then the run ends with nothing imported.
+#[must_use]
+pub fn import_unavailable(paths: &[String]) -> Vec<PortalEvent> {
+    let total = row_count(paths.len());
+    let mut events: Vec<PortalEvent> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| PortalEvent::ImportRow {
+            index: row_count(index),
+            total,
+            file: file_name_of(path),
+            outcome: ImportOutcome::LocationError,
+        })
+        .collect();
+    events.push(PortalEvent::ImportDone { imported: 0, total });
+    events
+}
+
+fn row_count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The file name of a path as the rows show it: the last part, at most 255 bytes.
+fn file_name_of(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let mut end = name.len().min(MAX_FOLDER_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_owned()
+}
+
+/// Imports the archives at `paths` into `library` in the order given: each file gets a row with `Running` and a row with how it
+/// ended, and the run ends with [`PortalEvent::ImportDone`]. `stopping` is asked between files; a service that is closing ends
+/// the run without the summary. A panic in one file is that file's `UnforeseenConsequences`.
+fn import_files(
+    paths: &[String],
+    library: &Path,
+    report: &dyn Fn(PortalEvent),
+    stopping: &dyn Fn() -> bool,
+    caps: &ExtractCaps,
+) {
+    let total = row_count(paths.len());
+    let app = app_version();
+    let mut imported = 0_u32;
+    for (index, path) in paths.iter().enumerate() {
+        if stopping() {
+            return;
+        }
+        let file = file_name_of(path);
+        let row = |outcome: ImportOutcome| PortalEvent::ImportRow {
+            index: row_count(index),
+            total,
+            file: file.clone(),
+            outcome,
+        };
+        report(row(ImportOutcome::Running));
+        let outcome = catch_unwind(AssertUnwindSafe(|| import_one(path, library, &app, caps))).unwrap_or_else(|_| {
+            tracing::error!(%file, "theme import failed, the import panicked");
+            ImportOutcome::Refused(CompatibilityType::UnforeseenConsequences)
+        });
+        match &outcome {
+            ImportOutcome::Imported { folder, .. } => {
+                imported += 1;
+                tracing::info!(%folder, "theme imported");
+            }
+            ImportOutcome::Refused(code) => tracing::info!(%file, code = %code.legacy_name(), "theme import"),
+            ImportOutcome::LocationError => tracing::warn!(%file, "theme import failed, the library cannot be written"),
+            ImportOutcome::Running => {}
+        }
+        report(row(outcome));
+    }
+    report(PortalEvent::ImportDone { imported, total });
+}
+
+/// Imports one archive: the legacy check, then the extraction into `<key>.tmp`, the library's own check of the staged folder and
+/// the rename to `<key>`. Every failure removes the staging folder, so the library never holds half a theme; an existing theme
+/// folder is never written into (the key is new).
+fn import_one(path: &str, library: &Path, app: &LegacyVersion, caps: &ExtractCaps) -> ImportOutcome {
+    let archive = Path::new(path);
+    if !archive.is_absolute() || path.len() > MAX_PATH_TEXT {
+        return ImportOutcome::Refused(CompatibilityType::NotFound);
+    }
+    let code = validate_archive(archive, app, &sucrose_platform::file_in_use);
+    if code != CompatibilityType::Pass {
+        return ImportOutcome::Refused(code);
+    }
+    if let Err(error) = fs::create_dir_all(library) {
+        tracing::warn!(%error, "the library folder cannot be made for an import");
+        return ImportOutcome::LocationError;
+    }
+    let key = install_key(|key| library.join(key).exists() || library.join(format!("{key}.tmp")).exists());
+    let staging = library.join(format!("{key}.tmp"));
+    match extract_theme(archive, &staging, caps) {
+        Ok(_) => {}
+        // The archive is not what the check promised (it changed since, or breaks an extraction rule).
+        Err(ExtractError::Refused(_) | ExtractError::Archive) => {
+            return ImportOutcome::Refused(CompatibilityType::InvalidFile);
+        }
+        Err(ExtractError::Io(error)) => {
+            tracing::warn!(%error, "an import could not be written to the library");
+            let _ = fs::remove_dir_all(&staging);
+            return ImportOutcome::LocationError;
+        }
+    }
+    let staged = match check_theme(&staging, app) {
+        Ok(theme) => theme,
+        Err(reason) => {
+            tracing::info!(?reason, "an imported theme did not pass the library check");
+            let _ = fs::remove_dir_all(&staging);
+            return ImportOutcome::Refused(CompatibilityType::InvalidFile);
+        }
+    };
+    let duplicate = scan(library, app).is_ok_and(|found| {
+        found
+            .themes
+            .iter()
+            .any(|theme| theme.info.title == staged.info.title && theme.info.author == staged.info.author)
+    });
+    if let Err(error) = fs::rename(&staging, library.join(&key)) {
+        tracing::warn!(%error, "an imported theme could not be renamed in the library");
+        let _ = fs::remove_dir_all(&staging);
+        return ImportOutcome::LocationError;
+    }
+    ImportOutcome::Imported { folder: key, duplicate }
 }
 
 #[cfg(test)]
@@ -662,5 +834,359 @@ mod tests {
             },
         );
         assert!(!worker.is_running(), "a closing worker takes no job");
+    }
+
+    // ----- the import job (05-40) -----
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// The bytes of a stored (uncompressed) zip with these entries: name, content and the Unix mode of the entry (0 for none).
+    /// Written by hand so the test can name an entry as it likes.
+    fn stored_zip(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        fn word(out: &mut Vec<u8>, value: u32) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        fn half(out: &mut Vec<u8>, value: u16) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for (name, data, mode) in entries {
+            let offset = u32::try_from(out.len()).expect("small");
+            let length = u32::try_from(data.len()).expect("small");
+            let name_length = u16::try_from(name.len()).expect("short");
+            word(&mut out, 0x0403_4B50);
+            half(&mut out, 20);
+            half(&mut out, 0);
+            half(&mut out, 0);
+            half(&mut out, 0);
+            half(&mut out, 0x21);
+            word(&mut out, crc32(data));
+            word(&mut out, length);
+            word(&mut out, length);
+            half(&mut out, name_length);
+            half(&mut out, 0);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            word(&mut central, 0x0201_4B50);
+            half(&mut central, (3 << 8) | 20);
+            half(&mut central, 20);
+            half(&mut central, 0);
+            half(&mut central, 0);
+            half(&mut central, 0);
+            half(&mut central, 0x21);
+            word(&mut central, crc32(data));
+            word(&mut central, length);
+            word(&mut central, length);
+            half(&mut central, name_length);
+            half(&mut central, 0);
+            half(&mut central, 0);
+            half(&mut central, 0);
+            half(&mut central, 0);
+            word(&mut central, mode << 16);
+            word(&mut central, offset);
+            central.extend_from_slice(name.as_bytes());
+        }
+        let start = u32::try_from(out.len()).expect("small");
+        let size = u32::try_from(central.len()).expect("small");
+        let count = u16::try_from(entries.len()).expect("few");
+        out.extend_from_slice(&central);
+        word(&mut out, 0x0605_4B50);
+        half(&mut out, 0);
+        half(&mut out, 0);
+        half(&mut out, count);
+        half(&mut out, count);
+        word(&mut out, size);
+        word(&mut out, start);
+        half(&mut out, 0);
+        out
+    }
+
+    /// The entries of a valid Gif theme with this title and author.
+    fn theme_entries(title: &str, author: &str) -> Vec<(String, Vec<u8>, u32)> {
+        let info = format!(
+            r#"{{"AppVersion":"1.0.0.0","Version":"1.0.0.0","Title":"{title}","Thumbnail":"thumb.png","Preview":"prev.gif","Description":"A theme made for a test","Author":"{author}","License":null,"Contact":"someone@example.com","Type":0,"Source":"a.gif","Tags":["one"],"Arguments":null}}"#
+        );
+        vec![
+            ("SucroseInfo.json".to_owned(), info.into_bytes(), 0),
+            ("thumb.png".to_owned(), b"thumb".to_vec(), 0),
+            ("prev.gif".to_owned(), b"prev".to_vec(), 0),
+            ("a.gif".to_owned(), b"gif".to_vec(), 0),
+        ]
+    }
+
+    fn write_archive(scratch: &Scratch, name: &str, entries: &[(String, Vec<u8>, u32)]) -> String {
+        let borrowed: Vec<(&str, &[u8], u32)> = entries
+            .iter()
+            .map(|(name, data, mode)| (name.as_str(), data.as_slice(), *mode))
+            .collect();
+        let path = scratch.path(name);
+        fs::write(&path, stored_zip(&borrowed)).expect("the archive is written");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Runs an import and returns the events it sent.
+    fn run_import(paths: &[String], library: &Path) -> Vec<PortalEvent> {
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("the events are writable").push(event);
+        import_files(paths, library, &report, &|| false, &ExtractCaps::DEFAULT);
+        events.into_inner().expect("the events are readable")
+    }
+
+    fn row(index: u32, total: u32, file: &str, outcome: ImportOutcome) -> PortalEvent {
+        PortalEvent::ImportRow {
+            index,
+            total,
+            file: file.to_owned(),
+            outcome,
+        }
+    }
+
+    fn folders(library: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(library)
+            .expect("the library reads")
+            .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn theme_ops_import_stages_checks_and_renames() {
+        let scratch = Scratch::new("import-ok");
+        let library = scratch.path("Library");
+        let good = write_archive(&scratch, "Theme One.zip", &theme_entries("One", "Someone"));
+        let text = scratch.path("not-a-theme.zip");
+        fs::write(&text, "this is not an archive").expect("a text file");
+
+        let events = run_import(
+            &[
+                good,
+                text.to_string_lossy().into_owned(),
+                scratch.path("missing.zip").to_string_lossy().into_owned(),
+                "relative.zip".to_owned(),
+            ],
+            &library,
+        );
+
+        let [
+            running,
+            PortalEvent::ImportRow {
+                outcome: ImportOutcome::Imported { folder, duplicate },
+                ..
+            },
+            rest @ ..,
+        ] = events.as_slice()
+        else {
+            panic!("the first file is imported: {events:?}");
+        };
+        assert_eq!(running, &row(0, 4, "Theme One.zip", ImportOutcome::Running));
+        assert!(!duplicate);
+        assert_eq!(folder.len(), 25);
+        assert!(folder.bytes().all(|byte| byte.is_ascii_alphanumeric()), "{folder}");
+        assert_eq!(
+            rest,
+            [
+                row(1, 4, "not-a-theme.zip", ImportOutcome::Running),
+                row(
+                    1,
+                    4,
+                    "not-a-theme.zip",
+                    ImportOutcome::Refused(CompatibilityType::ZipType)
+                ),
+                row(2, 4, "missing.zip", ImportOutcome::Running),
+                row(2, 4, "missing.zip", ImportOutcome::Refused(CompatibilityType::NotFound)),
+                row(3, 4, "relative.zip", ImportOutcome::Running),
+                row(
+                    3,
+                    4,
+                    "relative.zip",
+                    ImportOutcome::Refused(CompatibilityType::NotFound)
+                ),
+                PortalEvent::ImportDone { imported: 1, total: 4 },
+            ],
+            "every file is answered in order, then the summary"
+        );
+        assert_eq!(
+            folders(&library).as_slice(),
+            std::slice::from_ref(folder),
+            "only the finished folder, no .tmp"
+        );
+        for name in ["SucroseInfo.json", "thumb.png", "prev.gif", "a.gif"] {
+            assert!(library.join(folder).join(name).is_file(), "{name}");
+        }
+        assert!(check_theme(&library.join(folder), &app_version()).is_ok());
+    }
+
+    #[test]
+    fn theme_ops_import_removes_the_staging_folder_on_failure() {
+        let scratch = Scratch::new("import-fail");
+        let library = scratch.path("Library");
+        fs::create_dir_all(&library).expect("the library");
+
+        // A link entry passes the legacy check (which does not look at entry kinds) and breaks the extraction rule.
+        let mut with_link = theme_entries("One", "Someone");
+        with_link.push(("link".to_owned(), b"target".to_vec(), 0o120_777));
+        let linked = write_archive(&scratch, "linked.zip", &with_link);
+        // The same for a name that leaves the folder.
+        let mut with_slip = theme_entries("One", "Someone");
+        with_slip.push(("../evil.txt".to_owned(), b"x".to_vec(), 0));
+        let slipped = write_archive(&scratch, "slipped.zip", &with_slip);
+
+        let events = run_import(&[linked, slipped], &library);
+
+        assert_eq!(
+            events,
+            [
+                row(0, 2, "linked.zip", ImportOutcome::Running),
+                row(
+                    0,
+                    2,
+                    "linked.zip",
+                    ImportOutcome::Refused(CompatibilityType::InvalidFile)
+                ),
+                row(1, 2, "slipped.zip", ImportOutcome::Running),
+                row(
+                    1,
+                    2,
+                    "slipped.zip",
+                    ImportOutcome::Refused(CompatibilityType::InvalidFile)
+                ),
+                PortalEvent::ImportDone { imported: 0, total: 2 },
+            ]
+        );
+        assert!(folders(&library).is_empty(), "the library never holds half a theme");
+        assert!(
+            !scratch.path("evil.txt").exists(),
+            "nothing is written outside the staging folder"
+        );
+
+        // A library that cannot be made (its parent is a file) is a location error.
+        fs::write(scratch.path("blocker"), "a file").expect("a file");
+        let good = write_archive(&scratch, "good.zip", &theme_entries("One", "Someone"));
+        let events = run_import(&[good], &scratch.path("blocker").join("Library"));
+        assert_eq!(
+            events[1],
+            row(0, 1, "good.zip", ImportOutcome::LocationError),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn theme_ops_import_marks_a_duplicate_title_and_author() {
+        let scratch = Scratch::new("import-duplicate");
+        let library = scratch.path("Library");
+        let one = write_archive(&scratch, "one.zip", &theme_entries("Same title", "Same author"));
+        let other_author = write_archive(&scratch, "other.zip", &theme_entries("Same title", "Another author"));
+
+        let events = run_import(&[one.clone(), one, other_author], &library);
+
+        let outcomes: Vec<&ImportOutcome> = events
+            .iter()
+            .filter_map(|event| match event {
+                PortalEvent::ImportRow { outcome, .. } if *outcome != ImportOutcome::Running => Some(outcome),
+                _ => None,
+            })
+            .collect();
+        let flags: Vec<bool> = outcomes
+            .iter()
+            .map(|outcome| match outcome {
+                ImportOutcome::Imported { duplicate, .. } => *duplicate,
+                other => panic!("every file is imported: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [false, true, false],
+            "the same title and author is a duplicate; another author is not"
+        );
+        assert_eq!(
+            folders(&library).len(),
+            3,
+            "an archive imported twice gives two themes in two folders"
+        );
+        assert_eq!(events.last(), Some(&PortalEvent::ImportDone { imported: 3, total: 3 }));
+    }
+
+    #[test]
+    fn theme_ops_import_ends_without_a_summary_when_the_service_closes() {
+        let scratch = Scratch::new("import-closing");
+        let library = scratch.path("Library");
+        let good = write_archive(&scratch, "good.zip", &theme_entries("One", "Someone"));
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("the events are writable").push(event);
+
+        import_files(&[good], &library, &report, &|| true, &ExtractCaps::DEFAULT);
+
+        assert!(events.lock().expect("the events are readable").is_empty());
+        assert!(!library.exists(), "nothing was started");
+    }
+
+    #[test]
+    fn theme_ops_two_imports_run_one_after_the_other_in_order() {
+        let scratch = Scratch::new("import-order");
+        let library = scratch.path("Library");
+        let one = write_archive(&scratch, "one.zip", &theme_entries("One", "Someone"));
+        let two = write_archive(&scratch, "two.zip", &theme_entries("Two", "Someone"));
+        let bin = Arc::new(FakeBin::new(&scratch, false));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let report: Arc<Report> = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| events.lock().expect("the events are writable").push(event))
+        };
+        let worker = ThemeWorker::with_idle(Arc::clone(&bin) as Arc<Bin>, report, Duration::from_millis(150));
+
+        worker.import(vec![one], library.clone());
+        worker.import(vec![two], library.clone());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let finished = || {
+            events
+                .lock()
+                .expect("the events are readable")
+                .iter()
+                .filter(|event| matches!(event, PortalEvent::ImportDone { .. }))
+                .count()
+        };
+        while finished() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let seen = events.lock().expect("the events are readable").clone();
+        let kinds: Vec<String> = seen
+            .iter()
+            .map(|event| match event {
+                PortalEvent::ImportRow { file, outcome, .. } => {
+                    format!("{file}:{}", matches!(outcome, ImportOutcome::Running))
+                }
+                PortalEvent::ImportDone { imported, total } => format!("done {imported}/{total}"),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "one.zip:true",
+                "one.zip:false",
+                "done 1/1",
+                "two.zip:true",
+                "two.zip:false",
+                "done 1/1"
+            ],
+            "the second import waits for the first"
+        );
+        assert_eq!(folders(&library).len(), 2);
     }
 }
