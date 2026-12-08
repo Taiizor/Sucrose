@@ -1212,6 +1212,12 @@ pub enum SettingChange {
     /// How many cards a page of the store shows, 1..=100 (`Portal.StorePagination`). Appended after
     /// [`SettingChange::StorePreviewHide`].
     StorePagination(u8),
+    /// Whether deleting a theme asks first (`Library.DeleteConfirm`, Deletion Confirmation; Round C, THEM-03): saved at once.
+    /// Appended after [`SettingChange::StorePagination`].
+    DeleteConfirm(bool),
+    /// Whether a created theme becomes the wallpaper where Use would put it (`Engine.LibraryStart`, Auto Start of the
+    /// created theme; Round C, THEM-01): read when a create finishes. Appended after [`SettingChange::DeleteConfirm`].
+    LibraryStart(bool),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -1452,6 +1458,12 @@ pub struct PortalSettings {
     /// Whether a finished store install becomes the wallpaper where Use would put it (`Engine.StoreStart`). Appended after
     /// `store_duration`.
     pub store_start: bool,
+    /// Whether deleting a theme asks first (`Library.DeleteConfirm`). Appended after `store_start`; `SettingChange::DeleteConfirm`
+    /// changes it.
+    pub delete_confirm: bool,
+    /// Whether a created theme becomes the wallpaper where Use would put it (`Engine.LibraryStart`). Appended after
+    /// `delete_confirm`; `SettingChange::LibraryStart` changes it.
+    pub library_start: bool,
 }
 
 impl Default for PortalSettings {
@@ -1511,6 +1523,8 @@ impl Default for PortalSettings {
             store_preview_hide: false,
             store_duration: 3,
             store_start: true,
+            delete_confirm: true,
+            library_start: true,
         }
     }
 }
@@ -1569,6 +1583,8 @@ impl PortalSettings {
             SettingChange::StorePreview(value) => self.store_preview = *value,
             SettingChange::StorePreviewHide(value) => self.store_preview_hide = *value,
             SettingChange::StorePagination(value) => self.store_pagination = *value,
+            SettingChange::DeleteConfirm(value) => self.delete_confirm = *value,
+            SettingChange::LibraryStart(value) => self.library_start = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -1938,6 +1954,44 @@ mod tests {
         assert_eq!(
             (defaults.store_duration, defaults.store_start),
             (3, true),
+            "the legacy defaults"
+        );
+    }
+
+    #[test]
+    fn the_two_library_changes_round_trip_and_change_only_their_own_field() {
+        let from = PortalSettings {
+            delete_confirm: false,
+            library_start: false,
+            ..view()
+        };
+        let cases = [
+            (
+                SettingChange::DeleteConfirm(true),
+                PortalSettings {
+                    delete_confirm: true,
+                    ..from.clone()
+                },
+            ),
+            (
+                SettingChange::LibraryStart(true),
+                PortalSettings {
+                    library_start: true,
+                    ..from.clone()
+                },
+            ),
+        ];
+        for (change, expected) in cases {
+            let bytes = postcard::to_stdvec(&change).expect("encode");
+            assert_eq!(postcard::from_bytes::<SettingChange>(&bytes).expect("decode"), change);
+            let mut shown = from.clone();
+            shown.apply(&change);
+            assert_eq!(shown, expected, "{change:?} changes only its own field");
+        }
+        let defaults = PortalSettings::default();
+        assert_eq!(
+            (defaults.delete_confirm, defaults.library_start),
+            (true, true),
             "the legacy defaults"
         );
     }
@@ -2597,6 +2651,8 @@ mod tests {
             SettingChange::StorePreview(false),
             SettingChange::StorePreviewHide(false),
             SettingChange::StorePagination(0),
+            SettingChange::DeleteConfirm(false),
+            SettingChange::LibraryStart(false),
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");

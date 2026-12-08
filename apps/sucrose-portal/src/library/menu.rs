@@ -777,6 +777,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn library_menu_delete_without_confirmation_sends_at_once(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "delete-no-confirm", true, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_deletes(&rig);
+        let settings = |delete_confirm: bool| PortalSettings {
+            library_location: rig._scratch.0.to_string_lossy().into_owned(),
+            culture: Some("EN".to_owned()),
+            delete_confirm,
+            ..PortalSettings::default()
+        };
+
+        // Deletion Confirmation off: Delete Theme opens no dialog and asks the service once.
+        rig.view
+            .update(window, |view, cx| view.update_settings(&settings(false), cx));
+        draw(window);
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-delete-{card}"));
+        assert!(!dialog_open(window), "no confirmation dialog");
+        assert_eq!(asked_deletes(&rig), [WEB], "the request was sent at once");
+        assert_eq!(toasts(window), 0, "no toast before the answer");
+
+        // The answer gives the same toast and scan as after the dialog.
+        fs::remove_dir_all(rig._scratch.0.join(WEB)).expect("the folder moved to the bin");
+        window.update(|window, cx| {
+            rig.view.update(cx, |view, cx| {
+                view.on_theme_deleted(WEB, DeleteOutcome::Deleted, window, cx)
+            })
+        });
+        draw(window);
+        assert_eq!(toasts(window), 1, "Deleted shows the info toast");
+        assert!(rig.view.read_with(window, |view, _| view.title_of(WEB).is_none()));
+
+        // Turned on again, the dialog is back and nothing is sent until Move to the bin.
+        rig.view
+            .update(window, |view, cx| view.update_settings(&settings(true), cx));
+        draw(window);
+        let other = card_of(&rig, window, APP);
+        right_click_on(window, &format!("library-card-{other}"));
+        click_on(window, &format!("library-menu-delete-{other}"));
+        assert!(dialog_open(window), "the confirmation is asked again");
+        assert!(
+            asked_deletes(&rig).is_empty(),
+            "nothing is sent before the dialog's button"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_page_left_empty_by_a_delete_shows_the_previous_page(cx: &mut TestAppContext) {
         let (rig, window) = library_window(cx, "delete-page", true, None);
         let settings = PortalSettings {

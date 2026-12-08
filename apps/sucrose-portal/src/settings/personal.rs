@@ -438,6 +438,44 @@ impl Render for PersonalPage {
         .state(state)
         .build(cx);
 
+        // Built after the store's Auto Start: both rows read "Auto Start" in English, and the table test of rows.rs gives the
+        // nth drawing of a shared text to the nth key that gave it.
+        let confirm = SettingRow::new(
+            tr("Portal.PersonalSettingPage.Confirm"),
+            Some(tr("Portal.PersonalSettingPage.Confirm.Description")),
+        )
+        .control(
+            self.switch(
+                "delete-confirm",
+                flag(|s| s.delete_confirm),
+                disabled,
+                tr("Portal.PersonalSettingPage.Confirm"),
+                SettingChange::DeleteConfirm,
+                cx,
+            ),
+            40.,
+        )
+        .state(state)
+        .build(cx);
+
+        let library_start = SettingRow::new(
+            tr("Portal.PersonalSettingPage.LibraryStart"),
+            Some(tr("Portal.PersonalSettingPage.LibraryStart.Description")),
+        )
+        .control(
+            self.switch(
+                "library-start",
+                flag(|s| s.library_start),
+                disabled,
+                tr("Portal.PersonalSettingPage.LibraryStart"),
+                SettingChange::LibraryStart,
+                cx,
+            ),
+            40.,
+        )
+        .state(state)
+        .build(cx);
+
         let store_pagination = SettingRow::new(
             tr("Portal.PersonalSettingPage.Store"),
             Some(tr("Portal.PersonalSettingPage.Store.Description")),
@@ -458,7 +496,10 @@ impl Render for PersonalPage {
             "settings-personal",
             vec![
                 super::group(tr("Portal.Area.Store"), vec![duration, store_start, adult]),
-                super::group(tr("Portal.SettingsPage.GroupLibrary"), vec![corrupt]),
+                super::group(
+                    tr("Portal.SettingsPage.GroupLibrary"),
+                    vec![confirm, corrupt, library_start],
+                ),
                 super::group(
                     tr("Portal.SettingsPage.GroupAppearance"),
                     vec![preview, adaptive, sorting, store_pagination, pagination],
@@ -497,7 +538,9 @@ pub const KEYS: &[&str] = &[
     "Portal.PersonalSettingPage.Duration",
     "Portal.PersonalSettingPage.StoreStart",
     "Portal.PersonalSettingPage.Adult",
+    "Portal.PersonalSettingPage.Confirm",
     "Portal.PersonalSettingPage.Delete",
+    "Portal.PersonalSettingPage.LibraryStart",
     "Portal.PersonalSettingPage.Preview",
     "Portal.PersonalSettingPage.Preview.StorePreview",
     "Portal.PersonalSettingPage.Preview.StorePreviewHide",
@@ -567,7 +610,9 @@ mod tests {
             "Portal.PersonalSettingPage.Duration",
             "Portal.PersonalSettingPage.StoreStart",
             "Portal.PersonalSettingPage.Adult",
+            "Portal.PersonalSettingPage.Confirm",
             "Portal.PersonalSettingPage.Delete",
+            "Portal.PersonalSettingPage.LibraryStart",
             "Portal.PersonalSettingPage.Preview",
             "Portal.PersonalSettingPage.Preview.StorePreview",
             "Portal.PersonalSettingPage.Preview.StorePreviewHide",
@@ -661,6 +706,87 @@ mod tests {
         assert!(queue.try_iter().next().is_none(), "an empty commit sends nothing");
         assert_eq!(field_text(&page, Number::StoreDuration, window), "3");
         assert_eq!(field_text(&page, Number::StorePagination, window), "30");
+    }
+
+    /// The Personal page drawn in a test window, with the settings of `settings` reported to it.
+    fn drawn_page<'a>(
+        cx: &'a mut TestAppContext,
+        settings: &PortalSettings,
+    ) -> (
+        Entity<PersonalPage>,
+        &'a mut VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| PersonalPage::new(link, window, cx));
+        let settings = settings.clone();
+        page.update_in(window, move |page, window, cx| {
+            page.set_connected(true, cx);
+            page.load(&settings, window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        (page, window, queue)
+    }
+
+    #[gpui_kit::test]
+    fn personal_library_rows_follow_the_settings(cx: &mut TestAppContext) {
+        let (page, window, queue) = drawn_page(cx, &PortalSettings::default());
+        let _ = queue.try_iter().count();
+        let click = |window: &mut VisualTestContext, selector: &'static str| {
+            let at = window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("the page has {selector}"))
+                .center();
+            window.simulate_click(at, gpui_kit::Modifiers::none());
+            window.run_until_parked();
+        };
+        let shown =
+            |window: &mut VisualTestContext| page.read_with(window, |page, _| page.shown_settings().expect("settings"));
+
+        // Both switches show the legacy defaults (on) and send the opposite when pressed.
+        let defaults = shown(window);
+        assert!(defaults.delete_confirm && defaults.library_start);
+        click(window, "delete-confirm");
+        click(window, "library-start");
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [
+                PortalRequest::Change(SettingChange::DeleteConfirm(false)),
+                PortalRequest::Change(SettingChange::LibraryStart(false)),
+            ]
+        );
+
+        // Until the service answers the page keeps showing what it broadcast: a rejected change leaves it as it was.
+        let current = shown(window);
+        assert!(current.delete_confirm && current.library_start);
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(&defaults, &SettingChange::DeleteConfirm(false), window, cx);
+        });
+        let current = shown(window);
+        assert!(current.delete_confirm, "a rejection puts the broadcast value back");
+
+        // The service stores the change and tells the page: now it shows it, and the next press sends the opposite again.
+        let mut off = PortalSettings::default();
+        off.apply(&SettingChange::DeleteConfirm(false));
+        off.apply(&SettingChange::LibraryStart(false));
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(&off, &SettingChange::LibraryStart(false), window, cx);
+        });
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let current = shown(window);
+        assert!(!current.delete_confirm && !current.library_start);
+        click(window, "delete-confirm");
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [PortalRequest::Change(SettingChange::DeleteConfirm(true))]
+        );
     }
 
     #[test]

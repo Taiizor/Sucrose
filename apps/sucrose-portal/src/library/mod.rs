@@ -75,6 +75,8 @@ struct LibrarySettings {
     display_screen_type: DisplayScreenType,
     /// The engines the settings choose: with the engine report they decide which cards offer Customize.
     engines: EngineChoices,
+    /// Whether Delete Theme asks first (Deletion Confirmation, `Library.DeleteConfirm`).
+    delete_confirm: bool,
 }
 
 /// What the OS calls the place deleted items wait in, in the language of the texts (UI-SPEC: "Recycle Bin" on Windows,
@@ -123,6 +125,7 @@ impl LibrarySettings {
             preview_hide: settings.library_preview_hide,
             display_screen_type: settings.display_screen_type,
             engines: EngineChoices::from_portal(settings),
+            delete_confirm: settings.delete_confirm,
         }
     }
 }
@@ -457,12 +460,16 @@ impl LibraryView {
     }
 
     /// Delete Theme was chosen on the card of `folder`: opens the confirmation. Moving the folder is asked of the service only when
-    /// Move to the bin is pressed there.
+    /// Move to the bin is pressed there. With Deletion Confirmation off the request is sent at once, with the same toasts after.
     fn delete_theme(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = self.themes.iter().find(|theme| theme.folder == folder) else {
             return;
         };
         let data = ReviewData::from_theme(theme, &applied_locale());
+        if self.settings.as_ref().is_some_and(|settings| !settings.delete_confirm) {
+            self.confirm_delete(folder, &data.title, window, cx);
+            return;
+        }
         let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
         let (this, confirm_folder, title) = (cx.weak_entity(), folder.to_owned(), data.title.clone());
         let view = review::open_delete(
@@ -1299,6 +1306,7 @@ mod tests {
                 video: EngineType::MpvPlayerLive,
                 youtube: EngineType::CefSharpLive,
             },
+            delete_confirm: true,
         }
     }
 

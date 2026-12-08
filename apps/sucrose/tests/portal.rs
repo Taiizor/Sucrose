@@ -538,6 +538,54 @@ fn store_settings_round_trip_through_the_service() {
 }
 
 #[test]
+fn library_settings_round_trip_through_the_service() {
+    if !service_runs("library_settings_round_trip_through_the_service") {
+        return;
+    }
+    let service = TestService::start("library-settings", &json!({}));
+    let (mut portal, welcome) = PortalClient::hello(&service, None);
+    let PortalEvent::Welcome { settings, .. } = welcome else {
+        panic!("the first answer is not a Welcome");
+    };
+    assert!(
+        settings.delete_confirm && settings.library_start,
+        "the legacy defaults are on"
+    );
+
+    // Each change is broadcast as it was stored and written under its legacy key.
+    let cases = [
+        (
+            SettingChange::DeleteConfirm(false),
+            "Library",
+            "DeleteConfirm",
+            json!(false),
+        ),
+        (
+            SettingChange::LibraryStart(false),
+            "Engine",
+            "LibraryStart",
+            json!(false),
+        ),
+        (
+            SettingChange::DeleteConfirm(true),
+            "Library",
+            "DeleteConfirm",
+            json!(true),
+        ),
+        (SettingChange::LibraryStart(true), "Engine", "LibraryStart", json!(true)),
+    ];
+    for (change, section, key, value) in cases {
+        portal.request(&PortalRequest::Change(change.clone()));
+        assert_eq!(
+            portal.next_event(),
+            Some(PortalEvent::Changed(change.clone())),
+            "{change:?}"
+        );
+        assert_eq!(service.settings_file()[section][key], value, "{change:?}");
+    }
+}
+
+#[test]
 fn a_refused_image_is_rejected_and_nothing_is_stored() {
     if !service_runs("a_refused_image_is_rejected_and_nothing_is_stored") {
         return;

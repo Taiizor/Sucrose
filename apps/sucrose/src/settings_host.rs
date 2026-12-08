@@ -457,6 +457,8 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::StorePreview(value) => settings.portal.store_preview = *value,
         SettingChange::StorePreviewHide(value) => settings.portal.store_preview_hide = *value,
         SettingChange::StorePagination(value) => settings.portal.store_pagination = *value,
+        SettingChange::DeleteConfirm(value) => settings.library.delete_confirm = *value,
+        SettingChange::LibraryStart(value) => settings.engine.library_start = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -579,6 +581,8 @@ fn view_of(settings: &Settings) -> PortalSettings {
         store_preview_hide: settings.portal.store_preview_hide,
         store_duration: settings.portal.store_duration,
         store_start: settings.engine.store_start,
+        delete_confirm: settings.library.delete_confirm,
+        library_start: settings.engine.library_start,
     }
 }
 
@@ -773,6 +777,34 @@ mod tests {
         let shown = host.view();
         assert_eq!((shown.store_duration, shown.store_pagination), (24, 1));
         assert!(!shown.store_start && !shown.store_adult && shown.store_preview && shown.store_preview_hide);
+    }
+
+    #[test]
+    fn delete_confirm_and_library_start_are_stored_under_their_legacy_keys() {
+        let scratch = Scratch::new("library-keys");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert!(
+            shown.delete_confirm && shown.library_start,
+            "the legacy defaults are on"
+        );
+        for change in [SettingChange::DeleteConfirm(false), SettingChange::LibraryStart(false)] {
+            assert_eq!(validate(change.clone()), Ok(change.clone()));
+            assert_eq!(host.apply(change.clone()), Ok(change));
+        }
+        let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
+        let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
+        assert_eq!(json["Library"]["DeleteConfirm"], false);
+        assert_eq!(json["Engine"]["LibraryStart"], false);
+        let shown = host.view();
+        assert!(!shown.delete_confirm && !shown.library_start);
+
+        // Turning them on again is stored too.
+        for change in [SettingChange::DeleteConfirm(true), SettingChange::LibraryStart(true)] {
+            assert_eq!(host.apply(change.clone()), Ok(change));
+        }
+        let shown = host.view();
+        assert!(shown.delete_confirm && shown.library_start);
     }
 
     #[test]
