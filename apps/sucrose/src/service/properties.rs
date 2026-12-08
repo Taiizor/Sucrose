@@ -55,6 +55,16 @@ pub enum PropertiesKind {
 }
 
 impl PropertiesKind {
+    /// Every kind, for what has to find all the working copies of a theme.
+    pub const ALL: [Self; 6] = [
+        Self::Base,
+        Self::WebView,
+        Self::CefSharp,
+        Self::MpvPlayer,
+        Self::VlcPlayer,
+        Self::Sucrose,
+    ];
+
     /// The legacy type name that ends the working copy's file name.
     #[must_use]
     pub const fn suffix(self) -> &'static str {

@@ -570,7 +570,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> AnyElement {
     match menu_spec {
         // The menu opens on a right click at the pointer and, while the card has the focus, on Shift+F10 and the Menu key.
         Some(spec) => card
-            .context_menu(move |menu, _, _| card_menu(menu, &spec))
+            .context_menu(move |menu, _, cx| card_menu(menu, &spec, cx))
             .into_any_element(),
         None => card.into_any_element(),
     }

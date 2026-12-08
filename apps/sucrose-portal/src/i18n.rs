@@ -824,6 +824,16 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeReview.ThemeVersion",
     "Portal.ThemeReview.ThemeTagsText",
     "Portal.ThemeReview.ThemeCreateDate",
+    // Delete Theme (Round C, 05-39).
+    "Portal.LibraryCard.MenuDelete",
+    "Portal.LibraryCard.DeletePlaying",
+    "Portal.ThemeDelete.Title",
+    "Portal.ThemeDelete.Delete",
+    "Portal.ThemeDelete.Keep",
+    "Portal.ThemeDelete.Body",
+    "Portal.ThemeDelete.Playing",
+    "Portal.ThemeDelete.Done",
+    "Portal.ThemeDelete.Failed",
 ];
 
 #[cfg(test)]

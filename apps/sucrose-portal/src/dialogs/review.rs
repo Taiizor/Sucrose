@@ -6,11 +6,16 @@
 //! goes until the number is there, and an em dash stands for a folder that cannot be measured. The contact is a link only when
 //! it is an e-mail address (opened as `mailto:`) or an http or https address the legacy `IsUrl` accepts; any other text is
 //! shown as plain text and never opened (T-05-80). Everything here only reads.
+//!
+//! The Delete Theme confirmation (THEM-03, D-27) is the same body with the consequence paragraph above the thumbnail row: [`open_delete`]
+//! opens it with Keep Theme (which holds the focus) and Move to the bin (destructive); while the theme plays the second button
+//! is disabled and the playing note stands under the paragraph. The dialog sends nothing itself: the confirm button runs the
+//! handler it was given.
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     skeleton::Skeleton,
     v_flex,
@@ -24,7 +29,8 @@ use sucrose_core::{
 
 use super::{ABOUT_WIDTH, body, footer, open_link, report::is_mail};
 use crate::{
-    i18n::tr,
+    i18n::{tr, tr_with},
+    library::bin_name,
     settings::wallpaper::type_label_key,
     theme::{self, Mirror as _, own_direction, own_direction_tooltip},
 };
@@ -143,11 +149,21 @@ pub struct ReviewView {
     data: ReviewData,
     thumbnail: Option<Arc<RenderImage>>,
     size: Size,
+    /// The Delete Theme dialog's paragraph above the thumbnail row; `None` in the Review dialog.
+    consequence: Option<SharedString>,
+    /// Whether the theme plays now (Delete Theme dialog only): the confirm button is disabled and the note is shown.
+    playing: bool,
     _measure: Task<()>,
 }
 
 impl ReviewView {
-    fn new(data: ReviewData, thumbnail: Option<Arc<RenderImage>>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        data: ReviewData,
+        thumbnail: Option<Arc<RenderImage>>,
+        consequence: Option<SharedString>,
+        playing: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let dir = data.dir.clone();
         // Walking a folder is disk work: it never runs on the UI thread.
         let measure = cx
@@ -172,7 +188,22 @@ impl ReviewView {
             data,
             thumbnail,
             size: Size::Measuring,
+            consequence,
+            playing,
             _measure: task,
+        }
+    }
+
+    /// Whether the theme of the Delete Theme dialog plays now.
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    /// The service reported what plays: the confirm button of the Delete Theme dialog follows it.
+    pub fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        if self.playing != playing {
+            self.playing = playing;
+            cx.notify();
         }
     }
 
@@ -345,35 +376,56 @@ impl Render for ReviewView {
                 .when(more > 0, |row| row.child(pill(SharedString::from(format!("+{more}")))))
                 .into_any_element()
         };
-        let rows = vec![
-            header.into_any_element(),
-            Self::row("author", tr("Portal.ThemeReview.ThemeAuthor"), author, muted),
-        ]
-        .into_iter()
-        .chain(contact.map(|contact| Self::row("contact", tr("Portal.ThemeReview.ThemeContact"), contact, muted)))
-        .chain([
-            Self::row(
-                "version",
-                tr("Portal.ThemeReview.ThemeVersion"),
-                own_direction(&data.version),
-                muted,
-            ),
-            Self::row("size", tr("Portal.ThemeReview.ThemeSize"), size, muted),
-            Self::row("tags", tr("Portal.ThemeReview.ThemeTags"), tags, muted),
-            Self::row(
-                "created",
-                tr("Portal.ThemeReview.ThemeCreate"),
-                Self::time_text(data.created),
-                muted,
-            ),
-            Self::row(
-                "modified",
-                tr("Portal.ThemeReview.ThemeModify"),
-                Self::time_text(data.modified),
-                muted,
-            ),
-        ])
-        .collect::<Vec<_>>();
+        let consequence = self.consequence.as_ref().map(|text| {
+            div()
+                .debug_selector(|| "delete-consequence".to_string())
+                .w_full()
+                .text_sm()
+                .text_start()
+                .child(text.clone())
+                .into_any_element()
+        });
+        let playing_note = (self.consequence.is_some() && self.playing).then(|| {
+            div()
+                .debug_selector(|| "delete-playing-note".to_string())
+                .w_full()
+                .text_xs()
+                .text_start()
+                .text_color(muted)
+                .child(tr("Portal.ThemeDelete.Playing"))
+                .into_any_element()
+        });
+        let rows = consequence
+            .into_iter()
+            .chain(playing_note)
+            .chain([
+                header.into_any_element(),
+                Self::row("author", tr("Portal.ThemeReview.ThemeAuthor"), author, muted),
+            ])
+            .chain(contact.map(|contact| Self::row("contact", tr("Portal.ThemeReview.ThemeContact"), contact, muted)))
+            .chain([
+                Self::row(
+                    "version",
+                    tr("Portal.ThemeReview.ThemeVersion"),
+                    own_direction(&data.version),
+                    muted,
+                ),
+                Self::row("size", tr("Portal.ThemeReview.ThemeSize"), size, muted),
+                Self::row("tags", tr("Portal.ThemeReview.ThemeTags"), tags, muted),
+                Self::row(
+                    "created",
+                    tr("Portal.ThemeReview.ThemeCreate"),
+                    Self::time_text(data.created),
+                    muted,
+                ),
+                Self::row(
+                    "modified",
+                    tr("Portal.ThemeReview.ThemeModify"),
+                    Self::time_text(data.modified),
+                    muted,
+                ),
+            ])
+            .collect::<Vec<_>>();
         body(window, rows)
     }
 }
@@ -398,7 +450,7 @@ fn open_review_focusing(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ReviewView> {
-    let view = cx.new(|cx| ReviewView::new(data, thumbnail, cx));
+    let view = cx.new(|cx| ReviewView::new(data, thumbnail, None, false, cx));
     let shown = view.clone();
     // The builder runs for every frame the dialog is shown; the focus moves once, on the first.
     let focus_pending = Rc::new(Cell::new(true));
@@ -425,13 +477,87 @@ fn open_review_focusing(
     shown
 }
 
+/// What runs when Move to the bin is pressed.
+type ConfirmHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The consequence paragraph of the Delete Theme dialog (D-27): what moves where, what can be restored and what is deleted for good.
+pub fn consequence_text(title: &str, bin: &str) -> SharedString {
+    tr_with("Portal.ThemeDelete.Body", &[("title", title), ("bin", bin)])
+}
+
+/// Opens the Delete Theme confirmation of `data`: the Review body under the consequence paragraph, Keep Theme (focused) and the
+/// destructive Move to the bin. `playing` disables the second button while the theme plays. `on_confirm` runs when it is pressed,
+/// after the dialog closed; Keep Theme and Escape close the dialog and run nothing. The returned view is the dialog's body: the
+/// library tells it when the theme starts or stops playing.
+pub fn open_delete(
+    data: ReviewData,
+    thumbnail: Option<Arc<RenderImage>>,
+    playing: bool,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ReviewView> {
+    let keep_focus = cx.focus_handle();
+    open_delete_focusing(data, thumbnail, playing, Rc::new(on_confirm), keep_focus, window, cx)
+}
+
+/// [`open_delete`] with the focus handle of Keep Theme given, so a test can ask whether it holds the focus.
+fn open_delete_focusing(
+    data: ReviewData,
+    thumbnail: Option<Arc<RenderImage>>,
+    playing: bool,
+    on_confirm: ConfirmHandler,
+    keep_focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ReviewView> {
+    let consequence = consequence_text(&data.title, &bin_name());
+    let view = cx.new(|cx| ReviewView::new(data, thumbnail, Some(consequence), playing, cx));
+    let shown = view.clone();
+    let focus_pending = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if focus_pending.replace(false) {
+            let keep_focus = keep_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&keep_focus, cx));
+        }
+        let playing = view.read(cx).playing();
+        let on_confirm = Rc::clone(&on_confirm);
+        dialog
+            .title(tr("Portal.ThemeDelete.Title"))
+            .w(px(ABOUT_WIDTH))
+            .child(view.clone())
+            .footer(
+                footer()
+                    .child(
+                        Button::new("delete-keep")
+                            .debug_selector(|| "delete-keep".to_string())
+                            .label(tr("Portal.ThemeDelete.Keep"))
+                            .track_focus(&keep_focus)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("delete-confirm")
+                            .debug_selector(|| "delete-confirm".to_string())
+                            .danger()
+                            .label(tr_with("Portal.ThemeDelete.Delete", &[("bin", &bin_name())]))
+                            .disabled(playing)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                on_confirm(window, cx);
+                            }),
+                    ),
+            )
+    });
+    shown
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{cell::Cell, fs, path::PathBuf, rc::Rc, time::Duration};
 
     use gpui_kit::{
-        AppContext as _, Bounds, Context, Entity, Modifiers, Pixels, Render, TestAppContext, VisualTestContext, Window,
-        base::Root, div, px, size,
+        AppContext as _, Bounds, Context, Entity, FocusHandle, Modifiers, Pixels, Render, TestAppContext,
+        VisualTestContext, Window, base::Root, div, px, size,
     };
     use sucrose_core::{
         language::{Language, Source},
@@ -441,9 +567,10 @@ mod tests {
     };
 
     use super::{
-        DASH, ReviewData, ReviewView, Size, contact_target, open_review, open_review_focusing, size_text, tags_shown,
+        DASH, ReviewData, ReviewView, Size, consequence_text, contact_target, open_delete_focusing, open_review,
+        open_review_focusing, size_text, tags_shown,
     };
-    use crate::{i18n, theme};
+    use crate::{i18n, library::bin_name, theme};
 
     /// A theme as the scan reads it.
     fn library_theme(dir: PathBuf, contact: &str, tags: Option<Vec<String>>) -> LibraryTheme {
@@ -824,5 +951,239 @@ mod tests {
         for key in keys {
             assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
         }
+    }
+
+    /// A window in the language of `code` with the Delete Theme dialog of `data` open: the view, how often Move to the bin ran, the
+    /// focus handle of Keep Theme, and a function that opens the dialog again after it closed.
+    struct DeleteRig {
+        view: Entity<ReviewView>,
+        confirmed: Rc<Cell<u32>>,
+        keep: FocusHandle,
+    }
+
+    fn open_again(
+        window: &mut VisualTestContext,
+        data: &ReviewData,
+        playing: bool,
+        confirmed: &Rc<Cell<u32>>,
+        keep: &FocusHandle,
+    ) -> Entity<ReviewView> {
+        let (data, counter, keep) = (data.clone(), Rc::clone(confirmed), keep.clone());
+        let view = window.update(|window, cx| {
+            open_delete_focusing(
+                data,
+                None,
+                playing,
+                Rc::new(move |_, _| counter.set(counter.get() + 1)),
+                keep,
+                window,
+                cx,
+            )
+        });
+        draw(window);
+        view
+    }
+
+    fn delete_window<'a>(
+        cx: &'a mut TestAppContext,
+        code: &str,
+        data: &ReviewData,
+        playing: bool,
+    ) -> (DeleteRig, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| {
+            i18n::apply_language(
+                Language::from_code(code).expect("one of the 25 languages"),
+                Source::Settings,
+                cx,
+            )
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            Root::new(host, window, cx)
+        });
+        window.simulate_resize(size(px(900.), px(900.)));
+        let keep = window.update(|_, cx| cx.focus_handle());
+        let confirmed = Rc::new(Cell::new(0));
+        let view = open_again(window, data, playing, &confirmed, &keep);
+        (DeleteRig { view, confirmed, keep }, window)
+    }
+
+    fn dialog_open(window: &mut VisualTestContext) -> bool {
+        use gpui_kit::component::WindowExt as _;
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn click_named(window: &mut VisualTestContext, name: &'static str) {
+        let at = bounds(window, name).center();
+        window.simulate_click(at, Modifiers::none());
+        draw(window);
+    }
+
+    #[gpui_kit::test]
+    fn delete_dialog_focuses_keep_theme_and_sends_only_on_move(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("delete");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let data = data_of(&theme);
+        let (rig, window) = delete_window(cx, "EN", &data, false);
+        assert!(dialog_open(window), "the confirmation is open");
+        assert!(
+            has(window, "delete-consequence"),
+            "the consequence paragraph is above the details"
+        );
+        assert!(
+            bounds(window, "delete-consequence").bottom() <= bounds(window, "review-thumbnail").top(),
+            "the paragraph sits above the thumbnail row"
+        );
+        assert!(
+            has(window, "review-row-author"),
+            "the Review body follows the paragraph"
+        );
+        assert!(
+            !has(window, "delete-playing-note"),
+            "no playing note while the theme does not play"
+        );
+        assert!(
+            window.update(|window, _| rig.keep.is_focused(window)),
+            "Keep Theme has the focus"
+        );
+        assert_eq!(
+            consequence_text("Rain at Night", "Recycle Bin"),
+            "Move Rain at Night to the Recycle Bin? You can restore the theme from the Recycle Bin. \
+             Your customizations for this theme (Properties) are deleted for good."
+        );
+
+        // Escape closes it and sends nothing.
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!dialog_open(window), "Escape closed the dialog");
+        assert_eq!(rig.confirmed.get(), 0, "Escape moved nothing");
+
+        // Enter on the focused Keep Theme closes it and sends nothing.
+        open_again(window, &data, false, &rig.confirmed, &rig.keep);
+        window.simulate_keystrokes("enter");
+        draw(window);
+        assert!(!dialog_open(window), "Enter on Keep Theme closed the dialog");
+        assert_eq!(rig.confirmed.get(), 0, "Enter never confirms by accident");
+
+        // A click on Keep Theme closes it and sends nothing.
+        open_again(window, &data, false, &rig.confirmed, &rig.keep);
+        click_named(window, "delete-keep");
+        assert!(!dialog_open(window));
+        assert_eq!(rig.confirmed.get(), 0, "Keep Theme moved nothing");
+
+        // Move to the bin runs once and closes the dialog.
+        open_again(window, &data, false, &rig.confirmed, &rig.keep);
+        click_named(window, "delete-confirm");
+        assert!(!dialog_open(window), "Move to the bin closed the dialog");
+        assert_eq!(rig.confirmed.get(), 1, "Move to the bin ran once");
+        drop(rig.view);
+    }
+
+    #[gpui_kit::test]
+    fn delete_confirm_is_disabled_with_the_playing_note_while_the_theme_plays(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("delete-playing");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (rig, window) = delete_window(cx, "EN", &data_of(&theme), true);
+        assert!(
+            has(window, "delete-playing-note"),
+            "the playing note stands under the paragraph"
+        );
+
+        click_named(window, "delete-confirm");
+        assert!(dialog_open(window), "a disabled Move to the bin keeps the dialog open");
+        assert_eq!(rig.confirmed.get(), 0, "and sends nothing");
+
+        // The theme stops playing while the dialog is open: the button works and the note goes.
+        rig.view.update(window, |view, cx| view.set_playing(false, cx));
+        draw(window);
+        assert!(!has(window, "delete-playing-note"));
+        click_named(window, "delete-confirm");
+        assert_eq!(rig.confirmed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn rtl_delete_dialog_mirrors_and_keeps_the_footer(cx: &mut TestAppContext) {
+        for code in ["EN", "AR", "HE"] {
+            let scratch = Scratch::new("delete-rtl");
+            let theme = library_theme(scratch.0.clone(), "", None);
+            let (_rig, window) = delete_window(cx, code, &data_of(&theme), false);
+            let (keep, confirm) = (bounds(window, "delete-keep"), bounds(window, "delete-confirm"));
+            // The destructive action is the last of the footer and stands at the right edge in every language (dialogs::footer).
+            assert!(
+                confirm.right() > keep.right(),
+                "{code}: Move to the bin is rightmost: {keep:?} {confirm:?}"
+            );
+            let (paragraph, thumbnail, title) = (
+                bounds(window, "delete-consequence"),
+                bounds(window, "review-thumbnail"),
+                bounds(window, "review-title"),
+            );
+            assert!(
+                paragraph.bottom() <= thumbnail.top(),
+                "{code}: the paragraph is above the thumbnail row"
+            );
+            if code == "EN" {
+                assert!(thumbnail.right() <= title.left(), "English: the thumbnail at the left");
+            } else {
+                assert!(
+                    title.right() <= thumbnail.left(),
+                    "{code}: the thumbnail at the start (right) edge"
+                );
+                assert!(
+                    (f32::from(paragraph.right()) - f32::from(thumbnail.right())).abs() < 0.5,
+                    "{code}: the paragraph starts at the same (right) edge as the thumbnail: {paragraph:?} {thumbnail:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delete_every_text_resolves() {
+        // Every key the Delete Theme dialog, its menu item and its toasts pass to `tr(...)` or `tr_with(...)`, read from their sources,
+        // has an English text in the language files, and the bin has a name for this OS.
+        let mut keys: Vec<String> = Vec::new();
+        for source in [
+            include_str!("review.rs"),
+            include_str!("../library/menu.rs"),
+            include_str!("../library/mod.rs"),
+        ] {
+            let production = source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .expect("the production part");
+            for opener in ["tr(\"", "tr_with(\""] {
+                for part in production.split(opener).skip(1) {
+                    if let Some(key) = part.split('"').next()
+                        && (key.starts_with("Portal.ThemeDelete.")
+                            || key.starts_with("Portal.LibraryCard.Menu")
+                            || key.starts_with("Portal.LibraryCard.Delete"))
+                    {
+                        keys.push(key.to_owned());
+                    }
+                }
+            }
+        }
+        // Done and Failed are chosen through the function that names them, so they are listed here.
+        keys.extend(["Portal.ThemeDelete.Done", "Portal.ThemeDelete.Failed"].map(str::to_owned));
+        for needed in [
+            "Portal.ThemeDelete.Title",
+            "Portal.ThemeDelete.Body",
+            "Portal.ThemeDelete.Keep",
+            "Portal.ThemeDelete.Delete",
+            "Portal.ThemeDelete.Playing",
+            "Portal.LibraryCard.MenuDelete",
+            "Portal.LibraryCard.DeletePlaying",
+        ] {
+            assert!(
+                keys.iter().any(|key| key == needed),
+                "{needed} is used by the code: {keys:?}"
+            );
+        }
+        for key in keys {
+            assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
+        }
+        assert!(!bin_name().is_empty(), "the bin has a name");
     }
 }

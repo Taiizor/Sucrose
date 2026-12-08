@@ -58,8 +58,9 @@ const PREFIXES: &[&str] = &[
     "Portal.StoreCard.",
     // The theme report dialog (Round B, STOR-05).
     "Portal.ThemeReport.",
-    // The Theme Review dialog (Round C, THEM-03).
+    // The Theme Review and Delete Theme dialogs (Round C, THEM-03).
     "Portal.ThemeReview.",
+    "Portal.ThemeDelete.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -112,6 +113,10 @@ const REPLACED_KEYS: &[&str] = &[
     // for every OS), the labels of the menu items.
     "Portal.LibraryCard.MenuReview",
     "Portal.LibraryCard.MenuFind",
+    // Delete becomes Delete Theme (the item is the last of the menu and the dialog is named the same), and the dialog's confirm
+    // button reads Move to the bin (UI-SPEC forced-generic rule: it names what happens and where the theme goes).
+    "Portal.LibraryCard.MenuDelete",
+    "Portal.ThemeDelete.Delete",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1408,6 +1413,9 @@ mod tests {
         "Portal.LibraryCard.MenuReview",
         "Portal.LibraryCard.MenuFind",
         "Portal.LibraryCard.CustomizeNone",
+        "Portal.LibraryCard.MenuDelete",
+        "Portal.LibraryCard.DeletePlaying",
+        "Portal.ThemeDelete.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].

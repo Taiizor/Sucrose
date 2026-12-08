@@ -967,6 +967,10 @@ impl PortalApp {
                     }
                 }
                 PortalEvent::Report(state) => report::on_state(state, cx),
+                PortalEvent::ThemeDeleted { folder, outcome } => {
+                    let library = self.library.clone();
+                    library.update(cx, |library, cx| library.on_theme_deleted(&folder, outcome, window, cx));
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),

@@ -18,7 +18,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 15;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 16;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -266,6 +266,14 @@ pub enum PortalRequest {
         /// The notes the person wrote.
         notes: String,
     },
+    /// Delete a theme of the library (Round C, THEM-03, D-27): the service checks that `folder` is one plain folder name of the
+    /// library (not a staging folder, not a link) and that the theme is not the one that is selected and running, then its theme
+    /// worker moves the folder to the recycle bin or trash and deletes the theme's property files. The answer is
+    /// [`PortalEvent::ThemeDeleted`]. Appended after [`PortalRequest::ReportTheme`].
+    DeleteTheme {
+        /// The theme's folder name in the library (never a path).
+        folder: String,
+    },
 }
 
 /// Why a store theme is reported; the order is the legacy `ReportThemeType` order and `tag` is the legacy name the server stores
@@ -387,6 +395,7 @@ impl PortalRequest {
             Self::StoreInstall { .. } => "StoreInstall",
             Self::Searched { .. } => "Searched",
             Self::ReportTheme { .. } => "ReportTheme",
+            Self::DeleteTheme { .. } => "DeleteTheme",
         }
     }
 }
@@ -572,6 +581,27 @@ pub enum PortalEvent {
     /// Where a [`PortalRequest::ReportTheme`] is (Round B, STOR-05): each step of the check and the post, and how it ended.
     /// Appended after [`PortalEvent::StoreInstall`].
     Report(ReportStateView),
+    /// The answer to a [`PortalRequest::DeleteTheme`] (Round C, THEM-03, D-27): how the delete ended. Appended after
+    /// [`PortalEvent::Report`].
+    ThemeDeleted {
+        /// The theme's folder name, as the request named it.
+        folder: String,
+        /// How the delete ended.
+        outcome: DeleteOutcome,
+    },
+}
+
+/// How a [`PortalRequest::DeleteTheme`] ended.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    /// The folder is in the recycle bin or trash and the theme's property files are deleted.
+    Deleted,
+    /// The theme is selected and running: nothing was touched.
+    Playing,
+    /// The folder is not in the library (it is gone already, or the name is not a library folder): nothing was touched.
+    Missing,
+    /// The bin refused the folder: it stays where it is.
+    Failed,
 }
 
 /// Where a store install is.
@@ -1676,8 +1706,8 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_is_at_version_fifteen_since_the_store_messages_were_appended() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 15);
+    fn portal_protocol_version_is_16() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 16);
     }
 
     #[test]
@@ -2075,6 +2105,7 @@ mod tests {
                 email: String::new(),
                 notes: String::new(),
             },
+            PortalRequest::DeleteTheme { folder: String::new() },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2194,6 +2225,10 @@ mod tests {
                 stage: StoreInstallView::Downloading { percent: 0 },
             },
             PortalEvent::Report(ReportStateView::Checking),
+            PortalEvent::ThemeDeleted {
+                folder: String::new(),
+                outcome: DeleteOutcome::Deleted,
+            },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -2979,6 +3014,12 @@ mod tests {
             assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), report);
             assert_eq!(report.kind(), "ReportTheme");
         }
+        let delete = PortalRequest::DeleteTheme {
+            folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+        };
+        let bytes = postcard::to_stdvec(&delete).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), delete);
+        assert_eq!(delete.kind(), "DeleteTheme");
         for page in [SearchPageView::Library, SearchPageView::Store] {
             let searched = PortalRequest::Searched {
                 page,
@@ -3023,6 +3064,17 @@ mod tests {
             events.push(PortalEvent::StoreInstall {
                 card: cards[0].clone(),
                 stage,
+            });
+        }
+        for outcome in [
+            DeleteOutcome::Deleted,
+            DeleteOutcome::Playing,
+            DeleteOutcome::Missing,
+            DeleteOutcome::Failed,
+        ] {
+            events.push(PortalEvent::ThemeDeleted {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+                outcome,
             });
         }
         for stage in [StoreStageView::Full, StoreStageView::Broken, StoreStageView::Unknown] {

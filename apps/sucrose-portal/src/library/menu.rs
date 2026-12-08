@@ -1,9 +1,10 @@
 //! The library card menu (LIB-05, UI-SPEC "Library card menu"): it opens on a right click at the pointer, from the More button
 //! of the card and with Shift+F10 or the Menu key while the card has the focus.
 //!
-//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder. The items
-//! of the later Round C plans (Share Theme, Edit Theme, Delete Theme), of Round D (Add to Cycle, Remove from Cycle) and of
-//! Round F (Lock Screen) join when the plan that backs them lands; no disabled placeholder stands for them.
+//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, a separator,
+//! Delete Theme (Round C, D-27: last, in the destructive color, unavailable while the theme plays). The items of the later
+//! Round C plans (Share Theme, Edit Theme; they go before the last separator), of Round D (Add to Cycle, Remove from Cycle) and
+//! of Round F (Lock Screen) join when the plan that backs them lands; no disabled placeholder stands for them.
 //!
 //! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
 //! Closed, Paused, Unavailable) and the reason as a tooltip, and a choice goes through the same handler as a click on the card.
@@ -14,10 +15,11 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Sizable as _,
+    ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::card::{CardUse, CustomizeHandler, UseHandler};
@@ -29,12 +31,16 @@ use crate::{
 /// What a menu item that is not Use or Customize does.
 pub type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// What the two items that belong to the library page and not to the card do.
+/// What the items that belong to the library page and not to the card do.
 pub struct MenuActions {
     /// Review Theme: opens the Theme Review dialog of the card's theme.
     pub on_review: ActionHandler,
     /// Show in Folder: opens the theme's folder in the OS file manager.
     pub on_folder: ActionHandler,
+    /// Delete Theme: opens the Delete Theme confirmation of the card's theme.
+    pub on_delete: ActionHandler,
+    /// Whether the theme plays now (it is selected and running, or a monitor plays it): Delete Theme is unavailable and says why.
+    pub playing: bool,
 }
 
 /// Everything the menu of one card needs, shared by the right click menu and the More button.
@@ -60,24 +66,35 @@ fn use_label(state: CardUse) -> SharedString {
 }
 
 /// One item drawn as an element, so the view tests find it by its mark. The element carries its tooltip: the reason an item is
-/// unavailable, else its own label, which shows the whole text of a label the menu width cuts.
+/// unavailable, else its own label, which shows the whole text of a label the menu width cuts. `tone` colors the icon and the
+/// text (Delete Theme: the destructive color).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one flat call per menu item reads better than a spec struct for eight values"
+)]
 fn item(
     id: &'static str,
     index: usize,
     label: SharedString,
     tip: Option<SharedString>,
     icon: IconName,
+    tone: Option<Hsla>,
     enabled: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
     let accessible = label.clone();
     let tip = tip.unwrap_or_else(|| label.clone());
+    let icon = match tone {
+        Some(color) => Icon::new(icon).text_color(color),
+        None => Icon::new(icon),
+    };
     PopupMenuItem::element(move |_, _| {
         div()
             .id((id, index))
             .debug_selector(move || format!("{id}-{index}"))
             .w_full()
             .truncate()
+            .when_some(tone, |element, color| element.text_color(color))
             .child(label.clone())
             .tooltip(text_tooltip(tip.clone()))
     })
@@ -87,11 +104,14 @@ fn item(
     .on_click(move |_, window, cx| on_click(window, cx))
 }
 
-/// The card menu: Review Theme, Use, Customize and Show in Folder, in the order of the UI-SPEC.
-pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
+/// The card menu: Review Theme, Use, Customize, Show in Folder and Delete Theme, in the order of the UI-SPEC.
+pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu {
     let index = spec.index;
     let on_review = Rc::clone(&spec.actions.on_review);
     let on_folder = Rc::clone(&spec.actions.on_folder);
+    let on_delete = Rc::clone(&spec.actions.on_delete);
+    let destructive = cx.theme().danger;
+    let delete_tip = spec.actions.playing.then(|| tr("Portal.LibraryCard.DeletePlaying"));
     let on_use = Rc::clone(&spec.on_use);
     let customize = spec.customize.clone();
     let use_tip = match spec.state {
@@ -107,6 +127,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
             tr("Portal.LibraryCard.MenuReview"),
             None,
             IconName::Eye,
+            None,
             true,
             move |window, cx| on_review(window, cx),
         ))
@@ -117,6 +138,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
             use_label(spec.state),
             use_tip,
             IconName::Play,
+            None,
             spec.state.is_enabled(),
             move |window, cx| on_use(window, cx),
         ))
@@ -126,6 +148,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
             tr("Portal.LibraryCard.MenuCustomize"),
             customize_tip,
             IconName::SlidersHorizontal,
+            None,
             customize.is_some(),
             move |window, cx| {
                 if let Some(customize) = &customize {
@@ -140,8 +163,20 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
             tr("Portal.LibraryCard.MenuFind"),
             None,
             IconName::FolderOpen,
+            None,
             true,
             move |window, cx| on_folder(window, cx),
+        ))
+        .separator()
+        .item(item(
+            "library-menu-delete",
+            index,
+            tr("Portal.LibraryCard.MenuDelete"),
+            delete_tip,
+            IconName::Trash,
+            Some(destructive),
+            !spec.actions.playing,
+            move |window, cx| on_delete(window, cx),
         ))
 }
 
@@ -173,7 +208,7 @@ pub(super) fn render_more(spec: &Rc<MenuSpec>, group: SharedString) -> Div {
                 .opacity(0.)
                 .group_hover(group, |style| style.opacity(1.))
                 .focus_visible(|style| style.opacity(1.))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| card_menu(menu, &spec)),
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| card_menu(menu, &spec, cx)),
         )
 }
 
@@ -190,7 +225,9 @@ mod tests {
         language::{Language, Source},
         theme::WallpaperType,
     };
-    use sucrose_ipc::portal::{EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState};
+    use sucrose_ipc::portal::{
+        DeleteOutcome, EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState,
+    };
 
     use crate::{
         i18n::{self, test_log},
@@ -463,7 +500,7 @@ mod tests {
         // A separator stands after Review Theme and after Customize: the gaps there are larger than between Use and Customize.
         assert!(use_ - review > customize - use_, "a separator after Review Theme");
         assert!(folder - customize > customize - use_, "a separator after Customize");
-        for later in ["share", "edit", "delete", "cycle-add", "cycle-remove", "lock"] {
+        for later in ["share", "edit", "cycle-add", "cycle-remove", "lock"] {
             assert!(
                 !has(window, &format!("library-menu-{later}-{card}")),
                 "no placeholder for {later}"
@@ -596,6 +633,182 @@ mod tests {
         assert!(asked_uses(&rig).is_empty());
     }
 
+    /// The folders the Portal asked the service to delete.
+    fn asked_deletes(rig: &Rig) -> Vec<String> {
+        rig.requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::DeleteTheme { folder } => Some(folder),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dialog_open(window: &mut VisualTestContext) -> bool {
+        use gpui_kit::component::WindowExt as _;
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn toasts(window: &mut VisualTestContext) -> usize {
+        use gpui_kit::component::WindowExt as _;
+        window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_delete_is_last_and_disabled_while_playing(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "delete-menu", true, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_deletes(&rig);
+        right_click_on(window, &format!("library-card-{card}"));
+        let top =
+            |window: &mut VisualTestContext, name: &str| bounds(window, &format!("library-menu-{name}-{card}")).top();
+        let (use_, customize, folder, delete) = (
+            top(window, "use"),
+            top(window, "customize"),
+            top(window, "folder"),
+            top(window, "delete"),
+        );
+        assert!(folder < delete, "Delete Theme is below Show in Folder");
+        assert!(
+            delete - folder > customize - use_,
+            "a separator stands before Delete Theme"
+        );
+        assert!(
+            bounds(window, &format!("library-menu-delete-{card}")).bottom()
+                >= bounds(window, &format!("library-menu-folder-{card}")).bottom(),
+            "Delete Theme is the last item"
+        );
+
+        // The item opens the confirmation; nothing is asked of the service before Move to the bin.
+        click_on(window, &format!("library-menu-delete-{card}"));
+        assert!(dialog_open(window), "the Delete Theme dialog opened");
+        assert!(asked_deletes(&rig).is_empty(), "choosing the item sends nothing");
+        window.simulate_keystrokes("escape");
+        draw(window);
+        window.executor().advance_clock(Duration::from_secs(1));
+        draw(window);
+        assert!(!dialog_open(window));
+
+        // While the theme is selected and running the item is disabled with its reason as the tooltip.
+        rig.view
+            .update(window, |view, cx| view.set_runtime(runtime(Some(WEB)), cx));
+        draw(window);
+        right_click_on(window, &format!("library-card-{card}"));
+        test_log::start();
+        let at = bounds(window, &format!("library-menu-delete-{card}")).center();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = test_log::take();
+        assert!(
+            log.iter().any(|(key, text)| key == "tooltip"
+                && text.contains("This wallpaper is playing. Choose another wallpaper before deleting it.")),
+            "the reason is the tooltip: {log:?}"
+        );
+        click_on(window, &format!("library-menu-delete-{card}"));
+        assert!(!dialog_open(window), "a disabled Delete Theme opens nothing");
+        assert!(asked_deletes(&rig).is_empty());
+        // Another theme that does not play is still deletable.
+        window.simulate_keystrokes("escape");
+        draw(window);
+        let other = card_of(&rig, window, APP);
+        right_click_on(window, &format!("library-card-{other}"));
+        click_on(window, &format!("library-menu-delete-{other}"));
+        assert!(dialog_open(window), "the other theme's Delete Theme works");
+    }
+
+    #[gpui_kit::test]
+    fn delete_result_reloads_and_toasts(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "delete-result", true, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_deletes(&rig);
+        // Menu, dialog, Move to the bin: one request that names the folder.
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-delete-{card}"));
+        click_on(window, "delete-confirm");
+        assert_eq!(asked_deletes(&rig), [WEB], "Move to the bin asked the service once");
+        assert_eq!(toasts(window), 0, "no toast before the answer");
+        assert!(rig.view.read_with(window, |view, _| view.title_of(WEB).is_some()));
+
+        // Failed: an error toast, the theme stays, nothing is scanned away.
+        let answer = |window: &mut VisualTestContext, outcome| {
+            window.update(|window, cx| {
+                rig.view
+                    .update(cx, |view, cx| view.on_theme_deleted(WEB, outcome, window, cx))
+            });
+            draw(window);
+        };
+        answer(window, DeleteOutcome::Failed);
+        assert_eq!(toasts(window), 1, "Failed shows the error toast");
+        assert!(
+            rig.view.read_with(window, |view, _| view.title_of(WEB).is_some()),
+            "the theme stays"
+        );
+        // Playing: the playing sentence as an error toast.
+        answer(window, DeleteOutcome::Playing);
+        assert_eq!(toasts(window), 2, "Playing shows the playing toast");
+
+        // Missing: no toast; the library is scanned again and the folder that is gone leaves the page.
+        fs::remove_dir_all(rig._scratch.0.join(APP)).expect("the folder is gone");
+        window.update(|window, cx| {
+            rig.view.update(cx, |view, cx| {
+                view.on_theme_deleted(APP, DeleteOutcome::Missing, window, cx)
+            })
+        });
+        draw(window);
+        assert_eq!(toasts(window), 2, "Missing shows no toast");
+        assert!(
+            rig.view.read_with(window, |view, _| view.title_of(APP).is_none()),
+            "the scan dropped it"
+        );
+
+        // Deleted: the info toast, and the theme is gone from the library after the new scan.
+        fs::remove_dir_all(rig._scratch.0.join(WEB)).expect("the folder moved to the bin");
+        answer(window, DeleteOutcome::Deleted);
+        assert_eq!(toasts(window), 3, "Deleted shows the info toast");
+        assert!(
+            rig.view.read_with(window, |view, _| view.title_of(WEB).is_none()),
+            "the library was scanned again"
+        );
+        assert!(
+            rig.view.read_with(window, |view, _| view.deleting.is_empty()),
+            "the answer closed the request"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_page_left_empty_by_a_delete_shows_the_previous_page(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "delete-page", true, None);
+        let settings = PortalSettings {
+            library_location: rig._scratch.0.to_string_lossy().into_owned(),
+            library_pagination: 1,
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        rig.view.update(window, |view, cx| view.update_settings(&settings, cx));
+        draw(window);
+        rig.view.update(window, |view, cx| view.set_page(2, cx));
+        draw(window);
+        let (page, last) = rig.view.read_with(window, |view, _| {
+            (view.page, view.themes[view.visible[view.page - 1]].folder.clone())
+        });
+        assert_eq!(page, 2, "the second page of two is shown");
+
+        fs::remove_dir_all(rig._scratch.0.join(&last)).expect("the folder moved to the bin");
+        window.update(|window, cx| {
+            rig.view.update(cx, |view, cx| {
+                view.on_theme_deleted(&last, DeleteOutcome::Deleted, window, cx)
+            })
+        });
+        draw(window);
+
+        assert_eq!(
+            rig.view.read_with(window, |view, _| view.page),
+            1,
+            "the previous page is shown"
+        );
+    }
+
     /// A window root that shows one 240 px card with its menu, Customize icon and the red pill.
     struct MenuHost {
         focus: gpui_kit::FocusHandle,
@@ -625,6 +838,8 @@ mod tests {
                 menu: Some(super::MenuActions {
                     on_review: Rc::new(|_, _| {}),
                     on_folder: Rc::new(|_, _| {}),
+                    on_delete: Rc::new(|_, _| {}),
+                    playing: false,
                 }),
             };
             div().w(px(240.)).h(px(300.)).child(render_card(data, px(240.), cx))

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod properties;
+pub(crate) mod properties;
 
 use anyhow::Context as _;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -22,7 +22,10 @@ use sucrose_config::{
 use sucrose_core::{
     APP_LONG_NAME,
     compatible::DataGroup,
-    paths::{legacy_data_dir, legacy_properties_cache_dir, legacy_setting_dir, properties_dir, setting_dir},
+    paths::{
+        legacy_data_dir, legacy_properties_cache_dir, legacy_setting_dir, properties_cache_dir, properties_dir,
+        setting_dir,
+    },
     theme::{SelectedTheme, ThemeRejection, ThemeSource, WallpaperType, check_selected},
     version::app_version,
 };
@@ -30,10 +33,10 @@ use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
     frame::{MAX_FRAME, encoded_len},
     portal::{
-        DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport, MoveOutcome,
-        MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        ReportStateView, RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure,
-        StoreInstallView, UseOutcome, UseRefusal,
+        DeleteOutcome, DisplayView, EngineReportView, Launch, LaunchReply, MAX_ADAPTERS, MAX_PATH_TEXT, MaintainReport,
+        MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView,
+        PropertyFileOutcome, ReportStateView, RuleState, RuntimeState, SettingChange, StartupMode, StoreCardRef,
+        StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -82,6 +85,7 @@ use crate::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
     },
+    theme_ops::{self, ThemeDirs, ThemeWorker},
     topology::{
         Debounce, SlotMap, TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, TimerCommand, primary, web_profile_owner, with_area,
     },
@@ -148,6 +152,8 @@ enum Event {
     /// The store worker answered a store request of the Portal (STOR-01, STOR-02): a [`PortalEvent::StoreIndex`] or a
     /// [`PortalEvent::StoreCard`], sent to the Portal as it is.
     Store(PortalEvent),
+    /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], sent to the Portal as it is.
+    Theme(PortalEvent),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
@@ -2014,6 +2020,14 @@ impl TrayMemo {
     }
 }
 
+/// Whether the theme `folder` plays on a monitor now: it is the wallpaper of at least one running renderer that the service has
+/// not closed (a delete of such a theme is refused, D-27).
+fn theme_is_playing(fleet: &Fleet, running: &[u8], folder: &str) -> bool {
+    running_wallpapers(fleet, running)
+        .iter()
+        .any(|wallpaper| wallpaper.theme == folder)
+}
+
 /// The monitors that run a wallpaper now: the renderer of the monitor's slot is one of `running` (the slots with a
 /// renderer process) and the service has not closed it, or closed it only to start it again. One entry per renderer:
 /// two monitors that play the same theme are two, and a Span, one renderer over every monitor, is one.
@@ -2415,6 +2429,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Arc::new(|user_agent: &str| Box::new(SystemStore::new(user_agent)) as Box<dyn StoreFetch>),
             Arc::new(move |event| {
                 reporter.send(Event::Store(event));
+            }),
+        )
+    };
+    // The theme worker (THEM-03): a thread that exists only while theme work is queued and ends when idle (D-008).
+    let themes = {
+        let reporter = notifier.clone();
+        ThemeWorker::new(
+            Arc::new(OsBin),
+            Arc::new(move |event| {
+                reporter.send(Event::Theme(event));
             }),
         )
     };
@@ -3137,6 +3161,41 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     }
                                     last_engines = None;
                                 }
+                                PortalRequest::DeleteTheme { folder } => {
+                                    let refusal = if !theme_ops::is_library_folder(&folder) {
+                                        Some((DeleteOutcome::Missing, "not a library folder"))
+                                    } else if fleet.library_move.is_some() {
+                                        Some((DeleteOutcome::Failed, "the library is being moved"))
+                                    } else if theme_is_playing(&fleet, &supervisor.slots(), &folder) {
+                                        Some((DeleteOutcome::Playing, "playing"))
+                                    } else if legacy_root.is_none() {
+                                        Some((DeleteOutcome::Failed, "no library"))
+                                    } else {
+                                        None
+                                    };
+                                    match (refusal, legacy_root.as_deref()) {
+                                        (Some((outcome, reason)), _) => {
+                                            tracing::info!(%folder, reason, "theme delete refused");
+                                            portals.send(PortalEvent::ThemeDeleted { folder, outcome });
+                                        }
+                                        (None, Some(root)) => {
+                                            // An editor that has the theme's properties open must not write them back
+                                            // after the delete.
+                                            if let Some(result) = props.close(&folder) {
+                                                log_property_writes(vec![(folder.clone(), result)]);
+                                            }
+                                            themes.delete(
+                                                folder,
+                                                ThemeDirs {
+                                                    library: host.settings().library_location(root),
+                                                    properties_cache: properties_cache_dir(),
+                                                    properties: properties_dir(),
+                                                },
+                                            );
+                                        }
+                                        (None, None) => {}
+                                    }
+                                }
                                 PortalRequest::MaintainLibrary => {
                                     match maintenance_decision(library_job, fleet.library_move.is_some()) {
                                         MaintenanceDecision::Wait => {
@@ -3357,6 +3416,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                         portals.send(event);
                     }
+                    Event::Theme(event) => {
+                        // A deleted theme can be the one the tray's Open Wallpaper would start: it asks about the files again.
+                        tray_memo.invalidate();
+                        portals.send(event);
+                    }
                     Event::StartupLegacy(read) => {
                         if let Some(info) = startup.on_read(read, &host) {
                             portals.send(PortalEvent::Startup(info));
@@ -3543,6 +3607,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 worker.cancel();
                             }
                             store.stop();
+                            themes.stop();
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
                             for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                                 timers.kill(id);
@@ -3813,6 +3878,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     worker.cancel();
                 }
                 store.stop();
+                themes.stop();
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
                 for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {

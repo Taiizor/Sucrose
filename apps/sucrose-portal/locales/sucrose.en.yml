@@ -253,3 +253,12 @@
 "Portal.LibraryCard.MenuReview": "Review Theme"
 "Portal.LibraryCard.MenuFind": "Show in Folder"
 "Portal.LibraryCard.CustomizeNone": "This wallpaper doesn't offer any settings."
+# Round C (05-39): Delete Theme (D-27). The legacy Delete becomes Delete Theme and Move to the bin (REPLACED_KEYS); the rest is new.
+"Portal.LibraryCard.MenuDelete": "Delete Theme"
+"Portal.LibraryCard.DeletePlaying": "This wallpaper is playing. Choose another wallpaper before deleting it."
+"Portal.ThemeDelete.Delete": "Move to %{bin}"
+"Portal.ThemeDelete.Keep": "Keep Theme"
+"Portal.ThemeDelete.Body": "Move %{title} to the %{bin}? You can restore the theme from the %{bin}. Your customizations for this theme (Properties) are deleted for good."
+"Portal.ThemeDelete.Playing": "This wallpaper is playing. Choose another wallpaper before deleting it."
+"Portal.ThemeDelete.Done": "%{title} was moved to the %{bin}."
+"Portal.ThemeDelete.Failed": "%{title} couldn't be moved to the %{bin}. Close any program using its files and try again."
