@@ -22,6 +22,7 @@ mod refresh;
 mod scheduler;
 mod session;
 mod surface;
+mod thumbnail;
 mod tray;
 mod trust;
 mod url;
@@ -109,6 +110,7 @@ impl Platform for Current {
             desktop_icons: true,
             keep_awake: true,
             os_wallpaper: true,
+            shell_thumbnail: true,
         }
     }
 
@@ -238,6 +240,10 @@ impl Platform for Current {
 
     fn slideshow_active(&self) -> Option<bool> {
         os_wallpaper::slideshow_active()
+    }
+
+    fn shell_thumbnail(&self, path: &Path, max: u32) -> Result<crate::Thumbnail, PlatformError> {
+        thumbnail::shell_thumbnail(path, max)
     }
 
     fn disable_slideshow(&self) -> Result<bool, PlatformError> {

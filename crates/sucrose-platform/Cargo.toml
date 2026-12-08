@@ -62,5 +62,8 @@ windows = { workspace = true, features = [
     "Wdk_System_SystemServices",
 ] }
 
+[dev-dependencies]
+image = { workspace = true }
+
 [lints]
 workspace = true

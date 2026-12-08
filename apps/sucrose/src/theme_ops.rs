@@ -15,10 +15,14 @@
 
 use std::{
     collections::VecDeque,
-    fs, io,
+    fs,
+    io::{self, Read as _, Write as _},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,12 +37,17 @@ use sucrose_core::{
 use sucrose_ipc::portal::{
     CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent,
 };
+use sucrose_platform::Thumbnail;
 use sucrose_store::install::install_key;
 
 use crate::{
     library_ops::Trash,
     service::properties::{PropertiesKind, copy_path},
+    theme_preview::{self, PreviewError, PreviewOutcome},
 };
+
+/// The extension a Gif theme's source file has (any letter case).
+const GIF_EXTENSIONS: [&str; 1] = ["gif"];
 
 /// How long the worker waits with an empty queue before it ends.
 pub const IDLE_END: Duration = Duration::from_secs(30);
@@ -56,7 +65,14 @@ const DEFAULT_COVER: &[u8] = include_bytes!("../assets/theme/Thumbnail.jpg");
 const DEFAULT_COVER_NAME: &str = "Thumbnail.jpg";
 
 /// The preview a created theme gets when none is picked (D-26, "other types"): the legacy `Preview.gif`.
-const DEFAULT_PREVIEW: &[u8] = include_bytes!("../assets/theme/Preview.gif");
+pub(crate) const DEFAULT_PREVIEW: &[u8] = include_bytes!("../assets/theme/Preview.gif");
+
+/// The cover a Gif or Video theme gets when none is picked and the shell has no thumbnail of its source: the legacy
+/// `Default.jpg` of the Portal (its `ThumbnailLoader` fell back to it), written into the theme as `Thumbnail.jpg`.
+const DEFAULT_SHELL_COVER: &[u8] = include_bytes!("../assets/theme/Default.jpg");
+
+/// The size the shell is asked for a thumbnail at (the legacy dialog took the extra large bitmap).
+const SHELL_COVER_SIDE: u32 = 1024;
 
 /// The file name of [`DEFAULT_PREVIEW`] inside the theme.
 const DEFAULT_PREVIEW_NAME: &str = "Preview.gif";
@@ -92,6 +108,21 @@ enum ThemeJob {
 
 /// Where the worker's answers go (the service sends them to the Portal).
 type Report = dyn Fn(PortalEvent) + Send + Sync;
+
+/// How the worker asks the OS shell for the thumbnail of a file: `None` when the OS cannot or the shell has none.
+type Shell = dyn Fn(&Path) -> Option<Thumbnail> + Send + Sync;
+
+/// The OS shell's thumbnail of `path` (`Platform::shell_thumbnail`), asked on the worker's own thread.
+fn os_shell(path: &Path) -> Option<Thumbnail> {
+    let platform = sucrose_platform::current();
+    if !platform.capabilities().shell_thumbnail {
+        return None;
+    }
+    platform
+        .shell_thumbnail(path, SHELL_COVER_SIDE)
+        .inspect_err(|error| tracing::info!(%error, "the shell has no thumbnail for a created theme's file"))
+        .ok()
+}
 
 /// The recycle bin as the worker uses it.
 type Bin = dyn Trash + Send + Sync;
@@ -130,6 +161,7 @@ pub struct ThemeWorker {
     shared: Arc<Shared>,
     trash: Arc<Bin>,
     report: Arc<Report>,
+    shell: Arc<Shell>,
     idle: Duration,
 }
 
@@ -151,6 +183,7 @@ impl ThemeWorker {
             }),
             trash,
             report,
+            shell: Arc::new(os_shell),
             idle,
         }
     }
@@ -251,10 +284,11 @@ impl ThemeWorker {
         let shared = Arc::clone(&self.shared);
         let trash = Arc::clone(&self.trash);
         let report = Arc::clone(&self.report);
+        let shell = Arc::clone(&self.shell);
         let idle = self.idle;
         let spawned = thread::Builder::new()
             .name("theme".to_owned())
-            .spawn(move || run(&shared, &*trash, &*report, idle));
+            .spawn(move || run(&shared, &*trash, &*report, &*shell, idle));
         match spawned {
             Ok(_) => {
                 state.running = true;
@@ -306,7 +340,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
     }
 }
 
-fn run(shared: &Shared, trash: &Bin, report: &Report, idle: Duration) {
+fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Duration) {
     let _panic_mark = PanicMark(shared);
     tracing::info!("theme worker started");
     while let Some(job) = next_job(shared, idle) {
@@ -325,7 +359,7 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, idle: Duration) {
             }
             ThemeJob::Create { view, library } => {
                 let stopping = || lock(shared).stopping;
-                create_files(&view, &library, report, &stopping);
+                create_files(&view, &library, report, &stopping, shell, &AtomicBool::new(false));
             }
         }
     }
@@ -538,10 +572,17 @@ fn import_one(path: &str, library: &Path, app: &LegacyVersion, caps: &ExtractCap
 /// Creates the theme `view` describes and reports each stage, then how it ended: [`CreateStageView::Done`] or
 /// [`CreateStageView::Failed`]. A panic is a failure of the library. `stopping` is asked between stages; a service that is
 /// closing ends the create and leaves nothing behind.
-fn create_files(view: &CreateThemeView, library: &Path, report: &dyn Fn(PortalEvent), stopping: &dyn Fn() -> bool) {
+fn create_files(
+    view: &CreateThemeView,
+    library: &Path,
+    report: &dyn Fn(PortalEvent),
+    stopping: &dyn Fn() -> bool,
+    shell: &Shell,
+    cancel: &AtomicBool,
+) {
     let stage = |stage: CreateStageView| report(PortalEvent::CreateProgress(stage));
     let done = catch_unwind(AssertUnwindSafe(|| {
-        create_theme(view, library, &app_version(), &stage, stopping)
+        create_theme(view, library, &app_version(), &stage, stopping, shell, cancel)
     }))
     .unwrap_or_else(|_| {
         tracing::error!("theme create failed, the create panicked");
@@ -624,21 +665,56 @@ fn check_pick(path: &str, prefix: &str, extensions: &[&str]) -> Result<String, C
     Ok(name)
 }
 
-/// Copies the picked file `source` to `target`, which must not exist yet.
-fn copy_pick(source: &Path, target: &Path) -> Result<(), CreateFailure> {
-    let mut from = fs::File::open(source).map_err(|error| read_failure(&error))?;
+/// Why [`copy_chunked`] stopped.
+#[derive(Debug)]
+pub(crate) enum CopyError {
+    /// The cancel flag was set; the target holds what was copied so far.
+    Cancelled,
+    /// The source cannot be opened or read.
+    Read(io::Error),
+    /// The target cannot be made or written.
+    Write(io::Error),
+}
+
+/// The size of one piece of a copy: the cancel flag is read between pieces.
+const COPY_CHUNK: usize = 256 * 1024;
+
+/// Copies `source` to `target`, which must not exist yet, in pieces, reading `cancel` before each.
+pub(crate) fn copy_chunked(source: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), CopyError> {
+    let mut from = fs::File::open(source).map_err(CopyError::Read)?;
     let mut to = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
-        .map_err(|error| {
+        .map_err(CopyError::Write)?;
+    let mut piece = vec![0_u8; COPY_CHUNK];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CopyError::Cancelled);
+        }
+        let read = match from.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(CopyError::Read(error)),
+        };
+        to.write_all(&piece[..read]).map_err(CopyError::Write)?;
+    }
+}
+
+/// Copies the picked file `source` to `target`, which must not exist yet.
+fn copy_pick(source: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), CreateFailure> {
+    copy_chunked(source, target, cancel).map_err(|error| match error {
+        CopyError::Read(error) => {
+            tracing::warn!(%error, "a picked file could not be copied into a created theme");
+            read_failure(&error)
+        }
+        CopyError::Write(error) => {
             tracing::warn!(%error, "a created theme cannot be written to the library");
             CreateFailure::Library
-        })?;
-    io::copy(&mut from, &mut to).map(drop).map_err(|error| {
-        // A read that fails half way is the source's; a write that fails is the library's.
-        tracing::warn!(%error, "a picked file could not be copied into a created theme");
-        read_failure(&error)
+        }
+        // Stop Creating arrives with the plan's second task; until then nothing sets the flag.
+        CopyError::Cancelled => CreateFailure::Library,
     })
 }
 
@@ -650,19 +726,69 @@ fn write_default(staging: &Path, name: &str, bytes: &[u8]) -> Result<(), CreateF
     })
 }
 
+/// Makes `Preview.gif` of the staged GIF `name` (D-26): a smaller copy, the same file when it is small, or the default preview.
+fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(), CreateFailure> {
+    match theme_preview::gif_preview(&staging.join(name), &staging.join(DEFAULT_PREVIEW_NAME), cancel) {
+        Ok(PreviewOutcome::Copied { bytes, frames }) => {
+            tracing::info!(kind = %"gif", bytes, frames, "theme preview");
+            Ok(())
+        }
+        Ok(PreviewOutcome::Encoded {
+            bytes,
+            frames,
+            halvings,
+        }) => {
+            tracing::info!(kind = %"gif", bytes, frames, halvings, "theme preview");
+            Ok(())
+        }
+        Ok(PreviewOutcome::Default(reason)) => {
+            tracing::info!(kind = %"gif", ?reason, "theme preview is the default");
+            Ok(())
+        }
+        // Stop Creating arrives with the plan's second task; until then nothing sets the flag.
+        Err(PreviewError::Cancelled) => Err(CreateFailure::Library),
+        Err(PreviewError::Write(error)) => {
+            tracing::warn!(%error, "a created theme cannot be written to the library");
+            Err(CreateFailure::Library)
+        }
+    }
+}
+
+/// Writes `Thumbnail.jpg` of a Gif theme: the shell's thumbnail of `source` as a JPEG, or the default picture when the shell
+/// has none.
+fn shell_cover(staging: &Path, source: &Path, shell: &Shell) -> Result<(), CreateFailure> {
+    let made = shell(source).and_then(|picture| theme_preview::cover_jpeg(&picture));
+    match made {
+        Some(jpeg) => {
+            tracing::info!(source = %"shell", "theme cover");
+            write_default(staging, DEFAULT_COVER_NAME, &jpeg)
+        }
+        None => {
+            tracing::info!(source = %"default", "theme cover");
+            write_default(staging, DEFAULT_COVER_NAME, DEFAULT_SHELL_COVER)
+        }
+    }
+}
+
 /// Creates one theme in `library`: the fields are checked again, the theme is built in `<key>.tmp` (the picked cover and
 /// preview copied as `t_<name>` and `p_<name>`, or the legacy defaults), `SucroseInfo.json` is written as the C# dialog writes
 /// it, the library's own check runs on the staged folder and the folder gets its final name. Every failure removes the staging
-/// folder. Url and YouTube themes only; the other four types arrive with the plans that need a file for them. Returns the
-/// theme's folder name.
+/// folder. Url, YouTube and Gif themes; the other three types arrive with the plans that need a file for them. A Gif theme's
+/// source is copied as `s_<name>`, its cover is the shell's thumbnail of it and its preview a smaller copy of the GIF (D-26).
+/// Returns the theme's folder name.
 fn create_theme(
     view: &CreateThemeView,
     library: &Path,
     app: &LegacyVersion,
     stage: &dyn Fn(CreateStageView),
     stopping: &dyn Fn() -> bool,
+    shell: &Shell,
+    cancel: &AtomicBool,
 ) -> Result<String, CreateFailure> {
-    if !matches!(view.kind, WallpaperType::Url | WallpaperType::YouTube) {
+    if !matches!(
+        view.kind,
+        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif
+    ) {
         return Err(CreateFailure::Invalid(FieldError::Source));
     }
     let tags: Vec<String> = view.tags.iter().map(|tag| tag.trim().to_owned()).collect();
@@ -676,6 +802,10 @@ fn create_theme(
         source: view.source.clone(),
     };
     validate_fields(&fields, view.kind).map_err(CreateFailure::Invalid)?;
+    // A Gif theme's source is a file: a regular file with the GIF extension (the legacy dialog's rule), copied as `s_<name>`.
+    let gif = (view.kind == WallpaperType::Gif)
+        .then(|| check_pick(&view.source, "s_", &GIF_EXTENSIONS).map(|name| (view.source.as_str(), name)))
+        .transpose()?;
     let cover = view
         .thumbnail
         .as_deref()
@@ -704,6 +834,9 @@ fn create_theme(
     staging.armed = true;
     write_default(&staging.path, CREATE_MARKER, b"")?;
     stage(CreateStageView::Copying);
+    if let Some((path, name)) = &gif {
+        copy_pick(Path::new(path), &staging.path.join(name), cancel)?;
+    }
 
     let step = |next: CreateStageView| -> Result<(), CreateFailure> {
         if stopping() {
@@ -715,22 +848,30 @@ fn create_theme(
     step(CreateStageView::Preview)?;
     let preview_name = match &preview {
         Some((path, name)) => {
-            copy_pick(Path::new(path), &staging.path.join(name))?;
+            copy_pick(Path::new(path), &staging.path.join(name), cancel)?;
             name.clone()
         }
         None => {
-            write_default(&staging.path, DEFAULT_PREVIEW_NAME, DEFAULT_PREVIEW)?;
+            match &gif {
+                // D-26: the preview of a Gif theme is a smaller copy of its GIF (the staged copy, which this worker owns).
+                Some((_, name)) => gif_preview_of(&staging.path, name, cancel)?,
+                None => write_default(&staging.path, DEFAULT_PREVIEW_NAME, DEFAULT_PREVIEW)?,
+            }
             DEFAULT_PREVIEW_NAME.to_owned()
         }
     };
     step(CreateStageView::Cover)?;
     let cover_name = match &cover {
         Some((path, name)) => {
-            copy_pick(Path::new(path), &staging.path.join(name))?;
+            copy_pick(Path::new(path), &staging.path.join(name), cancel)?;
             name.clone()
         }
         None => {
-            write_default(&staging.path, DEFAULT_COVER_NAME, DEFAULT_COVER)?;
+            match &gif {
+                // The legacy rule: the shell's thumbnail of the source, else the default picture of the Portal.
+                Some((path, _)) => shell_cover(&staging.path, Path::new(path), shell)?,
+                None => write_default(&staging.path, DEFAULT_COVER_NAME, DEFAULT_COVER)?,
+            }
             DEFAULT_COVER_NAME.to_owned()
         }
     };
@@ -746,7 +887,9 @@ fn create_theme(
         license: None,
         contact: view.contact.clone(),
         kind: view.kind,
-        source: view.source.clone(),
+        source: gif
+            .as_ref()
+            .map_or_else(|| view.source.clone(), |(_, name)| name.clone()),
         tags: Some(tags),
         // Only an Application theme has arguments, and this create does not make one yet.
         arguments: None,
@@ -1500,6 +1643,16 @@ mod tests {
     }
 
     fn run_create_until(view: &CreateThemeView, library: &Path, stopping: &dyn Fn() -> bool) -> Vec<CreateStageView> {
+        run_create_with(view, library, stopping, &|_| None)
+    }
+
+    /// Runs a create with `shell` as the OS shell's thumbnail and returns the stages it sent.
+    fn run_create_with(
+        view: &CreateThemeView,
+        library: &Path,
+        stopping: &dyn Fn() -> bool,
+        shell: &Shell,
+    ) -> Vec<CreateStageView> {
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| {
             let PortalEvent::CreateProgress(stage) = event else {
@@ -1507,7 +1660,7 @@ mod tests {
             };
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(view, library, &report, stopping);
+        create_files(view, library, &report, stopping, shell, &AtomicBool::new(false));
         events.into_inner().expect("the events are readable")
     }
 
@@ -1838,6 +1991,140 @@ mod tests {
                 "{refused:?}"
             );
         }
+        assert_eq!(folders(&library), before, "nothing was written");
+    }
+
+    /// A GIF file of `frames` solid frames of `width` by `height`.
+    fn write_gif(path: &Path, width: u32, height: u32, frames: u8) {
+        use image::{
+            Delay, Frame, Rgba, RgbaImage,
+            codecs::gif::{GifEncoder, Repeat},
+        };
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
+            encoder.set_repeat(Repeat::Infinite).expect("repeat");
+            for index in 0..frames {
+                let image = RgbaImage::from_pixel(width, height, Rgba([index * 40, 90, 200, 255]));
+                encoder
+                    .encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(100, 1)))
+                    .expect("frame");
+            }
+        }
+        fs::write(path, bytes).expect("the gif");
+    }
+
+    /// A valid Gif theme request for the GIF at `source`.
+    fn gif_view(source: &Path) -> CreateThemeView {
+        let mut view = url_view();
+        view.kind = WallpaperType::Gif;
+        view.source = source.to_string_lossy().into_owned();
+        view
+    }
+
+    #[test]
+    fn theme_ops_create_gif_copies_the_source_and_makes_cover_and_preview() {
+        let scratch = Scratch::new("create-gif");
+        let library = scratch.path("Library");
+        let source = scratch.path("Moving Picture.GIF");
+        write_gif(&source, 640, 480, 3);
+        // The shell's picture: 8 by 4 pixels of one colour.
+        let expected = source.clone();
+        let shell = move |path: &Path| {
+            assert_eq!(path, expected, "the shell is asked about the picked file");
+            Some(Thumbnail {
+                width: 8,
+                height: 4,
+                rgba: [20_u8, 120, 220, 255].repeat(32),
+            })
+        };
+
+        let stages = run_create_with(&gif_view(&source), &library, &|| false, &shell);
+
+        let folder = created_folder(&stages);
+        let theme = library.join(&folder);
+        assert_eq!(
+            fs::read(theme.join("s_Moving Picture.GIF")).expect("the source copy"),
+            fs::read(&source).expect("the source")
+        );
+        let cover = fs::read(theme.join("Thumbnail.jpg")).expect("the cover");
+        assert_eq!(&cover[..3], &[0xFF, 0xD8, 0xFF], "a JPEG made from the shell's picture");
+        assert_ne!(cover, DEFAULT_SHELL_COVER);
+        let preview = fs::read(theme.join("Preview.gif")).expect("the preview");
+        assert_eq!(&preview[..3], b"GIF");
+        assert_ne!(preview, DEFAULT_PREVIEW, "a copy of the GIF, not the default");
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(info.kind, WallpaperType::Gif);
+        assert_eq!(info.source, "s_Moving Picture.GIF");
+        assert_eq!(info.thumbnail, "Thumbnail.jpg");
+        assert_eq!(info.preview, "Preview.gif");
+        assert!(check_theme(&theme, &app_version()).is_ok(), "the library accepts it");
+        assert!(!theme.join(CREATE_MARKER).exists());
+        assert_eq!(folders(&library), [folder], "no .tmp is left");
+
+        // A picked cover and preview win over the generated ones, with their prefixes.
+        let (picked_cover, picked_preview) = (scratch.path("cover.png"), scratch.path("moving.gif"));
+        fs::write(&picked_cover, b"cover bytes").expect("a cover");
+        fs::write(&picked_preview, b"preview bytes").expect("a preview");
+        let mut view = gif_view(&source);
+        view.thumbnail = Some(picked_cover.to_string_lossy().into_owned());
+        view.preview = Some(picked_preview.to_string_lossy().into_owned());
+        let theme = library.join(created_folder(&run_create_with(&view, &library, &|| false, &shell)));
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(
+            (info.thumbnail.as_str(), info.preview.as_str()),
+            ("t_cover.png", "p_moving.gif")
+        );
+        assert_eq!(fs::read(theme.join("t_cover.png")).expect("the cover"), b"cover bytes");
+    }
+
+    #[test]
+    fn theme_ops_create_gif_without_shell_writes_the_default_cover() {
+        let scratch = Scratch::new("create-gif-no-shell");
+        let library = scratch.path("Library");
+        let source = scratch.path("plain.gif");
+        write_gif(&source, 100, 80, 2);
+
+        let folder = created_folder(&run_create(&gif_view(&source), &library));
+
+        let theme = library.join(folder);
+        assert_eq!(
+            fs::read(theme.join("Thumbnail.jpg")).expect("the cover"),
+            DEFAULT_SHELL_COVER,
+            "the legacy Default.jpg is the cover when the shell gives none"
+        );
+        // A GIF this small is copied as it is.
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            fs::read(&source).expect("the source")
+        );
+
+        // A file with the GIF extension that is no GIF is still a theme, with the default preview.
+        let fake = scratch.path("fake.gif");
+        fs::write(&fake, b"not a gif at all").expect("a fake");
+        let theme = library.join(created_folder(&run_create(&gif_view(&fake), &library)));
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            DEFAULT_PREVIEW
+        );
+
+        // The source rule: an existing regular file with the GIF extension, nothing else, and nothing is written for a refusal.
+        let before = folders(&library);
+        let png = scratch.path("picture.png");
+        fs::write(&png, b"png").expect("a png");
+        for refused in [png, scratch.path("missing.gif"), scratch.0.clone()] {
+            assert_eq!(
+                run_create(&gif_view(&refused), &library),
+                [CreateStageView::Failed(CreateFailure::Access)],
+                "{refused:?}"
+            );
+        }
+        let mut relative = gif_view(&source);
+        relative.source = "plain.gif".to_owned();
+        assert_eq!(
+            run_create(&relative, &library),
+            [CreateStageView::Failed(CreateFailure::Access)]
+        );
         assert_eq!(folders(&library), before, "nothing was written");
     }
 }

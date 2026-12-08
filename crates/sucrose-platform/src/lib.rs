@@ -308,6 +308,22 @@ pub struct Capabilities {
     /// (DESK-09). Windows only until Phases 6 and 7 add their own calls ("partial" there); where this is `false` the rows
     /// are shown turned off with the reason, never faked (D-002).
     pub os_wallpaper: bool,
+    /// The OS shell's thumbnail of a file can be asked for ([`Platform::shell_thumbnail`]): the cover of a Gif or Video theme
+    /// made without a picked one (THEM-01). Windows only; where this is `false` the cover is the default picture, never faked
+    /// (D-002).
+    pub shell_thumbnail: bool,
+}
+
+/// A picture the OS shell made of a file ([`Platform::shell_thumbnail`]): straight (not premultiplied) RGBA, `width * height * 4`
+/// bytes, rows without padding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thumbnail {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The pixels, red, green, blue, alpha.
+    pub rgba: Vec<u8>,
 }
 
 /// One monitor of the OS desktop picture: the path the shell names it by and the picture it shows now.
@@ -898,6 +914,19 @@ pub trait Platform: Send + Sync {
     fn disable_slideshow(&self) -> Result<bool, PlatformError> {
         Err(PlatformError::Unsupported("turning the OS slideshow off"))
     }
+
+    /// The OS shell's thumbnail of the file `path`, at most `max` by `max` pixels, as the shell's thumbnail cache or its
+    /// thumbnail handler gives it (never the file's icon): the legacy `ShellObject.Thumbnail` with `ThumbnailOnly`. It is called
+    /// from a worker thread, never the service loop, and it enters and leaves its own COM apartment. An error never names the
+    /// path.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Capabilities::shell_thumbnail`] is false; [`PlatformError::Os`] when the file
+    /// is missing or the shell has no thumbnail for it.
+    fn shell_thumbnail(&self, path: &Path, max: u32) -> Result<Thumbnail, PlatformError> {
+        let _ = (path, max);
+        Err(PlatformError::Unsupported("the shell thumbnail"))
+    }
 }
 
 /// The work of the elevated Sucrose process for `verb` (`sucrose.exe --elevated <verb>`) and its exit code (see
@@ -924,6 +953,18 @@ mod tests {
 
         assert!(!text.contains("true"), "{text}");
         assert!(!super::Capabilities::default().embed_application);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn shell_thumbnail_is_unsupported_where_the_os_reports_no_capability() {
+        let platform = super::current();
+
+        assert!(!platform.capabilities().shell_thumbnail);
+        assert!(matches!(
+            platform.shell_thumbnail(std::path::Path::new("a.gif"), 1024),
+            Err(super::PlatformError::Unsupported(_))
+        ));
     }
 
     #[cfg(not(target_os = "windows"))]

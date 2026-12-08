@@ -31,6 +31,7 @@ mod startup;
 mod store_ops;
 mod supervisor;
 mod theme_ops;
+mod theme_preview;
 mod topology;
 mod tray_menu;
 

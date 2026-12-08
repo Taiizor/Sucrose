@@ -1,6 +1,7 @@
 //! The Create Theme dialog (THEM-01, UI-SPEC "Theme dialogs (Round C)" Create Theme, E7): the header's Create Wallpaper opens step 1, the
-//! type tiles; a tile opens step 2, the form of that type (this plan: Url and YouTube; Gif, Video, Web and Application join with
-//! 05-44, 05-45 and 05-46). The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
+//! type tiles; a tile opens step 2, the form of that type (Gif, Url and YouTube so far; Video, Web and Application join with
+//! 05-45 and 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
+//! for one file) where Url and YouTube have an address field. The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
 //! description, author, contact and tags, each with its legacy label, hint and counter. Author and Contact are prefilled as the legacy
 //! dialog did (the OS user name and a made-up example.com address).
 //!
@@ -55,13 +56,32 @@ const PICK_TILE: (f32, f32) = (96.0, 60.0);
 /// The height of the description field.
 const DESCRIPTION_HEIGHT: f32 = 96.0;
 
-/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Gif, Web, Video and
-/// Application join with 05-44, 05-45 and 05-46. UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
+/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Web, Video and
+/// Application join with 05-45 and 05-46. UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
 /// icons, so the tile shows `SquarePlay`.
-const TILES: [(WallpaperType, IconName); 2] = [
+const TILES: [(WallpaperType, IconName); 3] = [
+    (WallpaperType::Gif, IconName::Image),
     (WallpaperType::Url, IconName::Link),
     (WallpaperType::YouTube, IconName::SquarePlay),
 ];
+
+/// The size of the drop zone of a file source (UI-SPEC: 592 x 96).
+const DROP_ZONE: (f32, f32) = (592.0, 96.0);
+
+/// The extensions of a theme's source file, for the types whose source is a file (the legacy picker filter of the type).
+const GIF_EXTENSIONS: [&str; 1] = ["gif"];
+
+/// The extensions the source file of a theme of `kind` has, or none when its source is typed (an address).
+fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
+    match kind {
+        WallpaperType::Gif => Some(&GIF_EXTENSIONS),
+        WallpaperType::Url
+        | WallpaperType::YouTube
+        | WallpaperType::Web
+        | WallpaperType::Video
+        | WallpaperType::Application => None,
+    }
+}
 
 /// The legacy name of a type in the keys of the dialog (`Portal.ThemeCreate.<name>` and its `.Description`).
 pub fn type_key(kind: WallpaperType) -> &'static str {
@@ -328,6 +348,11 @@ pub struct CreateDialog {
     tags: Entity<InputState>,
     thumbnail: Option<String>,
     preview: Option<String>,
+    /// The file chosen as the source of a theme whose source is a file (a Gif theme).
+    source_file: Option<String>,
+    /// The size of that file, once it was read on the background executor.
+    source_size: Option<u64>,
+    _source_size_task: Option<Task<()>>,
     errors: BTreeSet<Field>,
     /// The key of the stage line while a create runs.
     creating: Option<&'static str>,
@@ -337,6 +362,7 @@ pub struct CreateDialog {
     dialog: Option<DialogId>,
     tile_focus: FocusHandle,
     create_focus: FocusHandle,
+    drop_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -384,6 +410,9 @@ impl CreateDialog {
             tags,
             thumbnail: None,
             preview: None,
+            source_file: None,
+            source_size: None,
+            _source_size_task: None,
             errors: BTreeSet::new(),
             creating: None,
             failure: None,
@@ -391,6 +420,7 @@ impl CreateDialog {
             dialog: None,
             tile_focus: cx.focus_handle(),
             create_focus: cx.focus_handle(),
+            drop_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -417,10 +447,15 @@ impl CreateDialog {
         (self.thumbnail.as_deref(), self.preview.as_deref())
     }
 
-    /// What the typed fields hold now.
+    /// What the typed fields hold now; the source of a theme whose source is a file is the chosen file.
     pub fn values(&self, cx: &App) -> Values {
+        let file_source = matches!(self.step, CreateStep::Form(kind) if source_extensions(kind).is_some());
         Values {
-            source: self.source.read(cx).value().to_string(),
+            source: if file_source {
+                self.source_file.clone().unwrap_or_default()
+            } else {
+                self.source.read(cx).value().to_string()
+            },
             title: self.title.read(cx).value().to_string(),
             description: self.description.read(cx).value().to_string(),
             author: self.author.read(cx).value().to_string(),
@@ -432,7 +467,10 @@ impl CreateDialog {
     /// The focus handle of a typed field.
     fn focus_of(&self, field: Field, cx: &App) -> Option<FocusHandle> {
         match field {
-            Field::Source => Some(self.source.focus_handle(cx)),
+            Field::Source => match self.step {
+                CreateStep::Form(kind) if source_extensions(kind).is_some() => Some(self.drop_focus.clone()),
+                _ => Some(self.source.focus_handle(cx)),
+            },
             Field::Title => Some(self.title.focus_handle(cx)),
             Field::Description => Some(self.description.focus_handle(cx)),
             Field::Author => Some(self.author.focus_handle(cx)),
@@ -487,18 +525,26 @@ impl CreateDialog {
         let contact = prefill_contact(&name, coin());
         self.set_text(Field::Author, &name, window, cx);
         self.set_text(Field::Contact, &contact, window, cx);
-        if let Some(source) = source {
-            self.set_text(Field::Source, &source, window, cx);
-        }
+        self.source_file = None;
+        self.source_size = None;
+        self._source_size_task = None;
         self.thumbnail = None;
         self.preview = None;
         self.errors.clear();
-        self.failure = None;
         self.step = CreateStep::Form(kind);
+        if let Some(source) = source {
+            if source_extensions(kind).is_some() {
+                self.choose_source(std::path::Path::new(&source), window, cx);
+            } else {
+                self.set_text(Field::Source, &source, window, cx);
+            }
+        }
+        self.failure = None;
         cx.notify();
         let focus = self.focus_of(Field::Source, cx);
         if let Some(focus) = focus {
-            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+            // The form of the new step is drawn after this update; the focus goes to its first control once it is.
+            cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
         }
     }
 
@@ -651,6 +697,101 @@ impl CreateDialog {
                 self.errors.remove(&Field::Preview);
             }
         }
+        cx.notify();
+    }
+
+    /// The drop zone's picker: the native picker opens (it has no file filter) and the chosen file is checked.
+    fn pick_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let CreateStep::Form(kind) = self.step else {
+            return;
+        };
+        if self.creating.is_some() || source_extensions(kind).is_none() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr(&format!("Portal.ThemeCreate.DragDrop.{}.Title", type_key(kind)))),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.choose_source(&path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Files were dropped on the drop zone: one file is the source; any other number is refused like a file of the wrong type.
+    fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating.is_some() {
+            return;
+        }
+        match paths.paths() {
+            [path] => self.choose_source(path, window, cx),
+            _ => {
+                self.errors.insert(Field::Source);
+                cx.notify();
+            }
+        }
+    }
+
+    /// A file was chosen as the source: a file of the wrong type is refused with the field's error, any other is kept and its
+    /// size is read on the background executor.
+    fn choose_source(&mut self, path: &std::path::Path, _window: &mut Window, cx: &mut Context<Self>) {
+        let CreateStep::Form(kind) = self.step else {
+            return;
+        };
+        let Some(extensions) = source_extensions(kind) else {
+            return;
+        };
+        let Some(text) = path.to_str() else {
+            tracing::info!("a chosen file with a name that is not text was left out of the create form");
+            return;
+        };
+        self.source_size = None;
+        self._source_size_task = None;
+        if !author::has_extension(text, extensions) {
+            self.source_file = None;
+            self.errors.insert(Field::Source);
+            cx.notify();
+            return;
+        }
+        self.source_file = Some(text.to_owned());
+        self.errors.remove(&Field::Source);
+        let file = path.to_owned();
+        let measure = cx
+            .background_executor()
+            .spawn(async move { std::fs::metadata(&file).ok().map(|meta| meta.len()) });
+        let chosen = text.to_owned();
+        self._source_size_task = Some(cx.spawn(async move |this, cx| {
+            let size = measure.await;
+            this.update(cx, |this, cx| {
+                // An answer for a file that is no longer the chosen one is dropped.
+                if this.source_file.as_deref() == Some(chosen.as_str()) {
+                    this.source_size = size;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Remove File on the drop zone: the zone is empty again.
+    fn remove_source(&mut self, cx: &mut Context<Self>) {
+        if self.creating.is_some() {
+            return;
+        }
+        self.source_file = None;
+        self.source_size = None;
+        self._source_size_task = None;
+        self.errors.remove(&Field::Source);
         cx.notify();
     }
 
@@ -960,7 +1101,11 @@ impl CreateDialog {
                 Field::Preview,
                 "Portal.ThemeCreate.ThemePreview",
                 "Portal.ThemeCreate.ThemePreview.Title",
-                "Portal.ThemeCreate.PreviewNote.Default",
+                // A Gif theme without a picked preview gets a smaller copy of its GIF (D-26).
+                match self.step {
+                    CreateStep::Form(WallpaperType::Gif) => "Portal.ThemeCreate.PreviewNote.Gif",
+                    _ => "Portal.ThemeCreate.PreviewNote.Default",
+                },
                 self.preview.clone(),
             ),
         };
@@ -1045,6 +1190,111 @@ impl CreateDialog {
             .when(self.errors.contains(&field), |column| {
                 column.child(error_line(self.error_text(field), format!("create-error-{slug}"), cx))
             })
+    }
+
+    /// The drop zone of a theme whose source is a file (UI-SPEC: 592 x 96, 8 px radius, dashed 1 px muted border, `Upload` 24 px, the
+    /// legacy drop text; with a file chosen: its name, size and Remove File). The zone is a button that opens the picker and takes
+    /// one file dropped onto it; the border turns accent and 2 px while a drag is over it.
+    fn drop_zone(&self, kind: WallpaperType, cx: &mut Context<Self>) -> Div {
+        let colors = cx.theme();
+        let (muted, accent, danger) = (colors.muted_foreground, colors.primary, colors.danger);
+        let busy = self.creating.is_some();
+        let invalid = self.errors.contains(&Field::Source);
+        let key = type_key(kind);
+        let chosen = self.source_file.as_deref().map(|path| {
+            let file = std::path::Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path);
+            theme::own_direction(&middle_ellipsis(file))
+        });
+        let size = self.source_size.map(super::review::size_text);
+        let label = match (&chosen, size) {
+            (Some(name), Some(size)) => v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .debug_selector(|| "create-drop-name".to_string())
+                        .text_sm()
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "create-drop-size".to_string())
+                        .text_xs()
+                        .text_color(muted)
+                        .child(size),
+                )
+                .into_any_element(),
+            (Some(name), None) => div()
+                .debug_selector(|| "create-drop-name".to_string())
+                .text_sm()
+                .child(name.clone())
+                .into_any_element(),
+            (None, _) => div()
+                .debug_selector(|| "create-drop-text".to_string())
+                .text_sm()
+                .text_color(muted)
+                .child(tr(&format!("Portal.ThemeCreate.DragDrop.{key}")))
+                .into_any_element(),
+        };
+        let zone = theme::row()
+            .debug_selector(|| "create-drop".to_string())
+            .w(px(DROP_ZONE.0))
+            .h(px(DROP_ZONE.1))
+            .rounded(px(8.))
+            .border_1()
+            .border_dashed()
+            .border_color(if invalid { danger } else { muted })
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(accent))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
+            .child(
+                div()
+                    .debug_selector(|| "create-drop-pick".to_string())
+                    .flex_1()
+                    .h_full()
+                    .child(
+                        Button::new("create-drop-pick")
+                            .ghost()
+                            .w_full()
+                            .h_full()
+                            .disabled(busy)
+                            .track_focus(&self.drop_focus)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_source(window, cx)))
+                            .child(
+                                theme::row()
+                                    .gap_3()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(Icon::new(IconName::Upload).with_size(px(24.)).text_color(muted))
+                                    .child(label),
+                            ),
+                    ),
+            )
+            .when(chosen.is_some(), |zone| {
+                zone.child(
+                    div()
+                        .debug_selector(|| "create-remove-source".to_string())
+                        .flex_none()
+                        .px_2()
+                        .child(
+                            Button::new("create-remove-source")
+                                .ghost()
+                                .small()
+                                .icon(IconName::X)
+                                .label(tr("Portal.ThemeCreate.Remove"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.remove_source(cx))),
+                        ),
+                )
+            });
+        v_flex().w_full().gap_1().child(zone).when(invalid, |column| {
+            column.child(error_line(
+                self.error_text(Field::Source),
+                "create-error-source".to_string(),
+                cx,
+            ))
+        })
     }
 
     /// Step 1: the tiles.
@@ -1158,13 +1408,17 @@ impl CreateDialog {
                 .debug_selector(|| "create-form".to_string())
                 .w_full()
                 .gap_4()
-                .child(self.block(
-                    Field::Source,
-                    source_label,
-                    SOURCE_MAX,
-                    self.line(Field::Source, &self.source),
-                    cx,
-                ))
+                .child(if source_extensions(kind).is_some() {
+                    self.drop_zone(kind, cx)
+                } else {
+                    self.block(
+                        Field::Source,
+                        source_label,
+                        SOURCE_MAX,
+                        self.line(Field::Source, &self.source),
+                        cx,
+                    )
+                })
                 .child(
                     theme::row()
                         .w_full()
@@ -1576,28 +1830,25 @@ mod tests {
         assert_eq!(form(window).read_with(window, |form, _| form.step()), CreateStep::Types);
         assert_eq!(
             TILES.map(|(kind, _)| kind),
-            [WallpaperType::Url, WallpaperType::YouTube],
+            [WallpaperType::Gif, WallpaperType::Url, WallpaperType::YouTube],
             "only the types with a create path have a tile"
         );
+        let gif = bounds(window, "create-tile-Gif");
         let url = bounds(window, "create-tile-Url");
         let youtube = bounds(window, "create-tile-YouTube");
-        for tile in [url, youtube] {
+        for tile in [gif, url, youtube] {
             assert!((f32::from(tile.size.width) - 184.).abs() < 0.5, "{tile:?} is 184 wide");
             assert!((f32::from(tile.size.height) - 96.).abs() < 0.5, "{tile:?} is 96 high");
         }
         assert!(
-            url.right() <= youtube.left(),
-            "Url first, then YouTube: {url:?} {youtube:?}"
+            gif.right() <= url.left() && url.right() <= youtube.left(),
+            "Gif first, then Url, then YouTube: {gif:?} {url:?} {youtube:?}"
         );
-        for missing in [
-            "create-tile-Gif",
-            "create-tile-Web",
-            "create-tile-Video",
-            "create-tile-Application",
-        ] {
+        for missing in ["create-tile-Web", "create-tile-Video", "create-tile-Application"] {
             assert!(!has(window, missing), "{missing}: no tile, not even a disabled one");
         }
         let position = |key: &str| log.iter().position(|(name, _)| name == key);
+        assert!(position("Portal.ThemeCreate.Gif") < position("Portal.ThemeCreate.Url"));
         assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.YouTube"));
         assert_eq!(drawn(&log, "Portal.ThemeCreate.Url").as_deref(), Some("Url Theme"));
         assert_eq!(
@@ -2122,6 +2373,99 @@ mod tests {
         draw(window);
         assert!(!form(window).read_with(window, |form, _| form.creating()));
         assert!(has(window, "create-failed"), "the form says it failed and is editable");
+    }
+
+    #[gpui_kit::test]
+    fn create_gif_tile_comes_first_and_its_drop_zone_opens_the_picker(cx: &mut TestAppContext) {
+        use gpui_kit::{ExternalPaths, FileDropEvent};
+
+        let (window, link, requests) = window("EN", cx);
+        test_log::start();
+        open(window, &link);
+        let gif = bounds(window, "create-tile-Gif");
+        let url = bounds(window, "create-tile-Url");
+        assert!(gif.right() <= url.left(), "the Gif tile comes first: {gif:?} {url:?}");
+
+        click(window, "create-tile-Gif");
+        let log = test_log::take();
+        assert_eq!(
+            form(window).read_with(window, |form, _| form.step()),
+            CreateStep::Form(WallpaperType::Gif)
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.DragDrop.Gif").as_deref(),
+            Some("Drag and drop your gif file here")
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.PreviewNote.Gif").as_deref(),
+            Some("Sucrose will make a smaller copy of the GIF.")
+        );
+        let zone = bounds(window, "create-drop");
+        assert!((f32::from(zone.size.width) - 592.).abs() < 0.5, "{zone:?} is 592 wide");
+        assert!((f32::from(zone.size.height) - 96.).abs() < 0.5, "{zone:?} is 96 high");
+        assert!(!has(window, "create-source"), "a Gif theme has no address field");
+        assert!(!has(window, "create-remove-source"));
+        draw(window);
+        draw(window);
+        let handle = form(window).read_with(window, |form, _| form.drop_focus.clone());
+        assert!(
+            window.update(|window, cx| handle.contains_focused(window, cx)),
+            "the drop zone holds the focus when the form opens"
+        );
+
+        // The zone is a button: a click asks for the native picker (nothing is chosen here).
+        click(window, "create-drop-pick");
+        assert!(values(window).source.is_empty());
+
+        // A file of another type is refused with the field's error; a Gif is kept with its name and size.
+        let folder = std::env::temp_dir().join(format!("sucrose-portal-create-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let (picture, text) = (folder.join("Moving Picture.gif"), folder.join("notes.txt"));
+        std::fs::write(&picture, vec![7_u8; 2048]).expect("a gif-named file");
+        std::fs::write(&text, b"text").expect("a text file");
+        let drop_paths = |window: &mut VisualTestContext, paths: &[&Path]| {
+            let at = bounds(window, "create-drop").center();
+            let list = ExternalPaths(paths.iter().map(|path| path.to_path_buf()).collect());
+            window.simulate_event(FileDropEvent::Entered {
+                position: at,
+                paths: list,
+            });
+            window.simulate_event(FileDropEvent::Submit { position: at });
+            window.simulate_event(FileDropEvent::Exited);
+            draw(window);
+        };
+        drop_paths(window, &[&text]);
+        assert!(has(window, "create-error-source"), "a text file is refused");
+        assert!(values(window).source.is_empty());
+        drop_paths(window, &[&picture, &text]);
+        assert!(values(window).source.is_empty(), "two files are not one source");
+        drop_paths(window, &[&picture]);
+        assert_eq!(values(window).source, picture.to_string_lossy());
+        assert!(!has(window, "create-error-source"));
+        assert!(has(window, "create-remove-source") && has(window, "create-drop-name"));
+        assert!(
+            has(window, "create-drop-size"),
+            "the size is read once the background task ran"
+        );
+
+        // The Create button sends the picked file as the source.
+        set(window, Field::Title, "My Gif");
+        set(window, Field::Description, "A description");
+        set(window, Field::Tags, "one");
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("one CreateTheme: {sent:?}");
+        };
+        assert_eq!(view.kind, WallpaperType::Gif);
+        assert_eq!(view.source, picture.to_string_lossy());
+
+        // Remove File empties the zone again.
+        stage(window, CreateStageView::Failed(CreateFailure::Library));
+        click(window, "create-remove-source");
+        assert!(values(window).source.is_empty());
+        assert!(!has(window, "create-remove-source") && has(window, "create-drop-text"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Opens the dialog in the language of `code` on the form and returns the bounds of the parts the RTL test compares.

@@ -1,5 +1,5 @@
 //! Theme operations through a running service (Round C, THEM-01, THEM-03, THEM-04, D-27): the delete of a theme from the library,
-//! the import of `.zip` themes and the creation of Url and YouTube themes.
+//! the import of `.zip` themes and the creation of Url, YouTube and Gif themes.
 //!
 //! Every test starts the real `sucrose` binary on a scratch data folder under the target directory and ends it when the test ends
 //! (the service is killed when its handle drops). The recycle bin is not faked in a running service, so only the one ignored
@@ -190,6 +190,70 @@ fn themes_create_a_url_theme_through_the_service() {
     );
     let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Url"), 10);
     assert!(log.contains("theme worker started"), "{log}");
+}
+
+#[test]
+fn themes_create_a_gif_theme_through_the_service() {
+    use image::{
+        Delay, Frame, Rgba, RgbaImage,
+        codecs::gif::{GifEncoder, Repeat},
+    };
+
+    const NAME: &str = "themes_create_a_gif_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-gif");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    // A GIF wider than the preview limit, in the service's own scratch folder (never a file of the maintainer's library).
+    let source = service.dir.join("Source Picture.gif");
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
+        encoder.set_repeat(Repeat::Infinite).expect("repeat");
+        for index in 0..4_u8 {
+            let image = RgbaImage::from_pixel(640, 360, Rgba([index * 50, 80, 180, 255]));
+            encoder
+                .encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(100, 1)))
+                .expect("frame");
+        }
+    }
+    fs::write(&source, &bytes).expect("the gif source");
+
+    let stages = create(&mut portal, create_view(WallpaperType::Gif, &source.to_string_lossy()));
+
+    let [
+        CreateStageView::Copying,
+        CreateStageView::Preview,
+        CreateStageView::Cover,
+        CreateStageView::Writing,
+        CreateStageView::Done { folder },
+    ] = stages.as_slice()
+    else {
+        panic!("the four stages in order, then Done: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+    let info = read_info(&theme).expect("the created theme parses");
+    assert_eq!(info.kind, WallpaperType::Gif);
+    assert_eq!(info.source, "s_Source Picture.gif");
+    assert_eq!(fs::read(theme.join(&info.source)).expect("the copy"), bytes);
+    assert_eq!(info.thumbnail, "Thumbnail.jpg");
+    assert_eq!(info.preview, "Preview.gif");
+    let cover = fs::read(theme.join("Thumbnail.jpg")).expect("the cover");
+    assert_eq!(
+        &cover[..3],
+        &[0xFF, 0xD8, 0xFF],
+        "a JPEG, from the shell or the default"
+    );
+    let preview = fs::read(theme.join("Preview.gif")).expect("the preview");
+    assert_eq!(&preview[..3], b"GIF");
+    assert!(
+        preview.len() < bytes.len() * 2,
+        "a copy of the GIF, not an unrelated file"
+    );
+    let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Gif"), 10);
+    assert!(log.contains("theme preview kind=gif"), "{log}");
+    assert!(log.contains("theme cover source="), "{log}");
 }
 
 #[test]

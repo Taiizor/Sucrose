@@ -7815,6 +7815,7 @@ dependencies = [
 name = "sucrose-platform"
 version = "26.11.22+1"
 dependencies = [
+ "image",
  "raw-window-handle",
  "serde",
  "serde_json",
