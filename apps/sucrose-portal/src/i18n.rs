@@ -886,6 +886,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeCreate.Access.Message",
     "Portal.ThemeCreate.Back",
     "Portal.ThemeCreate.Remove",
+    "Portal.ThemeCreate.Stop",
     "Portal.ThemeCreate.Error.Title",
     "Portal.ThemeCreate.Error.Description",
     "Portal.ThemeCreate.Error.Author",

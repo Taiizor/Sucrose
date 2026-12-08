@@ -3229,6 +3229,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         )));
                                     }
                                 },
+                                PortalRequest::CancelCreate => {
+                                    // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
+                                    themes.cancel_create();
+                                }
                                 PortalRequest::MaintainLibrary => {
                                     match maintenance_decision(library_job, fleet.library_move.is_some()) {
                                         MaintenanceDecision::Wait => {

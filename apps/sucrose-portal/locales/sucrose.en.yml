@@ -283,6 +283,7 @@
 "Portal.ThemeCreate.Access.Message": "You don't have permission to access the selected file."
 "Portal.ThemeCreate.Back": "Back to Theme Types"
 "Portal.ThemeCreate.Remove": "Remove File"
+"Portal.ThemeCreate.Stop": "Stop Creating"
 "Portal.ThemeCreate.Error.Title": "Enter a title of up to 50 characters."
 "Portal.ThemeCreate.Error.Description": "Enter a description of up to 500 characters."
 "Portal.ThemeCreate.Error.Author": "Enter an author name of up to 50 characters."

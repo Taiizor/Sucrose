@@ -291,6 +291,10 @@ pub enum PortalRequest {
     /// `<key>.tmp`, checks it and renames it. The answers are [`PortalEvent::CreateProgress`], in the order of
     /// [`CreateStageView`]. Appended after [`PortalRequest::ImportThemes`].
     CreateTheme(CreateThemeView),
+    /// Stop the create that is running or waiting (Round C, THEM-01, Stop Creating): the theme worker stops between its steps and
+    /// inside a copy or the preview encoding, removes the staging folder and answers [`CreateStageView::Cancelled`]. A create that
+    /// already finished is not affected and nothing is answered. Appended after [`PortalRequest::CreateTheme`].
+    CancelCreate,
 }
 
 /// The fields of a theme to create, as the Portal's create dialog collected them.
@@ -443,6 +447,7 @@ impl PortalRequest {
             Self::DeleteTheme { .. } => "DeleteTheme",
             Self::ImportThemes { .. } => "ImportThemes",
             Self::CreateTheme(..) => "CreateTheme",
+            Self::CancelCreate => "CancelCreate",
         }
     }
 }
@@ -684,6 +689,9 @@ pub enum CreateStageView {
     },
     /// Nothing was created.
     Failed(CreateFailure),
+    /// The create was stopped by [`PortalRequest::CancelCreate`]: nothing was created and the staging folder is gone. Appended
+    /// after [`CreateStageView::Failed`].
+    Cancelled,
 }
 
 /// Why a theme could not be created.
@@ -2287,6 +2295,7 @@ mod tests {
             PortalRequest::DeleteTheme { folder: String::new() },
             PortalRequest::ImportThemes { paths: Vec::new() },
             PortalRequest::CreateTheme(create_view()),
+            PortalRequest::CancelCreate,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -3368,6 +3377,24 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn cancel_create_round_trips() {
+        let request = PortalRequest::CancelCreate;
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "CancelCreate");
+    }
+
+    #[test]
+    fn create_stage_cancelled_round_trips() {
+        let event = PortalEvent::CreateProgress(CreateStageView::Cancelled);
+        let bytes = postcard::to_stdvec(&event).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        // Appended after Failed: the stages before it keep their index.
+        assert_eq!(index(&CreateStageView::Failed(CreateFailure::Library)), 6);
+        assert_eq!(index(&CreateStageView::Cancelled), 7);
     }
 
     #[test]

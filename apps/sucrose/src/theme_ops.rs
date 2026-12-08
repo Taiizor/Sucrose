@@ -103,6 +103,8 @@ enum ThemeJob {
     Create {
         view: Box<CreateThemeView>,
         library: PathBuf,
+        /// Set by [`ThemeWorker::cancel_create`]: Stop Creating.
+        cancel: Arc<AtomicBool>,
     },
 }
 
@@ -134,6 +136,8 @@ struct State {
     stopping: bool,
     /// The jobs that wait for their turn, oldest first.
     queue: VecDeque<ThemeJob>,
+    /// The cancel flag of the create that runs now; none while no create runs, so a cancel that arrives late does nothing.
+    running_create: Option<Arc<AtomicBool>>,
 }
 
 struct Shared {
@@ -178,6 +182,7 @@ impl ThemeWorker {
                     running: false,
                     stopping: false,
                     queue: VecDeque::new(),
+                    running_create: None,
                 }),
                 wake: Condvar::new(),
             }),
@@ -226,12 +231,27 @@ impl ThemeWorker {
         let job = ThemeJob::Create {
             view: Box::new(view),
             library,
+            cancel: Arc::new(AtomicBool::new(false)),
         };
         if self.queue(job) == Queued::Refused {
             tracing::warn!(reason = "the theme worker cannot take it", "theme create failed");
             (self.report)(PortalEvent::CreateProgress(CreateStageView::Failed(
                 CreateFailure::Library,
             )));
+        }
+    }
+
+    /// Stop Creating: the create that runs and every create that waits stop at their next check and answer
+    /// [`CreateStageView::Cancelled`]. A create that already finished is not affected.
+    pub fn cancel_create(&self) {
+        let state = lock(&self.shared);
+        for job in &state.queue {
+            if let ThemeJob::Create { cancel, .. } = job {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some(cancel) = &state.running_create {
+            cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -324,6 +344,9 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
             return None;
         }
         if let Some(job) = state.queue.pop_front() {
+            if let ThemeJob::Create { cancel, .. } = &job {
+                state.running_create = Some(Arc::clone(cancel));
+            }
             return Some(job);
         }
         let limit = *deadline.get_or_insert_with(|| Instant::now() + idle);
@@ -357,9 +380,10 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Durat
                 let stopping = || lock(shared).stopping;
                 import_files(&paths, &library, report, &stopping, &ExtractCaps::DEFAULT);
             }
-            ThemeJob::Create { view, library } => {
+            ThemeJob::Create { view, library, cancel } => {
                 let stopping = || lock(shared).stopping;
-                create_files(&view, &library, report, &stopping, shell, &AtomicBool::new(false));
+                create_files(&view, &library, report, &stopping, shell, &cancel);
+                lock(shared).running_create = None;
             }
         }
     }
@@ -586,17 +610,36 @@ fn create_files(
     }))
     .unwrap_or_else(|_| {
         tracing::error!("theme create failed, the create panicked");
-        Err(CreateFailure::Library)
+        Err(CreateFailure::Library.into())
     });
     match done {
         Ok(folder) => {
             tracing::info!(%folder, kind = ?view.kind, "theme created");
             stage(CreateStageView::Done { folder });
         }
-        Err(failure) => {
+        Err(CreateEnd::Failed(failure)) => {
             tracing::info!(reason = ?failure, "theme create failed");
             stage(CreateStageView::Failed(failure));
         }
+        Err(CreateEnd::Cancelled) => {
+            tracing::info!("theme create cancelled");
+            stage(CreateStageView::Cancelled);
+        }
+    }
+}
+
+/// How a create that made no theme ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreateEnd {
+    /// It failed for this reason.
+    Failed(CreateFailure),
+    /// Stop Creating was asked for: nothing was created.
+    Cancelled,
+}
+
+impl From<CreateFailure> for CreateEnd {
+    fn from(failure: CreateFailure) -> Self {
+        Self::Failed(failure)
     }
 }
 
@@ -703,18 +746,17 @@ pub(crate) fn copy_chunked(source: &Path, target: &Path, cancel: &AtomicBool) ->
 }
 
 /// Copies the picked file `source` to `target`, which must not exist yet.
-fn copy_pick(source: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), CreateFailure> {
+fn copy_pick(source: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), CreateEnd> {
     copy_chunked(source, target, cancel).map_err(|error| match error {
         CopyError::Read(error) => {
             tracing::warn!(%error, "a picked file could not be copied into a created theme");
-            read_failure(&error)
+            read_failure(&error).into()
         }
         CopyError::Write(error) => {
             tracing::warn!(%error, "a created theme cannot be written to the library");
-            CreateFailure::Library
+            CreateFailure::Library.into()
         }
-        // Stop Creating arrives with the plan's second task; until then nothing sets the flag.
-        CopyError::Cancelled => CreateFailure::Library,
+        CopyError::Cancelled => CreateEnd::Cancelled,
     })
 }
 
@@ -727,7 +769,7 @@ fn write_default(staging: &Path, name: &str, bytes: &[u8]) -> Result<(), CreateF
 }
 
 /// Makes `Preview.gif` of the staged GIF `name` (D-26): a smaller copy, the same file when it is small, or the default preview.
-fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(), CreateFailure> {
+fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(), CreateEnd> {
     match theme_preview::gif_preview(&staging.join(name), &staging.join(DEFAULT_PREVIEW_NAME), cancel) {
         Ok(PreviewOutcome::Copied { bytes, frames }) => {
             tracing::info!(kind = %"gif", bytes, frames, "theme preview");
@@ -745,11 +787,10 @@ fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(),
             tracing::info!(kind = %"gif", ?reason, "theme preview is the default");
             Ok(())
         }
-        // Stop Creating arrives with the plan's second task; until then nothing sets the flag.
-        Err(PreviewError::Cancelled) => Err(CreateFailure::Library),
+        Err(PreviewError::Cancelled) => Err(CreateEnd::Cancelled),
         Err(PreviewError::Write(error)) => {
             tracing::warn!(%error, "a created theme cannot be written to the library");
-            Err(CreateFailure::Library)
+            Err(CreateFailure::Library.into())
         }
     }
 }
@@ -784,12 +825,16 @@ fn create_theme(
     stopping: &dyn Fn() -> bool,
     shell: &Shell,
     cancel: &AtomicBool,
-) -> Result<String, CreateFailure> {
+) -> Result<String, CreateEnd> {
     if !matches!(
         view.kind,
         WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif
     ) {
-        return Err(CreateFailure::Invalid(FieldError::Source));
+        return Err(CreateFailure::Invalid(FieldError::Source).into());
+    }
+    // A create that was stopped while it waited behind another job makes nothing at all.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CreateEnd::Cancelled);
     }
     let tags: Vec<String> = view.tags.iter().map(|tag| tag.trim().to_owned()).collect();
     let fields = ThemeFields {
@@ -838,9 +883,12 @@ fn create_theme(
         copy_pick(Path::new(path), &staging.path.join(name), cancel)?;
     }
 
-    let step = |next: CreateStageView| -> Result<(), CreateFailure> {
+    let step = |next: CreateStageView| -> Result<(), CreateEnd> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CreateEnd::Cancelled);
+        }
         if stopping() {
-            return Err(CreateFailure::Library);
+            return Err(CreateFailure::Library.into());
         }
         stage(next);
         Ok(())
@@ -902,10 +950,13 @@ fn create_theme(
     })?;
     if let Err(reason) = check_theme(&staging.path, app) {
         tracing::warn!(?reason, "a created theme did not pass the library check");
-        return Err(CreateFailure::Library);
+        return Err(CreateFailure::Library.into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CreateEnd::Cancelled);
     }
     if stopping() {
-        return Err(CreateFailure::Library);
+        return Err(CreateFailure::Library.into());
     }
     fs::remove_file(staging.path.join(CREATE_MARKER)).map_err(|error| {
         tracing::warn!(%error, "a created theme cannot be written to the library");
@@ -2126,5 +2177,107 @@ mod tests {
             [CreateStageView::Failed(CreateFailure::Access)]
         );
         assert_eq!(folders(&library), before, "nothing was written");
+    }
+
+    /// A worker whose answers are collected; `shell` gives the OS thumbnail.
+    fn collecting_worker() -> (ThemeWorker, Arc<Mutex<Vec<PortalEvent>>>, Scratch) {
+        let scratch = Scratch::new("create-worker");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let worker = ThemeWorker::new(
+            Arc::new(FakeBin::new(&scratch, false)),
+            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+        );
+        (worker, seen, scratch)
+    }
+
+    #[test]
+    fn theme_ops_cancel_removes_the_staging_folder_and_reports_cancelled() {
+        let scratch = Scratch::new("create-cancel");
+        let library = scratch.path("Library");
+        let source = scratch.path("moving.gif");
+        write_gif(&source, 640, 480, 4);
+        let view = gif_view(&source);
+
+        // Stop Creating after the source was copied: the create stops between its steps and leaves nothing behind.
+        let cancel = AtomicBool::new(false);
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| {
+            let PortalEvent::CreateProgress(stage) = event else {
+                panic!("a create answers with CreateProgress only: {event:?}");
+            };
+            if stage == CreateStageView::Preview {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            events.lock().expect("the events are writable").push(stage);
+        };
+        create_files(&view, &library, &report, &|| false, &|_| None, &cancel);
+        let stages = events.into_inner().expect("the events are readable");
+        assert_eq!(
+            stages,
+            [
+                CreateStageView::Copying,
+                CreateStageView::Preview,
+                CreateStageView::Cancelled
+            ],
+            "the create stops at the next step"
+        );
+        assert!(
+            folders(&library).is_empty(),
+            "no .tmp and no theme: {:?}",
+            folders(&library)
+        );
+
+        // Stopped before it began (it waited behind another job): nothing is made, not even the staging folder.
+        let waiting = AtomicBool::new(true);
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("writable").push(event);
+        create_files(&view, &library, &report, &|| false, &|_| None, &waiting);
+        assert_eq!(
+            events.into_inner().expect("readable"),
+            [PortalEvent::CreateProgress(CreateStageView::Cancelled)]
+        );
+        assert!(folders(&library).is_empty());
+
+        // Stopped inside the copy of a large source: the copy ends at its next piece and the folder goes.
+        let large = scratch.path("large.gif");
+        let mut bytes = fs::read(&source).expect("the gif");
+        bytes.resize(COPY_CHUNK * 4, 0);
+        fs::write(&large, bytes).expect("a large file");
+        let target = scratch.path("copied.gif");
+        assert!(matches!(
+            copy_chunked(&large, &target, &AtomicBool::new(true)),
+            Err(CopyError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn theme_ops_cancel_after_done_does_nothing() {
+        let scratch = Scratch::new("create-cancel-late");
+        let library = scratch.path("Library");
+        let (worker, seen, _bin) = collecting_worker();
+
+        // No create runs: the request is ignored and the next create is not stopped by it.
+        worker.cancel_create();
+        worker.create(url_view(), library.clone());
+        wait_until("the create ends", || {
+            seen.lock()
+                .expect("readable")
+                .iter()
+                .any(|event| matches!(event, PortalEvent::CreateProgress(CreateStageView::Done { .. })))
+        });
+        // The create finished: a late cancel changes nothing and answers nothing.
+        let before = seen.lock().expect("readable").len();
+        worker.cancel_create();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(seen.lock().expect("readable").len(), before);
+        assert!(
+            !seen
+                .lock()
+                .expect("readable")
+                .contains(&PortalEvent::CreateProgress(CreateStageView::Cancelled))
+        );
+        assert_eq!(folders(&library).len(), 1, "the created theme stays");
+        worker.stop();
     }
 }

@@ -300,7 +300,10 @@ fn progress_key(stage: &CreateStageView) -> Option<&'static str> {
         CreateStageView::Preview => Some("Portal.ThemeCreate.Progress.Preview"),
         CreateStageView::Cover => Some("Portal.ThemeCreate.Progress.Cover"),
         CreateStageView::Writing => Some("Portal.ThemeCreate.Progress.Writing"),
-        CreateStageView::Done { .. } | CreateStageView::Started { .. } | CreateStageView::Failed(_) => None,
+        CreateStageView::Done { .. }
+        | CreateStageView::Started { .. }
+        | CreateStageView::Failed(_)
+        | CreateStageView::Cancelled => None,
     }
 }
 
@@ -357,6 +360,8 @@ pub struct CreateDialog {
     /// The key of the stage line while a create runs.
     creating: Option<&'static str>,
     failure: Option<CreateFailure>,
+    /// Stop Creating was pressed and the service has not answered yet.
+    stopping: bool,
     /// The title as it was sent: the toast names the theme by it.
     sent_title: String,
     dialog: Option<DialogId>,
@@ -416,6 +421,7 @@ impl CreateDialog {
             errors: BTreeSet::new(),
             creating: None,
             failure: None,
+            stopping: false,
             sent_title: String::new(),
             dialog: None,
             tile_focus: cx.focus_handle(),
@@ -617,6 +623,7 @@ impl CreateDialog {
         }
         let tags = author::parse_tags(&values.tags).unwrap_or_default();
         self.sent_title.clone_from(&values.title);
+        self.stopping = false;
         self.creating = Some("Portal.ThemeCreate.Progress.Copying");
         self.link.send(PortalRequest::CreateTheme(CreateThemeView {
             kind,
@@ -698,6 +705,22 @@ impl CreateDialog {
             }
         }
         cx.notify();
+    }
+
+    /// Stop Creating: no confirmation (nothing is lost, the partial work is removed). The service answers [`CreateStageView::Cancelled`]
+    /// (or the end the create had already reached) and the form is editable again.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.creating.is_none() || self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.link.send(PortalRequest::CancelCreate);
+        cx.notify();
+    }
+
+    /// Whether Stop Creating was pressed and the answer is still awaited.
+    pub fn stopping(&self) -> bool {
+        self.stopping
     }
 
     /// The drop zone's picker: the native picker opens (it has no file filter) and the chosen file is checked.
@@ -806,6 +829,7 @@ impl CreateDialog {
         }
         match stage {
             CreateStageView::Done { .. } | CreateStageView::Started { .. } => {
+                self.stopping = false;
                 let key = if matches!(stage, CreateStageView::Started { .. }) {
                     "Portal.ThemeCreate.CreatedStarted"
                 } else {
@@ -822,7 +846,17 @@ impl CreateDialog {
                 cx.notify();
                 true
             }
+            CreateStageView::Cancelled => {
+                // The create was stopped: the form is editable again with everything the person typed, and no line says it failed.
+                self.stopping = false;
+                if self.creating.take().is_some() {
+                    self.failure = None;
+                    cx.notify();
+                }
+                false
+            }
             CreateStageView::Failed(failure) => {
+                self.stopping = false;
                 if self.creating.take().is_none() {
                     return false;
                 }
@@ -863,6 +897,7 @@ impl CreateDialog {
 
     /// The link to the service ended: no answer comes any more, so the form is editable again with the failure line.
     fn on_disconnected(&mut self, cx: &mut Context<Self>) {
+        self.stopping = false;
         if self.creating.take().is_some() {
             self.failure = Some(CreateFailure::Library);
             cx.notify();
@@ -1552,10 +1587,11 @@ impl CreateFooter {
 
 impl Render for CreateFooter {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (step, creating, focus) = {
+        let (step, creating, stopping, focus) = {
             let form = self.form.read(cx);
-            (form.step(), form.creating(), form.create_focus.clone())
+            (form.step(), form.creating(), form.stopping(), form.create_focus.clone())
         };
+        let stop_form = self.form.clone();
         let accent = cx.theme().primary_foreground;
         let (close_form, submit_form) = (self.form.clone(), self.form.clone());
         let close = div().debug_selector(|| "create-close".to_string()).child({
@@ -1576,6 +1612,18 @@ impl Render for CreateFooter {
             }
         });
         let mut actions = footer().child(close);
+        if creating {
+            // Stop Creating (outline) while a create runs, beside the disabled "Creating Theme…".
+            actions = actions.child(
+                div().debug_selector(|| "create-stop".to_string()).child(
+                    Button::new("create-stop")
+                        .outline()
+                        .label(tr("Portal.ThemeCreate.Stop"))
+                        .disabled(stopping)
+                        .on_click(move |_, _, cx| stop_form.update(cx, |form, cx| form.stop(cx))),
+                ),
+            );
+        }
         if step != CreateStep::Types {
             let label = if creating {
                 theme::row()
@@ -2466,6 +2514,42 @@ mod tests {
         assert!(values(window).source.is_empty());
         assert!(!has(window, "create-remove-source") && has(window, "create-drop-text"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui_kit::test]
+    fn create_stop_creating_sends_cancel_and_returns_to_the_form(cx: &mut TestAppContext) {
+        let (window, link, requests) = window("EN", cx);
+        open_form_of(window, &link, "create-tile-Url");
+        fill_valid(window);
+        assert!(!has(window, "create-stop"), "no Stop Creating before a create runs");
+        click(window, "create-submit");
+        let _ = requests_of(&requests);
+        assert!(form(window).read_with(window, |form, _| form.creating()));
+        assert!(
+            has(window, "create-stop"),
+            "Stop Creating shows beside Creating Theme while a create runs"
+        );
+
+        // Stop Creating asks the service at once, with no confirmation, and waits for its answer.
+        click(window, "create-stop");
+        assert_eq!(requests_of(&requests), [PortalRequest::CancelCreate]);
+        assert!(form(window).read_with(window, |form, _| form.creating() && form.stopping()));
+        click(window, "create-stop");
+        assert!(requests_of(&requests).is_empty(), "a second press sends nothing");
+        assert!(!has(window, "create-notice-message"), "no confirmation dialog");
+
+        // The service answers Cancelled: the form is editable again with what was typed, the dialog stays and nothing failed.
+        let reload = stage(window, CreateStageView::Cancelled);
+        assert!(!reload, "nothing reaches the library");
+        assert!(dialog_open(window));
+        assert!(!form(window).read_with(window, |form, _| form.creating() || form.stopping()));
+        assert!(!has(window, "create-stop") && !has(window, "create-failed"));
+        assert_eq!(values(window).title, "My Theme");
+        click(window, "create-submit");
+        assert!(
+            matches!(requests_of(&requests).as_slice(), [PortalRequest::CreateTheme(_)]),
+            "it can be created again"
+        );
     }
 
     /// Opens the dialog in the language of `code` on the form and returns the bounds of the parts the RTL test compares.
