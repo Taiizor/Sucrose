@@ -1,17 +1,17 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "RTL nokta yeri: Arapça ve İbranicede cümle sonu noktası yanlış uçta (sağda) çiziliyor; yön yalıtım karakterleri işlemiyor (GPUI.md sınır 2, A2 başarısız). (Round B checkpoint 05-33, U3/A2 and B6)"
 created: 2026-12-07T23:34:47.316Z
-updated: 2026-12-08T01:14:55.893Z
+updated: 2026-12-08T01:21:04.394Z
 goal: find_and_fix
 ---
 
 ## Current Focus
 
 hypothesis: CONFIRMED and fixed (commit efe584f9) - DirectWrite ignores the UAX#9 isolates; theme::bidi_wrap now writes embeddings (RLE/LRE ... PDF), which DirectWrite honours
-test: maintainer glance at the release Portal's General page in Arabic (optionally Hebrew): which end of the description lines the period sits at
+test: maintainer glance at the release Portal's General page in Arabic (optionally Hebrew): which end of the description lines the period sits at - DONE, answer "Solda" (on the left)
 expecting: the period at the LEFT end of each description line (e.g. the line under "لغة التطبيق"); the Startup row's two lines in reverse order are the separate open limit 8, not part of this check
-next_action: wait for the maintainer's answer (left/right); on "left" archive the session (resolve commit, knowledge-base entry); on "right" reopen the investigation with the maintainer's capture
+next_action: none - the maintainer confirmed the fix on 2026-12-08 ("Solda" = "On the left", Arabic Portal, General page); session archived to .planning/debug/resolved/; limit 8 (wrapped RTL text in reverse line order) stays open as a separate finding
 bug_class: Bohrbug (deterministic)
 reasoning_checkpoint:
   hypothesis: "The period sits at the right end because DirectWrite (IDWriteTextLayout, LTR reading direction, as gpui-pre-windows lays out every line) does not implement the UAX#9 isolates U+2066..U+2069 that bidi_wrap adds, so the period resolves to paragraph level 0 (N1/N2 between R and eos=L)."
@@ -35,10 +35,10 @@ tdd_checkpoint: null
 goal: find_and_fix
 tdd_mode: false
 tdd_phase: none
-resume_count: 0
+resume_count: 1
 awaiting: none
 question: none
-last_next_action: gather initial evidence
+last_next_action: wait for the maintainer's answer (left/right); on "left" archive the session
 
 ## Symptoms
 
@@ -113,6 +113,11 @@ started: Measured for the first time in 05-33 (2026-12-07, HEAD 410a4d4d); 05-21
   found: all green
   implication: no adjacent regression
 
+- timestamp: 2026-12-08T01:21:04.394Z
+  checked: maintainer glance (05-33 follow-up, orchestrator run 2026-12-08) at the release Portal of efe584f9 in Arabic: SUCROSE_DATA_DIR=target/rtl-check-ar (Culture AR, TelemetryData false, Library.Selected gif-anim), SUCROSE_LOG=info, Portal started with the GeneralSetting argument at about 01:16:17Z and starting the service itself (sucrose-portal.exe 27612, six sucrose.exe: service 25840 plus renderer/CEF children); question: on the General page, the grey description line under the first title, at which end does the period sit
+  found: answer "Solda" = "On the left" (the period at the left end of the line, next to the last word); Portal log "language applied code=ar direction=Rtl source=settings" at 01:16:21Z; 0 ERROR/panicked lines in CefRenderer-0.log, Portal.2026-12-08.log, Renderer-0.2026-12-08.log, Service.2026-12-08.log; 0 "post sent" / "store install" lines in the service log; stopped with taskkill /IM sucrose-portal.exe /F and taskkill /IM sucrose.exe /F, no Sucrose process left; Hebrew not run by the maintainer (optional; covered by the machine crops crop-he-line1.png / crop-he-notify.png against the Edge reference)
+  implication: the fix is confirmed on the real screen by the maintainer (Arabic) - the falsification test of the reasoning checkpoint (period still at the right after the switch to embeddings) did not happen; session resolved. Limit 8 (a wrapped RTL text shows its lines in reverse order) is a separate open finding
+
 ## Resolution
 
 root_cause: DirectWrite's text layout, which gpui-pre-windows 0.3.16 uses for every line with the default left-to-right reading direction (no SetReadingDirection), ignores the UAX #9 isolates (U+2066..U+2069) that theme::bidi_wrap put around every right-to-left sentence, value and theme title. Each RTL sentence was therefore resolved in a plain LTR paragraph: the final period got level 0 and was drawn at the right end, and a Latin word ("Sucrose") split a sentence into parts standing in LTR order.
@@ -124,6 +129,7 @@ verification:
   adjacent_tests: { result: pass, suites_run: ["cargo test --workspace --no-fail-fast: 84 binaries, 3379 passed, 0 failed", "cargo clippy --workspace --all-targets -D warnings", "cargo fmt --all --check"] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, note: "unit level: reverted bidi_wrap -> real DirectWrite layout puts the period at the right end (test fails); reapplied -> passes. Screen level: 05-33 captures at HEAD 410a4d4d (isolates) show the period at the right; target/rtl-check-captures/general-ar-after.png and -he.png (embeddings) show it at the left, letter-level crops vs the Edge reference" }
   guardrail_verdict: accepted
+  human_verification: { result: pass, date: 2026-12-08, answer: "Solda (On the left)", scope: "Arabic release Portal of efe584f9, General page, first description line; Hebrew by the machine crops only" }
   screen_proof: "release build, scratch target/rtl-check-ar and -he (Culture AR/HE, telemetry false), --no-focus, PrintWindow; crops crop-ar-line1/he-line1 (period left, after the last word, as crop-ref-*), crop-ar-notify/he-notify (Sucrose sentences in reference order)"
 oracle_type: derived (Edge headless reference rendering of the same sentences with dir=rtl, UAX #9 reference behaviour) plus DirectWrite bidi levels read with HitTestTextPosition
 files_changed: [apps/sucrose-portal/src/theme.rs, apps/sucrose-portal/src/i18n.rs, apps/sucrose-portal/src/status_bar.rs, apps/sucrose-portal/src/dialogs/about.rs, apps/sucrose-portal/src/dialogs/display.rs, apps/sucrose-portal/src/library/card.rs, apps/sucrose-portal/src/settings/general.rs, apps/sucrose-portal/src/settings/row.rs, apps/sucrose-portal/src/settings/wallpaper.rs, docs/GPUI.md, docs/FEATURES.md]
