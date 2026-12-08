@@ -1,17 +1,17 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "D1 kategori sırası: Mağaza kenar çubuğu kategorileri bayt sırasıyla diziliyor; Türkçede ç ve ş, z'den sonra geliyor. C# kültüre göre sıralıyordu (OrderBy, kültür karşılaştırıcısı). (Round B checkpoint 05-33, finding D1)"
 created: 2026-12-07T23:34:47.316Z
-updated: 2026-12-08T00:10:42.247Z
+updated: 2026-12-08T00:17:21.000Z
 goal: find_and_fix
 ---
 
 ## Current Focus
 
-hypothesis: "CONFIRMED and FIXED in 47a7c566 - the sidebar and the Library Name sort now compare with the CLDR collation of the UI language (sucrose-core collation module, icu_collator =2.4.1, D-057) instead of the lowercase code point key"
-test: "unit tests (tr/cs/fr collation, Turkish sidebar rows, Turkish Library Name sort) green; revert-and-reconfirm and a language-ignored mutant both fail the driving tests; full workspace 3374 passed 0 failed"
-expecting: "maintainer glance: in the Turkish release Portal the Store sidebar lists Cadılar Bayramı, Çizgi Film ve Çizgi Roman, Çizgi Romanlar, Çizgi Sanatı, Çocuklar ve Çizgi Film, Desenler ve Dokular ...; İlham Verici Alıntılar between Hayvanlar and Kişiler; Süper Kahramanlar, Şehirler ve Yerler, Tapınak; Zaman last"
-next_action: "Await the maintainer's glance (CHECKPOINT human-verify): orchestrator starts target/release/sucrose-portal.exe with SUCROSE_DATA_DIR=target/collation-check (Culture TR, TelemetryData=false, gif-anim wallpaper, Library sort Name ascending), the maintainer opens the Store tab and reads the sidebar order; orchestrator samples the Portal (cargo xtask measure --side portal --seconds 60) while the Store page is open, then stops every process it started. On 'confirmed fixed': add the RAM sample to the 2026-12-08 MEASUREMENTS row, archive this session (resolved/), append the knowledge base entry, commit. On a wrong order: return to investigating with the sidebar's live rows"
+hypothesis: "CONFIRMED, FIXED in 47a7c566 and CONFIRMED BY THE MAINTAINER - the Store sidebar and the Library Name sort compare with the CLDR collation of the UI language (sucrose-core collation module, icu_collator =2.4.1, D-057) instead of the lowercase code point key"
+test: "done - unit tests, revert-and-reconfirm, language-ignored mutant, workspace suite, and the maintainer's look at the Turkish release Portal (Store sidebar order correct)"
+expecting: "nothing pending; session resolved"
+next_action: "none - session archived to .planning/debug/resolved/store-category-order-bytewise.md with a knowledge base entry; STOR-01..03 and UI-06 are re-checked by /gsd-verify-work (not marked here)"
 bug_class: Bohrbug (deterministic ordering defect)
 known_pattern_candidate: none (knowledge base has no sort/collation/culture entry)
 reasoning_checkpoint:
@@ -37,7 +37,7 @@ goal: find_and_fix
 tdd_mode: false
 tdd_phase: none
 resume_count: 0
-awaiting: human-verify
+awaiting: none
 question: "Which collation route (A icu_collator / B OS collation / C hand-written tables) and scope (A1 sidebar + Library Name sort / A2 sidebar only)?"
 last_next_action: gather initial evidence
 
@@ -142,6 +142,16 @@ started: Never worked: the store page is new in Phase 5 Round B (plans 05-21..05
   found: "General.TelemetryData is TRUE in target/round-b (not false as the Round B notes say) and the selected theme is a CEF Web theme (uEWApsJjZw7YFByMuQcxwrvUY). Prepared target/collation-check/Setting/Sucrose.json = round-b settings with TelemetryData=false, Library.Selected and the DISPLAY1 assignment = gif-anim (light GIF fixture), Portal.LibrarySortMode=Name / Ascending; Library.Location still points at target/round-b/Library (read only use)"
   implication: the glance runs with telemetry off (no store posts) and no CEF cold start
 
+- timestamp: 2026-12-08T00:17:21.000Z
+  checked: maintainer look at the sidebar (CHECKPOINT human-verify), run by the orchestrator - release build (target/release, sucrose-portal.exe 43,535,872 B) on SUCROSE_DATA_DIR=target/collation-check (Culture TR, General.TelemetryData=false, gif-anim wallpaper, Library sort Name ascending), SUCROSE_LOG=info,sucrose_portal::store=debug, focused Portal started 00:12:27Z with no Sucrose process before
+  found: "maintainer answer (verbatim option): \"Sıra doğru\" (= \"The order is correct\"): the Ç and Ş categories now follow C and S, not z. Portal log: language applied code=tr direction=Ltr source=os; library loaded themes=9 corrupt=2 ignored=1; store index loaded categories=65 wallpapers=3230 (twice); no ERROR and no panicked line in the Portal or Service log; Service log has 0 post sent lines (telemetry off). Stop: taskkill.exe /PID 21832 (Portal), /PID 18248 /T (service tree) sent close signals; the two sucrose.exe (18248 service, 21380 renderer) stayed and were closed with taskkill /F; no Sucrose process left"
+  implication: "the original symptom (Ç/Ş after z in the Turkish Store sidebar) no longer occurs in the real app; human_verify pass"
+
+- timestamp: 2026-12-08T00:17:21.000Z
+  checked: "Portal RAM on the Store page in Turkish during the look: cargo xtask measure --side portal --seconds 60 --out target/measure/collation-store-tr.json (started 00:14:14.319Z, 120 samples at 500 ms, complete, Store page open)"
+  found: "after the 20 s warm-up (80 samples): working set median 167.5 MB, peak 168.5 MB; private median 142.4 MB, peak 143.5 MB; one run. Comparable to the Round B M1 store series (2026-12-07, HEAD 410a4d4d: first page 220.6 MB, final 166.2 MB working set; private first page 186.6, final 131.3), not to the M3 library row (117 MB working set). A steady Store page sample, not a browsing series"
+  implication: "one run, in the range of the Round B store series (167.5 MB working set against its final 166.2 MB); not a same-build before/after comparison, so it does not isolate the collator's own share; added to the 2026-12-08 row of docs/MEASUREMENTS.md"
+
 ## Resolution
 
 root_cause: "apps/sucrose-portal/src/store/sidebar.rs items() sorts the localized category names by lowercase code point order (rows.sort_by_cached_key(|row| row.plain.to_lowercase())) instead of the UI language's collation that the legacy OrderBy(Menu => Menu.Content) used through CurrentCulture; letters outside ASCII (Turkish Ç/Ş, Czech Č, French É/Œ, Polish Ś, Romanian Ș, Greek tonos, Hebrew niqqud, CJK) sort after z. 13 of 25 UI languages are affected. The workspace has no collator, so the port fell back to the code point key. Same defect in crates/sucrose-core/src/library.rs sort() (Library Name sort)."
@@ -154,6 +164,7 @@ verification:
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true }
   gates: "cargo fmt --all clean; cargo clippy --workspace --all-targets -D warnings clean; cargo deny check: only pre-existing findings"
   guardrail_verdict: accepted
-  human_verify: pending (Store sidebar in the Turkish release Portal)
+  human_verify: pass (maintainer, 2026-12-08, "Sıra doğru" = "The order is correct": in the Turkish release Portal the Ç and Ş categories follow C and S, not z)
+  ram_sample: "Store page in Turkish, one run, 60 s at 500 ms, after a 20 s warm-up: working set median 167.5 MB / peak 168.5 MB, private median 142.4 MB / peak 143.5 MB (target/measure/collation-store-tr.json; docs/MEASUREMENTS.md 2026-12-08 row)"
 oracle_type: "derived (CLDR/ICU collation order, cross-checked against Intl.Collator for 14 languages; the Turkish expected order equals the legacy culture order the maintainer described: ç after c, ş after s)"
 files_changed: [Cargo.toml, Cargo.lock, crates/sucrose-core/Cargo.toml, crates/sucrose-core/src/lib.rs, crates/sucrose-core/src/collation.rs, crates/sucrose-core/src/library.rs, crates/sucrose-core/tests/library.rs, apps/sucrose-portal/src/store/sidebar.rs, apps/sucrose-portal/src/library/mod.rs, docs/DECISIONS.md, docs/FEATURES.md, docs/MEASUREMENTS.md, docs/ARCHITECTURE.md]
