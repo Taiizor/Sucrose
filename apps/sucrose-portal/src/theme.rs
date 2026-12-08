@@ -538,7 +538,6 @@ pub fn own_direction_tip(text: &str) -> Tooltip {
 }
 
 /// The builder that `.tooltip(...)` takes for [`text_tip`]: the text is fixed once, the tooltip is built on each hover.
-#[allow(dead_code)] // the Display Preferences row and the store category use it from the next commit
 pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |window, cx| text_tip(text.clone()).build(window, cx)
@@ -1248,9 +1247,10 @@ pub(crate) mod tests {
         pub letters: Vec<gpui_kit::Pixels>,
     }
 
-    /// The [`Marks`] of `text`; panics when the text has no letter or no period.
+    /// The x of the glyph of every byte index of `text` that has one, on the real text system of Windows (Segoe UI, 20 px,
+    /// one line): what the period tests of this module read.
     #[cfg(target_os = "windows")]
-    pub(crate) fn marks_of(text: &str) -> Marks {
+    pub(crate) fn glyph_xs(text: &str) -> Vec<(usize, gpui_kit::Pixels)> {
         use gpui_kit::{FontRun, font};
         let text_system = gpui_kit::platform::current_platform(false).text_system();
         let font_id = text_system
@@ -1264,14 +1264,19 @@ pub(crate) mod tests {
                 font_id,
             }],
         );
-        let x_of = |index: usize| {
-            layout
-                .runs
-                .iter()
-                .flat_map(|run| run.glyphs.iter())
-                .find(|glyph| glyph.index == index)
-                .map(|glyph| glyph.position.x)
-        };
+        layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| (glyph.index, glyph.position.x))
+            .collect()
+    }
+
+    /// The [`Marks`] of `text`; panics when the text has no letter or no period.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn marks_of(text: &str) -> Marks {
+        let glyphs = glyph_xs(text);
+        let x_of = |index: usize| glyphs.iter().find(|(at, _)| *at == index).map(|(_, x)| *x);
         let letters: Vec<_> = text
             .char_indices()
             .filter(|(_, character)| character.is_alphabetic())

@@ -23,7 +23,6 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
     spinner::Spinner,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -37,7 +36,7 @@ use super::{body, close_footer};
 use crate::{
     app::editor,
     atlas,
-    i18n::{tr, tr_with},
+    i18n::{composed_line, tr, tr_with},
     ipc::ServiceLink,
     library::{
         EngineChoices, LibraryView, ThemeBrief, customizable,
@@ -1177,7 +1176,7 @@ impl DisplayPreferences {
             ),
             None => tr("Portal.DisplayPreferences.AllScreens"),
         };
-        // The tooltip says the plain title; the row draws it in the title's own direction.
+        // The row draws the title in its own direction, and its tooltip says the line as drawn.
         let title = row.theme.as_deref().map(|folder| self.theme_title(folder, cx));
         let detail = row_detail(row.size, title.as_deref());
         let link = self.link.clone();
@@ -1192,14 +1191,14 @@ impl DisplayPreferences {
             });
         let select = row.select_request();
         let handle = self.row_focus.get(index).cloned();
-        let tip = SharedString::from(format!("{name}: {}", detail.tooltip));
+        let tip = row_tooltip(&name, &detail);
         let text = v_flex()
             .id(("display-row-text", index))
             .flex_1()
             .min_w_0()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(theme::text_tooltip(tip))
             .child(div().text_sm().font_semibold().truncate().child(name.clone()))
-            .child(div().text_xs().text_color(muted).truncate().child(detail.drawn));
+            .child(div().text_xs().text_color(muted).truncate().child(detail));
         let badge = row.number.map(|number| {
             div()
                 .flex_none()
@@ -1322,7 +1321,7 @@ impl DisplayPreferences {
                 let wallpaper = missing
                     .theme
                     .as_deref()
-                    .map(|folder| row_detail(None, Some(&self.theme_title(folder, cx))).drawn)
+                    .map(|folder| row_detail(None, Some(&self.theme_title(folder, cx))))
                     .unwrap_or_default();
                 let link = self.link.clone();
                 let remove = missing.remove_request();
@@ -1370,36 +1369,26 @@ impl DisplayPreferences {
     }
 }
 
-/// The second line of a row in its two forms. The title of a theme comes from a theme file: the tooltip says it as it is,
-/// the row draws it in its own direction (UI-SPEC Mixed-direction text).
-struct RowDetail {
-    /// For the tooltip of the row: the title is plain.
-    tooltip: String,
-    /// For the line the row draws: the title is what [`theme::own_direction`] makes of it.
-    drawn: SharedString,
+/// The second line of a row as it is drawn: "<width> x <height>, <wallpaper>" for a monitor, the wallpaper alone for a row
+/// without a size (all screens, a monitor that is not connected). The wallpaper is `title`, the title of the row's theme,
+/// drawn in its own direction (UI-SPEC Mixed-direction text; it comes from a theme file), or the text for no wallpaper when
+/// the row has no theme. The row's tooltip carries this same line ([`row_tooltip`]).
+fn row_detail(size: Option<(i32, i32)>, title: Option<&str>) -> SharedString {
+    let shown = match title {
+        Some(title) => theme::own_direction(title),
+        None => tr("Portal.DisplayPreferences.NoWallpaper"),
+    };
+    match size.map(resolution_text) {
+        Some(resolution) => format!("{resolution}, {shown}").into(),
+        None => shown,
+    }
 }
 
-/// The second line of a row: "<width> x <height>, <wallpaper>" for a monitor, the wallpaper alone for a row without a
-/// size (all screens, a monitor that is not connected). The wallpaper is `title`, the title of the row's theme, or the
-/// text for no wallpaper when the row has no theme. Both forms of the line are made here, so one test covers which of
-/// them has the plain title.
-fn row_detail(size: Option<(i32, i32)>, title: Option<&str>) -> RowDetail {
-    let (plain, shown) = match title {
-        Some(title) => (title.to_owned(), theme::own_direction(title)),
-        None => {
-            let none = tr("Portal.DisplayPreferences.NoWallpaper");
-            (none.to_string(), none)
-        }
-    };
-    let resolution = size.map(resolution_text);
-    let line = |wallpaper: &str| match &resolution {
-        Some(resolution) => format!("{resolution}, {wallpaper}"),
-        None => wallpaper.to_owned(),
-    };
-    RowDetail {
-        tooltip: line(&plain),
-        drawn: line(&shown).into(),
-    }
+/// The tooltip of a row: the monitor name and the drawn detail line put together as one line. In Arabic and Hebrew it is
+/// one right-to-left run ([`composed_line`]), so the name stands at the right end and the title at the left; as separate
+/// runs in GPUI's left-to-right paragraph the parts would stand in the reverse order.
+fn row_tooltip(name: &str, detail: &str) -> SharedString {
+    composed_line(&format!("{name}: {detail}")).into()
 }
 
 /// The size of a monitor as the dialog writes it: "1920 x 1080".
@@ -1488,24 +1477,108 @@ mod tests {
         ])
     }
 
-    /// `row_detail` makes both forms of a row's second line: the one for the tooltip keeps the title of the theme plain,
-    /// the one for the drawn line has it in its own direction. Only the function is tested. That the row hands `tooltip`
-    /// to its tooltip and `drawn` to its line, and that the row of a monitor that is not connected draws `drawn`, rests
-    /// on the code: no test reads a tooltip or a drawn line.
+    /// The tooltip of a row is the line the row draws, monitor name and detail together, as one run in Arabic and Hebrew
+    /// (UAT G-05-3a): the detail has the theme title in its own direction, and in a left-to-right language the tooltip is
+    /// the plain "<name>: <detail>". Only the functions are tested; that the row hands them to its tooltip and its lines
+    /// rests on the code and on the Windows text-system test below.
     #[test]
-    fn display_row_detail_keeps_the_theme_title_plain_for_the_tooltip_and_in_its_own_direction_for_the_drawn_line() {
-        let monitor = super::row_detail(Some((1920, 1080)), Some("שלום 2"));
-        assert_eq!(monitor.tooltip, "1920 x 1080, שלום 2");
-        assert_eq!(monitor.drawn.as_ref(), "1920 x 1080, \u{202B}שלום 2\u{202C}");
+    fn display_row_tooltip_is_the_drawn_line_as_one_run() {
+        use crate::i18n::{test_log, tr, tr_with};
+        for code in ["en", "ar", "he"] {
+            test_log::set_locale(code);
+            let name = tr_with(
+                "Portal.DisplayPreferences.Monitor",
+                &[("number", "1"), ("device", "DISPLAY1")],
+            );
+            let resolution = super::resolution_text((1920, 1080));
+            let detail = super::row_detail(Some((1920, 1080)), Some("Rain"));
+            assert_eq!(detail.as_ref(), format!("{resolution}, \u{202A}Rain\u{202C}"), "{code}");
+            let tooltip = super::row_tooltip(&name, &detail);
+            let line = format!("{name}: {detail}");
+            if code == "en" {
+                assert_eq!(tooltip.as_ref(), line, "{code}");
+            } else {
+                assert_eq!(
+                    tooltip.as_ref(),
+                    format!("\u{202B}{line}\u{202C}"),
+                    "{code}: one right-to-left run"
+                );
+                assert!(
+                    tooltip.contains("\u{202A}Rain\u{202C}"),
+                    "{code}: the title keeps its own run"
+                );
+            }
+        }
+        test_log::set_locale("en");
         // A row without a size: all screens, or a monitor that is not connected.
-        let all_screens = super::row_detail(None, Some("Rain"));
-        assert_eq!(all_screens.tooltip, "Rain");
-        assert_eq!(all_screens.drawn.as_ref(), "\u{202A}Rain\u{202C}");
-        // Without a theme both forms say the same text, which is no title and gets no run of its own.
-        let empty = super::row_detail(Some((1920, 1080)), None);
-        let none = crate::i18n::tr("Portal.DisplayPreferences.NoWallpaper");
-        assert_eq!(empty.tooltip, format!("1920 x 1080, {none}"));
-        assert_eq!(empty.drawn.as_ref(), empty.tooltip);
+        assert_eq!(
+            super::row_detail(None, Some("שלום 2")).as_ref(),
+            "\u{202B}שלום 2\u{202C}"
+        );
+        // Without a theme the line says the text for no wallpaper, which is no title and gets no run of its own.
+        let none = tr("Portal.DisplayPreferences.NoWallpaper");
+        assert_eq!(
+            super::row_detail(Some((1920, 1080)), None).as_ref(),
+            format!("1920 x 1080, {none}")
+        );
+    }
+
+    /// The real text system of Windows puts the monitor name of a row's tooltip at the right end in Arabic and Hebrew, and
+    /// the detail line after it reads in the same order as the row's own detail line. Built as before (the name and the
+    /// plain detail put together without `composed_line`) the parts stood in the reverse order: in Arabic the monitor
+    /// name left of the title, as the debug session rtl-tooltip-period-wrong-end measured. The resolution and the title
+    /// stay one left-to-right chunk, "1920 x 1080, Rain": neutrals between two left-to-right runs take the left-to-right
+    /// direction (UAX #9, rule N1), so the title is not placed left of the whole line. Windows only.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rtl_the_windows_text_system_reads_the_display_row_tooltip_from_the_right() {
+        use crate::i18n::{test_log, tr_with};
+        use crate::theme::tests::glyph_xs;
+        let rtl_letter = |character: char| ('\u{0590}'..='\u{08FF}').contains(&character);
+        let position = |text: &str, find: &dyn Fn(&str) -> Option<usize>| {
+            let index = find(text).unwrap_or_else(|| panic!("{text:?} has the part"));
+            glyph_xs(text)
+                .into_iter()
+                .find(|(at, _)| *at == index)
+                .map(|(_, x)| x)
+                .unwrap_or_else(|| panic!("{text:?} has a glyph at {index}"))
+        };
+        for code in ["he", "ar"] {
+            test_log::set_locale(code);
+            let name = tr_with(
+                "Portal.DisplayPreferences.Monitor",
+                &[("number", "1"), ("device", "DISPLAY1")],
+            );
+            let detail = super::row_detail(Some((1920, 1080)), Some("Rain"));
+            let tooltip = super::row_tooltip(&name, &detail);
+            let name_x = position(&tooltip, &|text| text.find(rtl_letter));
+            let digits_x = position(&tooltip, &|text| text.find("1920"));
+            let title_x = position(&tooltip, &|text| text.find("Rain"));
+            assert!(
+                name_x > digits_x && name_x > title_x,
+                "{code}: the monitor name is not at the right end: name {name_x:?}, resolution {digits_x:?}, title {title_x:?}"
+            );
+            // The detail keeps the order its own line has.
+            let drawn_digits = position(&detail, &|text| text.find("1920"));
+            let drawn_title = position(&detail, &|text| text.find("Rain"));
+            assert_eq!(
+                digits_x < title_x,
+                drawn_digits < drawn_title,
+                "{code}: the detail reads in another order in the tooltip than in its row"
+            );
+            if code == "ar" {
+                // The line as it was built before: the parts are separate runs in a left-to-right paragraph.
+                let resolution = super::resolution_text((1920, 1080));
+                let old = format!("{name}: {resolution}, Rain");
+                let name_x = position(&old, &|text| text.find(rtl_letter));
+                let title_x = position(&old, &|text| text.find("Rain"));
+                assert!(
+                    name_x < title_x,
+                    "ar: the old line has the name {name_x:?} left of the title {title_x:?}"
+                );
+            }
+        }
+        test_log::set_locale("en");
     }
 
     #[test]

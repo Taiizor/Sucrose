@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, skeleton::Skeleton, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, skeleton::Skeleton, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::collation::Collation;
@@ -16,7 +16,7 @@ use sucrose_store::StoreIndex;
 use super::browse::{category_text_key, visible_categories};
 use crate::{
     i18n::{applied_locale, tr, tr_plain},
-    theme::{self, Mirror as _, own_direction},
+    theme::{self, Mirror as _, own_direction, text_tooltip},
 };
 
 /// The width of the sidebar with the names.
@@ -47,7 +47,7 @@ pub struct Item {
     pub key: Option<String>,
     /// The name as drawn (isolated in a right-to-left language).
     pub name: SharedString,
-    /// The name as plain text, for the tooltip, the accessible name and the sort.
+    /// The name as plain text, for the accessible name and the sort (the tooltip says the name as drawn).
     pub plain: String,
     /// The icon.
     pub icon: IconName,
@@ -220,7 +220,7 @@ fn row(
     let theme = cx.theme();
     let key = item.key.clone();
     let on_select = Rc::clone(on_select);
-    let tip = SharedString::from(item.plain.clone());
+    let label = SharedString::from(item.plain.clone());
     let mut row = div()
         .id(("store-category", position))
         .relative()
@@ -230,10 +230,11 @@ fn row(
         .rounded(px(6.))
         .cursor_pointer()
         .role(Role::Button)
-        .aria_label(tip.clone())
+        .aria_label(label)
         .hover(|style| style.bg(theme.secondary_hover))
         .on_click(move |_, window, cx| on_select(key.clone(), window, cx))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        // The tooltip is the name as the row draws it (a name the Portal draws in the UI's language).
+        .tooltip(text_tooltip(item.name.clone()));
     if selected {
         row = row
             .bg(theme.secondary_active)
@@ -482,6 +483,85 @@ mod tests {
         let rows = items(&index(&["Brand New Category"]), true);
         assert_eq!(rows[1].plain, "Brand New Category");
         assert_eq!(rows[1].icon, IconName::Image);
+    }
+
+    /// A sidebar of the given rows with the one called `selected` marked.
+    struct SidebarHost {
+        items: Vec<super::Item>,
+        selected: Option<String>,
+        focus: gpui_kit::FocusHandle,
+    }
+
+    impl gpui_kit::Render for SidebarHost {
+        fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            let on_select: super::SelectHandler = std::rc::Rc::new(|_, _, _| {});
+            let on_key: super::KeyHandler = std::rc::Rc::new(|_, _, _| {});
+            super::render(
+                &self.items,
+                self.selected.as_deref(),
+                false,
+                super::WIDE,
+                &on_select,
+                super::Keyboard {
+                    focus: &self.focus,
+                    cursor: None,
+                    on_key: &on_key,
+                },
+                cx,
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn store_sidebar_category_tooltip_is_the_drawn_name(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::Modifiers;
+        cx.update(gpui_kit::init);
+        for (code, right) in [("ar", true), ("en", false)] {
+            test_log::set_locale(code);
+            let rows = items(&index(&["Anime"]), true);
+            let anime = rows[1].clone();
+            assert_eq!(rows[1].key.as_deref(), Some("Anime"));
+            assert!(!anime.plain.contains('\u{202B}'), "{code}: the plain name stays plain");
+            if right {
+                assert!(
+                    anime.name.starts_with('\u{202B}'),
+                    "{code}: the drawn name is an embedded run"
+                );
+            }
+            let (_, window) = cx.add_window_view(|_, cx| SidebarHost {
+                items: rows,
+                selected: Some("Anime".to_owned()),
+                focus: cx.focus_handle(),
+            });
+            window.run_until_parked();
+            window.update(|window, cx| _ = window.draw(cx));
+            let at = window
+                .debug_bounds("store-category-selected")
+                .expect("the selected row is drawn")
+                .center();
+            test_log::start();
+            window.simulate_mouse_move(at, None, Modifiers::none());
+            window.executor().advance_clock(std::time::Duration::from_secs(1));
+            window.run_until_parked();
+            let log = test_log::take();
+            let of = |key: &str| -> Vec<String> {
+                log.iter()
+                    .filter(|(logged, _)| logged == key)
+                    .map(|(_, text)| text.clone())
+                    .collect()
+            };
+            assert_eq!(
+                of("tooltip"),
+                vec![anime.name.to_string()],
+                "{code}: the tooltip is the drawn name"
+            );
+            assert_eq!(
+                of("tooltip-align"),
+                vec![(if right { "right" } else { "left" }).to_owned()],
+                "{code}"
+            );
+        }
+        test_log::set_locale("en");
     }
 
     #[test]
