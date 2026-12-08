@@ -1037,20 +1037,22 @@ Each has a recommended answer; the orchestrator asked them on 2026-12-03 and the
 10. **ROADMAP wording (D-34, and the SEC-01 scope above).** Success criterion 4 must read "Discord Rich Presence shows Sucrose" and criterion 5's TLS clause should say "every connection Sucrose makes". The orchestrator edits `.planning/ROADMAP.md`.
    **Answer (maintainer, 2026-12-03):** accepted; the orchestrator edited ROADMAP criteria 4 and 5 on 2026-12-03.
 
-## Open Questions (technical)
+## Open Questions (technical) (RESOLVED)
 
-1. **XAML bindings route** (`windows-bindgen` over `C:\Windows\System32\WinMetadata\Windows.UI.Xaml.winmd` or `D:\Windows Kits\10\UnionMetadata\10.0.28000.0`, versus hand-written interfaces). Spike S0/S1.
-2. **Does the XAML tree of build 26300 still contain `LockLogonImage` and `SwapLockLogonImage`**, and does a `+crt-static` Rust cdylib load in LogonUI. Spike S1.
-3. **Userinit with a space in the path:** quoted or short path; and whether Winlogon starts a comma-listed program for a standard user. Sandbox trial with a user whose profile path has a space.
-4. **Chromium wake lock:** does a playing video in CEF/WebView2 keep the display on when Stay Awake is off? Measure with `powercfg /requests` (needs admin) in a maintainer step; decides whether any override is ever offered.
-5. **Self-deletion of the uninstaller's temp copy** (rename-the-stream plus POSIX delete via `SetFileInformationByHandle`, or `cmd.exe` retry loop like the legacy batch, or leave it in `%TEMP%`).
-6. **Task registration by a standard user** (T4) and by a user whose logon trigger needs the domain form of the user name.
-7. **DirectWrite isolates, caret behavior and tray-menu mirroring** (T1 items 1 to 3): one capture per language and one maintainer eye check.
-8. **Text/URL drop in GPUI** (T9).
-9. **`Range` on release downloads** (T11).
-10. **PE overlay and Authenticode** with the installer stub (T11): sign a test stub with an overlay and verify with `WinVerifyTrust`.
-11. **`sucrose-engine-mf` frame grab API** for preview generation (T9): confirm or add.
-12. **`windows-bindgen` version** matching the `windows` 0.62 line (crates.io shows 0.101.0 as newest): pin the one the `windows` 0.62.2 sources were generated with.
+Status as of 2026-12-08 (Round C planning): each question is resolved, or deferred to the round that owns it; none of the deferred ones blocks Round C.
+
+1. **XAML bindings route** (`windows-bindgen` over `C:\Windows\System32\WinMetadata\Windows.UI.Xaml.winmd` or `D:\Windows Kits\10\UnionMetadata\10.0.28000.0`, versus hand-written interfaces). Spike S0/S1. **Status (2026-12-08): resolved in Round A** — 05-19 generates the Windows.UI.Xaml bindings with `windows-bindgen =0.65.0` over the winmd (`gen-xaml`, optional feature of the spike); see 05-19-SUMMARY.md.
+2. **Does the XAML tree of build 26300 still contain `LockLogonImage` and `SwapLockLogonImage`**, and does a `+crt-static` Rust cdylib load in LogonUI. Spike S1. **Status (2026-12-08): resolved in part, rest owned by Round F** — D-055: in Windows Sandbox (build 10.0.26300.9974) the hook found `LockLogonImage` and `SwapLockLogonImage` and the `+crt-static` provider DLL loaded in LogonUI (the maintainer saw the moving pattern); the unlock check is Round F's first step (D-055).
+3. **Userinit with a space in the path:** quoted or short path; and whether Winlogon starts a comma-listed program for a standard user. Sandbox trial with a user whose profile path has a space. **Status (2026-12-08): deferred to Round E** — answered by the Round E Sandbox trials of the installer (SVC-04), as written; not needed before Round E.
+4. **Chromium wake lock:** does a playing video in CEF/WebView2 keep the display on when Stay Awake is off? Measure with `powercfg /requests` (needs admin) in a maintainer step; decides whether any override is ever offered. **Status (2026-12-08): resolved by measurement in Round A** — 05-18 A10: with Stay Awake off, CEF (`sucrose.exe`) and WebView2 (`msedgewebview2.exe`) each hold DISPLAY "Video Wake Lock" and EXECUTION "Playing audio". Whether to carry over the legacy `powercfg /requestsoverride` is a maintainer decision tracked in STATE.md Pending Todos.
+5. **Self-deletion of the uninstaller's temp copy** (rename-the-stream plus POSIX delete via `SetFileInformationByHandle`, or `cmd.exe` retry loop like the legacy batch, or leave it in `%TEMP%`). **Status (2026-12-08): deferred to Round E** — the uninstaller is Round E work (SVC-04, D-10).
+6. **Task registration by a standard user** (T4) and by a user whose logon trigger needs the domain form of the user name. **Status (2026-12-08): resolved for the current user in Round A, rest deferred to Round E** — 05-08 registers `\Sucrose\Sucrose.Service` for the current user and TRAY-04 is Complete (05-18); a standard user and the domain form of the user name are checked in the Round E Sandbox trials.
+7. **DirectWrite isolates, caret behavior and tray-menu mirroring** (T1 items 1 to 3): one capture per language and one maintainer eye check. **Status (2026-12-08): resolved in Rounds A and B** — 05-18 R2 (caret and selection in Arabic and Hebrew passed, docs/GPUI.md), the period and embedded-RTL order fixed by efe584f9 and D-059 (06d482e6), UI-06 Complete (05-37).
+8. **Text/URL drop in GPUI** (T9). **Status (2026-12-08): resolved** — gpui-pre-windows 0.3.16 (`src/window.rs` `DragEnter`) accepts only `CF_HDROP`, so text and URLs are not delivered; the maintainer chose a patch of gpui-pre-windows kept as a second crate in the Taiizor/gpui-pre repository (05-CONTEXT D-01, Round C scope and planner confirmation 2), planned in 05-51.
+9. **`Range` on release downloads** (T11). **Status (2026-12-08): deferred to Round E** — release downloads are Round E work (SVC-03).
+10. **PE overlay and Authenticode** with the installer stub (T11): sign a test stub with an overlay and verify with `WinVerifyTrust`. **Status (2026-12-08): deferred to Round E** — the installer stub and its signing are Round E work (SVC-04, D-14).
+11. **`sucrose-engine-mf` frame grab API** for preview generation (T9): confirm or add. **Status (2026-12-08): resolved at Round C planning** — the media engine (frame-server mode) has no seek-and-read call; 05-45 adds `sucrose_engine_mf::frames::grab_frames` on a Media Foundation source reader (`MFCreateSourceReaderFromURL` with advanced video processing), proven by 05-45 Task 1's tests.
+12. **`windows-bindgen` version** matching the `windows` 0.62 line (crates.io shows 0.101.0 as newest): pin the one the `windows` 0.62.2 sources were generated with. **Status (2026-12-08): resolved in Round A** — 05-19 pins `windows-bindgen =0.65.0` for the spike's `gen-xaml` generator (05-19-SUMMARY.md).
 
 ## Environment Availability
 

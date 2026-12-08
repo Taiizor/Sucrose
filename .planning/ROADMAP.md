@@ -565,7 +565,7 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: 37/37 plans executed (gap closure 05-34..05-37 from the Round B UAT planned 2026-12-08, not yet executed; Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; Rounds C..F are planned after Round B executes, 05-CONTEXT D-01)
+**Plans**: 37/54 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; gap closure 05-34..05-37 from the Round B UAT, executed; Round C = themes, 05-38..05-54, planned 2026-12-08: THEM-01..05, FMT-04 and LIB-07 marked by 05-54, LIB-05 partial until Round D, UI-04 partial; Rounds D..F are planned after Round C executes, 05-CONTEXT D-01)
 Plans:
 **Wave 1**
 - [x] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
@@ -666,11 +666,69 @@ Plans:
 **Wave 33** *(blocked on Wave 32 completion)*
 - [x] 05-33-PLAN.md — Round B maintainer checkpoint: unattended proofs, the real writes, the two-way C# cache proof, RTL eye checks, measurements, requirement marks (D-02)
 
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- Every key written here is marked "machine translation, needs review" in the review list of its crate (translation-review.yml next to the locales folder, outside it) with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
+- Product and technical names stay untranslated (Sucrose, Windows, macOS, Linux, Discord, CEF, WebView2, mpv, libVLC, Media Foundation), the legacy translations of the same language are the glossary for shared terms (wallpaper, theme, library, settings), and no plural rule is needed (label plus number keys, UI-SPEC)
+- Each new translation is marked 'machine translation, needs review' in apps/sucrose-portal/translation-review.yml with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
+- Each new translation is marked "machine translation, needs review" in apps/sucrose-portal/translation-review.yml with the hash of its text (`cargo xtask localize --review-mark`), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
+- The CompatibilityType texts keep the code meaning of the legacy translation where only the English wording changed: in every language of this plan the `Portal.Enum.CompatibilityType.Access` line equals the language's legacy line at 524e44e4 (only the English apostrophe changed), and `UnforeseenConsequences` is a translation of the new English sentence, so it differs from the legacy line
+
 **Gap closure from the Round B UAT** *(2026-12-08, 05-UAT.md gaps G-05-3a, G-05-3b and G-05-4 and the library card tooltips the maintainer added to the fix; gap_closure plans 05-34..05-37 in their own waves 1–4, each after the one before; not Round C; run with `/gsd-execute-phase 5 --gaps-only`)*
 - [x] 05-34-PLAN.md — gap wave 1: text-tooltip helpers (260 px, wraps; a Portal text at the UI's start edge, a theme text in its own direction and aligned by it) on the store card, Display Preferences row, store category and properties editor help tooltips; the editor's labels and texts drawn in their own direction; the plain-tooltip rule changed in the code, docs/GPUI.md and docs/DECISIONS.md (D-060) (G-05-3a, G-05-3b; UI-06)
 - [x] 05-35-PLAN.md — gap wave 2: library card title and description tooltips like the legacy card, in their own direction; every remaining text tooltip of the Portal through the helpers (G-05-3a, G-05-3b; UI-06)
 - [x] 05-36-PLAN.md — gap wave 3: the tooltip source scan, the component tooltip labels measured in 25 languages, the docs, and the G-05-4 note (CJK ellipsis kept as legacy, no code change) (G-05-3a, G-05-3b, G-05-4; UI-06)
 - [x] 05-37-PLAN.md — gap wave 4: the maintainer's short tooltip check (Arabic, then Turkish or English) and the UI-06 mark by the Complete rule (G-05-3a, G-05-3b; UI-06)
+
+**Wave 38** *(after the gap round 05-34..05-37; Round C, 05-CONTEXT D-01)*
+- [ ] 05-38-PLAN.md — Round C: the library card menu (right click, More, the Menu key) with Review Theme, Use, Customize and Show in Folder; the Theme Review dialog; the package check of the approved zip crate (LIB-05 partial, THEM-03)
+
+**Wave 39** *(blocked on Wave 38 completion)*
+- [ ] 05-39-PLAN.md — Delete Theme to the recycle bin through the new service theme worker, the confirmation, Properties copies, a playing theme refused; PORTAL_PROTOCOL_VERSION 16 (THEM-03, D-27)
+
+**Wave 40** *(blocked on Wave 39 completion)*
+- [ ] 05-40-PLAN.md — Import in the service: the zip crate, the legacy CompatibilityType check in the formats.md order, safe extraction into <key>.tmp, ImportThemes (THEM-04, FMT-04)
+
+**Wave 41** *(blocked on Wave 40 completion)*
+- [ ] 05-41-PLAN.md — The ⋮ item Import Theme, the picker and the Theme Import dialog, the CompatibilityType texts, archives made by the .NET writer (THEM-04, FMT-04)
+
+**Wave 42** *(blocked on Wave 41 completion)*
+- [ ] 05-42-PLAN.md — Create in the service for Url and YouTube: the shared field rules, the legacy layout and defaults, Auto Start; the Personal rows Deletion Confirmation and Auto Start (THEM-01, UI-04 partial)
+
+**Wave 43** *(blocked on Wave 42 completion)*
+- [ ] 05-43-PLAN.md — The Create Theme dialog and the header action Create Wallpaper for Url and YouTube (THEM-01)
+
+**Wave 44** *(blocked on Wave 43 completion)*
+- [ ] 05-44-PLAN.md — Gif themes: the shell-thumbnail cover, the smaller GIF preview (D-26), Stop Creating (THEM-01)
+
+**Wave 45** *(blocked on Wave 44 completion)*
+- [ ] 05-45-PLAN.md — Video themes with a preview made by the Media Foundation source reader (D-26), the measurement drivers (THEM-01)
+
+**Wave 46** *(blocked on Wave 45 completion)*
+- [ ] 05-46-PLAN.md — Web and Application themes behind the folder guard (D-25), Arguments (THEM-01)
+
+**Wave 47** *(blocked on Wave 46 completion)*
+- [ ] 05-47-PLAN.md — Edit Theme: title and description per language, the legacy version step (THEM-02, LIB-05)
+
+**Wave 48** *(blocked on Wave 47 completion)*
+- [ ] 05-48-PLAN.md — Theme Sharing: export to a legacy .zip, the Share Theme item, the Rust round trip (THEM-05, FMT-04)
+
+**Wave 49** *(blocked on Wave 48 completion)*
+- [ ] 05-49-PLAN.md — Publish to the store: the daily-limit check, 90 MiB, the archive check, a hand-built multipart upload with Stop Upload; fake server only (THEM-05)
+
+**Wave 50** *(blocked on Wave 49 completion)*
+- [ ] 05-50-PLAN.md — Drop onto the library: files, .url files and archives, the drop overlay (LIB-07)
+
+**Wave 51** *(blocked on Wave 50 completion)*
+- [ ] 05-51-PLAN.md — Addresses dragged from a browser through gpui-pre-windows patched as a second crate in the Taiizor/gpui-pre repository of D-059 (proven by a probe outside the tree; push after the maintainer's approval), the guard test, the DECISIONS entry (LIB-07)
+
+**Wave 52** *(blocked on Wave 51 completion)*
+- [ ] 05-52-PLAN.md — Machine translations of the Round C strings: AR, HE, CS, DA, DE, EL, ES, FR, HI, ID, IT, JA (D-22)
+
+**Wave 53** *(blocked on Wave 52 completion)*
+- [ ] 05-53-PLAN.md — Machine translations of the Round C strings: KO, MS, NB, NL, PL, PT, RO, RU, SV, TR, UK, ZH (D-22)
+
+**Wave 54** *(blocked on Wave 53 completion)*
+- [ ] 05-54-PLAN.md — Round C maintainer checkpoint: unattended proofs, measurements, the two-way C# archive proof, the one real upload, the Turkish review, requirement marks (D-02)
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Every key written here is marked "machine translation, needs review" in the review list of its crate (translation-review.yml next to the locales folder, outside it) with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)

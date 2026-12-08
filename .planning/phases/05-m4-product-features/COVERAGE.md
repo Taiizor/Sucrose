@@ -1,6 +1,6 @@
-# API Coverage — Phase 5 Rounds A and B (Windows system APIs, the shared HTTP client, the Soferity v8 API surface)
+# API Coverage — Phase 5 Rounds A, B and C (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives)
 
-> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts); Rounds C–F add the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
+> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target); Rounds D–F add the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
 
 | capability | decision | reason |
 |---|---|---|
@@ -14,7 +14,9 @@
 | soferity v8: Kernel/File listing and file downloads | INTEGRATE | 05-25 (STOR-04): names, paths, origin and sizes checked |
 | soferity v8: Kernel/File listing sha as an integrity check | OPT-OUT | explicitly out of scope: the sha is a hash of the size text, not of the content (05-RESEARCH T6 item 9); sizes are checked instead |
 | soferity v8: Optional/Report and Report/Check | INTEGRATE | 05-29 (STOR-05); automated tests reach only the fake server (D-03) |
-| soferity v8: Optional/Upload/Theme and Check | OPT-OUT | not needed yet: publishing arrives in Round C (THEM-05) |
+| soferity v8: Optional/Upload/Theme/Check | INTEGRATE | 05-49 (THEM-05): the daily-limit check before a publish; tests reach only the fake server (D-03) |
+| soferity v8: Optional/Upload/Theme/{guid}/{category}/{appVersion} | INTEGRATE | 05-49 (THEM-05): one multipart `file` part, application/zip, at most 90 MiB; the one real upload is 05-54 C7 |
+| sucrose-http: POST of one file as multipart/form-data | INTEGRATE | 05-49 (Client::post_file, hand-built, progress and cancel, never retried; no ureq multipart feature) |
 | soferity v8: Telemetry/Download and Telemetry/Search | INTEGRATE | 05-27, 05-28 (SVC-06 partial): MD5-GUID identity, sent only with TelemetryData on (D-32) |
 | soferity v8: Telemetry Analytic, Online, Update and Exception/Throw | OPT-OUT | not needed yet: Round D (SVC-05, SVC-06) and Round E (the Update post) |
 | sucrose-http: POST of a JSON body | INTEGRATE | 05-27 (Client::post_json, never retried) |
@@ -37,3 +39,14 @@
 | Win32: ICredentialProvider without a tile, class factory | INTEGRATE | spike S1, 05-19 |
 | WinRT XAML in LogonUI: Image, WriteableBitmap, IBufferByteAccess | INTEGRATE | spike S1, 05-19 |
 | Win32: ICredentialProvider tiles, fields, serialization | OPT-OUT | explicitly out of scope: a dummy provider with no tile loads the DLL only (D-15) |
+| zip crate: read (entries, enclosed names, sizes) and write (deflate) | INTEGRATE | 05-40 (validate, extract, compress); default features off, deflate-flate2 only |
+| zip crate: AES and ZipCrypto encryption, bzip2, zstd, lzma, xz, deflate64 | OPT-OUT | explicitly out of scope: legacy theme archives are plain deflate; the legacy Encrypt check was commented out |
+| Win32: IShellItemImageFactory::GetImage (THUMBNAILONLY, 1024) | INTEGRATE | 05-44 (the cover of Gif and Video themes, legacy ShellObject.Thumbnail) |
+| Win32: IShellItemImageFactory icons (no THUMBNAILONLY) | OPT-OUT | explicitly out of scope: legacy took thumbnails only; an icon is never a cover |
+| Media Foundation: IMFSourceReader, advanced video processor (seek, scaled RGB32) | INTEGRATE | 05-45 (the generated video preview, D-26) |
+| Media Foundation: sink writer / encoding | OPT-OUT | explicitly out of scope: the preview is a GIF encoded by the image crate |
+| OLE IDropTarget: CF_HDROP file drops (GPUI) | INTEGRATE | 05-50 (files, .url files, archives onto the library) |
+| OLE IDropTarget: CF_UNICODETEXT address drops (gpui-pre-windows patch) | INTEGRATE | 05-51 (LIB-07 URLs, legacy DataFormats.Text with IsUrl): a second crate in the Taiizor/gpui-pre repository of D-059, after the push approval |
+| OLE IDropTarget: other text, HTML, FileGroupDescriptorW virtual files | OPT-OUT | explicitly out of scope: the legacy library accepted files and URL text only |
+| Win32: recycle bin for a theme folder (trash crate) | INTEGRATE | 05-39 (D-27) |
+| Win32: SHGetKnownFolderPath for the folder guard's known folders | INTEGRATE | 05-46 (D-25: profile, Desktop, Documents, Downloads, Program Files x64 and x86, Windows; in sucrose-platform, reported as a capability; 05-48 takes Desktop from it) |

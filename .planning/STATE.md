@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 05
+current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-37-PLAN.md
-last_updated: "2026-12-08T17:31:06.150Z"
+last_updated: "2026-12-08T20:15:37.227Z"
 last_activity: 2026-12-08
-last_activity_desc: Round B UAT complete; gaps G-05-3a, G-05-3b and G-05-4 reconciled as resolved
-state_head: e4349afb3b8a49bc91834199d7f50e6fbd3a10b3
+last_activity_desc: Round C planned (05-38..05-54); next is /gsd-execute-phase 5
+state_head: 524e44e4461e69615858a464855bd0575d55eac2
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 207
+  total_plans: 224
   completed_plans: 207
   percent: 50
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 05 (M4 — Product features) — gap round executed
-Plan: 37 of 37
-Status: Round A (05-01..05-20), Round B (05-21..05-33, store) and the Round B UAT gap round (05-34..05-37) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Gap round Complete: UI-06 (05-37, case 1: the maintainer's T1, T2, T3 hovers passed); gaps G-05-3a and G-05-3b closed on screen, G-05-4 closed as legacy behaviour by a docs note (05-36)
-Last activity: 2026-12-08 - `/gsd-verify-work 5` resumed: the three Round B UAT gaps reconciled as resolved by the gap round (05-36, 05-37), 05-UAT.md complete (2 passed, 2 issues resolved)
-Next step: `/gsd-plan-phase 5` → "Add more plans" plans Round C. The Round B UAT is complete (05-UAT.md, d4926733): G-05-3a and G-05-3b resolved by 05-37, G-05-4 by 05-36; the maintainer chose no new on-screen test, so the Display Preferences row tooltip in Arabic and Hebrew ("resolution, title" as one left-to-right chunk, monitor name at the right end) stays proven by its machine test only. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Phase: 5 (M4 — Product features) — READY TO EXECUTE
+Plan: 37 of 54 (Round C, 05-38..05-54, planned 2026-12-08, not executed)
+Status: Round A (05-01..05-20), Round B (05-21..05-33, store) and the Round B UAT gap round (05-34..05-37) executed; Round C (themes: THEM-01..05, FMT-04, LIB-07 complete in Round C; LIB-05 and UI-04 partial) planned as 05-38..05-54, one plan per wave (waves 38..54); Rounds D–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01)
+Last activity: 2026-12-08 - `/gsd-plan-phase 5` planned Round C: 17 plans after the maintainer's up-front answers (fork patch for browser link drops, one real Soferity upload, the two-way C# archive proof) and the planner's confirm list (zip 9.9.0, the gpui-pre-windows patch as a second crate in Taiizor/gpui-pre, every deviation as recommended, the live Recycle Bin test, the C9 RTL eye check), all recorded in 05-CONTEXT D-01; checks: one haiku pass, a 7-group content pass, two revisions, a narrow fix check and a final four-item fix
+Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
@@ -592,6 +592,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-35: Library and Store tab tooltips go through text_tooltip; paths, argument values and the user agent through own_direction_tooltip
 - [Phase 05]: 05-36: Restore Default button on a text_tooltip wrapper (uk label 263 px as a component tooltip); the other 13 component tooltips keep their own tooltip behind a // tooltip: <key> marker, measured in 25 languages
 - [Phase 05]: 05-37: UI-06 Complete by case 1; tooltip check T1, T2, T3 passed on a release build (G-05-3a, G-05-3b seen closed)
+- [Phase 05]: Round C planned (2026-12-08): 05-38..05-54 (waves 38..54) for themes (THEM-01..05, FMT-04, LIB-07; LIB-05 partial until Round D, UI-04 partial), threat IDs T-05-80..T-05-113; maintainer decisions recorded in 05-CONTEXT D-01 "Round C scope" and its "Planner confirmations (2026-12-08)"
+- [Phase 05]: Round C coverage gate override (approved deferral, 05-CONTEXT D-01): the requirements of Rounds D–E (SVC-01..05, SVC-07, SVC-08; SVC-06, UI-04 and TRAY-02 partial) and their 12 CONTEXT decisions (D-04, D-06, D-07, D-11, D-12, D-14, D-21, D-28..D-31, D-34) are deferred to their round, not dropped; every Round C requirement and decision (D-25, D-26, D-27, the D-01 Round C bullets) is covered
 
 ### Pending Todos
 
