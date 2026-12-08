@@ -245,7 +245,7 @@ impl Header {
                 Button::new("settings-back")
                     .ghost()
                     .icon(theme::flip_icon(IconName::ArrowLeft))
-                    .tooltip(back_tip.clone())
+                    .tooltip(back_tip.clone()) // tooltip: Portal.MainWindow.MenuBackTip
                     .accessibility_label(back_tip)
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(HeaderEvent(Mode::Library)))),
             )
@@ -346,7 +346,7 @@ impl Header {
                         Button::new("theme-toggle")
                             .ghost()
                             .icon(icon)
-                            .tooltip(toggle_tip.clone())
+                            .tooltip(toggle_tip.clone()) // tooltip: Portal.MainWindow.MenuLightTip Portal.MainWindow.MenuDarkTip
                             .accessibility_label(toggle_tip)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
                                 this.link.send(PortalRequest::Change(SettingChange::ThemeMode(target)));
@@ -356,7 +356,7 @@ impl Header {
                         Button::new("premium")
                             .ghost()
                             .icon(IconName::Crown)
-                            .tooltip(premium_tip.clone())
+                            .tooltip(premium_tip.clone()) // tooltip: Portal.MainWindow.MenuPremiumStoreTip
                             .accessibility_label(premium_tip)
                             .on_click(|_, _, cx| dialogs::open_link(PREMIUM_URL, cx)),
                     )
@@ -370,7 +370,7 @@ impl Header {
                                     Button::new("display-preferences")
                                         .ghost()
                                         .icon(IconName::Monitor)
-                                        .tooltip(display_tip.clone())
+                                        .tooltip(display_tip.clone()) // tooltip: Portal.MainWindow.MenuDisplayPreferencesTip
                                         .accessibility_label(display_tip)
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                             let display = this.display.clone();
@@ -383,7 +383,7 @@ impl Header {
                         Button::new("more")
                             .ghost()
                             .icon(IconName::EllipsisVertical)
-                            .tooltip(more_tip.clone())
+                            .tooltip(more_tip.clone()) // tooltip: Portal.MainWindow.MenuOtherOptionsTip
                             .accessibility_label(more_tip)
                             .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
                                 menu.item(
@@ -408,7 +408,7 @@ impl Header {
                                 Button::new("settings-gear")
                                     .ghost()
                                     .icon(IconName::Settings)
-                                    .tooltip(settings_tip.clone())
+                                    .tooltip(settings_tip.clone()) // tooltip: Portal.MainWindow.MenuSettingTip
                                     .accessibility_label(settings_tip)
                                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                         cx.emit(HeaderEvent(Mode::Library.enter_settings()));

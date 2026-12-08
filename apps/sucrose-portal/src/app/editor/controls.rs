@@ -925,7 +925,7 @@ impl PropertiesEditor {
                                 Button::new(("property-file-open", position))
                                     .ghost()
                                     .icon(IconName::FolderOpen)
-                                    .tooltip(tr("Property.FileDropDown.OpenTip"))
+                                    .tooltip(tr("Property.FileDropDown.OpenTip")) // tooltip: Property.FileDropDown.OpenTip
                                     .accessibility_label(tr("Property.FileDropDown.OpenTip"))
                                     .on_click(
                                         cx.listener(move |this, _, window, cx| this.pick_file(&open_key, window, cx)),
@@ -935,7 +935,7 @@ impl PropertiesEditor {
                                 Button::new(("property-file-delete", position))
                                     .ghost()
                                     .icon(IconName::Trash)
-                                    .tooltip(tr("Property.FileDropDown.DeleteTip"))
+                                    .tooltip(tr("Property.FileDropDown.DeleteTip")) // tooltip: Property.FileDropDown.DeleteTip
                                     .accessibility_label(tr("Property.FileDropDown.DeleteTip"))
                                     .disabled(!has_selection)
                                     .on_click(cx.listener(move |this, _, window, cx| {

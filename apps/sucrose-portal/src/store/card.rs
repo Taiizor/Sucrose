@@ -369,7 +369,7 @@ fn render_more(
                 .rounded_full()
                 .bg(black().opacity(0.55))
                 .icon(Icon::new(IconName::EllipsisVertical).text_color(white()))
-                .tooltip(tip.clone())
+                .tooltip(tip.clone()) // tooltip: Portal.MainWindow.MenuOtherOptionsTip
                 .accessibility_label(tip)
                 .opacity(0.)
                 .group_hover(group, |style| style.opacity(1.))

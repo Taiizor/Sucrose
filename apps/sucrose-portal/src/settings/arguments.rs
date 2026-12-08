@@ -549,7 +549,7 @@ impl ArgumentsEditor {
                     .icon(Icon::new(IconName::X))
                     .w(px(32.))
                     .h(px(32.))
-                    .tooltip(remove_tip.clone())
+                    .tooltip(remove_tip.clone()) // tooltip: Portal.WallpaperSettingPage.Arguments.Remove
                     .accessibility_label(remove_tip)
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {

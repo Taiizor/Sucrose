@@ -1302,7 +1302,7 @@ impl Render for GeneralPage {
                     Button::new("library-open")
                         .ghost()
                         .icon(IconName::FolderOpen)
-                        .tooltip(tip.clone())
+                        .tooltip(tip.clone()) // tooltip: Portal.GeneralSettingPage.PrivateLibrary.OpenFolder
                         .accessibility_label(tip)
                         .on_click(move |_, _, cx| cx.reveal_path(Path::new(&open_target)))
                 }),

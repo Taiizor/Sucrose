@@ -831,7 +831,7 @@ impl Render for PropertiesEditor {
                                     .w(px(32.))
                                     .h(px(32.))
                                     .icon(crate::theme::flip_icon(IconName::RotateCcw))
-                                    .tooltip(tr("Property.RestoreTip"))
+                                    .tooltip(tr("Property.RestoreTip")) // tooltip: Property.RestoreTip
                                     .accessibility_label(tr("Property.RestoreTip"))
                                     .disabled(!actions)
                                     .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
@@ -842,7 +842,7 @@ impl Render for PropertiesEditor {
                                     .w(px(32.))
                                     .h(px(32.))
                                     .icon(IconName::RefreshCw)
-                                    .tooltip(tr("Property.RefreshTip"))
+                                    .tooltip(tr("Property.RefreshTip")) // tooltip: Property.RefreshTip
                                     .accessibility_label(tr("Property.RefreshTip"))
                                     .disabled(!actions)
                                     .on_click(cx.listener(|this, _, _, cx| this.refresh_interface(cx))),
@@ -853,7 +853,7 @@ impl Render for PropertiesEditor {
                                     .w(px(32.))
                                     .h(px(32.))
                                     .icon(IconName::Trash)
-                                    .tooltip(tr("Property.DeleteTip"))
+                                    .tooltip(tr("Property.DeleteTip")) // tooltip: Property.DeleteTip
                                     .accessibility_label(tr("Property.DeleteTip"))
                                     .disabled(!actions)
                                     .on_click(cx.listener(|this, _, window, cx| this.ask_delete_copy(window, cx))),

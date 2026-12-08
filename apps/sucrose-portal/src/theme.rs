@@ -1956,6 +1956,251 @@ pub(crate) mod tests {
         );
     }
 
+    /// The helpers that build a text tooltip with its width, alignment and direction of its own (05-34).
+    const TOOLTIP_HELPERS: [&str; 4] = [
+        "text_tooltip(",
+        "text_tip(",
+        "own_direction_tooltip(",
+        "own_direction_tip(",
+    ];
+
+    /// The line comment that allows a component's own tooltip (gpui-component's Button or Checkbox `.tooltip(label)`, which takes a
+    /// string and has no width): `// tooltip: <key> [<key> ...]` names the translation keys of its label, at the end of the
+    /// `.tooltip(` line or alone on the line above it.
+    const TOOLTIP_MARKER: &str = "// tooltip:";
+
+    /// `line` without its trailing line comment (a `//` after a colon, as in a URL, is not a comment).
+    fn code_of(line: &str) -> &str {
+        let mut from = 0;
+        while let Some(found) = line[from..].find("//") {
+            let at = from + found;
+            if !line[..at].ends_with(':') {
+                return &line[..at];
+            }
+            from = at + 2;
+        }
+        line
+    }
+
+    /// The keys of the marker that belongs to line `at` of `lines`: a trailing marker comment on it, or a comment line
+    /// of the marker alone directly above it. Empty when there is none or it names no key.
+    fn marker_keys_of(lines: &[&str], at: usize) -> Vec<String> {
+        let own = lines[at].find(TOOLTIP_MARKER).map(|start| &lines[at][start..]);
+        let above = (at > 0)
+            .then(|| lines[at - 1].trim())
+            .filter(|line| line.starts_with(TOOLTIP_MARKER));
+        own.or(above)
+            .map(|marker| {
+                marker[TOOLTIP_MARKER.len()..]
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The text of the argument of the `.tooltip(` call whose argument starts at byte `column` of line `at`, up to the
+    /// matching closing parenthesis, across lines; comments are left out and the parentheses inside a string do not count.
+    fn tooltip_argument(lines: &[&str], at: usize, column: usize) -> String {
+        let mut depth = 1_usize;
+        let mut argument = String::new();
+        let mut in_string = false;
+        let mut escaped = false;
+        for (number, line) in lines.iter().enumerate().skip(at) {
+            if number > at && line.trim().starts_with("//") {
+                continue;
+            }
+            let code = code_of(line);
+            let code = if number == at { &code[column..] } else { code };
+            for character in code.chars() {
+                if in_string {
+                    argument.push(character);
+                    if escaped {
+                        escaped = false;
+                    } else if character == '\\' {
+                        escaped = true;
+                    } else if character == '"' {
+                        in_string = false;
+                    }
+                    continue;
+                }
+                match character {
+                    '"' => in_string = true,
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return argument;
+                        }
+                    }
+                    _ => {}
+                }
+                argument.push(character);
+            }
+            argument.push('\n');
+        }
+        argument
+    }
+
+    /// The lines of `text` (1-based, a comment line is not looked at) that build a text tooltip in place: gpui-component's
+    /// `Tooltip` used or imported, or a `.tooltip(` call with an argument that builds through none of the [`TOOLTIP_HELPERS`] and
+    /// carries no marker naming a key. A call without an argument (`reason.tooltip()`) is a method of the Portal, not a tooltip.
+    fn plain_tooltip_lines(text: &str) -> Vec<(usize, &str)> {
+        const CALL: &str = ".tooltip(";
+        let lines: Vec<&str> = text.lines().collect();
+        let mut found = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            if line.trim().starts_with("//") {
+                continue;
+            }
+            let code = code_of(line);
+            let component = code.contains("Tooltip::") || code.contains("tooltip::Tooltip");
+            let plain = code.match_indices(CALL).any(|(column, _)| {
+                let argument = tooltip_argument(&lines, at, column + CALL.len());
+                !argument.trim().is_empty()
+                    && !TOOLTIP_HELPERS.iter().any(|helper| argument.contains(helper))
+                    && marker_keys_of(&lines, at).is_empty()
+            });
+            if component || plain {
+                found.push((at + 1, *line));
+            }
+        }
+        found
+    }
+
+    /// The keys of every marker of `text`, in order: the markers that belong to a `.tooltip(` line.
+    fn tooltip_marker_keys(text: &str) -> Vec<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().starts_with("//") && code_of(line).contains(".tooltip("))
+            .flat_map(|(at, _)| marker_keys_of(&lines, at))
+            .collect()
+    }
+
+    /// The marked keys of the Portal's views (every source but this file), each once, sorted.
+    fn component_tooltip_keys() -> Vec<String> {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        let mut keys = Vec::new();
+        for file in files {
+            if file
+                .strip_prefix(&source)
+                .is_ok_and(|relative| relative == std::path::Path::new("theme.rs"))
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("a source file reads");
+            keys.extend(tooltip_marker_keys(&text));
+        }
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    #[test]
+    fn tooltip_scan_flags_plain_tooltips_and_reads_the_markers() {
+        for hit in [
+            "let tip = Tooltip::new(text);",
+            "use gpui_component::tooltip::Tooltip;",
+            ".tooltip(|window, cx| Tooltip::new(x).build(window, cx))",
+            ".tooltip(help)",
+            ".tooltip(label.clone())",
+            ".tooltip(label.clone()) // tooltip:",
+            "// tooltip:\n.tooltip(label.clone())",
+            ".tooltip(move |window, cx| {\n    note();\n    plain(x).build(window, cx)\n})",
+        ] {
+            assert_eq!(
+                plain_tooltip_lines(hit).len(),
+                1,
+                "{hit:?} is a tooltip built in place or without a measured label"
+            );
+        }
+        let source = "fn a() {}\n\
+            let one = x\n\
+            .tooltip(help)\n\
+            .tooltip(text_tooltip(y));\n";
+        assert_eq!(plain_tooltip_lines(source), vec![(3, ".tooltip(help)")]);
+        for pass in [
+            ".tooltip(text_tooltip(x))",
+            ".tooltip(own_direction_tooltip(&help))",
+            ".tooltip(move |window, cx| {\n    note();\n    text_tip(x).build(window, cx)\n})",
+            ".tooltip(move |window, cx| {\n    // a comment line with ) in it\n    own_direction_tip(&x).build(window, cx)\n})",
+            ".tooltip(back_tip.clone()) // tooltip: Portal.MainWindow.MenuBackTip",
+            "// tooltip: Portal.MainWindow.MenuBackTip\n.tooltip(back_tip.clone())",
+            ".tooltip(toggle_tip.clone()) // tooltip: Portal.MainWindow.MenuLightTip Portal.MainWindow.MenuDarkTip",
+            "let reason = DisabledReason::Selected.tooltip();",
+            "reason.tooltip().as_ref()",
+            "// .tooltip(help) in a comment",
+            "/// builds Tooltip::new in a doc comment",
+            "let url = \"https://example.invalid\"; .tooltip(text_tooltip(url))",
+        ] {
+            assert!(
+                plain_tooltip_lines(pass).is_empty(),
+                "{pass:?} builds its tooltip through a helper or carries a marker"
+            );
+        }
+        let marked = ".tooltip(a) // tooltip: One.Key\n\
+            // tooltip: Two.Key Three.Key\n\
+            .tooltip(b)\n\
+            .tooltip(text_tooltip(c))\n\
+            // tooltip: Four.Key\n\
+            let no_call = 1;\n\
+            // .tooltip(d) // tooltip: Five.Key\n";
+        assert_eq!(
+            tooltip_marker_keys(marked),
+            vec!["One.Key", "Two.Key", "Three.Key"],
+            "the keys of the markers of a tooltip line, in order"
+        );
+    }
+
+    /// Every text tooltip of the Portal is built through [`text_tooltip`] or one of its three siblings, which give it the width of
+    /// 260 px, the alignment and the direction (G-05-3a, G-05-3b). A plain tooltip is not told by any bounds test, so the
+    /// call sites are scanned, like the directional icons: gpui-component's `Tooltip` used outside this file, or a
+    /// `.tooltip(` call that builds through none of the helpers, fails. A component's own tooltip with a short translated
+    /// label (a Button's `.tooltip(label)`) is allowed with a marker naming the key of the label; the width test measures
+    /// every marked key in the 25 languages.
+    #[test]
+    fn no_text_tooltip_outside_theme_text_tip() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        assert!(files.len() > 20, "the scan found the Portal sources");
+        let mut hits = Vec::new();
+        for file in files {
+            let relative = file
+                .strip_prefix(&source)
+                .expect("under the source folder")
+                .to_string_lossy()
+                .replace('\\', "/");
+            // This file builds the helpers and names the markers.
+            if relative == "theme.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("a source file reads");
+            for (number, line) in plain_tooltip_lines(&text) {
+                hits.push(format!("{relative}:{number}: {}", line.trim()));
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "text tooltips built in place (use theme::text_tooltip, or own_direction_tooltip for a theme text; a component's own tooltip with a short translated label needs `{TOOLTIP_MARKER} <key>`):\n{}",
+            hits.join("\n")
+        );
+        let keys = component_tooltip_keys();
+        assert!(keys.len() >= 14, "the markers name at least 14 keys: {keys:?}");
+        speak("en");
+        for key in &keys {
+            assert_ne!(
+                crate::i18n::tr(key).as_ref(),
+                key.as_str(),
+                "{key}: a marker names a key the English locale does not resolve"
+            );
+        }
+    }
+
     #[test]
     fn theme_file_parses_as_a_gpui_component_theme_set() {
         let set: gpui_kit::component::ThemeSet = serde_json::from_str(SUCROSE_THEMES).expect("a ThemeSet");
