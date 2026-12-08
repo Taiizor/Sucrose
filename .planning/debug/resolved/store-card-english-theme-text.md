@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "D2 İngilizce tema metni: Mağaza kartı temanın Localization verisini okumuyor; Türkçe arayüzde başlık ve açıklama İngilizce kalıyor. C# kartı LocalizationConverter ile çeviriyordu. (Round B checkpoint 05-33, finding D2)"
 created: 2026-12-07T23:34:47.316Z
-updated: 2026-12-08T00:42:28.894Z
+updated: 2026-12-08T00:50:13.692Z
 goal: find_and_fix
 ---
 
@@ -11,7 +11,7 @@ goal: find_and_fix
 hypothesis: CONFIRMED - sucrose-core library::display_title/display_description select the theme's Localization entry for the hard-coded `CURRENT_LANGUAGE = "EN"`, so no card (store or library) ever sees the Portal's UI language
 test: RED step - give the helpers a language parameter while the body still uses the constant, write core tests (title, description, Name sort in tr) and a store view test (card text in tr, then a live switch), run them and see them fail; GREEN step - use the parameter
 expecting: RED: the tr assertions fail with the English/base text; GREEN: they pass and the rest of sucrose-core and sucrose-portal stays green
-next_action: maintainer glance at the Turkish Store page of the release build (CHECKPOINT human-verify): System (Sistem) category cards read in Turkish; then commit the session and archive
+next_action: none - the maintainer confirmed the fix ("Türkçe görünüyor"); session archived to .planning/debug/resolved/
 bug_class: Bohrbug (deterministic: a constant)
 reasoning_checkpoint:
   hypothesis: "Store cards (and library cards) show the base/English title and description in a Turkish Portal because display_title/display_description in crates/sucrose-core/src/library.rs match Localization keys against the constant CURRENT_LANGUAGE = \"EN\" (a Phase 3 placeholder, 'the language setting arrives with UI-06') and no caller passes the UI language"
@@ -119,6 +119,11 @@ started: Never worked: store page new in Phase 5 Round B (05-21..05-32); first s
   found: commit 4547b7eb "fix(store): show theme titles and descriptions in the Portal's language" (5 files, +305 -76); working tree clean
   implication: ready for the maintainer glance; the Store categories row of FEATURES says the look is pending
 
+- timestamp: 2026-12-08T00:50:13.692Z
+  checked: maintainer look at the Turkish Store page (CHECKPOINT human-verify), run by the orchestrator - release build of 4547b7eb on SUCROSE_DATA_DIR=target/collation-check (Culture TR, General.TelemetryData=false); the old Log folder moved to target/collation-check/Log.prev-collation first; no Sucrose process before the start; focused Portal started about 00:44:15Z (it started the service itself)
+  found: "maintainer answer (verbatim option): \"Türkçe görünüyor\" (= \"It shows in Turkish\"): cards with a TR Localization entry, e.g. Batarya İzleyici and Zen Bahçesi, show the Turkish title and description. Portal log: language applied code=tr direction=Ltr source=os (00:44:19Z); store index loaded categories=65 wallpapers=3230; 4 page shown lines (store pages); 0 ERROR or panicked lines in the Portal and Service logs; Service log 0 post sent lines. Unplanned: at 00:45:54Z the maintainer clicked a store card: Portal store install asked for, Service store install started key=icExNxzzIKGhRoy23ZBJR9eKg, download post skipped telemetry=off (no real Download post), store install done folder=icExNxzzIKGhRoy23ZBJR9eKg, theme used kind=Some(Web) transition=Restart renderers=1; the theme went into the scratch library target/round-b/Library only, and the orchestrator restored Library.Selected in target/collation-check/Setting/Sucrose.json to gif-anim (scratch only). Stop: taskkill /IM sucrose-portal.exe (close signal), then taskkill /F /IM sucrose.exe ended the service and the five renderer/CEF processes of the Web theme; no Sucrose process left"
+  implication: the fix holds in the real Portal (the falsification test is not met: a card with a TR entry reads Turkish, e.g. Zen Bahçesi); the unplanned install is legacy behaviour (a click on an idle card installs), not a defect of this session; session resolved
+
 
 ## Resolution
 
@@ -131,6 +136,6 @@ verification:
   adjacent_tests: { result: pass, suites_run: ["cargo test --workspace --no-fail-fast: 3377 passed, 0 failed", "cargo clippy --workspace --all-targets -- -D warnings: clean", "cargo fmt --all"] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true }
   guardrail_verdict: accepted
-  human_verify: pending (maintainer glance at the Turkish Store page)
+  human_verify: pass (maintainer, 2026-12-08, release build of 4547b7eb, Turkish Portal on scratch data target/collation-check: "Türkçe görünüyor" = "It shows in Turkish"; cards with a TR Localization entry such as Batarya İzleyici and Zen Bahçesi show the Turkish title and description)
 oracle_type: specified (legacy LocalizationConverter.Convert: the entry whose key equals the UI culture ignoring case, else the base texts; legacy Sort keys by TitleConvert)
 files_changed: [crates/sucrose-core/src/library.rs, crates/sucrose-core/tests/library.rs, apps/sucrose-portal/src/store/mod.rs, apps/sucrose-portal/src/library/mod.rs, docs/FEATURES.md]
