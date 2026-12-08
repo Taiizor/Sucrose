@@ -39,6 +39,7 @@ pub mod geometry;
 pub mod icon;
 pub mod input;
 pub mod layout;
+mod local_time;
 pub mod userinit;
 
 pub use app::{AppWindow, AppWindowError};
@@ -51,6 +52,7 @@ pub use autostart::{
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
+pub use local_time::local_date_time;
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 pub use userinit::ElevatedVerb;

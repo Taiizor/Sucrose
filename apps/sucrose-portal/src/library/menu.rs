@@ -1,0 +1,691 @@
+//! The library card menu (LIB-05, UI-SPEC "Library card menu"): it opens on a right click at the pointer, from the More button
+//! of the card and with Shift+F10 or the Menu key while the card has the focus.
+//!
+//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder. The items
+//! of the later Round C plans (Share Theme, Edit Theme, Delete Theme), of Round D (Add to Cycle, Remove from Cycle) and of
+//! Round F (Lock Screen) join when the plan that backs them lands; no disabled placeholder stands for them.
+//!
+//! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
+//! Closed, Paused, Unavailable) and the reason as a tooltip, and a choice goes through the same handler as a click on the card.
+//! Customize is enabled exactly when the card draws its Customize icon, and otherwise stays visible with its reason.
+//! Review Theme and Show in Folder read the library only and work while the service is away.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+};
+use gpui_kit::*;
+
+use super::card::{CardUse, CustomizeHandler, UseHandler};
+use crate::{
+    i18n::tr,
+    theme::{Mirror as _, text_tooltip},
+};
+
+/// What a menu item that is not Use or Customize does.
+pub type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What the two items that belong to the library page and not to the card do.
+pub struct MenuActions {
+    /// Review Theme: opens the Theme Review dialog of the card's theme.
+    pub on_review: ActionHandler,
+    /// Show in Folder: opens the theme's folder in the OS file manager.
+    pub on_folder: ActionHandler,
+}
+
+/// Everything the menu of one card needs, shared by the right click menu and the More button.
+pub(super) struct MenuSpec {
+    /// The position of the card, for element ids.
+    pub index: usize,
+    /// Whether Use works on the card and, when it does not, why.
+    pub state: CardUse,
+    /// Use: the same handler a click on the card runs; it checks again whether Use is allowed.
+    pub on_use: UseHandler,
+    /// Customize: present exactly when the card draws its Customize icon.
+    pub customize: Option<CustomizeHandler>,
+    /// Review Theme and Show in Folder.
+    pub actions: MenuActions,
+}
+
+/// The label of Use: the plain word, or the word with the suffix of the reason it is unavailable.
+fn use_label(state: CardUse) -> SharedString {
+    match state {
+        CardUse::Enabled => tr("Portal.LibraryCard.MenuUse"),
+        CardUse::Disabled(reason) => reason.menu_label(),
+    }
+}
+
+/// One item drawn as an element, so the view tests find it by its mark. The element carries its tooltip: the reason an item is
+/// unavailable, else its own label, which shows the whole text of a label the menu width cuts.
+fn item(
+    id: &'static str,
+    index: usize,
+    label: SharedString,
+    tip: Option<SharedString>,
+    icon: IconName,
+    enabled: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    let accessible = label.clone();
+    let tip = tip.unwrap_or_else(|| label.clone());
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .id((id, index))
+            .debug_selector(move || format!("{id}-{index}"))
+            .w_full()
+            .truncate()
+            .child(label.clone())
+            .tooltip(text_tooltip(tip.clone()))
+    })
+    .icon(icon)
+    .accessibility_label(accessible)
+    .disabled(!enabled)
+    .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// The card menu: Review Theme, Use, Customize and Show in Folder, in the order of the UI-SPEC.
+pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec) -> PopupMenu {
+    let index = spec.index;
+    let on_review = Rc::clone(&spec.actions.on_review);
+    let on_folder = Rc::clone(&spec.actions.on_folder);
+    let on_use = Rc::clone(&spec.on_use);
+    let customize = spec.customize.clone();
+    let use_tip = match spec.state {
+        CardUse::Enabled => None,
+        CardUse::Disabled(reason) => Some(reason.tooltip()),
+    };
+    let customize_tip = customize.is_none().then(|| tr("Portal.LibraryCard.CustomizeNone"));
+    menu.min_w(px(200.))
+        .max_w(px(280.))
+        .item(item(
+            "library-menu-review",
+            index,
+            tr("Portal.LibraryCard.MenuReview"),
+            None,
+            IconName::Eye,
+            true,
+            move |window, cx| on_review(window, cx),
+        ))
+        .separator()
+        .item(item(
+            "library-menu-use",
+            index,
+            use_label(spec.state),
+            use_tip,
+            IconName::Play,
+            spec.state.is_enabled(),
+            move |window, cx| on_use(window, cx),
+        ))
+        .item(item(
+            "library-menu-customize",
+            index,
+            tr("Portal.LibraryCard.MenuCustomize"),
+            customize_tip,
+            IconName::SlidersHorizontal,
+            customize.is_some(),
+            move |window, cx| {
+                if let Some(customize) = &customize {
+                    customize(window, cx);
+                }
+            },
+        ))
+        .separator()
+        .item(item(
+            "library-menu-folder",
+            index,
+            tr("Portal.LibraryCard.MenuFind"),
+            None,
+            IconName::FolderOpen,
+            true,
+            move |window, cx| on_folder(window, cx),
+        ))
+}
+
+/// The More button: a 32 px hit area at the top end edge holding a 28 px circle, the outermost control of the end cluster. It
+/// shows while the card is hovered or has the focus, opens the card menu below it aligned to the end edge, and its click is
+/// its own: it never starts Use.
+pub(super) fn render_more(spec: &Rc<MenuSpec>, group: SharedString) -> Div {
+    let index = spec.index;
+    let tip = tr("Portal.LibraryCard.MoreTip");
+    let spec = Rc::clone(spec);
+    div()
+        .debug_selector(move || format!("library-more-{index}"))
+        .absolute()
+        .top(px(8.))
+        .inset_end(px(8.))
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Button::new(("library-card-more", index))
+                .ghost()
+                .small()
+                .rounded_full()
+                .bg(black().opacity(0.55))
+                .icon(Icon::new(IconName::EllipsisVertical).text_color(white()))
+                .tooltip(tip.clone()) // tooltip: Portal.LibraryCard.MoreTip
+                .accessibility_label(tip)
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.))
+                .focus_visible(|style| style.opacity(1.))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| card_menu(menu, &spec)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, time::Duration};
+
+    use crossbeam_channel::Receiver;
+    use gpui_kit::{
+        AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, base::Root,
+        px, size,
+    };
+    use sucrose_core::{
+        language::{Language, Source},
+        theme::WallpaperType,
+    };
+    use sucrose_ipc::portal::{EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState};
+
+    use crate::{
+        i18n::{self, test_log},
+        ipc::ServiceLink,
+        library::{LibraryView, card::DisabledReason},
+        theme,
+    };
+
+    /// A scratch library folder, removed again when it goes out of scope.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("sucrose-library-menu-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("a scratch library");
+            Self(dir)
+        }
+
+        /// A theme folder of `kind` (the legacy type number) with the files its description names.
+        fn theme(&self, folder: &str, title: &str, kind: u8, source: &str) -> PathBuf {
+            let dir = self.0.join(folder);
+            fs::create_dir_all(&dir).expect("a theme folder");
+            let info = format!(
+                r#"{{"AppVersion":"1.0.0.0","Title":"{title}","Thumbnail":"t.png","Preview":"p.gif","Type":{kind},"Source":"{source}"}}"#
+            );
+            fs::write(dir.join("SucroseInfo.json"), info).expect("the theme description");
+            for file in ["t.png", "p.gif", source] {
+                fs::write(dir.join(file), b"").expect("a file of the theme");
+            }
+            dir
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The folders the library shows in the tests.
+    const WEB: &str = "q7Zk2mXw9Lb4Rt6Yp1Vc8Nd3A";
+    const APP: &str = "w3Hn5vBt8Qe1Zk4Ys7Pm2Lc6D";
+
+    /// The report of a machine where mpv and CEF are installed: Video and Web play, an Application theme does not.
+    fn ready() -> EngineReportView {
+        EngineReportView {
+            engines: Vec::new(),
+            supported: vec![WallpaperType::Video, WallpaperType::Web],
+            playable: vec![WallpaperType::Video, WallpaperType::Web],
+            offered: Vec::new(),
+            fallbacks: Vec::new(),
+        }
+    }
+
+    fn runtime(selected: Option<&str>) -> RuntimeState {
+        RuntimeState {
+            selected: selected.map(str::to_owned),
+            running: selected.is_some(),
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: true,
+            running_engines: Vec::new(),
+            displays: Vec::new(),
+        }
+    }
+
+    type Opened = Rc<RefCell<Vec<PathBuf>>>;
+
+    /// What a test window holds besides the window itself.
+    struct Rig {
+        _scratch: Scratch,
+        view: Entity<LibraryView>,
+        requests: Receiver<PortalRequest>,
+        opened: Opened,
+    }
+
+    /// A library window in English with a Web theme (Customize is offered) and an Application theme (it has no settings),
+    /// `connected` to the service or not and with `selected` playing.
+    fn library_window<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        connected: bool,
+        selected: Option<&str>,
+    ) -> (Rig, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::store::init);
+        cx.update(theme::install);
+        cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        let scratch = Scratch::new(tag);
+        scratch.theme(WEB, "Rain at Night", 2, "index.html");
+        scratch.theme(APP, "Rain Window", 5, "app.exe");
+        let settings = PortalSettings {
+            library_location: scratch.0.to_string_lossy().into_owned(),
+            library_pagination: 30,
+            culture: Some("EN".to_owned()),
+            ..PortalSettings::default()
+        };
+        let (link, requests) = ServiceLink::recording();
+        let slot: Rc<RefCell<Option<Entity<LibraryView>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| LibraryView::new(link, window, cx));
+            *handed.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = slot.borrow().clone().expect("the view was built with the window");
+        let opened: Opened = Rc::default();
+        let sink = opened.clone();
+        view.update(window, |view, cx| {
+            view.set_opener(move |path, _| sink.borrow_mut().push(path.to_path_buf()));
+            view.set_connected(connected, cx);
+            view.set_engines(ready(), cx);
+            view.set_runtime(runtime(selected), cx);
+            view.load(&settings, cx);
+        });
+        window.simulate_resize(size(px(1000.), px(700.)));
+        for _ in 0..3 {
+            draw(window);
+        }
+        (
+            Rig {
+                _scratch: scratch,
+                view,
+                requests,
+                opened,
+            },
+            window,
+        )
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// `debug_bounds` takes a name that lives for the whole run; the few names a test builds are leaked on purpose.
+    fn named(name: &str) -> &'static str {
+        Box::leak(name.to_owned().into_boxed_str())
+    }
+
+    fn has(window: &mut VisualTestContext, name: &str) -> bool {
+        window.debug_bounds(named(name)).is_some()
+    }
+
+    fn bounds(window: &mut VisualTestContext, name: &str) -> Bounds<Pixels> {
+        window
+            .debug_bounds(named(name))
+            .unwrap_or_else(|| panic!("the window has {name}"))
+    }
+
+    fn click_on(window: &mut VisualTestContext, name: &str) {
+        let at = bounds(window, name).center();
+        window.simulate_click(at, Modifiers::none());
+        draw(window);
+    }
+
+    fn right_click_on(window: &mut VisualTestContext, name: &str) {
+        let at = bounds(window, name).center();
+        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        draw(window);
+    }
+
+    /// The index of the card of `folder` on the page.
+    fn card_of(rig: &Rig, window: &mut VisualTestContext, folder: &str) -> usize {
+        rig.view.read_with(window, |view, _| {
+            view.themes
+                .iter()
+                .position(|theme| theme.folder == folder)
+                .expect("the library has the theme")
+        })
+    }
+
+    fn focus_card(rig: &Rig, window: &mut VisualTestContext, position: usize) {
+        let handle = rig.view.read_with(window, |view, _| view.focus[position].clone());
+        window.update(|window, cx| handle.focus(window, cx));
+        draw(window);
+    }
+
+    /// The folders the Portal asked the service to use.
+    fn asked_uses(rig: &Rig) -> Vec<String> {
+        rig.requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::Use { folder } => Some(folder),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The position of the card of `folder` among the cards drawn, which is what the focus handles count.
+    fn position_of(rig: &Rig, window: &mut VisualTestContext, folder: &str) -> usize {
+        rig.view.read_with(window, |view, _| {
+            view.visible
+                .iter()
+                .position(|&index| view.themes[index].folder == folder)
+                .expect("the card is shown")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_opens_on_right_click_more_and_the_menu_key(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "open", true, None);
+        let card = card_of(&rig, window, WEB);
+        let (item, card_name, more) = (
+            format!("library-menu-review-{card}"),
+            format!("library-card-{card}"),
+            format!("library-more-{card}"),
+        );
+        let _ = asked_uses(&rig);
+        assert!(!has(window, &item), "no menu before it is asked for");
+        assert!(has(window, &more), "every card has the More button");
+
+        right_click_on(window, &card_name);
+        assert!(has(window, &item), "the right click opened the menu");
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!has(window, &item), "Escape closed it");
+
+        click_on(window, &more);
+        assert!(has(window, &item), "the More button opened the same menu");
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!has(window, &item));
+
+        let position = position_of(&rig, window, WEB);
+        focus_card(&rig, window, position);
+        window.simulate_keystrokes("shift-f10");
+        draw(window);
+        assert!(has(window, &item), "Shift+F10 opened the menu of the focused card");
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!has(window, &item));
+
+        focus_card(&rig, window, position);
+        window.simulate_keystrokes("menu");
+        draw(window);
+        assert!(has(window, &item), "the Menu key opened it too");
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        assert!(
+            asked_uses(&rig).is_empty(),
+            "opening the menu, from More or elsewhere, never starts Use"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_lists_review_use_customize_and_show_in_folder_in_order(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "order", true, None);
+        let card = card_of(&rig, window, WEB);
+        right_click_on(window, &format!("library-card-{card}"));
+
+        let top =
+            |window: &mut VisualTestContext, name: &str| bounds(window, &format!("library-menu-{name}-{card}")).top();
+        let (review, use_, customize, folder) = (
+            top(window, "review"),
+            top(window, "use"),
+            top(window, "customize"),
+            top(window, "folder"),
+        );
+        assert!(
+            review < use_ && use_ < customize && customize < folder,
+            "the UI-SPEC order"
+        );
+        // A separator stands after Review Theme and after Customize: the gaps there are larger than between Use and Customize.
+        assert!(use_ - review > customize - use_, "a separator after Review Theme");
+        assert!(folder - customize > customize - use_, "a separator after Customize");
+        for later in ["share", "edit", "delete", "cycle-add", "cycle-remove", "lock"] {
+            assert!(
+                !has(window, &format!("library-menu-{later}-{card}")),
+                "no placeholder for {later}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_use_and_customize_follow_the_card(cx: &mut TestAppContext) {
+        // A Web theme that plays now: Use is Use (Selected) and sends nothing.
+        let (rig, window) = library_window(cx, "selected", true, Some(WEB));
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_uses(&rig);
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-use-{card}"));
+        assert!(asked_uses(&rig).is_empty(), "Use (Selected) is disabled");
+        assert_eq!(
+            DisabledReason::Selected.menu_label().to_string(),
+            "Use (Selected)",
+            "its label carries the legacy suffix"
+        );
+        // Customize is offered for a Web theme: the choice asks the app to open the editor.
+        let customized = Rc::new(RefCell::new(Vec::new()));
+        let sink = customized.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&rig.view, move |_, event: &crate::library::Customize, _| {
+                sink.borrow_mut().push(event.0.clone());
+            })
+        });
+        window.simulate_keystrokes("escape");
+        draw(window);
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-customize-{card}"));
+        assert_eq!(
+            *customized.borrow(),
+            [WEB],
+            "Customize from the menu is the icon's Customize"
+        );
+
+        // A theme without settings: Customize stays, disabled, with its reason.
+        let app = card_of(&rig, window, APP);
+        window.simulate_keystrokes("escape");
+        draw(window);
+        right_click_on(window, &format!("library-card-{app}"));
+        assert!(
+            has(window, &format!("library-menu-customize-{app}")),
+            "Customize stays visible"
+        );
+        test_log::start();
+        let at = bounds(window, &format!("library-menu-customize-{app}")).center();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = test_log::take();
+        assert!(
+            log.iter()
+                .any(|(key, text)| key == "tooltip" && text.contains("This wallpaper doesn't offer any settings.")),
+            "the reason is the tooltip: {log:?}"
+        );
+        click_on(window, &format!("library-menu-customize-{app}"));
+        assert_eq!(customized.borrow().len(), 1, "a disabled Customize does nothing");
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_use_sends_use_like_a_click_on_the_card(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "use", true, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_uses(&rig);
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-use-{card}"));
+        assert_eq!(asked_uses(&rig), [WEB], "Use from the menu is Use from the card");
+        assert!(
+            !has(window, &format!("library-menu-use-{card}")),
+            "choosing the item closed the menu"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_while_disconnected_keeps_review_and_show_in_folder(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "offline", false, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_uses(&rig);
+        right_click_on(window, &format!("library-card-{card}"));
+        assert!(has(window, &format!("library-menu-use-{card}")), "the menu opens");
+        click_on(window, &format!("library-menu-use-{card}"));
+        assert!(asked_uses(&rig).is_empty(), "Use (Unavailable) is disabled");
+        assert_eq!(
+            DisabledReason::Unavailable.menu_label().to_string(),
+            "Use (Unavailable)"
+        );
+        // Show in Folder needs no service: the folder the scan listed is handed to the open call.
+        click_on(window, &format!("library-menu-folder-{card}"));
+        let expected = rig._scratch.0.join(WEB);
+        assert_eq!(*rig.opened.borrow(), [expected], "the folder of the theme is opened");
+        // Review Theme needs no service either.
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-review-{card}"));
+        window.run_until_parked();
+        assert!(has(window, "review-title"), "Review Theme opened the dialog");
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_one_choice_opens_one_dialog_and_one_folder(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (rig, window) = library_window(cx, "double", true, None);
+        let card = card_of(&rig, window, WEB);
+
+        right_click_on(window, &format!("library-card-{card}"));
+        let at = bounds(window, &format!("library-menu-folder-{card}")).center();
+        window.simulate_click(at, Modifiers::none());
+        window.simulate_click(at, Modifiers::none());
+        draw(window);
+        assert_eq!(rig.opened.borrow().len(), 1, "the second click found the menu closed");
+
+        right_click_on(window, &format!("library-card-{card}"));
+        let at = bounds(window, &format!("library-menu-review-{card}")).center();
+        window.simulate_click(at, Modifiers::none());
+        window.simulate_click(at, Modifiers::none());
+        draw(window);
+        window.executor().advance_clock(Duration::from_secs(1));
+        draw(window);
+        assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+        window.simulate_keystrokes("escape");
+        window.executor().advance_clock(Duration::from_secs(1));
+        draw(window);
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "one Escape closed the only dialog"
+        );
+        assert!(asked_uses(&rig).is_empty());
+    }
+
+    /// A window root that shows one 240 px card with its menu, Customize icon and the red pill.
+    struct MenuHost {
+        focus: gpui_kit::FocusHandle,
+    }
+
+    impl gpui_kit::Render for MenuHost {
+        fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use crate::library::card::{CardData, CardUse, Thumb, render_card};
+            use gpui_kit::{ParentElement as _, Styled as _, div};
+            let data = CardData {
+                index: 0,
+                title: "Rain".into(),
+                description: None,
+                thumb: Thumb::Failed,
+                needs_newer_app: false,
+                selected: false,
+                badges: Vec::new(),
+                pending: false,
+                state: CardUse::Enabled,
+                focus: self.focus.clone(),
+                on_use: Rc::new(|_, _| {}),
+                on_arrow: Rc::new(|_, _, _| {}),
+                preview: None,
+                preview_hide: false,
+                on_hover: Rc::new(|_, _, _| {}),
+                customize: Some(Rc::new(|_, _| {})),
+                menu: Some(super::MenuActions {
+                    on_review: Rc::new(|_, _| {}),
+                    on_folder: Rc::new(|_, _| {}),
+                }),
+            };
+            div().w(px(240.)).h(px(300.)).child(render_card(data, px(240.), cx))
+        }
+    }
+
+    /// The bounds of the More button, the Customize icon and the Review Theme item (menu opened by a right click at the card's
+    /// centre) of a 240 px card drawn in the language of `code`, with the point the menu opened at.
+    fn menu_parts(cx: &mut TestAppContext, code: &str) -> ([Bounds<Pixels>; 3], gpui_kit::Point<Pixels>) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| {
+            i18n::apply_language(
+                Language::from_code(code).expect("one of the 25 languages"),
+                Source::Settings,
+                cx,
+            )
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|cx| MenuHost {
+                focus: cx.focus_handle(),
+            });
+            Root::new(host, window, cx)
+        });
+        window.simulate_resize(size(px(600.), px(500.)));
+        draw(window);
+        let (more, customize) = (bounds(window, "library-more-0"), bounds(window, "card-customize"));
+        let at = bounds(window, "library-card-0").center();
+        right_click_on(window, "library-card-0");
+        let review = bounds(window, "library-menu-review-0");
+        ([more, customize, review], at)
+    }
+
+    #[gpui_kit::test]
+    fn rtl_library_menu_and_more_button_mirror(cx: &mut TestAppContext) {
+        let near = |value: Pixels, expected: f32| (f32::from(value) - expected).abs() < 0.5;
+        // UI-SPEC Library card: More is the outermost control of the end cluster, 8 px inside the 1 px border; Customize sits
+        // right next to it (32 px further in).
+        let ([more, customize, review], at) = menu_parts(cx, "EN");
+        assert!(near(more.right(), 231.), "English: More at the right: {more:?}");
+        assert!(
+            near(customize.right(), 199.),
+            "English: Customize left of More: {customize:?}"
+        );
+        assert!(
+            review.left() > at.x,
+            "English: the label follows the icon, right of the pointer {review:?} {at:?}"
+        );
+        for code in ["AR", "HE"] {
+            let ([more, customize, review], at) = menu_parts(cx, code);
+            assert!(near(more.left(), 9.), "{code}: More at the top left: {more:?}");
+            assert!(
+                near(customize.left(), 41.),
+                "{code}: Customize right of More: {customize:?}"
+            );
+            // The menu mirrors with the language: it opens toward the start edge of the pointer, and its label follows the
+            // icon on the other side, so the label of Review Theme stands left of the pointer instead of right of it.
+            assert!(
+                review.left() < at.x,
+                "{code}: the menu items are mirrored {review:?} {at:?}"
+            );
+        }
+    }
+}

@@ -323,6 +323,45 @@ pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
     Ok(scan)
 }
 
+/// The size in bytes of the files inside `dir`, counted for the Theme Review dialog. It walks every folder below `dir` and adds
+/// the length of each regular file. A symbolic link or a junction is never followed and never counted, so a link that points
+/// out of the theme (or round to a parent) cannot inflate the size or loop. A file or folder that disappears while it is
+/// walked counts as zero.
+///
+/// # Errors
+///
+/// The error of the first folder or file the file system cannot read, other than one that is gone.
+pub fn folder_size(dir: &Path) -> io::Result<u64> {
+    let mut total: u64 = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && folder != dir => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            // `symlink_metadata` describes the link itself, so a link is seen as a link and never walked into.
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let kind = metadata.file_type();
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// The texts of the UI language `language` in a theme's `Localization`: the entry whose key is that language's code,
 /// matched without regard to letter case as the legacy `LocalizationConverter` matched the UI culture (the files use codes
 /// such as `TR`, the Portal passes its locale such as `tr`).

@@ -8,8 +8,8 @@ use std::{
 use serde_json::json;
 use sucrose_core::{
     library::{
-        Compatibility, CorruptReason, LibraryTheme, Scan, check_theme, display_description, display_title, is_staging,
-        is_url, scan, search, sort,
+        Compatibility, CorruptReason, LibraryTheme, Scan, check_theme, display_description, display_title, folder_size,
+        is_staging, is_url, scan, search, sort,
     },
     paths::legacy_setting_dir,
     settings::{SortKind, SortMode},
@@ -625,4 +625,46 @@ fn check_theme_judges_a_staged_folder_as_the_scan_does() {
         check_theme(&library.join("Absent"), &app_version()).expect_err("no folder"),
         CorruptReason::InfoMissing
     );
+}
+
+/// Makes a symbolic link to a file or a folder at `at`; `false` when this system does not let the test do that (Windows
+/// needs a privilege for it).
+fn make_link(target: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, at);
+    #[cfg(windows)]
+    let made = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    };
+    made.is_ok()
+}
+
+#[test]
+fn folder_size_counts_files_and_skips_links() {
+    let scratch = Scratch::new("folder-size");
+    let theme = scratch.0.join("theme");
+    fs::create_dir_all(theme.join("assets/deep")).expect("create folders");
+    fs::write(theme.join("a.bin"), [0_u8; 10]).expect("write a");
+    fs::write(theme.join("assets/b.bin"), [0_u8; 20]).expect("write b");
+    fs::write(theme.join("assets/deep/c.bin"), [0_u8; 30]).expect("write c");
+    assert_eq!(folder_size(&theme).expect("measured"), 60, "nested files are summed");
+
+    // A big file and a folder outside the theme, linked from inside it: neither is counted or walked.
+    let outside = scratch.0.join("outside");
+    fs::create_dir_all(&outside).expect("create outside");
+    fs::write(outside.join("big.bin"), [0_u8; 1000]).expect("write big");
+    let linked_file = make_link(&outside.join("big.bin"), &theme.join("link-file.bin"));
+    let linked_dir = make_link(&outside, &theme.join("assets/link-dir"));
+    // A link back to the theme itself must not loop.
+    let linked_up = make_link(&theme, &theme.join("assets/deep/up"));
+    if linked_file || linked_dir || linked_up {
+        assert_eq!(folder_size(&theme).expect("measured"), 60, "links are not followed");
+    }
+    // A folder that is not there cannot be measured.
+    assert!(folder_size(&scratch.0.join("missing")).is_err());
+    // An empty folder is zero.
+    fs::create_dir_all(scratch.0.join("empty")).expect("create empty");
+    assert_eq!(folder_size(&scratch.0.join("empty")).expect("measured"), 0);
 }

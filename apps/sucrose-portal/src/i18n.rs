@@ -807,6 +807,23 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Enum.ReportThemeType.Malicious",
     "Portal.Enum.ReportThemeType.CopyrightViolation",
     "Portal.Enum.ReportThemeType.MisleadingInformation",
+    // The library card menu and the Theme Review dialog (Round C, 05-38).
+    "Portal.LibraryCard.MoreTip",
+    "Portal.LibraryCard.MenuReview",
+    "Portal.LibraryCard.MenuFind",
+    "Portal.LibraryCard.MenuCustomize",
+    "Portal.LibraryCard.CustomizeNone",
+    "Portal.ThemeReview.Title",
+    "Portal.ThemeReview.Close",
+    "Portal.ThemeReview.ThemeSize",
+    "Portal.ThemeReview.ThemeTags",
+    "Portal.ThemeReview.ThemeAuthor",
+    "Portal.ThemeReview.ThemeCreate",
+    "Portal.ThemeReview.ThemeModify",
+    "Portal.ThemeReview.ThemeContact",
+    "Portal.ThemeReview.ThemeVersion",
+    "Portal.ThemeReview.ThemeTagsText",
+    "Portal.ThemeReview.ThemeCreateDate",
 ];
 
 #[cfg(test)]

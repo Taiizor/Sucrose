@@ -5,6 +5,7 @@
 pub(crate) mod card;
 pub(crate) mod grid;
 pub mod layout;
+pub(crate) mod menu;
 pub(crate) mod pagination;
 pub mod preview;
 pub mod thumbs;
@@ -36,9 +37,11 @@ use sucrose_ipc::portal::{EngineReportView, MaintainReport, PortalRequest, Porta
 
 use card::{CardData, Thumb};
 pub use card::{EngineChoices, customizable};
+use menu::{ActionHandler, MenuActions};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
+use crate::dialogs::review::{self, ReviewData};
 use crate::i18n::applied_locale;
 use crate::ipc::ServiceLink;
 use thumbs::{Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail};
@@ -185,6 +188,9 @@ pub struct ThemeBrief {
     pub thumbnail: PathBuf,
 }
 
+/// What opens a folder in the OS file manager.
+type Opener = Rc<dyn Fn(&Path, &mut App)>;
+
 /// The user asked, from an empty or unreadable library, to change where Sucrose looks for themes: the window opens
 /// Settings > General.
 pub struct ChangeLocation;
@@ -255,6 +261,8 @@ pub struct LibraryView {
     pending_use: Option<String>,
     /// One focus handle per card position of the page, kept between renders so focus survives a re-render.
     focus: Vec<FocusHandle>,
+    /// What Show in Folder hands the theme's folder to: the OS file manager (tests record the path instead).
+    opener: Opener,
     /// The jump field of the pagination bar.
     jump: Entity<InputState>,
     /// The page count the jump field limits its digits by.
@@ -313,6 +321,7 @@ impl LibraryView {
             preparing: false,
             pending_use: None,
             focus: Vec::new(),
+            opener: Rc::new(|path, cx| cx.open_with_system(path)),
             jump,
             jump_total,
             jump_synced: 0,
@@ -400,6 +409,23 @@ impl LibraryView {
         self.pending_use = Some(folder.to_owned());
         card::send_use(&self.link, folder);
         cx.notify();
+    }
+
+    /// Review Theme was chosen on the card of `folder`: opens the Theme Review dialog of that theme.
+    fn review_theme(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.iter().find(|theme| theme.folder == folder) else {
+            return;
+        };
+        let data = ReviewData::from_theme(theme, &applied_locale());
+        // The cover the card shows, when the cache still holds it.
+        let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
+        review::open_review(data, thumbnail, window, cx);
+    }
+
+    /// Replaces what Show in Folder opens the folder with, so a test sees the path that would be handed to the OS.
+    #[cfg(test)]
+    pub fn set_opener(&mut self, opener: impl Fn(&Path, &mut App) + 'static) {
+        self.opener = Rc::new(opener);
     }
 
     /// Whether the library has been scanned: its titles are known, or its folder cannot be read. False until the first
@@ -914,6 +940,16 @@ impl LibraryView {
             let on_use: card::UseHandler = Rc::new(move |_, cx| {
                 on_use_view.update(cx, |view, cx| view.use_theme(&folder, cx)).ok();
             });
+            // The card menu's own items: Review Theme and Show in Folder (the folder is the one the scan listed, T-05-81).
+            let review_view = this.clone();
+            let review_folder = theme.folder.clone();
+            let on_review: ActionHandler = Rc::new(move |window, cx| {
+                review_view
+                    .update(cx, |view, cx| view.review_theme(&review_folder, window, cx))
+                    .ok();
+            });
+            let (opener, theme_dir) = (Rc::clone(&self.opener), theme.dir.clone());
+            let on_folder: ActionHandler = Rc::new(move |_, cx| opener(&theme_dir, cx));
             let needs_newer_app = matches!(theme.compatibility, library::Compatibility::NeedsNewerApp { .. });
             // Customize follows the D-19 rule: the types and engines that have a property set (the service still decides
             // which set applies and answers a theme without one with the empty state).
@@ -963,6 +999,7 @@ impl LibraryView {
                 preview_hide: settings.preview_hide,
                 on_hover,
                 customize,
+                menu: Some(MenuActions { on_review, on_folder }),
             });
         }
         cards

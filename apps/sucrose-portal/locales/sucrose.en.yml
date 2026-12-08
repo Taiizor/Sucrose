@@ -249,3 +249,7 @@
 "Portal.ThemeReport.Error.Email": "Enter a valid email address."
 "Portal.ThemeReport.Error.Notes": "Describe the problem in up to 2500 characters."
 "Portal.ThemeReport.Sent": "Report sent. Thank you."
+# Round C (05-38): the card menu's Review Theme and Show in Folder reword the legacy Review and Find (REPLACED_KEYS); Customize says why it is unavailable.
+"Portal.LibraryCard.MenuReview": "Review Theme"
+"Portal.LibraryCard.MenuFind": "Show in Folder"
+"Portal.LibraryCard.CustomizeNone": "This wallpaper doesn't offer any settings."

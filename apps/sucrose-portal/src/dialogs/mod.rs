@@ -14,6 +14,7 @@ pub mod move_library;
 pub mod priority;
 pub mod report;
 pub mod restart;
+pub mod review;
 pub mod tray_hint;
 
 use gpui_kit::assets::IconName;

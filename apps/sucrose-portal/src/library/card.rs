@@ -3,7 +3,9 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, skeleton::Skeleton, spinner::Spinner};
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable, Theme, menu::ContextMenuExt as _, skeleton::Skeleton, spinner::Spinner,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -16,7 +18,10 @@ use sucrose_ipc::portal::{
     DisplayView, EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange,
 };
 
-use super::layout::{Arrow, CARD_HEIGHT};
+use super::{
+    layout::{Arrow, CARD_HEIGHT},
+    menu::{MenuActions, MenuSpec, card_menu, render_more},
+};
 use crate::{
     i18n::{composed_line, tr, tr_count_with, tr_with},
     ipc::ServiceLink,
@@ -86,6 +91,8 @@ pub struct CardData {
     pub on_hover: HoverHandler,
     /// What the Customize icon does; `None` on a card that has no properties to edit, which draws no icon.
     pub customize: Option<CustomizeHandler>,
+    /// What the card menu's Review Theme and Show in Folder do. `None` gives a card with no menu and no More button.
+    pub menu: Option<MenuActions>,
 }
 
 /// The most monitor badges a card draws before the rest collapse into one "+N" badge (UI-SPEC Library card).
@@ -196,6 +203,22 @@ impl DisabledReason {
             Self::Paused(condition) => by_rule("Portal.LibraryCard.PausedBy", "Portal.LibraryCard.Paused", condition),
             Self::Closed(condition) => by_rule("Portal.LibraryCard.ClosedBy", "Portal.LibraryCard.Closed", condition),
             Self::Moving => tr("Portal.GeneralSettingPage.PrivateLibrary.LibraryLocation.Move"),
+        }
+    }
+}
+
+impl DisabledReason {
+    /// The label of the menu item Use while it is unavailable: "Use" and the legacy suffix of the reason (Selected,
+    /// Incompatible, Closed, Paused, Unavailable). The reason in full is the item's tooltip ([`Self::tooltip`]).
+    pub fn menu_label(self) -> SharedString {
+        match self {
+            Self::Unavailable | Self::UnsupportedType | Self::NoEngine | Self::Moving => {
+                use_with("Portal.Connection.Unavailable")
+            }
+            Self::NewerVersion => use_with("Portal.LibraryCard.Incompatible"),
+            Self::Selected => use_with("Portal.LibraryCard.Selected"),
+            Self::Paused(_) => use_with("Portal.LibraryCard.Paused"),
+            Self::Closed(_) => use_with("Portal.LibraryCard.Closed"),
         }
     }
 }
@@ -372,18 +395,38 @@ pub fn send_use(link: &ServiceLink, folder: &str) {
 }
 
 /// The card for `data`, `width` wide.
-pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement {
+pub fn render_card(data: CardData, width: Pixels, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let index = data.index;
     let on_use = Rc::clone(&data.on_use);
     let on_arrow = Rc::clone(&data.on_arrow);
     let on_hover = Rc::clone(&data.on_hover);
     let group = SharedString::from(format!("library-card-group-{index}"));
-    // The icon sits left of the red incompatible pill when both show (UI-SPEC Library card).
-    let customize_right = if data.needs_newer_app { px(46.) } else { px(8.) };
+    // The top end cluster, from the end inward (UI-SPEC Library card): the More button (8 px inset, 32 px), the Customize icon
+    // (32 px) and the red incompatible pill, which sits next to the icon when both show.
+    let has_customize = data.customize.is_some();
+    let pill_end = if has_customize {
+        AFTER_MORE + CONTROL
+    } else {
+        AFTER_MORE
+    };
+    let menu_customize = data.customize.clone();
     let customize = data
         .customize
-        .map(|on_customize| render_customize(index, customize_right, group.clone(), on_customize));
+        .map(|on_customize| render_customize(index, px(AFTER_MORE), group.clone(), on_customize));
+    // The start cluster never overlaps the end cluster: it gets the card width minus the end cluster minus 24 px.
+    let end_cluster = pill_end + if data.needs_newer_app { NEWER_PILL } else { 0. };
+    let start_width = (f32::from(width) - end_cluster - 24.).max(0.);
+    let menu_spec = data.menu.map(|actions| {
+        Rc::new(MenuSpec {
+            index,
+            state: data.state,
+            on_use: Rc::clone(&data.on_use),
+            customize: menu_customize,
+            actions,
+        })
+    });
+    let more = menu_spec.as_ref().map(|spec| render_more(spec, group.clone()));
     let show_strip = strip_visible(data.preview.is_some(), data.preview_hide);
     let selected = data.selected;
     let badge_pills: Vec<Stateful<Div>> = data
@@ -403,8 +446,9 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
     let layer = cover_layer(data.thumb, theme);
     // The strip sits on the image (see [`title_strip`]); the accessible label above keeps the plain title.
     let strip = title_strip(&data.title, data.description.as_ref(), Strip::Library(index));
-    div()
+    let card = div()
         .id(("library-card", index))
+        .debug_selector(move || format!("library-card-{index}"))
         .group(group)
         .relative()
         .flex_none()
@@ -461,6 +505,8 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
                     .absolute()
                     .top_2()
                     .inset_start(px(8.))
+                    .max_w(px(start_width))
+                    .overflow_hidden()
                     .flex()
                     .row_dir()
                     .items_center()
@@ -506,7 +552,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
                     .debug_selector(|| "card-newer".to_string())
                     .absolute()
                     .top_2()
-                    .inset_end(px(8.))
+                    .inset_end(px(pill_end))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -520,7 +566,22 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
             )
         })
         .children(customize)
+        .children(more);
+    match menu_spec {
+        // The menu opens on a right click at the pointer and, while the card has the focus, on Shift+F10 and the Menu key.
+        Some(spec) => card
+            .context_menu(move |menu, _, _| card_menu(menu, &spec))
+            .into_any_element(),
+        None => card.into_any_element(),
+    }
 }
+
+/// How far from the end edge the control after the More button sits: the 8 px inset and the More button.
+const AFTER_MORE: f32 = 8. + CONTROL;
+/// The width of a 32 px control of the end cluster: the More button and the Customize icon.
+const CONTROL: f32 = 32.;
+/// The width of the red incompatible pill with its gap to the control beside it.
+const NEWER_PILL: f32 = 38.;
 
 /// The Customize icon: a 32 x 32 hit area at the top-right with a 28 px circle of black at 55 % and the white
 /// SlidersHorizontal icon (an image-overlay exception to the theme tokens). It is drawn while the card is hovered and when it
@@ -1425,6 +1486,7 @@ mod tests {
                 preview_hide: false,
                 on_hover: Rc::new(|_, _, _| {}),
                 customize: None,
+                menu: None,
             };
             render_card(data, px(240.), cx)
         }
@@ -1459,6 +1521,7 @@ mod tests {
                 preview_hide: false,
                 on_hover: Rc::new(|_, _, _| {}),
                 customize: Some(Rc::new(move |_, _| customized.set(customized.get() + 1))),
+                menu: None,
             };
             render_card(data, px(240.), cx)
         }
@@ -1489,6 +1552,7 @@ mod tests {
                 preview_hide: false,
                 on_hover: Rc::new(|_, _, _| {}),
                 customize: Some(Rc::new(|_, _| {})),
+                menu: None,
             };
             render_card(data, px(240.), cx)
         }
@@ -1529,20 +1593,21 @@ mod tests {
 
     #[gpui_kit::test]
     fn rtl_card_overlays_swap_corners(cx: &mut TestAppContext) {
-        // UI-SPEC Library card: the Selected pill and the badges at the start corner, the incompatible pill and Customize
-        // at the end corner, 8 px inside the 1 px border; Customize sits 38 px inside the incompatible pill's corner.
+        // UI-SPEC Library card: the Selected pill and the badges at the start corner; at the end corner, from the end inward,
+        // the More button (8 px inside the 1 px border, 32 px), Customize (32 px) and the incompatible pill, which this card
+        // has next to Customize at 72 px from the edge (a real card has no Customize icon while it has the pill).
         let [pills, selected, badge, newer, customize] = overlays("EN", cx);
         assert!(
             near(pills.left(), 9.),
             "English: the pills start at the left: {pills:?}"
         );
         assert!(
-            near(newer.right(), 231.),
-            "English: the incompatible pill is at the right: {newer:?}"
+            near(newer.right(), 167.),
+            "English: the incompatible pill is at the right, inside Customize: {newer:?}"
         );
         assert!(
-            near(customize.right(), 193.),
-            "English: Customize is left of that pill: {customize:?}"
+            near(customize.right(), 199.),
+            "English: Customize is left of More, which has the corner: {customize:?}"
         );
         assert!(
             selected.right() <= badge.left(),
@@ -1556,12 +1621,12 @@ mod tests {
                 "{code}: the pills start at the right: {pills:?}"
             );
             assert!(
-                near(newer.left(), 9.),
-                "{code}: the incompatible pill is at the left: {newer:?}"
+                near(newer.left(), 73.),
+                "{code}: the incompatible pill is at the left, inside Customize: {newer:?}"
             );
             assert!(
-                near(customize.left(), 47.),
-                "{code}: Customize is right of that pill: {customize:?}"
+                near(customize.left(), 41.),
+                "{code}: Customize is right of More, which has the corner: {customize:?}"
             );
             assert!(
                 badge.right() <= selected.left(),
@@ -1584,8 +1649,9 @@ mod tests {
         });
         window.run_until_parked();
 
-        // The 32 px hit area sits 8 px from the top and the right edge of the 240 px card: its centre is (216, 24).
-        window.simulate_click(point(px(216.), px(24.)), Modifiers::default());
+        // The 32 px hit area sits 8 px from the top and 40 px (the More button's 32 px and the inset) from the right edge of
+        // the 240 px card: its centre is (183, 24).
+        window.simulate_click(point(px(183.), px(24.)), Modifiers::default());
         window.run_until_parked();
 
         assert_eq!(customized.get(), 1, "the icon got the click");
@@ -1611,8 +1677,8 @@ mod tests {
         });
         window.run_until_parked();
 
-        // Now its centre is 38 px further left: (178, 24).
-        window.simulate_click(point(px(178.), px(24.)), Modifiers::default());
+        // The pill sits inside Customize, so the icon keeps its place: (183, 24).
+        window.simulate_click(point(px(183.), px(24.)), Modifiers::default());
         window.run_until_parked();
 
         assert_eq!((customized.get(), used.get()), (1, 0));
@@ -1690,6 +1756,7 @@ mod tests {
                 preview_hide: true,
                 on_hover: Rc::new(|_, _, _| {}),
                 customize: None,
+                menu: None,
             };
             render_card(data, px(240.), cx)
         }
@@ -1796,6 +1863,7 @@ mod tests {
                 preview_hide: false,
                 on_hover: Rc::new(|_, _, _| {}),
                 customize: None,
+                menu: None,
             };
             render_card(data, px(240.), cx)
         }

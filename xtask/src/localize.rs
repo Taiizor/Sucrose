@@ -58,6 +58,8 @@ const PREFIXES: &[&str] = &[
     "Portal.StoreCard.",
     // The theme report dialog (Round B, STOR-05).
     "Portal.ThemeReport.",
+    // The Theme Review dialog (Round C, THEM-03).
+    "Portal.ThemeReview.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -106,6 +108,10 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.ThemeReport.Reporter.Sending.Error",
     "Portal.ThemeReport.Reporter.Sending.Errored",
     "Portal.ThemeReport.Reporter.Network",
+    // The card menu's Review and Find become Review Theme and Show in Folder (UI-SPEC Copywriting "Library card menu": one label
+    // for every OS), the labels of the menu items.
+    "Portal.LibraryCard.MenuReview",
+    "Portal.LibraryCard.MenuFind",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
