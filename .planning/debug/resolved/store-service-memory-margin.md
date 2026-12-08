@@ -1,17 +1,17 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "M4 bellek payı: Mağaza işçisi durduktan sonra servis belleği 21,7'den 32,5 MB'a çıkıyor: +10,8 MB, sınır 10 MB (0,8 MB fazla). (Round B checkpoint 05-33, measurement M4)"
 created: 2026-12-07T23:34:47.316Z
-updated: 2026-12-08T04:02:49.985Z
+updated: 2026-12-08T04:07:48.000Z
 goal: find_and_fix
 ---
 
 ## Current Focus
 
-hypothesis: CONFIRMED and fixed with option A (maintainer's choice): the segment heap for sucrose.exe through the manifest (D-058), commit 782edd6c
-test: done: renderers (mpv tone-video, CEF Kintsugi) measured NT heap vs segment heap, 2 runs each: no notable change; store-only M4 probe with the segment heap at the heavy plan: +5.6..6.2 MB WS (bound 10 MB), 2 runs
-expecting: the maintainer's yes on the numbers (nothing to start or look at); /gsd-verify-work re-checks the 05-33 M4 oracle (Portal run) under the Complete rule
-next_action: return a human-verify CHECKPOINT that summarizes the numbers; on "confirmed fixed" archive the session (resolved/, knowledge-base entry)
+hypothesis: CONFIRMED and fixed with option A (maintainer's choice): the segment heap for sucrose.exe through the manifest (D-058), commit 782edd6c; the maintainer kept D-058 on the measured numbers (2026-12-08, "Kalsın" = "Keep it")
+test: done: renderers (mpv tone-video, CEF Kintsugi) measured NT heap vs segment heap, 2 runs each: no notable change; store-only M4 probe with the segment heap at the heavy plan: +5.6..6.2 MB WS (bound 10 MB), 2 runs; human-verify answered
+expecting: nothing more in this session; /gsd-verify-work re-checks STOR-01, STOR-02, STOR-03, UI-06 and the 05-33 M4 oracle (the maintainer-driven Portal run) under the Complete rule
+next_action: none: session resolved and archived in .planning/debug/resolved/store-service-memory-margin.md, knowledge-base entry written
 bug_class: Bohrbug (deterministic; measurement noise ~0.4 MB run to run, <0.05 MB idle)
 reasoning_checkpoint:
   hypothesis: "The M4 margin is NT-heap retention plus OS one-time network/crypto state and DLL image pages, because the store worker's transient allocations are interleaved with long-lived OS allocations created during the same session and the NT heap cannot decommit pages holding a live block; nothing of ours stays alive."
@@ -38,9 +38,9 @@ goal: find_and_fix
 tdd_mode: false
 tdd_phase: none
 resume_count: 0
-awaiting: human_verify
-question: does the maintainer accept the segment heap fix on the measured numbers (no app start needed)
-last_next_action: gather initial evidence
+awaiting: none
+question: answered 2026-12-08: "D-058 bu haliyle kalsın mı?" -> "Kalsın" ("Keep it"), treated as confirmed fixed
+last_next_action: return a human-verify CHECKPOINT that summarizes the numbers; on "confirmed fixed" archive the session
 
 ## Symptoms
 
@@ -146,6 +146,11 @@ started: Store worker new in Phase 5 Round B (05-22..05-27); measured for the fi
   found: 84 result lines, 3380 passed, 0 failed, 136 ignored, exit 0, no FAILED or panicked line; no sucrose.exe left afterwards
   implication: no neighbour broke; committed as 782edd6c (manifest, build.rs doc, manifest test, D-058, ARCHITECTURE, two MEASUREMENTS rows and a reading paragraph). Temporary m4_probe.rs removed from apps/sucrose/tests (kept in target/m4-probe).
 
+- timestamp: 2026-12-08T04:07:48.000Z
+  checked: human-verify checkpoint answer (asked by the orchestrator with the measured numbers: renderers unchanged within noise, store-only M4 +5.6..6.2 MB; not measured: WebView2, libVLC, Media Foundation, GIF, 4K; the 05-33 Portal-driven M4 not repeated): "D-058 bu haliyle kalsın mı?"
+  found: the maintainer answered "Kalsın" ("Keep it") on 2026-12-08; 782edd6c is on origin/develop-rust (pushed by the maintainer from Windows)
+  implication: D-058 stays as implemented; the session is resolved. No requirement is marked here: STOR-01..03, UI-06 and the 05-33 M4 oracle are re-checked by /gsd-verify-work under the Complete rule.
+
 ## Resolution
 
 root_cause: "allocator retention + OS one-time state, no leak: after 'store worker stopped' the service kept ~4-6 MB of free-but-committed NT process-heap memory (fragmented by long-lived OS allocations made during the session), ~1.4-2 MB of OS network/crypto one-time state from the first HTTPS use, and ~4.8-5 MB of working-set image pages of 12 network/crypto system DLLs; Rust live bytes return to the byte. A 05-33-sized browse landed at +10.1..10.6 MB WS (bound 10 MB); the AND-gate holds: the DLL image pages and the heap retention together cross the bound, either alone does not."
@@ -157,6 +162,9 @@ verification:
   adjacent_tests: { result: pass, suites_run: ["cargo test --workspace --no-fail-fast (3380 passed, 0 failed)", "cargo clippy --workspace --all-targets -D warnings", "cargo fmt --all"] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, detail: "without the element (same HEAD, same harness): heavy1/heavy2 +9.0..10.6 MB (fail at the 05-33-sized load); with it: seg3, d58h1, d58h2 +5.6..6.2 MB" }
   renderer_condition: { result: pass, detail: "maintainer's condition: mpv tone-video and CEF Kintsugi, 2 runs per heap, no notable change (mpv WS 181.6 -> 181.4 MB, CPU 0.28 -> 0.27 %; CEF WS 447.2 -> 444.8 MB, private 383.1 -> 370.8 MB, CPU 2.81 -> 2.87 % within run spread)" }
+  human_verify: { result: pass, detail: "the maintainer kept D-058 on the measured numbers (2026-12-08, 'Kalsın' = 'Keep it'); nothing was started for the answer" }
   guardrail_verdict: accepted
+maintainer_acceptance: "2026-12-08: the maintainer kept D-058 (the segment heap for sucrose.exe) on the measured numbers: renderers unchanged within the run spread (mpv tone-video, CEF Kintsugi, 2 runs per heap), store-only M4 +5.6..6.2 MB WS after each stop at a 05-33-sized load (bound 10 MB); not measured: WebView2, libVLC, Media Foundation, the GIF renderer, a 4K video; the 05-33 Portal-driven M4 was not repeated. Answer to 'D-058 bu haliyle kalsın mı?': 'Kalsın' ('Keep it'). Recorded in docs/DECISIONS.md D-058, docs/MEASUREMENTS.md (D-058 reading paragraph) and docs/FEATURES.md (store categories row)."
+requirements: "not marked by this session: STOR-01, STOR-02, STOR-03 and UI-06 and the 05-33 M4 oracle (the maintainer-driven Portal run) are re-checked by /gsd-verify-work under the Complete rule; .planning/REQUIREMENTS.md is untouched"
 oracle_type: specified (M4 rule of plan 05-33: service WS after 'store worker stopped' at most 10 MB above the value before the Store tab was opened), checked in the store-only probe; the 05-33 Portal-run oracle itself is re-checked by /gsd-verify-work
 files_changed: [apps/sucrose/resources/windows/sucrose.manifest.xml, apps/sucrose/build.rs, apps/sucrose/tests/manifest.rs, docs/DECISIONS.md, docs/ARCHITECTURE.md, docs/MEASUREMENTS.md]
