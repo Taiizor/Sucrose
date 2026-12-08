@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 dirs = { workspace = true }
+icu_collator = { workspace = true }
+icu_locale_core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

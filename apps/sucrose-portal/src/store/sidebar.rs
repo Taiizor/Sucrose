@@ -1,6 +1,6 @@
 //! The category sidebar of the store page (STOR-03, UI-SPEC "Store page (Round B)"): "All" first with the House icon, then the
-//! categories of the index sorted by their localized names, each with the Lucide icon that stands for the legacy icon of
-//! `Internal.CategoryIcons` (Image when a category has none). The sidebar is 240 px wide, and 56 px with only the icons
+//! categories of the index sorted by their localized names in the alphabetical order of the UI language (D-057), each with
+//! the Lucide icon that stands for the legacy icon of `Internal.CategoryIcons` (Image when a category has none). The sidebar is 240 px wide, and 56 px with only the icons
 //! below a window width of 1000 px; its end edge carries a 1 px border and the selected row a 3 px indicator at its start
 //! edge, both through the theme helpers so Arabic and Hebrew mirror them.
 
@@ -10,11 +10,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, skeleton::Skeleton, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sucrose_core::collation::Collation;
 use sucrose_store::StoreIndex;
 
 use super::browse::{category_text_key, visible_categories};
 use crate::{
-    i18n::{tr, tr_plain},
+    i18n::{applied_locale, tr, tr_plain},
     theme::{self, Mirror as _, own_direction},
 };
 
@@ -174,9 +175,9 @@ pub fn category_name(category: &str) -> (SharedString, String) {
     }
 }
 
-/// The rows for `index`: "All" first, then the visible categories sorted by their localized names compared without
-/// regard to letter case (the legacy menu sorted by the text of its items); two categories with the same name keep the order
-/// of the index.
+/// The rows for `index`: "All" first, then the visible categories sorted by their localized names in the alphabetical
+/// order of the language of the texts (the legacy menu sorted the text of its items with the culture comparison of the UI
+/// language, D-057); two categories with the same name keep the order of the index.
 pub fn items(index: &StoreIndex, adult: bool) -> Vec<Item> {
     let mut rows: Vec<Item> = visible_categories(index, adult)
         .into_iter()
@@ -190,7 +191,9 @@ pub fn items(index: &StoreIndex, adult: bool) -> Vec<Item> {
             }
         })
         .collect();
-    rows.sort_by_cached_key(|row| row.plain.to_lowercase());
+    // `sort_by` is stable, so equal names keep the order of the index.
+    let collation = Collation::new(&applied_locale());
+    rows.sort_by(|a, b| collation.compare(&a.plain, &b.plain));
     let all = tr("Portal.Category.All");
     rows.insert(
         0,
@@ -437,6 +440,40 @@ mod tests {
         assert_eq!(rows[0].key, None, "All is the first row");
         assert_eq!(rows[0].icon, IconName::House);
         assert_eq!(rows[1].key.as_deref(), Some("Abstract"));
+    }
+
+    #[test]
+    fn store_sidebar_sorts_by_the_alphabet_of_the_ui_language() {
+        // 05-33 finding D1: in a Turkish Portal the names starting with Ç and Ş came after Zaman (code point order); the
+        // legacy menu used the culture comparison of the UI language (D-057).
+        test_log::set_locale("tr");
+        let rows = items(
+            &index(&[
+                "Time",
+                "Temple",
+                "Cities and Places",
+                "Superheroes",
+                "Patterns and Textures",
+                "Comic Books",
+                "Halloween",
+            ]),
+            true,
+        );
+        let plain: Vec<&str> = rows.iter().map(|row| row.plain.as_str()).collect();
+        assert_eq!(
+            plain,
+            [
+                "Tümü",
+                "Cadılar Bayramı",
+                "Çizgi Romanlar",
+                "Desenler ve Dokular",
+                "Süper Kahramanlar",
+                "Şehirler ve Yerler",
+                "Tapınak",
+                "Zaman",
+            ]
+        );
+        assert_eq!(rows[2].key.as_deref(), Some("Comic Books"));
     }
 
     #[test]

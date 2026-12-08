@@ -328,16 +328,69 @@ fn the_description_is_the_localized_one_then_the_base_one_then_nothing() {
 #[test]
 fn sorting_by_name_is_by_title_and_descending_reverses_it() {
     let mut themes = fixture_scan().themes;
-    sort(&mut themes, SortMode::Name, SortKind::Ascending);
+    sort(&mut themes, SortMode::Name, SortKind::Ascending, "en");
     assert_eq!(
         folders(&themes),
         ["video", "gif", "url-source", "newer-version", "lower-case-type", "web"]
     );
-    sort(&mut themes, SortMode::Name, SortKind::Descending);
+    sort(&mut themes, SortMode::Name, SortKind::Descending, "en");
     assert_eq!(
         folders(&themes),
         ["web", "lower-case-type", "newer-version", "url-source", "gif", "video"]
     );
+}
+
+#[test]
+fn sorting_by_name_follows_the_alphabet_of_the_ui_language() {
+    // D-057: the legacy sort compared titles with the culture of the UI language. In Turkish Ç follows C and Ş follows
+    // S; in code point order both came after Z.
+    let scratch = Scratch::new("sort-turkish");
+    let location = scratch.library_of(&[
+        ("a", "Zaman", "", json!(null), json!(null)),
+        ("b", "Şehirler", "", json!(null), json!(null)),
+        ("c", "Çizgi Roman", "", json!(null), json!(null)),
+        ("d", "Desenler", "", json!(null), json!(null)),
+        ("e", "cadılar", "", json!(null), json!(null)),
+        ("f", "Süper", "", json!(null), json!(null)),
+        ("g", "Çizgi Roman", "", json!(null), json!(null)),
+    ]);
+    let mut themes = scan(location, &app_version()).expect("scans").themes;
+    let titles = |themes: &[LibraryTheme]| -> Vec<String> {
+        themes
+            .iter()
+            .map(|theme| format!("{}:{}", theme.folder, display_title(&theme.info, &theme.folder)))
+            .collect()
+    };
+    sort(&mut themes, SortMode::Name, SortKind::Ascending, "tr");
+    assert_eq!(
+        titles(&themes),
+        [
+            "e:cadılar",
+            "c:Çizgi Roman",
+            "g:Çizgi Roman",
+            "d:Desenler",
+            "f:Süper",
+            "b:Şehirler",
+            "a:Zaman"
+        ]
+    );
+    // Descending reverses the titles; the two equal titles still keep folder-name order.
+    sort(&mut themes, SortMode::Name, SortKind::Descending, "TR");
+    assert_eq!(
+        titles(&themes),
+        [
+            "a:Zaman",
+            "b:Şehirler",
+            "f:Süper",
+            "d:Desenler",
+            "c:Çizgi Roman",
+            "g:Çizgi Roman",
+            "e:cadılar"
+        ]
+    );
+    // An unknown language sorts by the root order of CLDR, where Ç and Ş are C and S with an accent.
+    sort(&mut themes, SortMode::Name, SortKind::Ascending, "");
+    assert_eq!(folders(&themes), ["e", "c", "g", "d", "b", "f", "a"]);
 }
 
 #[test]
@@ -348,23 +401,23 @@ fn equal_keys_keep_folder_name_order_in_both_directions() {
         theme.created = at(seconds);
         theme.modified = at(60 - seconds);
     }
-    sort(&mut themes, SortMode::Creation, SortKind::Ascending);
+    sort(&mut themes, SortMode::Creation, SortKind::Ascending, "en");
     assert_eq!(
         folders(&themes),
         ["lower-case-type", "url-source", "newer-version", "web", "gif", "video"]
     );
     themes.reverse();
-    sort(&mut themes, SortMode::Creation, SortKind::Descending);
+    sort(&mut themes, SortMode::Creation, SortKind::Descending, "en");
     assert_eq!(
         folders(&themes),
         ["video", "gif", "newer-version", "web", "lower-case-type", "url-source"]
     );
-    sort(&mut themes, SortMode::Modification, SortKind::Ascending);
+    sort(&mut themes, SortMode::Modification, SortKind::Ascending, "en");
     assert_eq!(
         folders(&themes),
         ["video", "gif", "newer-version", "web", "lower-case-type", "url-source"]
     );
-    sort(&mut themes, SortMode::Modification, SortKind::Descending);
+    sort(&mut themes, SortMode::Modification, SortKind::Descending, "en");
     assert_eq!(
         folders(&themes),
         ["lower-case-type", "url-source", "newer-version", "web", "gif", "video"]

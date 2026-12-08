@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::{
+    collation::Collation,
     settings::{SortKind, SortMode},
     theme::{INFO_FILE, SucroseInfo, ThemeError, read_info},
     version::LegacyVersion,
@@ -421,13 +422,13 @@ fn build_index(info: &SucroseInfo) -> Vec<String> {
 }
 
 /// Sorts themes by the chosen key. The sort is stable by construction: themes with equal keys keep folder-name order,
-/// in both directions. `Name` compares titles lowercased, as the legacy culture comparison does for ordinary text.
-pub fn sort(themes: &mut [LibraryTheme], mode: SortMode, kind: SortKind) {
+/// in both directions. `Name` compares titles in the alphabetical order of the UI language `language` (a locale code
+/// such as `tr`, see [`Collation`]), as the legacy culture comparison of the UI culture did.
+pub fn sort(themes: &mut [LibraryTheme], mode: SortMode, kind: SortKind, language: &str) {
+    let collation = Collation::new(language);
     themes.sort_by(|a, b| {
         let order = match mode {
-            SortMode::Name => display_title(&a.info, &a.folder)
-                .to_lowercase()
-                .cmp(&display_title(&b.info, &b.folder).to_lowercase()),
+            SortMode::Name => collation.compare(display_title(&a.info, &a.folder), display_title(&b.info, &b.folder)),
             SortMode::Creation => a.created.cmp(&b.created),
             SortMode::Modification => a.modified.cmp(&b.modified),
         };

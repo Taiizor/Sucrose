@@ -45,6 +45,13 @@ dirs = "6"
 gpui-kit = "=0.13.0"
 # Test builds of the Portal only: GPUI test context and Window::has_image_atlas_entry. The same crate gpui-kit builds on, kept in lockstep with the gpui-pre version gpui-kit 0.13 pins (one gpui-pre in Cargo.lock), so only its test-support dependencies are new.
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
+# D-057: the alphabetical order of the UI language (CLDR collation, as the legacy culture comparison) for the Store category
+# list and the Library name sort, behind sucrose-core's collation module. ICU4X (Unicode-3.0) with its compiled data (the
+# default feature); the rest of the ICU4X 2.4 family is already in Cargo.lock through url/idna and gpui-pre, so only
+# icu_collator and icu_collator_data are new.
+icu_collator = "=2.4.1"
+# The language identifier the collator is built for; already in Cargo.lock (ICU4X 2.4, a dependency of icu_collator).
+icu_locale_core = "2.4.0"
 # Image decoding and encoding; GPUI already depends on ^0.25, so the Portal shares the copy. Default features off.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff"] }
 interprocess = "2.4.9"

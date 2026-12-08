@@ -39,6 +39,7 @@ pub use card::{EngineChoices, customizable};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
+use crate::i18n::applied_locale;
 use crate::ipc::ServiceLink;
 use thumbs::{Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail};
 
@@ -143,10 +144,11 @@ struct Scanned {
     thumb_times: HashMap<PathBuf, Option<SystemTime>>,
 }
 
-/// Scans `location` and sorts the themes; runs on the background executor.
-fn scan_library(location: &Path, mode: SortMode, kind: SortKind) -> io::Result<Scanned> {
+/// Scans `location` and sorts the themes in the alphabetical order of `language` (a locale code); runs on the background
+/// executor.
+fn scan_library(location: &Path, mode: SortMode, kind: SortKind, language: &str) -> io::Result<Scanned> {
     let mut scan = library::scan(location, &app_version())?;
-    library::sort(&mut scan.themes, mode, kind);
+    library::sort(&mut scan.themes, mode, kind, language);
     let thumb_times = scan
         .themes
         .iter()
@@ -450,7 +452,7 @@ impl LibraryView {
         }
         let resorted = (old.sort_mode, old.sort_kind) != (new.sort_mode, new.sort_kind);
         if resorted {
-            library::sort(&mut self.themes, new.sort_mode, new.sort_kind);
+            library::sort(&mut self.themes, new.sort_mode, new.sort_kind, &applied_locale());
             self.refilter();
         }
         let page = page_after_settings_change(&old, &new, self.page, self.visible.len());
@@ -523,9 +525,10 @@ impl LibraryView {
             self.phase = Phase::Scanning { skeleton: false };
         }
         let (location, mode, kind) = (settings.location, settings.sort_mode, settings.sort_kind);
+        let language = applied_locale();
         let scan = cx
             .background_executor()
-            .spawn(async move { scan_library(&location, mode, kind) });
+            .spawn(async move { scan_library(&location, mode, kind, &language) });
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let result = scan.await;
             this.update(cx, |this, cx| this.on_scanned(generation, (mode, kind), result, cx))
@@ -574,7 +577,12 @@ impl LibraryView {
                     && (settings.sort_mode, settings.sort_kind) != sorted_by
                 {
                     // The sort settings changed while the scan ran.
-                    library::sort(&mut self.themes, settings.sort_mode, settings.sort_kind);
+                    library::sort(
+                        &mut self.themes,
+                        settings.sort_mode,
+                        settings.sort_kind,
+                        &applied_locale(),
+                    );
                 }
                 self.refilter();
                 self.page = self.page.clamp(1, self.pages().max(1));
