@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-39-PLAN.md
-last_updated: "2026-12-08T21:31:23.934Z"
+stopped_at: Completed 05-40-PLAN.md
+last_updated: "2026-12-08T22:08:42.560Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 05 execution started
-state_head: 1280ee0310c4c4c3726b52bd530b95c26a2bacc3
+state_head: 392740f3a18e8a778605b1ad4f1b9402f302dce2
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 224
-  completed_plans: 209
+  completed_plans: 210
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 40 of 54
+Plan: 41 of 54
 Status: Executing Round C (themes, 05-38..05-54) one plan at a time on the main tree; Rounds A, B and the gap round 05-34..05-37 are done; phase verification waits for Round F (05-CONTEXT D-01)
 Last activity: 2026-12-08 — `/gsd-execute-phase 5` started Round C (05-38 first)
 Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -265,6 +265,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P37 | 17 min | 3 tasks | 2 files |
 | Phase 05 P38 | 31 min | 3 tasks | 39 files |
 | Phase 05 P39 | 22 min | 2 tasks | 39 files |
+| Phase 05 P40 | 38 min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -598,6 +599,8 @@ Recent decisions affecting current work:
 - [Phase 05]: Round C coverage gate override (approved deferral, 05-CONTEXT D-01): the requirements of Rounds D–E (SVC-01..05, SVC-07, SVC-08; SVC-06, UI-04 and TRAY-02 partial) and their 12 CONTEXT decisions (D-04, D-06, D-07, D-11, D-12, D-14, D-21, D-28..D-31, D-34) are deferred to their round, not dropped; every Round C requirement and decision (D-25, D-26, D-27, the D-01 Round C bullets) is covered
 - [Phase 05]: The two dates of the Theme Review dialog come from sucrose_platform::local_date_time (Windows time zone and locale pattern; UTC marked UTC elsewhere): the workspace has no date crate and none may be added
 - [Phase 05]: 05-39: the Delete Theme icon is Trash (the gpui-kit icon set has no Trash2) and the bin names reuse library::bin_name; a name that is not one library folder, a staging folder, a link and a vanished folder all answer Missing, only a refused bin is Failed
+- [Phase 05]: 05-40: zip 9.9.0 carries deflate-flate2 and deflate-flate2-zlib-rs (flate2 needs a backend when sucrose-core builds alone); Cargo.lock gained zip, constant_time_eq, typed-path and nix (approved, D-01 addendum)
+- [Phase 05]: 05-40: the import does not remove old .tmp folders itself (cannot tell a running store install's staging); the store worker's clean_leftovers and the scan's .tmp rule cover a crash
 
 ### Pending Todos
 
@@ -692,6 +695,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T21:31:14.339Z
-Stopped at: Completed 05-39-PLAN.md
+Last session: 2026-12-08T22:08:33.397Z
+Stopped at: Completed 05-40-PLAN.md
 Resume file: None
