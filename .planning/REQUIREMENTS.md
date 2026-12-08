@@ -133,7 +133,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **UI-03**: The Portal has header actions, search, a status bar (memory, quotes with copy) and command-line page arguments
 - [ ] **UI-04**: The settings pages General, Personal, Performance, Wallpaper, System and Other cover every key in `portal.md` §4
 - [x] **UI-05**: Help and About dialogs and the tray hint dialog exist; plain links (wiki, report an issue) stay (D-020)
-- [ ] **UI-06**: The UI is available in the 25 existing languages, converted by `xtask`, with RTL for Arabic and Hebrew and a live language switch (D-015)
+- [x] **UI-06**: The UI is available in the 25 existing languages, converted by `xtask`, with RTL for Arabic and Hebrew and a live language switch (D-015)
 - [x] **UI-07**: Browsing the library and store keeps memory bounded: thumbnails are decoded at card size, the cache is bounded, and images no longer shown are released from GPUI (`docs/GPUI.md`, prototype lesson). Measured as part of MEAS-02
 
 ### Tray and app lifecycle (`services.md` §3)
@@ -312,7 +312,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | UI-03 | Phase 3 | Complete |
 | UI-04 | Phase 5 | Pending |
 | UI-05 | Phase 3 | Complete |
-| UI-06 | Phase 5 | Pending |
+| UI-06 | Phase 5 | Complete |
 | UI-07 | Phase 3 | Complete |
 | TRAY-01 | Phase 2 | Complete |
 | TRAY-02 | Phase 5 | Pending |

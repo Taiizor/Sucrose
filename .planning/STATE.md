@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
-status: executing
-stopped_at: Completed 05-36-PLAN.md
-last_updated: "2026-12-08T17:09:22.340Z"
+status: verifying
+stopped_at: Completed 05-37-PLAN.md
+last_updated: "2026-12-08T17:31:06.150Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 05 execution started
-state_head: 4729ed98f0043c318cde476f8da262fb2b971595
+state_head: e4349afb3b8a49bc91834199d7f50e6fbd3a10b3
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 207
-  completed_plans: 206
+  completed_plans: 207
   percent: 50
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — EXECUTING
 Plan: 37 of 37
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-08 — Phase 05 execution started
 Next step: /gsd-verify-work 5 ran on 2026-12-08 (05-UAT.md, scope: the 05-33 case-2 requirements). Tests 1-2 passed: the store browse in Turkish and M1/M4 (M1 4 rounds, final 155.3 MB against a first page of 154.7; M4 +6.15 MB, bound 10 MB). That re-runs 05-33's B1, M1 and M4 cells for STOR-01, STOR-02 and STOR-03, which are now Complete (05-33 addendum of 2026-12-08, quick 261208-prc). Tests 3-4 gave gaps G-05-3a (RTL tooltip period), G-05-3b (tooltips do not wrap; legacy wraps at 260 px) and G-05-4 (CJK ellipsis; same as legacy, kept by the maintainer). All three are diagnosed (.planning/debug/rtl-tooltip-period-wrong-end.md, tooltip-long-text-one-line.md, cjk-ellipsis-cuts-early.md). Gap closure plans 05-34..05-37 are planned and checked: D-060 in 05-34, library card tooltips, editor labels in their own direction, and the 05-37 maintainer check that completes UI-06. Run `/gsd-execute-phase 5 --gaps-only`, then `/gsd-verify-work 5` (it reconciles the gaps), then `/gsd-plan-phase 5` → "Add more plans" for Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
@@ -262,6 +262,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P34 | 22 min | 3 tasks | 9 files |
 | Phase 05 P35 | 10 min | 2 tasks | 9 files |
 | Phase 05 P36 | 10 min | 3 tasks | 9 files |
+| Phase 05 P37 | 17 min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -590,6 +591,7 @@ Recent decisions affecting current work:
 - [Phase 05]: D-060: every text tooltip wraps at 260 px and shows the drawn text; a theme text's tooltip follows its own direction; overlong words are broken; the editor draws a theme's labels in their own direction
 - [Phase 05]: 05-35: Library and Store tab tooltips go through text_tooltip; paths, argument values and the user agent through own_direction_tooltip
 - [Phase 05]: 05-36: Restore Default button on a text_tooltip wrapper (uk label 263 px as a component tooltip); the other 13 component tooltips keep their own tooltip behind a // tooltip: <key> marker, measured in 25 languages
+- [Phase 05]: 05-37: UI-06 Complete by case 1; tooltip check T1, T2, T3 passed on a release build (G-05-3a, G-05-3b seen closed)
 
 ### Pending Todos
 
@@ -684,6 +686,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T17:08:46.893Z
-Stopped at: Completed 05-36-PLAN.md
+Last session: 2026-12-08T17:30:31.439Z
+Stopped at: Completed 05-37-PLAN.md
 Resume file: None
