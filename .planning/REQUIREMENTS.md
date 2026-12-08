@@ -112,9 +112,9 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Store (`portal.md` §3, `formats.md` §4)
 
-- [ ] **STOR-01**: The store talks to the Soferity server (protocol per D-022; the existing v8 endpoints until then)
-- [ ] **STOR-02**: Store data uses `Store.json`/`Pattern.json` with the cache TTL and shows offline, broken and unknown states
-- [ ] **STOR-03**: User can browse categories, filter adult content, search, page and preview store themes
+- [x] **STOR-01**: The store talks to the Soferity server (protocol per D-022; the existing v8 endpoints until then)
+- [x] **STOR-02**: Store data uses `Store.json`/`Pattern.json` with the cache TTL and shows offline, broken and unknown states
+- [x] **STOR-03**: User can browse categories, filter adult content, search, page and preview store themes
 - [x] **STOR-04**: User can install a store theme (temp download, copy, `SucroseStore.json` marker, optional auto-start)
 - [x] **STOR-05**: User can report a theme through the Soferity API (GitHub issue template removed, D-020)
 
@@ -297,9 +297,9 @@ Which phases cover which requirements. Filled during roadmap creation.
 | LIB-07 | Phase 5 | Pending |
 | LIB-08 | Phase 3 | Complete |
 | LIB-09 | Phase 3 | Complete |
-| STOR-01 | Phase 5 | Pending |
-| STOR-02 | Phase 5 | Pending |
-| STOR-03 | Phase 5 | Pending |
+| STOR-01 | Phase 5 | Complete |
+| STOR-02 | Phase 5 | Complete |
+| STOR-03 | Phase 5 | Complete |
 | STOR-04 | Phase 5 | Complete |
 | STOR-05 | Phase 5 | Complete |
 | THEM-01 | Phase 5 | Pending |
