@@ -4,9 +4,9 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-33-PLAN.md
-last_updated: "2026-12-08T13:11:35.574Z"
+last_updated: "2026-12-08T15:27:56.652Z"
 last_activity: 2026-12-08
-last_activity_desc: Resolved debug session rtl-wrapped-lines-reversed: wrapped RTL text in reading order via the Taiizor/gpui-pre fork (D-059)
+last_activity_desc: "Round B UAT: 2 passed, gaps G-05-3a/3b/4 diagnosed, gap closure plans 05-34..05-37 planned"
 state_head: 42444b6ac3cb250593386959cbb0a59d7d4b1bbe
 progress:
   total_phases: 8
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — Round B executed
 Plan: 33 of 33
 Status: Round A (05-01..05-20) and Round B (05-21..05-33, store) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Round B Complete: STOR-04, STOR-05, FMT-05; case 2 (flagged for /gsd-verify-work): STOR-01, STOR-02, STOR-03, UI-06; SVC-06 and UI-04 stay partial (Rounds D, E)
-Last activity: 2026-12-08 - Resolved debug session rtl-wrapped-lines-reversed: wrapped RTL text in reading order via the Taiizor/gpui-pre fork (D-059)
-Next step: the four Round B debug sessions are resolved (see Blockers/Concerns, 2026-12-08). Quick tasks 261208-jwh (the Report Theme `icons/flag.svg` asset) and 261208-jwm (`cargo deny`: serde_json 1.0.157, pin-project-lite 0.2.19; RUSTSEC-2026-0659 also closed) are done; check the deny job on the next CI run after a push. Then `/gsd-verify-work` re-checks STOR-01, STOR-02, STOR-03 and UI-06 (05-33 case 2; M1 had one page round instead of three; the Portal-driven M4 step of 05-33 was not repeated after D-058), and `/gsd-plan-phase 5` → "Add more plans" plans Round C. The wrapped right-to-left line order (docs/GPUI.md limit 8) is fixed by debug session rtl-wrapped-lines-reversed (06d482e6, D-059, gpui-pre fork); the next CI run after a push also checks the new git source (deny, all targets). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Last activity: 2026-12-08 - Round B UAT (05-UAT.md): 2 passed, 3 gaps diagnosed, gap closure plans 05-34..05-37 planned
+Next step: /gsd-verify-work 5 ran on 2026-12-08 (05-UAT.md, scope: the 05-33 case-2 requirements). Tests 1-2 passed: the store browse in Turkish and M1/M4 (M1 4 rounds, final 155.3 MB against a first page of 154.7; M4 +6.15 MB, bound 10 MB). That re-runs 05-33's B1, M1 and M4 cells for STOR-01, STOR-02 and STOR-03, which are not marked yet (an addendum to the 05-33 SUMMARY is pending). Tests 3-4 gave gaps G-05-3a (RTL tooltip period), G-05-3b (tooltips do not wrap; legacy wraps at 260 px) and G-05-4 (CJK ellipsis; same as legacy, kept by the maintainer). All three are diagnosed (.planning/debug/rtl-tooltip-period-wrong-end.md, tooltip-long-text-one-line.md, cjk-ellipsis-cuts-early.md). Gap closure plans 05-34..05-37 are planned and checked: D-060 in 05-34, library card tooltips, editor labels in their own direction, and the 05-37 maintainer check that completes UI-06. Run `/gsd-execute-phase 5 --gaps-only`, then `/gsd-verify-work 5` (it reconciles the gaps), then `/gsd-plan-phase 5` → "Add more plans" for Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
