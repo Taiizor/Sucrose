@@ -1056,6 +1056,128 @@ pub(crate) mod tests {
         speak("en");
     }
 
+    /// The real text system of Windows given the Startup and NotifyIcon descriptions of the General page as `tr` returns
+    /// them (12 px like a settings row's description), wrapped at three widths: the first painted line holds the first
+    /// letter, each painted line goes on where the one above it ends, the last one holds the final period, and the
+    /// right-to-left letters of each line read from the right, in Arabic and Hebrew as in English (docs/GPUI.md limit 8,
+    /// the Startup capture against an Edge reference). gpui-pre 0.3.16 as published cuts the one-line layout from its
+    /// left edge, so a right-to-left sentence put its end on the first line and filled its lines from the end; the root
+    /// `[patch.crates-io]` takes gpui-pre from a fork that carries Zed PR #67197, which wraps it in reading order (D-059).
+    /// A gpui-kit upgrade that drops that patch for a gpui-pre without the fix fails here. Windows only, like the test
+    /// above.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rtl_the_windows_text_system_wraps_a_sentence_with_its_first_words_on_the_first_line() {
+        use gpui_kit::{Pixels, TextRun, TextSystem, WindowTextSystem, font, hsla};
+        use std::sync::Arc;
+        let platform = gpui_kit::platform::current_platform(false);
+        let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(platform.text_system())));
+        for locale in ["en", "ar", "he"] {
+            speak(locale);
+            for key in [
+                "Portal.GeneralSettingPage.ApplicationStartup.Description",
+                "Portal.GeneralSettingPage.NotifyIcon.Description",
+            ] {
+                let text = crate::i18n::tr(key);
+                let run = TextRun {
+                    len: text.len(),
+                    font: font("Segoe UI"),
+                    color: hsla(0., 0., 0., 1.),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs = std::slice::from_ref(&run);
+                let first_letter = text
+                    .char_indices()
+                    .find(|(_, character)| character.is_alphabetic())
+                    .map(|(index, _)| index)
+                    .unwrap_or_else(|| panic!("{locale} {key}: no letter in {text:?}"));
+                let period = text
+                    .rfind('.')
+                    .unwrap_or_else(|| panic!("{locale} {key}: no final period in {text:?}"));
+                let rtl_letter_at = |index: usize| text[index..].chars().next().is_some_and(super::is_rtl_letter);
+                let one_line = text_system.layout_line(&text, px(12.), runs, None).width;
+                for fraction in [0.75, 0.55, 0.4] {
+                    let wrap = one_line * fraction;
+                    let shaped = text_system
+                        .shape_text(text.clone(), px(12.), runs, Some(wrap), None)
+                        .expect("the text system shapes a sentence");
+                    let line = &shaped[0];
+                    // The glyphs of each painted line (index into the text, x), split where `paint_line` moves down.
+                    let mut painted: Vec<Vec<(usize, Pixels)>> = vec![Vec::new()];
+                    let mut boundaries = line.wrap_boundaries.iter().peekable();
+                    for (run_ix, glyph_run) in line.unwrapped_layout.runs.iter().enumerate() {
+                        for (glyph_ix, glyph) in glyph_run.glyphs.iter().enumerate() {
+                            if boundaries
+                                .next_if(|boundary| boundary.run_ix == run_ix && boundary.glyph_ix == glyph_ix)
+                                .is_some()
+                            {
+                                painted.push(Vec::new());
+                            }
+                            painted
+                                .last_mut()
+                                .expect("painted starts with one line")
+                                .push((glyph.index, glyph.position.x));
+                        }
+                    }
+                    let lines: Vec<String> = painted
+                        .iter()
+                        .map(|glyphs| {
+                            let mut indices: Vec<usize> = glyphs.iter().map(|(index, _)| *index).collect();
+                            indices.sort_unstable();
+                            indices.dedup();
+                            indices
+                                .iter()
+                                .filter_map(|index| text[*index..].chars().next())
+                                .collect()
+                        })
+                        .collect();
+                    let what = format!("{locale} {key} wrapped at {wrap:?}, painted lines {lines:?}");
+                    assert!(painted.len() > 1, "{what}: the sentence did not wrap");
+                    assert!(
+                        painted[0].iter().any(|(index, _)| *index == first_letter),
+                        "{what}: the first painted line does not hold the first letter"
+                    );
+                    assert!(
+                        painted
+                            .last()
+                            .is_some_and(|glyphs| glyphs.iter().any(|(index, _)| *index == period)),
+                        "{what}: the last painted line does not hold the final period"
+                    );
+                    for (above, below) in painted.iter().zip(painted.iter().skip(1)) {
+                        let end = above.iter().map(|(index, _)| *index).max();
+                        let start = below.iter().map(|(index, _)| *index).min();
+                        assert!(
+                            end < start,
+                            "{what}: a painted line starts at byte {start:?}, before the line above it ends ({end:?})"
+                        );
+                    }
+                    for glyphs in &painted {
+                        let mut letters: Vec<(usize, Pixels)> = glyphs
+                            .iter()
+                            .copied()
+                            .filter(|(index, _)| rtl_letter_at(*index))
+                            .collect();
+                        letters.sort_by_key(|(index, _)| *index);
+                        if let (Some(first), Some(last)) = (letters.first(), letters.last())
+                            && first.0 != last.0
+                        {
+                            assert!(
+                                first.1 > last.1,
+                                "{what}: in a painted line the first right-to-left letter (x {:?}) is not right of the \
+                                 last one (x {:?})",
+                                first.1,
+                                last.1
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        speak("en");
+    }
+
     /// The mark of a line that is physical on purpose: the monitor canvas of Display Preferences and image gradients show
     /// physical facts and never mirror (UI-SPEC Mirroring).
     const PHYSICAL_MARKER: &str = "// rtl: physical";

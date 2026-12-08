@@ -119,3 +119,5 @@ strip = true
 # D-052: the Taiizor/cef-rs fork, one commit on cef-rs tag cef-v156.7.0+156.0.31 that generates the i686 wrappers with CEF's stdcall callbacks; every other target is byte-identical. Drop it once an upstream cef release for the pinned CEF has complete i686 wrappers.
 [patch.crates-io]
 cef = { git = "https://github.com/Taiizor/cef-rs", rev = "66dbfff9c989c19c12399ecbb44849ba095f6b26" }
+# D-059: gpui-pre 0.3.16 (the Zed snapshot gpui-kit 0.13.0 pins) from the Taiizor/gpui-pre fork: the published crate plus Zed PR #67197 in src/text_system/line_layout.rs, so a right-to-left text wraps in reading order (docs/GPUI.md limit 8). Drop it once gpui-kit pins a gpui-pre that has the fix; theme::tests::rtl_the_windows_text_system_wraps_a_sentence_with_its_first_words_on_the_first_line fails when an upgrade leaves the patch unused without one.
+gpui-pre = { git = "https://github.com/Taiizor/gpui-pre", rev = "9778a594d2e9bb7aab7ee7272125401a0d688d99" }

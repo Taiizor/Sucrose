@@ -38,4 +38,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # D-052: the patched cef of the Taiizor/cef-rs fork (root [patch.crates-io]); unknown-git stays deny for every other source.
-allow-git = ["https://github.com/Taiizor/cef-rs"]
+# D-059: gpui-pre 0.3.16 with Zed PR #67197 (right-to-left text wraps in reading order) from the Taiizor/gpui-pre fork (root [patch.crates-io]).
+allow-git = ["https://github.com/Taiizor/cef-rs", "https://github.com/Taiizor/gpui-pre"]
