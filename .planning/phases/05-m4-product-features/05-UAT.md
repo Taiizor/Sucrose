@@ -1,9 +1,9 @@
 ---
-status: complete
+status: diagnosed
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-08T13:52:30.392Z
+updated: 2026-12-08T14:26:04Z
 ---
 
 ## Current Test
@@ -63,21 +63,59 @@ blocked: 0
   reason: "User reported: ama tooltipte arapçada bile nokta sağda görünüyor (= but in the tooltip, even in Arabic, the period shows on the right)"
   severity: minor
   test: 3
-  artifacts: []
-  missing: []
+  root_cause: "title_strip in apps/sucrose-portal/src/library/card.rs passes the plain theme title and description to Tooltip::new (lines 649-654, 667-671) while the card line uses own_direction (RLE..PDF, efe584f9); gpui-component's Tooltip draws plain GPUI text that DirectWrite lays out as an LTR paragraph, so the final period of an Arabic sentence gets bidi level 0 and sits at the right end. The plain-tooltip rule is deliberate (theme.rs:487-491, docs/GPUI.md:93, RP-5 41aed805, T-05-47). Also affected: the Display Preferences row tooltip (dialogs/display.rs:1195-1200, format! not through composed_line; measured) and the properties editor help tooltips (app/editor/controls.rs:808, :841; by reading); same class without visible effect today: store card title tooltip and store sidebar category tooltip (store/sidebar.rs:226)."
+  artifacts:
+    - path: "apps/sucrose-portal/src/library/card.rs"
+      issue: "title_strip gives Tooltip::new the plain title and description (649-654, 667-671)"
+    - path: "apps/sucrose-portal/src/dialogs/display.rs"
+      issue: "row tooltip format! not through composed_line; RowDetail.tooltip keeps the title plain (1195, 1373-1401); its test asserts the plain form"
+    - path: "apps/sucrose-portal/src/app/editor/controls.rs"
+      issue: "plain help tooltips (808, 841)"
+    - path: "apps/sucrose-portal/src/store/sidebar.rs"
+      issue: "tip = item.plain (226)"
+    - path: "apps/sucrose-portal/src/theme.rs"
+      issue: "rule 'tooltips keep the plain text' (487-491); also docs/GPUI.md:93"
+  missing:
+    - "Give Tooltip::new the embedded form the drawn line uses: own_direction for store card title/description and editor help, composed_line for the Display Preferences row (title through own_direction or isolated_value), item.name for the sidebar category; accessible names, search and clipboard keep the plain text"
+    - "Change the plain-tooltip rule in theme.rs and docs/GPUI.md and the Display Preferences test in the same change; add a guard (source-scan test or one theme helper for tooltip text)"
+  debug_session: .planning/debug/rtl-tooltip-period-wrong-end.md
 - gap_id: G-05-3b
   truth: "A long tooltip text (for example a store card's description) wraps onto several lines at a maximum width instead of one long line"
   status: failed
   reason: "User reported: uzun açıklamalarda tek satır olarak görünüyor. halbuki belirli bir genişliğe ulaşınca multiline olsa iyi olur görünüş açısından (= long descriptions show on one line; it would look better if they wrapped after a certain width)"
   severity: cosmetic
   test: 3
-  artifacts: []
-  missing: []
+  root_cause: "The Portal builds the store card description and title tooltips with Tooltip::new(text) and no .max_w() (library/card.rs:652-654, 668-671); gpui-component 0.13.0's Tooltip has no default width limit and GPUI lays the tooltip out at AvailableSpace::min_size() (gpui-pre window.rs:4529), and GPUI text wraps only when given a width (elements/text.rs:674-678), so every text tooltip is one line as wide as its text (764 px Korean, 2892 px English in a probe; not even limited to the window). Parity gap: the legacy cards use WPF-UI 4.3.0's default ToolTip style (MaxWidth 260, TextWrapping WrapWithOverflow; StoreCard.xaml.cs:492-503, LibraryCard.xaml.cs:87-98, App.xaml:12), so every legacy tooltip wrapped at 260 px. Only the editor help tooltip wraps (controls.rs:808, 280 px from 04-UI-SPEC)."
+  artifacts:
+    - path: "apps/sucrose-portal/src/library/card.rs"
+      issue: "store card title and description tooltips without max width (652-654, 668-671); also 430/549/598"
+    - path: "apps/sucrose-portal/src/dialogs/display.rs"
+      issue: "row tooltip without max width (1200)"
+    - path: "apps/sucrose-portal/src/store/sidebar.rs"
+      issue: "category tooltip without max width (236)"
+    - path: "apps/sucrose-portal/src/status_bar.rs, settings/row.rs, settings/general.rs, settings/arguments.rs, settings/other.rs"
+      issue: "text tooltips without max width (status_bar 233/244, row 427/449, general 1122, arguments 474/491, other 307/338)"
+    - path: "apps/sucrose-portal/src/app/editor/controls.rs"
+      issue: "808 wraps at 280 px (legacy 260); 841 checkbox .tooltip(help) has no width and no way to set one"
+  missing:
+    - "One Portal helper for text tooltips (e.g. in theme.rs) that applies .max_w(px(260.)) (the legacy WPF-UI width) and route every Tooltip::new(text) call site through it; controls.rs:841 needs a wrapper element with its own .id().tooltip(...)"
+    - "Shared with G-05-3a: the helper also applies own_direction/composed_line and right-aligns RTL text, because a wrapped Arabic or Hebrew tooltip would otherwise be flush left"
+    - "Record in docs/FEATURES.md that tooltips wrap at 260 px as in legacy; decide whether the editor help keeps 280 px"
+  debug_session: .planning/debug/tooltip-long-text-one-line.md
 - gap_id: G-05-4
   truth: "In Chinese, Korean and Japanese a truncated text keeps as much text as fits, the same as other languages: the ellipsis appears only where the available width ends"
   status: failed
   reason: "User reported: çince korece japonca gibi dillerde ... oluyor ya diğer dillere göre alan daha fazla boşken kesiliyor (= in Chinese, Korean and Japanese the '…' cuts the text while there is more free space than in other languages)"
   severity: minor
   test: 4
-  artifacts: []
-  missing: []
+  root_cause: "No bug in the cut point: GPUI's .truncate() (gpui-pre text.rs:710-750, line_wrapper.rs truncation_range) removes whole characters and keeps every character that still fits with the ellipsis; a CJK character is 12 px wide at the 12 px description size (about twice an average Latin letter), so the space left before the box end can be up to one CJK character (average free space en 3.4-3.8 px, zh 6.0, ja 4.9-5.4, ko 6.6-6.7 px; maximum en 9.9, ko 15.3 px). A probe with GPUI's real Windows text system at the real 247 px box reproduces the captured cuts exactly and keeps the longest fitting text at all 301 widths from 150 to 300 px. The legacy card trims the same way (TextTrimming=CharacterEllipsis, StoreCard.xaml:164,178)."
+  artifacts:
+    - path: "apps/sucrose-portal/src/library/card.rs"
+      issue: "title_strip uses GPUI .truncate() on the card title and description: correct"
+    - path: "gpui-pre fork 9778a59 src/text_system/line_wrapper.rs, src/elements/text.rs"
+      issue: "whole-character truncation_range: correct"
+    - path: "src/Portal/Sucrose.Portal/Views/Controls/StoreCard.xaml:157-179"
+      issue: "legacy CharacterEllipsis: same whole-character trimming"
+  missing:
+    - "Expected behaviour matching legacy: no code change; record it in docs/GPUI.md (unless the maintainer wants a different look: fade/clip the end instead of the ellipsis, or two-line descriptions)"
+  debug_session: .planning/debug/cjk-ellipsis-cuts-early.md
