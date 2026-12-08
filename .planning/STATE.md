@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-33-PLAN.md
-last_updated: "2026-12-08T15:27:56.652Z"
+last_updated: "2026-12-08T15:59:39.422Z"
 last_activity: 2026-12-08
 last_activity_desc: "Round B UAT: 2 passed, gaps G-05-3a/3b/4 diagnosed, gap closure plans 05-34..05-37 planned"
-state_head: 42444b6ac3cb250593386959cbb0a59d7d4b1bbe
+state_head: 6bba212b09530edd380f2691f05dff75eda5da15
 progress:
   total_phases: 8
   completed_phases: 4
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — Round B executed
 Plan: 33 of 33
-Status: Round A (05-01..05-20) and Round B (05-21..05-33, store) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Round B Complete: STOR-04, STOR-05, FMT-05; case 2 (flagged for /gsd-verify-work): STOR-01, STOR-02, STOR-03, UI-06; SVC-06 and UI-04 stay partial (Rounds D, E)
-Last activity: 2026-12-08 - Round B UAT (05-UAT.md): 2 passed, 3 gaps diagnosed, gap closure plans 05-34..05-37 planned
-Next step: /gsd-verify-work 5 ran on 2026-12-08 (05-UAT.md, scope: the 05-33 case-2 requirements). Tests 1-2 passed: the store browse in Turkish and M1/M4 (M1 4 rounds, final 155.3 MB against a first page of 154.7; M4 +6.15 MB, bound 10 MB). That re-runs 05-33's B1, M1 and M4 cells for STOR-01, STOR-02 and STOR-03, which are not marked yet (an addendum to the 05-33 SUMMARY is pending). Tests 3-4 gave gaps G-05-3a (RTL tooltip period), G-05-3b (tooltips do not wrap; legacy wraps at 260 px) and G-05-4 (CJK ellipsis; same as legacy, kept by the maintainer). All three are diagnosed (.planning/debug/rtl-tooltip-period-wrong-end.md, tooltip-long-text-one-line.md, cjk-ellipsis-cuts-early.md). Gap closure plans 05-34..05-37 are planned and checked: D-060 in 05-34, library card tooltips, editor labels in their own direction, and the 05-37 maintainer check that completes UI-06. Run `/gsd-execute-phase 5 --gaps-only`, then `/gsd-verify-work 5` (it reconciles the gaps), then `/gsd-plan-phase 5` → "Add more plans" for Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Status: Round A (05-01..05-20) and Round B (05-21..05-33, store) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Round B Complete: STOR-04, STOR-05, FMT-05, STOR-01, STOR-02, STOR-03 (the last three by the 05-33 addendum of 2026-12-08, after the Round B UAT); UI-06 is marked by the gap closure plan 05-37; SVC-06 and UI-04 stay partial (Rounds D, E)
+Last activity: 2026-12-08 - Completed quick task 261208-prc: STOR-01, STOR-02 and STOR-03 Complete after the Round B UAT re-ran 05-33's B1, M1 and M4 (05-33 SUMMARY addendum, REQUIREMENTS, FEATURES, MEASUREMENTS)
+Next step: /gsd-verify-work 5 ran on 2026-12-08 (05-UAT.md, scope: the 05-33 case-2 requirements). Tests 1-2 passed: the store browse in Turkish and M1/M4 (M1 4 rounds, final 155.3 MB against a first page of 154.7; M4 +6.15 MB, bound 10 MB). That re-runs 05-33's B1, M1 and M4 cells for STOR-01, STOR-02 and STOR-03, which are now Complete (05-33 addendum of 2026-12-08, quick 261208-prc). Tests 3-4 gave gaps G-05-3a (RTL tooltip period), G-05-3b (tooltips do not wrap; legacy wraps at 260 px) and G-05-4 (CJK ellipsis; same as legacy, kept by the maintainer). All three are diagnosed (.planning/debug/rtl-tooltip-period-wrong-end.md, tooltip-long-text-one-line.md, cjk-ellipsis-cuts-early.md). Gap closure plans 05-34..05-37 are planned and checked: D-060 in 05-34, library card tooltips, editor labels in their own direction, and the 05-37 maintainer check that completes UI-06. Run `/gsd-execute-phase 5 --gaps-only`, then `/gsd-verify-work 5` (it reconciles the gaps), then `/gsd-plan-phase 5` → "Add more plans" for Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
@@ -582,7 +582,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-29: Report Theme uses the new key Portal.StorePage.MenuReport; a report the server would refuse ends Failed without the check
 - [Phase 05]: 05-30: the Store group of the Personal page reuses the legacy key Portal.Area.Store, so no new locale key was added
 - [Phase 05]: 05-31: Hebrew store and install terms follow the legacy store tip (חנות) and the verb התקן, not the legacy Area.Store and MenuInstall strings (shopping center, upload); German uses Themenladen
-- [Phase 05]: 05-33: STOR-04, STOR-05 and FMT-05 are Complete by the Complete rule; STOR-01, STOR-02, STOR-03 and UI-06 are left to /gsd-verify-work (B1 defects, M1 one round, M4 +10.8 MB, A2 isolate capture failed)
+- [Phase 05]: 05-33: STOR-04, STOR-05 and FMT-05 are Complete by the Complete rule; STOR-01, STOR-02, STOR-03 and UI-06 are left to /gsd-verify-work (B1 defects, M1 one round, M4 +10.8 MB, A2 isolate capture failed). Addendum (2026-12-08): the Round B UAT re-ran B1, M1 and M4 (05-UAT.md tests 1-2) and all passed, so STOR-01, STOR-02 and STOR-03 are Complete (rule case 1, quick 261208-prc); UI-06 waits for 05-37
 - [Phase 05]: 05-33: G4 read through theme used and the maintainer's confirmation, because the Per display Use path does not log wallpaper placed
 
 ### Pending Todos
@@ -666,6 +666,7 @@ Recent decisions affecting current work:
 | 261205-f1y | 05-18 F4 and F3: tray Close Wallpaper logs per slot as the user's close; tray Customize with the Portal closed shows only the properties editor (--editor-only) | 2026-12-05 | 2ebf5b47 | [261205-f1y-close-wallpaper-log-metni-f4-ve-tray-dek](./quick/261205-f1y-close-wallpaper-log-metni-f4-ve-tray-dek/) |
 | 261208-jwh | Embed the missing icons/flag.svg asset of the store card's Report Theme item | 2026-12-08 | d6fbc26b | [261208-jwh-register-the-missing-icons-flag-svg-asse](./quick/261208-jwh-register-the-missing-icons-flag-svg-asse/) |
 | 261208-jwm | Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19 | 2026-12-08 | 42444b6a | [261208-jwm-clear-the-cargo-deny-failures-advisories](./quick/261208-jwm-clear-the-cargo-deny-failures-advisories/) |
+| 261208-prc | STOR-01, STOR-02 and STOR-03 Complete after the Round B UAT re-ran 05-33's B1, M1 and M4 (05-33 SUMMARY addendum, REQUIREMENTS, FEATURES, MEASUREMENTS) | 2026-12-08 | 6bba212b | [261208-prc-mark-stor-01-stor-02-and-stor-03-complet](./quick/261208-prc-mark-stor-01-stor-02-and-stor-03-complet/) |
 
 ## Deferred Items
 
