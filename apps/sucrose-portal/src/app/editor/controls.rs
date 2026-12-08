@@ -14,7 +14,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
     popover::Popover,
     select::Select,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,6 +27,7 @@ use crate::{
     dialogs::{DIALOG_WIDTH, body, footer},
     i18n::{tr, tr_with},
     settings::row::{Choice, ChoiceSelect, choice_select, on_choice, set_choices},
+    theme::{own_direction, own_direction_tooltip},
 };
 
 /// The width of a control: the window's 400 px minus the 16 px padding on both sides.
@@ -794,18 +794,20 @@ impl PropertiesEditor {
                     .debug_selector(|| "property-label-text".to_owned())
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.label_of(key, control)),
+                    .child(self.drawn_label(key, control)),
             )
             .when_some(help, |row, help| {
                 row.child(
                     div()
                         .id(("property-help", position))
+                        .debug_selector(|| "property-help".to_owned())
                         .child(
                             Icon::new(IconName::Info)
                                 .with_size(px(12.))
                                 .text_color(theme.muted_foreground),
                         )
-                        .tooltip(move |window, cx| Tooltip::new(help.clone()).max_w(px(280.)).build(window, cx)),
+                        // The help is a text of the properties file: in its own direction, at most 260 px wide.
+                        .tooltip(own_direction_tooltip(&help)),
                 )
             })
             .into_any_element()
@@ -823,24 +825,37 @@ impl PropertiesEditor {
                 .child(label)
         };
         match (&control.kind, field.map(|field| &field.state)) {
-            (ControlKind::Label { value }, _) => div().w_full().text_sm().child(self.text_of(value)).into_any_element(),
+            (ControlKind::Label { value }, _) => div()
+                .w_full()
+                .text_sm()
+                .child(own_direction(&self.text_of(value)))
+                .into_any_element(),
             (ControlKind::Button { value }, _) => {
                 let name = key.to_owned();
                 Button::new(("property-button", position))
                     .outline()
                     .w_full()
-                    .label(self.text_of(value))
+                    .label(own_direction(&self.text_of(value)))
                     .on_click(cx.listener(move |this, _, _, cx| this.on_button(&name, cx)))
                     .into_any_element()
             }
             (ControlKind::Checkbox { value }, _) => {
                 let name = key.to_owned();
-                Checkbox::new(("property-checkbox", position))
-                    .label(self.label_of(key, control))
+                let checkbox = Checkbox::new(("property-checkbox", position))
+                    .label(self.drawn_label(key, control))
                     .checked(*value)
-                    .when_some(self.help_of(control), |checkbox, help| checkbox.tooltip(help))
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| this.on_checkbox(&name, *checked, cx)))
-                    .into_any_element()
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| this.on_checkbox(&name, *checked, cx)));
+                // A component's own tooltip takes a plain string and has no width, so a help text goes on a wrapper
+                // element with its own id: the help in its own direction, at most 260 px wide.
+                match self.help_of(control) {
+                    Some(help) => div()
+                        .id(("property-checkbox-help", position))
+                        .debug_selector(|| "property-checkbox-help".to_owned())
+                        .child(checkbox)
+                        .tooltip(own_direction_tooltip(&help))
+                        .into_any_element(),
+                    None => checkbox.into_any_element(),
+                }
             }
             (ControlKind::Dropdown { .. }, Some(FieldState::Dropdown(select))) => {
                 column(self.label_row(key, control, position, cx))
@@ -890,7 +905,12 @@ impl PropertiesEditor {
                 let (open_key, delete_key) = (key.to_owned(), key.to_owned());
                 column(self.label_row(key, control, position, cx))
                     .when_some(description, |column, desc| {
-                        column.child(div().text_xs().text_color(theme.muted_foreground).child(desc))
+                        column.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(own_direction(&desc)),
+                        )
                     })
                     .child(
                         crate::theme::row()

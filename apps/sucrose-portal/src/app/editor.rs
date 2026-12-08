@@ -644,6 +644,13 @@ impl PropertiesEditor {
         }
     }
 
+    /// The label of a control as it is drawn: the text of the properties file in its own direction (the drawn-line rule of
+    /// [`crate::theme::own_direction`]), so an Arabic label ends with its period at the left. The accessible label keeps
+    /// [`Self::label_of`].
+    fn drawn_label(&self, key: &str, control: &Control) -> SharedString {
+        crate::theme::own_direction(&self.label_of(key, control))
+    }
+
     /// The chip under the title and the status line: where the wallpaper plays.
     fn live_monitors(&self) -> Option<String> {
         let view = self.view.as_ref()?;
@@ -1096,6 +1103,7 @@ pub fn open_editor(
 mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use crate::close::HIDDEN_BEFORE_CLOSE;
+    use crate::i18n::test_log;
 
     use super::{
         Content, Gate, MonitorInfo, PortalEvent, PortalRequest, PropertiesEditor, PropertiesFailure, PropertiesView,
@@ -1424,6 +1432,19 @@ mod tests {
         &'a mut VisualTestContext,
         crossbeam_channel::Receiver<PortalRequest>,
     ) {
+        drawn_editor_over(code, DOCUMENT, cx)
+    }
+
+    /// [`drawn_editor`] over the properties document `document`.
+    fn drawn_editor_over<'a>(
+        code: &str,
+        document: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<PropertiesEditor>,
+        &'a mut VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let language = Language::from_code(code).expect("one of the 25 languages");
@@ -1433,7 +1454,7 @@ mod tests {
         let (editor, window) =
             cx.add_window_view(move |window, cx| PropertiesEditor::new("calls", "Calls", link, window, cx));
         window.simulate_resize(size(px(400.), px(600.)));
-        answer(&editor, "calls", 1, DOCUMENT, window);
+        answer(&editor, "calls", 1, document, window);
         window.run_until_parked();
         window.update(|window, cx| {
             _ = window.draw(cx);
@@ -1451,6 +1472,137 @@ mod tests {
                 .unwrap_or_else(|| panic!("{code}: the editor has {selector}"))
         });
         (parts, px(200.))
+    }
+
+    /// A properties document whose texts are the kind a theme file holds: an Arabic label and help ending in a period (a
+    /// textbox and a checkbox with help), a checkbox without help, and a Turkish label.
+    const THEME_TEXTS: &str = r#"{
+      "PropertyListener": "SucrosePropertyListener('{0}', {1});",
+      "PropertyList": {
+        "name": { "type": "textbox", "text": "اسم المستخدم هنا.", "help": "هذا نص مساعدة طويل.", "value": "x" },
+        "agree": { "type": "checkbox", "text": "أوافق على الشروط.", "help": "هذا نص مساعدة طويل.", "value": true },
+        "plain": { "type": "checkbox", "text": "Plain", "value": false },
+        "go": { "type": "textbox", "text": "Başlat", "value": "y" }
+      }
+    }"#;
+
+    const ARABIC_HELP: &str = "هذا نص مساعدة طويل.";
+
+    /// The key and the text of the tooltips that come up when the pointer rests on `selector`'s element.
+    fn tooltip_on(selector: &'static str, window: &mut VisualTestContext) -> (Vec<String>, Vec<String>) {
+        use gpui_kit::Modifiers;
+        let at = window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the editor has {selector}"))
+            .center();
+        test_log::start();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = test_log::take();
+        let of = |key: &str| -> Vec<String> {
+            log.iter()
+                .filter(|(logged, _)| logged == key)
+                .map(|(_, text)| text.clone())
+                .collect()
+        };
+        (of("tooltip"), of("tooltip-align"))
+    }
+
+    #[gpui_kit::test]
+    fn editor_help_tooltips_carry_the_help_in_its_own_direction(cx: &mut TestAppContext) {
+        let drawn = crate::theme::own_direction(ARABIC_HELP);
+        assert!(drawn.starts_with('\u{202B}') && drawn.ends_with('\u{202C}'));
+        for code in ["en", "ar"] {
+            let (_editor, window, _queue) = drawn_editor_over(code, THEME_TEXTS, cx);
+            // The help icon of the textbox and the wrapper of the checkbox with help: each hands the tooltip the help in its
+            // own direction, aligned by its first letter, in an English Portal as in an Arabic one.
+            for selector in ["property-help", "property-checkbox-help"] {
+                let (texts, aligns) = tooltip_on(selector, window);
+                assert_eq!(texts, vec![drawn.to_string()], "{code}: {selector}");
+                assert_eq!(aligns, vec!["right".to_owned()], "{code}: {selector}");
+            }
+        }
+        // A checkbox without help has no wrapper, so no tooltip.
+        let plain = r#"{ "PropertyListener": "", "PropertyList": {
+            "plain": { "type": "checkbox", "text": "Plain", "value": false } } }"#;
+        let (_editor, window, _queue) = drawn_editor_over("en", plain, cx);
+        assert!(window.debug_bounds("property-checkbox-help").is_none());
+        assert!(window.debug_bounds("property-help").is_none());
+        test_log::set_locale("en");
+    }
+
+    #[gpui_kit::test]
+    fn editor_draws_labels_in_their_own_direction(cx: &mut TestAppContext) {
+        for code in ["en", "ar"] {
+            let (editor, window, _queue) = drawn_editor_over(code, THEME_TEXTS, cx);
+            let labels = editor.read_with(window, |editor, _| {
+                let properties = editor.properties.as_ref().expect("document");
+                ["name", "agree", "go"].map(|key| {
+                    let control = &properties.list.iter().find(|(name, _)| name == key).expect("control").1;
+                    (
+                        editor.label_of(key, control),
+                        editor.drawn_label(key, control).to_string(),
+                    )
+                })
+            });
+            let [(name, drawn_name), (agree, drawn_agree), (go, drawn_go)] = labels;
+            assert_eq!(name, "اسم المستخدم هنا.", "{code}: the plain label stays plain");
+            assert_eq!(drawn_name, format!("\u{202B}{name}\u{202C}"), "{code}");
+            assert_eq!(
+                drawn_agree,
+                format!("\u{202B}{agree}\u{202C}"),
+                "{code}: a checkbox label"
+            );
+            assert_eq!(go, "Başlat", "{code}");
+            assert_eq!(
+                drawn_go, "\u{202A}Başlat\u{202C}",
+                "{code}: a Turkish label is left to right"
+            );
+        }
+        test_log::set_locale("en");
+    }
+
+    /// The real text system of Windows given the label of an Arabic control as the properties file holds it and as the
+    /// editor draws it: drawn, the period stands left of every letter and the first letter is the rightmost; plain, the
+    /// period is at the right end, which is the gap (maintainer 2026-12-08, "Ekle"). Windows only.
+    #[cfg(target_os = "windows")]
+    #[gpui_kit::test]
+    fn rtl_the_windows_text_system_draws_an_editor_label_with_its_period_at_the_left(cx: &mut TestAppContext) {
+        use crate::theme::tests::marks_of;
+        let (editor, window, _queue) = drawn_editor_over("ar", THEME_TEXTS, cx);
+        let (plain, drawn) = editor.read_with(window, |editor, _| {
+            let properties = editor.properties.as_ref().expect("document");
+            let control = &properties
+                .list
+                .iter()
+                .find(|(name, _)| name == "name")
+                .expect("control")
+                .1;
+            (
+                editor.label_of("name", control),
+                editor.drawn_label("name", control).to_string(),
+            )
+        });
+        let marks = marks_of(&plain);
+        assert!(
+            marks.letters.iter().all(|x| marks.period > *x),
+            "the plain period at {:?} is not right of every letter",
+            marks.period
+        );
+        let marks = marks_of(&drawn);
+        assert!(
+            marks.letters.iter().all(|x| marks.period < *x),
+            "the drawn period at {:?} is not left of every letter {:?}",
+            marks.period,
+            marks.letters
+        );
+        assert!(
+            marks.letters.iter().all(|x| marks.first >= *x),
+            "the first letter at {:?} is not the rightmost {:?}",
+            marks.first,
+            marks.letters
+        );
     }
 
     #[gpui_kit::test]
