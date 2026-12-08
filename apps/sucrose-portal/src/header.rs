@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -21,6 +21,7 @@ use crate::{
     app::TopPage,
     dialogs::{
         self,
+        create::open_create,
         display::{DisplayPreferences, open_display_preferences},
         import::pick_and_import,
     },
@@ -78,7 +79,7 @@ pub struct Header {
     link: ServiceLink,
     /// The Display Preferences dialog's model; its button opens the dialog.
     display: Entity<DisplayPreferences>,
-    /// Whether the service is connected: Import Theme needs it.
+    /// Whether the service is connected: Import Theme and Create Wallpaper need it.
     connected: bool,
     /// Whether the window shows the dark theme (what the toggle's icon reflects).
     dark: bool,
@@ -324,6 +325,13 @@ impl Header {
         // Display Preferences belongs to the library: it is not drawn on the store page.
         let library_page = self.page == TopPage::Library;
         let (connected, import_link) = (self.connected, self.link.clone());
+        // Create Wallpaper belongs to the library; while the service is down it is disabled and its tooltip says why.
+        let create_label = tr("Portal.MainWindow.MenuCreateWallpaperTip");
+        let create_tip = if connected {
+            create_label.clone()
+        } else {
+            tr("Portal.LibraryDrop.Disconnected")
+        };
         theme::row()
             .w_full()
             .h(px(HEADER_HEIGHT))
@@ -380,6 +388,27 @@ impl Header {
                     .flex_none()
                     .gap_2()
                     .items_center()
+                    .when(library_page, |row| {
+                        row.child(
+                            // The wrapper gives the view tests the button's bounds and carries the tooltip, which a disabled button
+                            // does not show.
+                            div()
+                                .id("header-create")
+                                .debug_selector(|| "header-create".to_string())
+                                .flex_none()
+                                .tooltip(text_tooltip(create_tip.clone()))
+                                .child(
+                                    Button::new("create-wallpaper")
+                                        .ghost()
+                                        .icon(IconName::Plus)
+                                        .accessibility_label(create_label.clone())
+                                        .disabled(!connected)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            open_create(this.link.clone(), window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new("theme-toggle")
                             .ghost()
@@ -764,6 +793,136 @@ mod tests {
             "the menu opened: {log:?}"
         );
         assert!(!log.iter().any(|(key, _)| key == "Portal.MainWindow.MenuImport"));
+    }
+
+    #[gpui_kit::test]
+    fn create_action_is_on_the_library_header_only_and_disabled_while_disconnected(cx: &mut TestAppContext) {
+        // Connected on the Library page: the button follows the search box and a click opens the dialog on the tiles.
+        let (window, _requests) = menu_window(true, TopPage::Library, cx);
+        let search = window
+            .debug_bounds("header-search")
+            .expect("the header has the search box");
+        let create = window
+            .debug_bounds("header-create")
+            .expect("the Library header has Create Wallpaper");
+        assert!(
+            search.right() <= create.left(),
+            "Create Wallpaper comes after the search box"
+        );
+        let toggle = window.debug_bounds("header-more").expect("the more button");
+        assert!(create.right() <= toggle.left(), "and before the buttons that follow it");
+        window.simulate_click(create.center(), gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "a click opens the Create Theme dialog"
+        );
+        let step = window
+            .update(|_, cx| crate::dialogs::create::open_form(cx))
+            .map(|form| form.read_with(window, |form, _| form.step()));
+        assert_eq!(
+            step,
+            Some(crate::dialogs::create::CreateStep::Types),
+            "on the type tiles"
+        );
+        let close = window
+            .debug_bounds("create-close")
+            .expect("the dialog has Close")
+            .center();
+        window.simulate_click(close, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+
+        // Disconnected: the button is there and does nothing; the tooltip is the disconnected line.
+        let (window, requests) = menu_window(false, TopPage::Library, cx);
+        let at = window
+            .debug_bounds("header-create")
+            .expect("the button is listed while disconnected")
+            .center();
+        crate::i18n::test_log::start();
+        window.simulate_mouse_move(at, None, gpui_kit::Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = crate::i18n::test_log::take();
+        assert!(
+            log.iter()
+                .any(|(key, text)| key == "tooltip" && text.contains("Sucrose can't add themes until it is connected.")),
+            "the reason is the tooltip: {log:?}"
+        );
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "a disabled Create Wallpaper opens nothing"
+        );
+        assert!(requests.try_iter().next().is_none());
+
+        // Connected, the tooltip is the legacy one.
+        let (window, _requests) = menu_window(true, TopPage::Library, cx);
+        let at = window.debug_bounds("header-create").expect("the button").center();
+        crate::i18n::test_log::start();
+        window.simulate_mouse_move(at, None, gpui_kit::Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = crate::i18n::test_log::take();
+        assert!(
+            log.iter()
+                .any(|(key, text)| key == "tooltip" && text == "Create Wallpaper"),
+            "the legacy tooltip: {log:?}"
+        );
+
+        // The Store page has no Create Wallpaper.
+        let (window, _requests) = menu_window(true, TopPage::Store, cx);
+        assert!(
+            window.debug_bounds("header-create").is_none(),
+            "the Store page has no Create Wallpaper"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn create_action_fits_the_900_px_header_in_english_and_german(cx: &mut TestAppContext) {
+        for code in ["EN", "DE"] {
+            cx.update(gpui_kit::init);
+            cx.update(|cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            let (link, _requests) = ServiceLink::recording();
+            let (_, window) = cx.add_window_view(move |window, cx| {
+                let library = cx.new(|cx| LibraryView::new(link.clone(), window, cx));
+                let store = cx.new(|cx| StoreView::new(link.clone(), CacheLayout::new(Path::new("")), window, cx));
+                let display = cx.new(|cx| DisplayPreferences::new(link.clone(), library.clone(), cx));
+                let header = cx.new(|cx| Header::new(library, store, display, link, Mode::Library, window, cx));
+                Root::new(header, window, cx)
+            });
+            window.simulate_resize(size(px(900.), px(600.)));
+            window.run_until_parked();
+            let tab = window.debug_bounds("header-store-tab").expect("the Store tab");
+            let search = window.debug_bounds("header-search").expect("the search box");
+            let create = window.debug_bounds("header-create").expect("Create Wallpaper");
+            let gear = window.debug_bounds("header-settings-gear").expect("the gear");
+            assert!(
+                tab.right() <= search.left(),
+                "{code}: the tabs end before the search box {tab:?} {search:?}"
+            );
+            assert!(
+                search.right() <= create.left(),
+                "{code}: the search box ends before Create Wallpaper {search:?} {create:?}"
+            );
+            assert!(
+                f32::from(gear.right()) <= 900.,
+                "{code}: the gear is inside the window {gear:?}"
+            );
+            assert!(
+                f32::from(search.size.width) >= 200.,
+                "{code}: the search box keeps its least width {search:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

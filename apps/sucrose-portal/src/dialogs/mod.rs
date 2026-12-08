@@ -1,4 +1,4 @@
-//! Modal dialogs of the Portal (UI-SPEC "Dialogs", E11): Help, About, the tray hint, the Move Library confirmation and the theme report. They are 480 px wide (About 560),
+//! Modal dialogs of the Portal (UI-SPEC "Dialogs", E11): Help, About, the tray hint, the Move Library confirmation, the theme report and the Create Theme dialog. They are 480 px wide (About 560),
 //! 12 px radius, with a title and actions that stay fixed while the body scrolls. Links open in the OS browser; every
 //! target is an https address that is part of the build, never read from settings or themes (T-03-42).
 //!
@@ -7,6 +7,7 @@
 //! edge in both directions, which is the start edge of a right-to-left layout (UI-SPEC Dialogs), see [`footer`].
 
 pub mod about;
+pub mod create;
 pub mod display;
 pub mod help;
 pub mod import;

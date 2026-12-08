@@ -17,6 +17,7 @@ use crate::{
     banner,
     close::close_portal,
     dialogs::{
+        create,
         display::DisplayPreferences,
         import,
         install::{self, open_install_dialog},
@@ -670,6 +671,8 @@ impl PortalApp {
         if !connected {
             // An import that waits for the service stops waiting: no answer comes any more.
             import::on_disconnected(window, cx);
+            // A create that waits for the service stops waiting too.
+            create::on_disconnected(cx);
             // The memory text shows "—" until the service reports again.
             self.status_bar.update(cx, |bar, cx| bar.set_memory(None, cx));
         }
@@ -984,8 +987,12 @@ impl PortalApp {
                         self.library.update(cx, |library, cx| library.reload(cx));
                     }
                 }
-                // Nothing sends a create before the Theme Create dialog (05-43), which will show these stages.
-                PortalEvent::CreateProgress(stage) => tracing::debug!(?stage, "the service sent a create stage"),
+                // The stages of a create go to the Create Theme dialog; a theme that is in the library shows as a card.
+                PortalEvent::CreateProgress(stage) => {
+                    if create::on_stage(stage, window, cx) {
+                        self.library.update(cx, |library, cx| library.reload(cx));
+                    }
+                }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),
