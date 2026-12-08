@@ -4,6 +4,8 @@
 
 /// Theme archives: the legacy check, safe extraction and export (THEM-04, THEM-05, FMT-04).
 pub mod archive;
+/// The legacy field rules of a theme's texts, shared by Create, Edit and the archive check (THEM-01, THEM-02).
+pub mod author;
 /// The alphabetical order of a UI language (D-057).
 pub mod collation;
 /// Live-data templates of themes (`SucroseCompatible.json`).

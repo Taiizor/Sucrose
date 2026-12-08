@@ -1,5 +1,5 @@
-//! Theme operations through a running service (Round C, THEM-03, THEM-04, D-27): the delete of a theme from the library and the
-//! import of `.zip` themes.
+//! Theme operations through a running service (Round C, THEM-01, THEM-03, THEM-04, D-27): the delete of a theme from the library,
+//! the import of `.zip` themes and the creation of Url and YouTube themes.
 //!
 //! Every test starts the real `sucrose` binary on a scratch data folder under the target directory and ends it when the test ends
 //! (the service is killed when its handle drops). The recycle bin is not faked in a running service, so only the one ignored
@@ -19,17 +19,62 @@ use common::{
 };
 use serde_json::json;
 use sucrose_core::archive::{CompatibilityType, compress_theme};
-use sucrose_ipc::portal::{DeleteOutcome, ImportOutcome, PortalEvent, PortalRequest, UseOutcome};
+use sucrose_core::{
+    author::FieldError,
+    theme::{WallpaperType, read_info},
+    version::app_version,
+};
+use sucrose_ipc::portal::{
+    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, PortalEvent, PortalRequest,
+    UseOutcome,
+};
 
 /// How long the service gets to answer a delete.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
-/// A service on a scratch data folder with telemetry off and the built-in GIF renderer for GIF themes.
+/// A service on a scratch data folder with telemetry off and the built-in GIF renderer for GIF themes. Auto Start for created
+/// themes is off: a created Url or YouTube theme must never load an address in a window of this machine.
 fn service(name: &str) -> TestService {
     TestService::start(
         name,
-        &json!({ "General": { "TelemetryData": false }, "Engine": { "Gif": "XavierLive" } }),
+        &json!({ "General": { "TelemetryData": false }, "Engine": { "Gif": "XavierLive", "LibraryStart": false } }),
     )
+}
+
+/// A valid request for a theme of `kind` with the address `source`, with the defaults for cover and preview.
+fn create_view(kind: WallpaperType, source: &str) -> CreateThemeView {
+    CreateThemeView {
+        kind,
+        source: source.to_owned(),
+        thumbnail: None,
+        preview: None,
+        title: "A theme made by a test".to_owned(),
+        description: "Created through the service.".to_owned(),
+        author: "Sucrose".to_owned(),
+        contact: "someone@example.com".to_owned(),
+        tags: vec!["fixture".to_owned(), "test".to_owned()],
+        arguments: None,
+    }
+}
+
+/// Sends a create and returns the stages up to the one that ends it, skipping the other events.
+fn create(portal: &mut PortalClient, view: CreateThemeView) -> Vec<CreateStageView> {
+    portal.request(&PortalRequest::CreateTheme(view));
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + ANSWER_WAIT;
+    while Instant::now() < deadline {
+        if let Some(PortalEvent::CreateProgress(stage)) = portal.next_event_any() {
+            let last = matches!(
+                stage,
+                CreateStageView::Done { .. } | CreateStageView::Started { .. } | CreateStageView::Failed(_)
+            );
+            seen.push(stage);
+            if last {
+                return seen;
+            }
+        }
+    }
+    panic!("no end of the create within {ANSWER_WAIT:?}: {seen:?}");
 }
 
 /// Sends a delete of `folder` and returns how it ended, skipping the other events.
@@ -102,6 +147,81 @@ fn import(portal: &mut PortalClient, paths: &[String]) -> Vec<PortalEvent> {
         }
     }
     panic!("no ImportDone within {ANSWER_WAIT:?}: {seen:?}");
+}
+
+#[test]
+fn themes_create_a_url_theme_through_the_service() {
+    const NAME: &str = "themes_create_a_url_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-url");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    let stages = create(&mut portal, create_view(WallpaperType::Url, "http://127.0.0.1/page"));
+
+    let [
+        CreateStageView::Copying,
+        CreateStageView::Preview,
+        CreateStageView::Cover,
+        CreateStageView::Writing,
+        CreateStageView::Done { folder },
+    ] = stages.as_slice()
+    else {
+        panic!("the four stages in order, then Done (Auto Start is off): {stages:?}");
+    };
+    let library = service.dir.join("Library");
+    let theme = library.join(folder);
+    let info = read_info(&theme).expect("the created theme parses");
+    assert_eq!(info.kind, WallpaperType::Url);
+    assert_eq!(info.source, "http://127.0.0.1/page");
+    assert_eq!(info.title, "A theme made by a test");
+    assert_eq!(info.app_version, app_version());
+    assert_eq!(info.tags, Some(vec!["fixture".to_owned(), "test".to_owned()]));
+    assert!(theme.join(&info.thumbnail).is_file() && theme.join(&info.preview).is_file());
+    let names: Vec<_> = fs::read_dir(&library)
+        .expect("the library reads")
+        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.as_slice(),
+        std::slice::from_ref(folder),
+        "the library holds the finished folder only, no .tmp"
+    );
+    let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Url"), 10);
+    assert!(log.contains("theme worker started"), "{log}");
+}
+
+#[test]
+fn themes_create_refuses_a_bad_youtube_address() {
+    const NAME: &str = "themes_create_refuses_a_bad_youtube_address";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-bad");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    let stages = create(
+        &mut portal,
+        create_view(WallpaperType::YouTube, "https://example.com/watch?v=abc"),
+    );
+    assert_eq!(
+        stages,
+        [CreateStageView::Failed(CreateFailure::Invalid(FieldError::YouTube))]
+    );
+    // The service checks the fields itself: a title over the limit is refused although this request came from a test.
+    let mut long = create_view(WallpaperType::Url, "http://127.0.0.1/page");
+    long.title = "t".repeat(51);
+    assert_eq!(
+        create(&mut portal, long),
+        [CreateStageView::Failed(CreateFailure::Invalid(FieldError::Title))]
+    );
+
+    let library = service.dir.join("Library");
+    let left = fs::read_dir(&library).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "a refused create leaves nothing in the library");
+    let log = wait_for_service_log(&service, "theme create failed reason=Invalid(YouTube)", 10);
+    assert!(!log.contains("theme created"), "{log}");
 }
 
 #[test]

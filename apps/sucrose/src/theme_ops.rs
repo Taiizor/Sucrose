@@ -25,10 +25,14 @@ use std::{
 
 use sucrose_core::{
     archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
+    author::{COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, validate_fields},
     library::{check_theme, is_staging, scan},
+    theme::{INFO_FILE, SucroseInfo, WallpaperType, write_info},
     version::{LegacyVersion, app_version},
 };
-use sucrose_ipc::portal::{DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent};
+use sucrose_ipc::portal::{
+    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent,
+};
 use sucrose_store::install::install_key;
 
 use crate::{
@@ -44,6 +48,22 @@ const MAX_QUEUED: usize = 64;
 
 /// The longest folder name the worker accepts, in bytes (the limit of a file name).
 const MAX_FOLDER_NAME: usize = 255;
+
+/// The cover a created theme gets when none is picked: the legacy `Thumbnail.jpg` of the C# create dialog.
+const DEFAULT_COVER: &[u8] = include_bytes!("../assets/theme/Thumbnail.jpg");
+
+/// The file name of [`DEFAULT_COVER`] inside the theme.
+const DEFAULT_COVER_NAME: &str = "Thumbnail.jpg";
+
+/// The preview a created theme gets when none is picked (D-26, "other types"): the legacy `Preview.gif`.
+const DEFAULT_PREVIEW: &[u8] = include_bytes!("../assets/theme/Preview.gif");
+
+/// The file name of [`DEFAULT_PREVIEW`] inside the theme.
+const DEFAULT_PREVIEW_NAME: &str = "Preview.gif";
+
+/// The empty file a create puts into its staging folder while it works, so that the next create can tell what a dead
+/// create left behind from a staging folder of the store or of an import (the create removes it before the rename).
+const CREATE_MARKER: &str = ".creating";
 
 /// Where a job finds and changes things; read from the settings when the request was accepted, so a library move that
 /// happens later does not change where a queued job works.
@@ -63,6 +83,11 @@ enum ThemeJob {
     Delete { folder: String, dirs: ThemeDirs },
     /// Import the theme archives at `paths` into `library`, one after the other.
     Import { paths: Vec<String>, library: PathBuf },
+    /// Create the theme `view` describes in `library`.
+    Create {
+        view: Box<CreateThemeView>,
+        library: PathBuf,
+    },
 }
 
 /// Where the worker's answers go (the service sends them to the Portal).
@@ -158,6 +183,22 @@ impl ThemeWorker {
             for event in import_unavailable(&rejected) {
                 (self.report)(event);
             }
+        }
+    }
+
+    /// Queues the creation of the theme `view` describes in `library`; the answers are [`PortalEvent::CreateProgress`]. One
+    /// create runs at a time, behind every job queued before it. A full queue or a thread that cannot start answers
+    /// [`CreateFailure::Library`] at once; a worker that is closing answers nothing.
+    pub fn create(&self, view: CreateThemeView, library: PathBuf) {
+        let job = ThemeJob::Create {
+            view: Box::new(view),
+            library,
+        };
+        if self.queue(job) == Queued::Refused {
+            tracing::warn!(reason = "the theme worker cannot take it", "theme create failed");
+            (self.report)(PortalEvent::CreateProgress(CreateStageView::Failed(
+                CreateFailure::Library,
+            )));
         }
     }
 
@@ -281,6 +322,10 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, idle: Duration) {
             ThemeJob::Import { paths, library } => {
                 let stopping = || lock(shared).stopping;
                 import_files(&paths, &library, report, &stopping, &ExtractCaps::DEFAULT);
+            }
+            ThemeJob::Create { view, library } => {
+                let stopping = || lock(shared).stopping;
+                create_files(&view, &library, report, &stopping);
             }
         }
     }
@@ -490,9 +535,252 @@ fn import_one(path: &str, library: &Path, app: &LegacyVersion, caps: &ExtractCap
     ImportOutcome::Imported { folder: key, duplicate }
 }
 
+/// Creates the theme `view` describes and reports each stage, then how it ended: [`CreateStageView::Done`] or
+/// [`CreateStageView::Failed`]. A panic is a failure of the library. `stopping` is asked between stages; a service that is
+/// closing ends the create and leaves nothing behind.
+fn create_files(view: &CreateThemeView, library: &Path, report: &dyn Fn(PortalEvent), stopping: &dyn Fn() -> bool) {
+    let stage = |stage: CreateStageView| report(PortalEvent::CreateProgress(stage));
+    let done = catch_unwind(AssertUnwindSafe(|| {
+        create_theme(view, library, &app_version(), &stage, stopping)
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("theme create failed, the create panicked");
+        Err(CreateFailure::Library)
+    });
+    match done {
+        Ok(folder) => {
+            tracing::info!(%folder, kind = ?view.kind, "theme created");
+            stage(CreateStageView::Done { folder });
+        }
+        Err(failure) => {
+            tracing::info!(reason = ?failure, "theme create failed");
+            stage(CreateStageView::Failed(failure));
+        }
+    }
+}
+
+/// The staging folder of a create: removed when it drops, unless the create finished and gave it its final name.
+struct Staging {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Removes the staging folders a dead create left in `library`: the folders named `*.tmp` that hold [`CREATE_MARKER`]. A
+/// staging folder of the store or of an import has no marker and stays. Only one create runs at a time, so a marked folder
+/// found when a create begins belongs to none.
+fn remove_stale_staging(library: &Path) {
+    let Ok(entries) = fs::read_dir(library) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let is_stale = is_staging(&entry.file_name().to_string_lossy())
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && path.join(CREATE_MARKER).is_file();
+        if is_stale {
+            tracing::info!("theme create removes a staging folder an earlier create left");
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Why a picked file cannot be copied: another program holds it, or it cannot be read.
+fn read_failure(error: &io::Error) -> CreateFailure {
+    if sucrose_platform::file_in_use(error) {
+        CreateFailure::Locked
+    } else {
+        CreateFailure::Access
+    }
+}
+
+/// The file name a picked file gets inside the theme (`prefix` and its own name), or why it cannot be copied. The service
+/// never copies what the request names unless it is an absolute path to a regular file (never a link) with one of
+/// `extensions`.
+fn check_pick(path: &str, prefix: &str, extensions: &[&str]) -> Result<String, CreateFailure> {
+    let source = Path::new(path);
+    if !source.is_absolute() || path.len() > MAX_PATH_TEXT || !has_extension(path, extensions) {
+        return Err(CreateFailure::Access);
+    }
+    let meta = source.symlink_metadata().map_err(|error| read_failure(&error))?;
+    if !meta.is_file() {
+        return Err(CreateFailure::Access);
+    }
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("{prefix}{name}"))
+        .ok_or(CreateFailure::Access)?;
+    if name.len() > MAX_FOLDER_NAME {
+        return Err(CreateFailure::Access);
+    }
+    Ok(name)
+}
+
+/// Copies the picked file `source` to `target`, which must not exist yet.
+fn copy_pick(source: &Path, target: &Path) -> Result<(), CreateFailure> {
+    let mut from = fs::File::open(source).map_err(|error| read_failure(&error))?;
+    let mut to = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| {
+            tracing::warn!(%error, "a created theme cannot be written to the library");
+            CreateFailure::Library
+        })?;
+    io::copy(&mut from, &mut to).map(drop).map_err(|error| {
+        // A read that fails half way is the source's; a write that fails is the library's.
+        tracing::warn!(%error, "a picked file could not be copied into a created theme");
+        read_failure(&error)
+    })
+}
+
+/// Writes the default `bytes` as the file `name` of the staging folder.
+fn write_default(staging: &Path, name: &str, bytes: &[u8]) -> Result<(), CreateFailure> {
+    fs::write(staging.join(name), bytes).map_err(|error| {
+        tracing::warn!(%error, "a created theme cannot be written to the library");
+        CreateFailure::Library
+    })
+}
+
+/// Creates one theme in `library`: the fields are checked again, the theme is built in `<key>.tmp` (the picked cover and
+/// preview copied as `t_<name>` and `p_<name>`, or the legacy defaults), `SucroseInfo.json` is written as the C# dialog writes
+/// it, the library's own check runs on the staged folder and the folder gets its final name. Every failure removes the staging
+/// folder. Url and YouTube themes only; the other four types arrive with the plans that need a file for them. Returns the
+/// theme's folder name.
+fn create_theme(
+    view: &CreateThemeView,
+    library: &Path,
+    app: &LegacyVersion,
+    stage: &dyn Fn(CreateStageView),
+    stopping: &dyn Fn() -> bool,
+) -> Result<String, CreateFailure> {
+    if !matches!(view.kind, WallpaperType::Url | WallpaperType::YouTube) {
+        return Err(CreateFailure::Invalid(FieldError::Source));
+    }
+    let tags: Vec<String> = view.tags.iter().map(|tag| tag.trim().to_owned()).collect();
+    let fields = ThemeFields {
+        title: view.title.clone(),
+        description: view.description.clone(),
+        author: view.author.clone(),
+        contact: view.contact.clone(),
+        tags: tags.clone(),
+        arguments: view.arguments.clone(),
+        source: view.source.clone(),
+    };
+    validate_fields(&fields, view.kind).map_err(CreateFailure::Invalid)?;
+    let cover = view
+        .thumbnail
+        .as_deref()
+        .map(|path| check_pick(path, "t_", &COVER_EXTENSIONS).map(|name| (path, name)))
+        .transpose()?;
+    let preview = view
+        .preview
+        .as_deref()
+        .map(|path| check_pick(path, "p_", &PREVIEW_EXTENSIONS).map(|name| (path, name)))
+        .transpose()?;
+
+    fs::create_dir_all(library).map_err(|error| {
+        tracing::warn!(%error, "the library folder cannot be made for a create");
+        CreateFailure::Library
+    })?;
+    remove_stale_staging(library);
+    let key = install_key(|key| library.join(key).exists() || library.join(format!("{key}.tmp")).exists());
+    let mut staging = Staging {
+        path: library.join(format!("{key}.tmp")),
+        armed: false,
+    };
+    fs::create_dir(&staging.path).map_err(|error| {
+        tracing::warn!(%error, "a staging folder cannot be made for a create");
+        CreateFailure::Library
+    })?;
+    staging.armed = true;
+    write_default(&staging.path, CREATE_MARKER, b"")?;
+    stage(CreateStageView::Copying);
+
+    let step = |next: CreateStageView| -> Result<(), CreateFailure> {
+        if stopping() {
+            return Err(CreateFailure::Library);
+        }
+        stage(next);
+        Ok(())
+    };
+    step(CreateStageView::Preview)?;
+    let preview_name = match &preview {
+        Some((path, name)) => {
+            copy_pick(Path::new(path), &staging.path.join(name))?;
+            name.clone()
+        }
+        None => {
+            write_default(&staging.path, DEFAULT_PREVIEW_NAME, DEFAULT_PREVIEW)?;
+            DEFAULT_PREVIEW_NAME.to_owned()
+        }
+    };
+    step(CreateStageView::Cover)?;
+    let cover_name = match &cover {
+        Some((path, name)) => {
+            copy_pick(Path::new(path), &staging.path.join(name))?;
+            name.clone()
+        }
+        None => {
+            write_default(&staging.path, DEFAULT_COVER_NAME, DEFAULT_COVER)?;
+            DEFAULT_COVER_NAME.to_owned()
+        }
+    };
+    step(CreateStageView::Writing)?;
+    let info = SucroseInfo {
+        app_version: *app,
+        version: LegacyVersion::new(1, 0, 0, 0),
+        title: view.title.clone(),
+        thumbnail: cover_name,
+        preview: preview_name,
+        description: view.description.clone(),
+        author: view.author.clone(),
+        license: None,
+        contact: view.contact.clone(),
+        kind: view.kind,
+        source: view.source.clone(),
+        tags: Some(tags),
+        // Only an Application theme has arguments, and this create does not make one yet.
+        arguments: None,
+        localization: None,
+        extra: serde_json::Map::new(),
+    };
+    write_info(&staging.path.join(INFO_FILE), &info).map_err(|error| {
+        tracing::warn!(%error, "a created theme cannot be written to the library");
+        CreateFailure::Library
+    })?;
+    if let Err(reason) = check_theme(&staging.path, app) {
+        tracing::warn!(?reason, "a created theme did not pass the library check");
+        return Err(CreateFailure::Library);
+    }
+    if stopping() {
+        return Err(CreateFailure::Library);
+    }
+    fs::remove_file(staging.path.join(CREATE_MARKER)).map_err(|error| {
+        tracing::warn!(%error, "a created theme cannot be written to the library");
+        CreateFailure::Library
+    })?;
+    fs::rename(&staging.path, library.join(&key)).map_err(|error| {
+        tracing::warn!(%error, "a created theme could not be renamed in the library");
+        CreateFailure::Library
+    })?;
+    staging.armed = false;
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use sucrose_core::theme::read_info;
 
     use super::*;
 
@@ -1188,5 +1476,329 @@ mod tests {
             "the second import waits for the first"
         );
         assert_eq!(folders(&library).len(), 2);
+    }
+
+    /// A valid Url theme request with the defaults picked.
+    fn url_view() -> CreateThemeView {
+        CreateThemeView {
+            kind: WallpaperType::Url,
+            source: "https://example.com/page".to_owned(),
+            thumbnail: None,
+            preview: None,
+            title: "A created theme".to_owned(),
+            description: "Made by a test.".to_owned(),
+            author: "Sucrose".to_owned(),
+            contact: "https://example.com/me".to_owned(),
+            tags: Vec::new(),
+            arguments: None,
+        }
+    }
+
+    /// Runs a create and returns the stages it sent.
+    fn run_create(view: &CreateThemeView, library: &Path) -> Vec<CreateStageView> {
+        run_create_until(view, library, &|| false)
+    }
+
+    fn run_create_until(view: &CreateThemeView, library: &Path, stopping: &dyn Fn() -> bool) -> Vec<CreateStageView> {
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| {
+            let PortalEvent::CreateProgress(stage) = event else {
+                panic!("a create answers with CreateProgress only: {event:?}");
+            };
+            events.lock().expect("the events are writable").push(stage);
+        };
+        create_files(view, library, &report, stopping);
+        events.into_inner().expect("the events are readable")
+    }
+
+    /// The folder a create ended with, or a failure of the test.
+    fn created_folder(stages: &[CreateStageView]) -> String {
+        match stages.last() {
+            Some(CreateStageView::Done { folder }) => folder.clone(),
+            other => panic!("the create did not end Done: {other:?} in {stages:?}"),
+        }
+    }
+
+    #[test]
+    fn theme_ops_create_writes_the_legacy_info_and_the_defaults() {
+        let scratch = Scratch::new("create-info");
+        let library = scratch.path("Library");
+        let mut view = url_view();
+        view.tags = vec!["first".to_owned(), "second".to_owned()];
+
+        let stages = run_create(&view, &library);
+
+        let folder = created_folder(&stages);
+        assert_eq!(
+            stages[..stages.len() - 1],
+            [
+                CreateStageView::Copying,
+                CreateStageView::Preview,
+                CreateStageView::Cover,
+                CreateStageView::Writing,
+            ],
+            "the stages arrive in the fixed order"
+        );
+        assert_eq!(folder.len(), 25);
+        assert!(folder.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_eq!(
+            folders(&library),
+            std::slice::from_ref(&folder),
+            "the library holds the finished folder only, no .tmp"
+        );
+        let theme = library.join(&folder);
+        assert_eq!(
+            fs::read(theme.join("Thumbnail.jpg")).expect("the cover"),
+            DEFAULT_COVER,
+            "the default cover is the legacy one"
+        );
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            DEFAULT_PREVIEW,
+            "the default preview is the legacy one"
+        );
+        assert!(
+            !theme.join(CREATE_MARKER).exists(),
+            "the marker does not reach the theme"
+        );
+
+        // The text the C# dialog writes: the keys in the legacy order, CRLF, no BOM, nulls explicit.
+        let text = fs::read_to_string(theme.join("SucroseInfo.json")).expect("the info");
+        assert!(!text.starts_with('\u{FEFF}'));
+        assert!(
+            text.contains("\r\n") && !text.replace("\r\n", "").contains('\n'),
+            "CRLF only"
+        );
+        let keys = [
+            "\"AppVersion\"",
+            "\"Version\": \"1.0.0.0\"",
+            "\"Title\": \"A created theme\"",
+            "\"Thumbnail\": \"Thumbnail.jpg\"",
+            "\"Preview\": \"Preview.gif\"",
+            "\"Description\"",
+            "\"Author\"",
+            "\"License\": null",
+            "\"Contact\"",
+            "\"Type\": 1",
+            "\"Source\": \"https://example.com/page\"",
+            "\"Tags\": [\r\n    \"first\",\r\n    \"second\"\r\n  ]",
+            "\"Arguments\": null",
+            "\"Localization\": null",
+        ];
+        let mut at = 0;
+        for key in keys {
+            let found = text[at..]
+                .find(key)
+                .unwrap_or_else(|| panic!("{key} is missing or out of order in {text}"));
+            at += found + key.len();
+        }
+        let info = read_info(&theme).expect("the info reads back");
+        assert_eq!(info.app_version, app_version());
+        assert_eq!(info.kind, WallpaperType::Url);
+        assert_eq!(
+            info.tags,
+            Some(vec!["first".to_owned(), "second".to_owned()]),
+            "in the order typed"
+        );
+        assert!(check_theme(&theme, &app_version()).is_ok(), "the library accepts it");
+
+        // No tags: an empty list, not null. The same request again is another theme in another folder (as the dialog did).
+        let again = created_folder(&run_create(&url_view(), &library));
+        assert_ne!(again, folder);
+        let text = fs::read_to_string(library.join(&again).join("SucroseInfo.json")).expect("the info");
+        assert!(text.contains("\"Tags\": []"), "{text}");
+        assert_eq!(folders(&library).len(), 2);
+    }
+
+    #[test]
+    fn theme_ops_create_refuses_invalid_fields_and_writes_nothing() {
+        let scratch = Scratch::new("create-invalid");
+        let library = scratch.path("Library");
+        type Change = fn(&mut CreateThemeView);
+        let cases: [(Change, FieldError); 8] = [
+            (|v| v.title.clear(), FieldError::Title),
+            (|v| v.description = "d".repeat(501), FieldError::Description),
+            (|v| v.author = "a".repeat(51), FieldError::Author),
+            (|v| v.contact = "nobody".to_owned(), FieldError::Contact),
+            (|v| v.tags = vec!["t".repeat(21)], FieldError::Tags),
+            (|v| v.source = "example.com".to_owned(), FieldError::Url),
+            (
+                |v| {
+                    v.kind = WallpaperType::YouTube;
+                    v.source = "https://example.com/watch?v=a".to_owned();
+                },
+                FieldError::YouTube,
+            ),
+            (|v| v.kind = WallpaperType::Video, FieldError::Source),
+        ];
+        for (change, field) in cases {
+            let mut view = url_view();
+            change(&mut view);
+            let stages = run_create(&view, &library);
+            assert_eq!(
+                stages,
+                [CreateStageView::Failed(CreateFailure::Invalid(field))],
+                "{field:?}: no stage but the refusal"
+            );
+            assert!(
+                !library.exists(),
+                "{field:?}: nothing was written, not even the library folder"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_ops_create_removes_the_staging_folder_on_failure() {
+        let scratch = Scratch::new("create-failure");
+        let library = scratch.path("Library");
+        fs::create_dir_all(&library).expect("the library");
+
+        // The service stops after the staging folder was made: the folder goes, nothing else is left.
+        let calls = std::cell::Cell::new(0);
+        let stopping = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        let stages = run_create_until(&url_view(), &library, &stopping);
+        assert_eq!(stages.first(), Some(&CreateStageView::Copying));
+        assert_eq!(stages.last(), Some(&CreateStageView::Failed(CreateFailure::Library)));
+        assert!(
+            folders(&library).is_empty(),
+            "no .tmp and no theme: {:?}",
+            folders(&library)
+        );
+
+        // A library that cannot be a folder fails before anything is made.
+        let blocked = scratch.path("blocked");
+        fs::write(&blocked, b"a file").expect("a file in the way");
+        assert_eq!(
+            run_create(&url_view(), &blocked),
+            [CreateStageView::Failed(CreateFailure::Library)]
+        );
+
+        // A staging folder a dead create left (it has the marker) is removed by the next create; one of the store or of an
+        // import (no marker) stays.
+        let dead = library.join("DeadCreateStagingFolder00.tmp");
+        fs::create_dir_all(&dead).expect("a dead staging folder");
+        fs::write(dead.join(CREATE_MARKER), b"").expect("its marker");
+        fs::write(dead.join(DEFAULT_COVER_NAME), b"half").expect("half a theme");
+        let other = library.join("StoreInstallStagingFolder.tmp");
+        fs::create_dir_all(&other).expect("a staging folder of another job");
+        let folder = created_folder(&run_create(&url_view(), &library));
+        assert!(!dead.exists(), "the dead create's folder is gone");
+        assert!(other.is_dir(), "another job's staging folder is untouched");
+        assert!(library.join(folder).is_dir());
+    }
+
+    #[test]
+    fn theme_ops_create_copies_a_picked_cover_and_preview_with_their_prefixes() {
+        let scratch = Scratch::new("create-picks");
+        let library = scratch.path("Library");
+        let cover = scratch.path("Picked Cover.PNG");
+        let preview = scratch.path("moving.gif");
+        fs::write(&cover, b"cover bytes").expect("a cover");
+        fs::write(&preview, b"preview bytes").expect("a preview");
+        let mut view = url_view();
+        view.thumbnail = Some(cover.to_string_lossy().into_owned());
+        view.preview = Some(preview.to_string_lossy().into_owned());
+
+        let folder = created_folder(&run_create(&view, &library));
+
+        let theme = library.join(&folder);
+        assert_eq!(
+            fs::read(theme.join("t_Picked Cover.PNG")).expect("the cover"),
+            b"cover bytes"
+        );
+        assert_eq!(
+            fs::read(theme.join("p_moving.gif")).expect("the preview"),
+            b"preview bytes"
+        );
+        assert!(!theme.join(DEFAULT_COVER_NAME).exists() && !theme.join(DEFAULT_PREVIEW_NAME).exists());
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(info.thumbnail, "t_Picked Cover.PNG");
+        assert_eq!(info.preview, "p_moving.gif");
+        assert!(cover.is_file() && preview.is_file(), "the picked files are only copied");
+
+        // A pick that is not a regular file with an accepted extension is refused before anything is written.
+        let folder_named_like_a_cover = scratch.path("folder.png");
+        fs::create_dir_all(&folder_named_like_a_cover).expect("a folder named like a cover");
+        let wrong_extension = scratch.path("cover.bmp");
+        fs::write(&wrong_extension, b"x").expect("a bmp");
+        let other_library = scratch.path("Other");
+        for (pick, is_cover) in [
+            (folder_named_like_a_cover.to_string_lossy().into_owned(), true),
+            (wrong_extension.to_string_lossy().into_owned(), true),
+            (preview.to_string_lossy().into_owned(), true),
+            (cover.to_string_lossy().into_owned(), false),
+            ("relative/cover.png".to_owned(), true),
+            (scratch.path("missing.png").to_string_lossy().into_owned(), true),
+        ] {
+            let mut view = url_view();
+            if is_cover {
+                view.thumbnail = Some(pick.clone());
+            } else {
+                view.preview = Some(pick.clone());
+            }
+            assert_eq!(
+                run_create(&view, &other_library),
+                [CreateStageView::Failed(CreateFailure::Access)],
+                "{pick}"
+            );
+            assert!(!other_library.exists(), "{pick}: nothing was written");
+        }
+
+        // A link is never followed (skipped where this system forbids links).
+        let linked = scratch.path("linked.png");
+        if make_link(&scratch.path("folder.png"), &linked) {
+            let mut view = url_view();
+            view.thumbnail = Some(linked.to_string_lossy().into_owned());
+            assert_eq!(
+                run_create(&view, &other_library),
+                [CreateStageView::Failed(CreateFailure::Access)]
+            );
+        }
+    }
+
+    #[test]
+    fn theme_ops_two_creates_run_one_after_the_other_behind_earlier_jobs() {
+        let scratch = Scratch::new("create-queue");
+        let dirs = scene(&scratch, &["AbCdEfGhIjKlMnOpQrStUvWxY"]);
+        let bin = Arc::new(FakeBin::new(&scratch, false));
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&answers);
+        let report: Arc<Report> = Arc::new(move |event| sink.lock().expect("the answers are writable").push(event));
+        let worker = ThemeWorker::with_idle(bin as Arc<Bin>, report, Duration::from_millis(100));
+
+        worker.delete("AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(), dirs.clone());
+        worker.create(url_view(), dirs.library.clone());
+        worker.create(url_view(), dirs.library.clone());
+
+        wait_until("two creates end", || {
+            answers
+                .lock()
+                .expect("the answers are readable")
+                .iter()
+                .filter(|event| matches!(event, PortalEvent::CreateProgress(CreateStageView::Done { .. })))
+                .count()
+                == 2
+        });
+        let seen = answers.lock().expect("the answers are readable").clone();
+        assert!(
+            matches!(seen[0], PortalEvent::ThemeDeleted { .. }),
+            "the delete queued first answers first: {seen:?}"
+        );
+        let stage = |index: usize| match &seen[index] {
+            PortalEvent::CreateProgress(stage) => stage.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(stage(1), CreateStageView::Copying);
+        assert_eq!(stage(4), CreateStageView::Writing);
+        assert!(matches!(stage(5), CreateStageView::Done { .. }));
+        assert_eq!(
+            stage(6),
+            CreateStageView::Copying,
+            "the second create starts after the first ended"
+        );
+        assert_eq!(folders(&dirs.library).len(), 2);
     }
 }

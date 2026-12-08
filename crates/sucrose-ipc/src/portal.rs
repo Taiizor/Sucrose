@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
     archive::CompatibilityType,
+    author::FieldError,
     settings::{
         Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
         PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
@@ -285,6 +286,36 @@ pub enum PortalRequest {
         /// The absolute paths of the archives, in the order they are imported.
         paths: Vec<String>,
     },
+    /// Create a theme in the library (Round C, THEM-01): the service's theme worker checks the fields again with the legacy
+    /// rules ([`sucrose_core::author::validate_fields`]; the Portal's own check is not trusted), builds the theme in
+    /// `<key>.tmp`, checks it and renames it. The answers are [`PortalEvent::CreateProgress`], in the order of
+    /// [`CreateStageView`]. Appended after [`PortalRequest::ImportThemes`].
+    CreateTheme(CreateThemeView),
+}
+
+/// The fields of a theme to create, as the Portal's create dialog collected them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CreateThemeView {
+    /// The type of the theme.
+    pub kind: WallpaperType,
+    /// The address (Url and YouTube) or the source file (the other types).
+    pub source: String,
+    /// The absolute path of a picked cover (png, jpg, jpeg, tiff or webp), or none for the default cover.
+    pub thumbnail: Option<String>,
+    /// The absolute path of a picked preview (gif), or none for the default preview.
+    pub preview: Option<String>,
+    /// The title.
+    pub title: String,
+    /// The description.
+    pub description: String,
+    /// The author.
+    pub author: String,
+    /// The contact, an address or a mail.
+    pub contact: String,
+    /// The tags, in the order typed.
+    pub tags: Vec<String>,
+    /// The arguments (Application themes only).
+    pub arguments: Option<String>,
 }
 
 /// The most archives one [`PortalRequest::ImportThemes`] imports; the service cuts a longer list.
@@ -411,6 +442,7 @@ impl PortalRequest {
             Self::ReportTheme { .. } => "ReportTheme",
             Self::DeleteTheme { .. } => "DeleteTheme",
             Self::ImportThemes { .. } => "ImportThemes",
+            Self::CreateTheme(..) => "CreateTheme",
         }
     }
 }
@@ -623,6 +655,48 @@ pub enum PortalEvent {
         /// How many files the run had.
         total: u32,
     },
+    /// Where a [`PortalRequest::CreateTheme`] is (Round C, THEM-01): the stages in order, then how it ended. Appended after
+    /// [`PortalEvent::ImportDone`].
+    CreateProgress(CreateStageView),
+}
+
+/// Where a theme that is being created is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum CreateStageView {
+    /// The fields passed and the staging folder is made.
+    Copying,
+    /// The preview is being written (the picked file or the default).
+    Preview,
+    /// The cover is being written (the picked file or the default).
+    Cover,
+    /// `SucroseInfo.json` is being written and the theme checked.
+    Writing,
+    /// The theme is in the library.
+    Done {
+        /// The name of the theme's folder in the library.
+        folder: String,
+    },
+    /// The theme is in the library and Auto Start (`Engine.LibraryStart`) applied it where Use would put it (D-38). A theme that
+    /// was created but not applied ends as [`CreateStageView::Done`].
+    Started {
+        /// The name of the theme's folder in the library.
+        folder: String,
+    },
+    /// Nothing was created.
+    Failed(CreateFailure),
+}
+
+/// Why a theme could not be created.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateFailure {
+    /// The service refused a field.
+    Invalid(FieldError),
+    /// A picked file is in use by another program.
+    Locked,
+    /// A picked file is not a regular file with an accepted extension, or cannot be read.
+    Access,
+    /// The library folder could not take the theme, or the theme worker is not available.
+    Library,
 }
 
 /// Where one archive of an import is.
@@ -2158,6 +2232,7 @@ mod tests {
             },
             PortalRequest::DeleteTheme { folder: String::new() },
             PortalRequest::ImportThemes { paths: Vec::new() },
+            PortalRequest::CreateTheme(create_view()),
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2288,6 +2363,7 @@ mod tests {
                 outcome: ImportOutcome::Running,
             },
             PortalEvent::ImportDone { imported: 0, total: 0 },
+            PortalEvent::CreateProgress(CreateStageView::Copying),
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -3182,6 +3258,60 @@ mod tests {
         let done = PortalEvent::ImportDone { imported: 3, total: 4 };
         let bytes = postcard::to_stdvec(&done).expect("encode");
         assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), done);
+    }
+
+    fn create_view() -> CreateThemeView {
+        CreateThemeView {
+            kind: WallpaperType::Url,
+            source: "https://example.com/".to_owned(),
+            thumbnail: Some("C:\\Pictures\\Cover.png".to_owned()),
+            preview: None,
+            title: "Title \u{fc}".to_owned(),
+            description: "Description".to_owned(),
+            author: "Author".to_owned(),
+            contact: "someone@example.com".to_owned(),
+            tags: vec!["one".to_owned(), "two".to_owned()],
+            arguments: None,
+        }
+    }
+
+    #[test]
+    fn create_messages_round_trip_and_keep_their_kinds() {
+        let request = PortalRequest::CreateTheme(create_view());
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "CreateTheme");
+
+        let folder = "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned();
+        let mut stages = vec![
+            CreateStageView::Copying,
+            CreateStageView::Preview,
+            CreateStageView::Cover,
+            CreateStageView::Writing,
+            CreateStageView::Done { folder: folder.clone() },
+            CreateStageView::Started { folder },
+            CreateStageView::Failed(CreateFailure::Locked),
+            CreateStageView::Failed(CreateFailure::Access),
+            CreateStageView::Failed(CreateFailure::Library),
+        ];
+        for field in [
+            FieldError::Title,
+            FieldError::Description,
+            FieldError::Author,
+            FieldError::Contact,
+            FieldError::Tags,
+            FieldError::Arguments,
+            FieldError::Url,
+            FieldError::YouTube,
+            FieldError::Source,
+        ] {
+            stages.push(CreateStageView::Failed(CreateFailure::Invalid(field)));
+        }
+        for stage in stages {
+            let event = PortalEvent::CreateProgress(stage);
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
     }
 
     #[test]

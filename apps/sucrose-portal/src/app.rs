@@ -984,6 +984,8 @@ impl PortalApp {
                         self.library.update(cx, |library, cx| library.reload(cx));
                     }
                 }
+                // Nothing sends a create before the Theme Create dialog (05-43), which will show these stages.
+                PortalEvent::CreateProgress(stage) => tracing::debug!(?stage, "the service sent a create stage"),
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
                         engines = report.engines.len(),
