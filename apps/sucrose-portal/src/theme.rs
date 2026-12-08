@@ -494,7 +494,7 @@ pub fn own_direction(text: &str) -> SharedString {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui_kit::WindowAppearance;
     use sucrose_core::settings::ThemeMode;
 
@@ -1280,7 +1280,7 @@ mod tests {
     }
 
     /// The Rust files under `dir`, depth first.
-    fn rust_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    pub(crate) fn rust_files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("the source folder reads").flatten() {
             let path = entry.path();
             if path.is_dir() {
