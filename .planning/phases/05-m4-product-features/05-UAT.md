@@ -1,9 +1,9 @@
 ---
-status: diagnosed
+status: complete
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-08T14:26:04Z
+updated: 2026-12-08T17:45:30.411Z
 ---
 
 ## Current Test
@@ -47,6 +47,7 @@ evidence: "language applied de 13:44:28Z, ru 13:45:13Z, zh 13:45:42Z, ko 13:45:5
 - Commit-claim reconciliation: all 33 SUMMARYs are consistent (plan_head_before..plan_head_after equals the claimed commits, after is an ancestor of HEAD).
 - Test 3 question answered in the report: in the Arabic UI an English description ends in '…' on the right. An English (fallback or store-data) text is drawn as its own left-to-right run (05-03 A2/B2), so it is cut at its own end, which is the right; an Arabic text is cut on the left. The maintainer asked whether this is right; it follows the 05-03 rule and is not recorded as a gap.
 - Run: Rust service and Portal on target/uat-05 from 13:21:51Z to the end of the session; the C# app was closed at the gate ("Başla"); TelemetryData off, so no Download, Search or report post was sent; no card was installed.
+- Reconcile (2026-12-08, `/gsd-verify-work 5` resumed after the gap round): G-05-3a and G-05-3b resolved by 05-34..05-37 (the maintainer's 05-37 hovers T1, T2, T3 answered "Tamam"; UI-06 Complete by case 1), G-05-4 resolved by 05-36 (kept as the legacy whole-character CharacterEllipsis, docs/GPUI.md note). The maintainer chose "Devam et (Önerilen)": no new on-screen test. The open observation from 05-34/05-37 (the Display Preferences row tooltip in Arabic and Hebrew keeps "resolution, title" as one left-to-right chunk with the monitor name at the right end) stays proven by its machine test only (rtl_the_windows_text_system_reads_the_display_row_tooltip_from_the_right); nobody looked at it on screen.
 
 ## Summary
 
@@ -61,7 +62,9 @@ blocked: 0
 
 - gap_id: G-05-3a
   truth: "In Arabic and Hebrew a tooltip's sentence shows its final period at the left end, like the Portal's other right-to-left texts since efe584f9 (theme::bidi_wrap)"
-  status: failed
+  status: resolved
+  resolved_by: 05-37-PLAN.md
+  resolved_at: 2026-12-08
   reason: "User reported: ama tooltipte arapçada bile nokta sağda görünüyor (= but in the tooltip, even in Arabic, the period shows on the right)"
   severity: minor
   test: 3
@@ -83,7 +86,9 @@ blocked: 0
   debug_session: .planning/debug/rtl-tooltip-period-wrong-end.md
 - gap_id: G-05-3b
   truth: "A long tooltip text (for example a store card's description) wraps onto several lines at a maximum width instead of one long line"
-  status: failed
+  status: resolved
+  resolved_by: 05-37-PLAN.md
+  resolved_at: 2026-12-08
   reason: "User reported: uzun açıklamalarda tek satır olarak görünüyor. halbuki belirli bir genişliğe ulaşınca multiline olsa iyi olur görünüş açısından (= long descriptions show on one line; it would look better if they wrapped after a certain width)"
   severity: cosmetic
   test: 3
@@ -106,7 +111,9 @@ blocked: 0
   debug_session: .planning/debug/tooltip-long-text-one-line.md
 - gap_id: G-05-4
   truth: "In Chinese, Korean and Japanese a truncated text keeps as much text as fits, the same as other languages: the ellipsis appears only where the available width ends"
-  status: failed
+  status: resolved
+  resolved_by: 05-36-PLAN.md
+  resolved_at: 2026-12-08
   reason: "User reported: çince korece japonca gibi dillerde ... oluyor ya diğer dillere göre alan daha fazla boşken kesiliyor (= in Chinese, Korean and Japanese the '…' cuts the text while there is more free space than in other languages)"
   severity: minor
   test: 4
