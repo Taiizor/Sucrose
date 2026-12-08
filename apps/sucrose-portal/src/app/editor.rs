@@ -826,15 +826,21 @@ impl Render for PropertiesEditor {
                             .flex_none()
                             .gap_2()
                             .child(
-                                Button::new("property-restore")
-                                    .ghost()
-                                    .w(px(32.))
-                                    .h(px(32.))
-                                    .icon(crate::theme::flip_icon(IconName::RotateCcw))
-                                    .tooltip(tr("Property.RestoreTip")) // tooltip: Property.RestoreTip
-                                    .accessibility_label(tr("Property.RestoreTip"))
-                                    .disabled(!actions)
-                                    .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
+                                // The Ukrainian label is wider than 260 px with the box's padding, so the tooltip is built
+                                // by the helper (it wraps there) on a wrapper that owns the hover (G-05-3b).
+                                div()
+                                    .id("property-restore-tip")
+                                    .child(
+                                        Button::new("property-restore")
+                                            .ghost()
+                                            .w(px(32.))
+                                            .h(px(32.))
+                                            .icon(crate::theme::flip_icon(IconName::RotateCcw))
+                                            .accessibility_label(tr("Property.RestoreTip"))
+                                            .disabled(!actions)
+                                            .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
+                                    )
+                                    .tooltip(crate::theme::text_tooltip(tr("Property.RestoreTip"))),
                             )
                             .child(
                                 Button::new("property-refresh")

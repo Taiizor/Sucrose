@@ -1607,6 +1607,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// The labels of the component tooltips (a Button's `.tooltip(label)`, marked `// tooltip: <key>` at the call site) are
+    /// measured in the 25 languages: gpui-component builds `Tooltip::new(label)` for them with no width, so a label must fit
+    /// in the 260 px of [`TOOLTIP_MAX_WIDTH`] on one line, or the call site moves to `text_tooltip` (G-05-3b). The box is the
+    /// one GPUI paints on the real text system of Windows (the native tooltip path; the managed overlay the components use
+    /// places the same view, but no test opens it). Windows only.
+    #[cfg(target_os = "windows")]
+    #[gpui_kit::test]
+    fn component_tooltip_labels_fit_in_260_px_in_every_language(cx: &mut TestAppContext) {
+        use super::{TOOLTIP_MAX_WIDTH, Tooltip};
+        let keys = component_tooltip_keys();
+        assert!(keys.len() >= 13, "the markers name at least 13 keys: {keys:?}");
+        let mut cx = hover::context(cx);
+        let mut too_wide = Vec::new();
+        let mut measured = 0;
+        for language in sucrose_core::language::ALL {
+            speak(language.locale());
+            for key in &keys {
+                let label = crate::i18n::tr(key);
+                let window = hover::rest(&mut cx, move |window, cx| {
+                    Tooltip::new(label.clone())
+                        .bg(gpui_kit::rgb(hover::MARKER))
+                        .build(window, cx)
+                });
+                let (width, _) = hover::painted_box(window);
+                measured += 1;
+                if width > TOOLTIP_MAX_WIDTH + 0.5 {
+                    too_wide.push(format!("{} {key}: {width} px", language.locale()));
+                }
+            }
+        }
+        speak("en");
+        assert_eq!(measured, keys.len() * 25, "every key was measured in every language");
+        assert!(
+            too_wide.is_empty(),
+            "component tooltip labels wider than {TOOLTIP_MAX_WIDTH} px (move the call site to text_tooltip):\n{}",
+            too_wide.join("\n")
+        );
+    }
+
     /// The text a theme file holds (plain), in the tooltip `own_direction_tip` builds: the period stands left of every
     /// letter and the first letter is the rightmost, on the real text system of Windows; the plain text puts the period at
     /// the right end, which is the gap (UAT G-05-3a, debug session rtl-tooltip-period-wrong-end). Windows only.
@@ -2190,7 +2229,7 @@ pub(crate) mod tests {
             hits.join("\n")
         );
         let keys = component_tooltip_keys();
-        assert!(keys.len() >= 14, "the markers name at least 14 keys: {keys:?}");
+        assert!(keys.len() >= 13, "the markers name at least 13 keys: {keys:?}");
         speak("en");
         for key in &keys {
             assert_ne!(
