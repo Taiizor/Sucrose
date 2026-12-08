@@ -6,7 +6,9 @@
 //! no watcher (D-008): the file is parsed once at start.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar, h_flex, tooltip::Tooltip,
+};
 use gpui_kit::*;
 use sucrose_core::{
     language::{Direction, Language},
@@ -488,9 +490,65 @@ pub fn bidi_wrap(text: &str, run: Run) -> String {
 /// embedded in the direction of its first letter, in every language of the Portal. For a text that comes from a theme
 /// file (a title, a description) at the place it is drawn: a Hebrew or Arabic title is ordered from the right in an
 /// English Portal too, and no title reorders what stands next to it. The legacy card set the flow direction of both texts
-/// from the text. Tooltips, accessible names and search keep the plain text.
+/// from the text. Accessible names, search and the clipboard keep the plain text; a tooltip is drawn, so a theme text's
+/// tooltip gets this form through [`own_direction_tip`].
 pub fn own_direction(text: &str) -> SharedString {
     SharedString::from(bidi_wrap(&strip_bidi_controls(text), Run::FirstStrong))
+}
+
+/// The widest a text tooltip is, in pixels. The legacy Portal's tooltips were WPF-UI 4.3.0's implicit `ToolTip` style:
+/// `MaxWidth` 260 on its border and `TextWrapping` `WrapWithOverflow` (the package is pinned by
+/// `Directory.Packages.props:4`, the style merged by `src/Portal/Sucrose.Portal/App.xaml:12`). A longer text wraps.
+/// GPUI lays a native tooltip out at its smallest size, and a text wraps only at a known width, so a tooltip without a
+/// width is one line as wide as its text (docs/GPUI.md).
+pub const TOOLTIP_MAX_WIDTH: f32 = 260.0;
+
+/// A text tooltip of at most [`TOOLTIP_MAX_WIDTH`], its text aligned right or left. Every text tooltip of the Portal is
+/// built here. A word longer than the line is broken by GPUI's wrap so the whole text stays visible, where the legacy
+/// `WrapWithOverflow` let it run past the box (maintainer 2026-12-08). The legacy style's 12 px font, 16 px line
+/// height and justified alignment are not taken over: the tooltip keeps gpui-component's text size (Sucrose's own
+/// design language). In a test build the text and the alignment are recorded (log keys `tooltip`, `tooltip-align`).
+fn tip_with(text: SharedString, right: bool) -> Tooltip {
+    #[cfg(test)]
+    {
+        crate::i18n::test_log::note("tooltip", &text);
+        crate::i18n::test_log::note("tooltip-align", if right { "right" } else { "left" });
+    }
+    let tip = Tooltip::new(text).max_w(px(TOOLTIP_MAX_WIDTH));
+    if right { tip.text_right() } else { tip.text_left() }
+}
+
+/// The tooltip of a text the Portal composed in the UI's language (`tr`, `tr_with`, `tr_count_with`, `composed_line`,
+/// `isolated_value`, a drawn category name), aligned to the UI's start edge: right in Arabic and Hebrew, left elsewhere.
+/// The direction is read when the tooltip is built, so a live language switch is followed. GPUI draws a tooltip through
+/// the same left-to-right DirectWrite paragraph as any line (docs/GPUI.md limit 2), so the text must already be in its
+/// drawn form. A text of a theme file goes through [`own_direction_tip`] instead.
+pub fn text_tip(text: impl Into<SharedString>) -> Tooltip {
+    tip_with(text.into(), direction().is_rtl())
+}
+
+/// The tooltip of a text that is not the Portal's own sentence (a theme file's title, description or help): drawn
+/// through [`own_direction`] (its bidirectional controls removed, embedded in the direction of its first letter) and
+/// aligned by that same first letter, in every UI language. This follows the legacy card, which set the flow direction of
+/// each text from the text itself (`LibraryCard.xaml.cs:100-101`, `StoreCard.xaml.cs:505-506`; maintainer 2026-12-08):
+/// an Arabic description in a Turkish Portal is right-aligned and embedded right to left, an English text in an Arabic
+/// Portal is left-aligned.
+pub fn own_direction_tip(text: &str) -> Tooltip {
+    tip_with(own_direction(text), first_letter_is_rtl(text))
+}
+
+/// The builder that `.tooltip(...)` takes for [`text_tip`]: the text is fixed once, the tooltip is built on each hover.
+#[allow(dead_code)] // the Display Preferences row and the store category use it from the next commit
+pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| text_tip(text.clone()).build(window, cx)
+}
+
+/// The builder that `.tooltip(...)` takes for [`own_direction_tip`]: the plain text is kept, the tooltip is built from it
+/// on each hover.
+pub fn own_direction_tooltip(text: &str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.to_owned();
+    move |window, cx| own_direction_tip(&text).build(window, cx)
 }
 
 #[cfg(test)]
@@ -1173,6 +1231,413 @@ pub(crate) mod tests {
                         }
                     }
                 }
+            }
+        }
+        speak("en");
+    }
+
+    /// Where the letters and the final period of a text stand when the real text system of Windows lays it out (Segoe UI,
+    /// 20 px, glyph x by index), as the period tests of this module read them.
+    #[cfg(target_os = "windows")]
+    pub(crate) struct Marks {
+        /// The x of the first letter.
+        pub first: gpui_kit::Pixels,
+        /// The x of the final period.
+        pub period: gpui_kit::Pixels,
+        /// The x of every letter.
+        pub letters: Vec<gpui_kit::Pixels>,
+    }
+
+    /// The [`Marks`] of `text`; panics when the text has no letter or no period.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn marks_of(text: &str) -> Marks {
+        use gpui_kit::{FontRun, font};
+        let text_system = gpui_kit::platform::current_platform(false).text_system();
+        let font_id = text_system
+            .font_id(&font("Segoe UI"))
+            .expect("Segoe UI is a font of every Windows");
+        let layout = text_system.layout_line(
+            text,
+            px(20.),
+            &[FontRun {
+                len: text.len(),
+                font_id,
+            }],
+        );
+        let x_of = |index: usize| {
+            layout
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .find(|glyph| glyph.index == index)
+                .map(|glyph| glyph.position.x)
+        };
+        let letters: Vec<_> = text
+            .char_indices()
+            .filter(|(_, character)| character.is_alphabetic())
+            .filter_map(|(index, _)| x_of(index))
+            .collect();
+        let first = text
+            .char_indices()
+            .find(|(_, character)| character.is_alphabetic())
+            .and_then(|(index, _)| x_of(index))
+            .unwrap_or_else(|| panic!("no glyph for the first letter of {text:?}"));
+        let period = text
+            .rfind('.')
+            .and_then(x_of)
+            .unwrap_or_else(|| panic!("no glyph for the final period of {text:?}"));
+        Marks { first, period, letters }
+    }
+
+    /// The four General page sentences the period tests use.
+    #[cfg(target_os = "windows")]
+    const PERIOD_KEYS: [&str; 4] = [
+        "Portal.GeneralSettingPage.ApplicationLanguage.Description",
+        "Portal.GeneralSettingPage.ApplicationStartup.Description",
+        "Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry",
+        "Portal.GeneralSettingPage.NotifyIcon.Description",
+    ];
+
+    /// The texts the tooltip helpers recorded since `test_log::start`.
+    fn recorded(key: &str) -> Vec<String> {
+        test_log::take()
+            .into_iter()
+            .filter(|(logged, _)| logged == key)
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[test]
+    fn tooltip_alignment_follows_the_ui_for_portal_texts_and_the_text_for_theme_texts() {
+        use super::{TOOLTIP_MAX_WIDTH, own_direction_tip, text_tip};
+        assert_eq!(TOOLTIP_MAX_WIDTH, 260.0);
+        const ARABIC: &str =
+            "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645}.";
+        const ENGLISH: &str = "Rain on the window.";
+        for (code, ui_right) in [("en", false), ("tr", false), ("ar", true), ("he", true)] {
+            speak(code);
+            let edge = |right: bool| Some(if right { TextAlign::Right } else { TextAlign::Left });
+            test_log::start();
+            let mut portal = text_tip("Sucrose");
+            assert_eq!(portal.style().text.text_align, edge(ui_right), "{code}: a Portal text");
+            assert_eq!(portal.style().max_size.width, Some(px(260.).into()), "{code}");
+            let mut arabic = own_direction_tip(ARABIC);
+            assert_eq!(
+                arabic.style().text.text_align,
+                edge(true),
+                "{code}: an Arabic theme text"
+            );
+            assert_eq!(arabic.style().max_size.width, Some(px(260.).into()), "{code}");
+            let mut english = own_direction_tip(ENGLISH);
+            assert_eq!(
+                english.style().text.text_align,
+                edge(false),
+                "{code}: an English theme text"
+            );
+            assert_eq!(english.style().max_size.width, Some(px(260.).into()), "{code}");
+            assert_eq!(
+                recorded("tooltip"),
+                vec![
+                    "Sucrose".to_owned(),
+                    format!("\u{202B}{ARABIC}\u{202C}"),
+                    format!("\u{202A}{ENGLISH}\u{202C}"),
+                ],
+                "{code}"
+            );
+        }
+        speak("en");
+    }
+
+    /// The box GPUI paints for a tooltip, the real text system of Windows under the Sucrose theme, as the release Portal
+    /// builds it. Windows only, like the period tests.
+    #[cfg(target_os = "windows")]
+    mod hover {
+        use std::rc::Rc;
+
+        use gpui_kit::base::Root;
+        use gpui_kit::{
+            AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
+            ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext, TextRun,
+            VisualTestContext, Window, div, font, hsla, point, px, rgb,
+        };
+
+        /// The color a test gives the tooltip to find its box among the painted quads.
+        pub const MARKER: u32 = 0x00FF_00FF;
+
+        type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+        struct Host {
+            tip: Build,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tip = self.tip.clone();
+                div().size_full().child(
+                    div()
+                        .id("tip-trigger")
+                        .absolute()
+                        .left(px(10.))
+                        .top(px(10.))
+                        .w(px(100.))
+                        .h(px(30.))
+                        .tooltip(move |window, cx| tip(window, cx)),
+                )
+            }
+        }
+
+        /// A test context over the real text system of Windows, with the Sucrose theme applied.
+        pub fn context(cx: &mut TestAppContext) -> TestAppContext {
+            let cx = TestAppContext::build_with_text_system(
+                cx.dispatcher.clone(),
+                None,
+                gpui_kit::platform::current_platform(false).text_system(),
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                super::super::install(cx);
+                super::super::change(
+                    sucrose_core::settings::ThemeMode::Light,
+                    gpui_kit::WindowAppearance::Light,
+                    cx,
+                );
+            });
+            cx
+        }
+
+        /// A window of `cx` with a trigger whose tooltip is `tip`, the pointer resting on the trigger, and the window.
+        pub fn rest(
+            cx: &mut TestAppContext,
+            tip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        ) -> &mut VisualTestContext {
+            let tip: Build = Rc::new(tip);
+            let (_, window) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|_| Host { tip });
+                Root::new(view, window, cx)
+            });
+            window.run_until_parked();
+            window.update(|window, cx| _ = window.draw(cx));
+            window.simulate_mouse_move(point(px(50.), px(25.)), None, Modifiers::none());
+            window.executor().advance_clock(std::time::Duration::from_secs(1));
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.refresh();
+                _ = window.draw(cx);
+            });
+            window
+        }
+
+        /// The size in pixels of the painted box of the tooltip `tip` builds (it must carry the [`MARKER`] background).
+        pub fn painted_box(window: &mut VisualTestContext) -> (f32, f32) {
+            window.update(|window, _| {
+                let marker: gpui_kit::Background = rgb(MARKER).into();
+                let scale = window.scale_factor();
+                let quad = window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| quad.background == marker)
+                    .expect("the tooltip is painted");
+                (quad.bounds.size.width.0 / scale, quad.bounds.size.height.0 / scale)
+            })
+        }
+
+        /// The text size of a tooltip (`text_sm`, 0.875 rem) and the run that styles `text` in the theme's font.
+        pub fn tooltip_text(window: &mut VisualTestContext, text: &str) -> (gpui_kit::Pixels, TextRun) {
+            window.update(|window, cx| {
+                use gpui_kit::component::ActiveTheme as _;
+                (
+                    window.rem_size() * 0.875,
+                    TextRun {
+                        len: text.len(),
+                        font: font(cx.theme().font_family.clone()),
+                        color: hsla(0., 0., 0., 1.),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    },
+                )
+            })
+        }
+
+        /// The width of `text` on one line in the tooltip's font.
+        pub fn one_line_width(window: &mut VisualTestContext, text: &str) -> f32 {
+            let (size, run) = tooltip_text(window, text);
+            window.update(|window, _| {
+                window
+                    .text_system()
+                    .layout_line(text, size, std::slice::from_ref(&run), None)
+                    .width
+                    .into()
+            })
+        }
+
+        /// The painted lines of `text` wrapped at `width` by the window's text system: their number and the width of the
+        /// widest one (the distance between the glyphs where each line starts).
+        pub fn lines_at(window: &mut VisualTestContext, text: &str, width: f32) -> (usize, f32) {
+            let (size, run) = tooltip_text(window, text);
+            window.update(|window, _| {
+                let shaped = window
+                    .text_system()
+                    .shape_text(
+                        text.to_owned().into(),
+                        size,
+                        std::slice::from_ref(&run),
+                        Some(px(width)),
+                        None,
+                    )
+                    .expect("the text system shapes the text");
+                let mut lines = 0;
+                let mut widest = 0_f32;
+                for line in &shaped {
+                    let mut starts = vec![0_f32];
+                    for boundary in &line.wrap_boundaries {
+                        let glyph = &line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+                        starts.push(glyph.position.x.into());
+                    }
+                    starts.push(line.unwrapped_layout.width.into());
+                    lines += starts.len() - 1;
+                    widest = starts.windows(2).map(|pair| pair[1] - pair[0]).fold(widest, f32::max);
+                }
+                (lines, widest)
+            })
+        }
+    }
+
+    /// Text tooltips are at most 260 px wide on GPUI's real Windows text system: the long Startup description wraps onto
+    /// several lines in English, Arabic and Korean (the languages of the maintainer's checks), and a short text stays one
+    /// line (G-05-3b).
+    #[cfg(target_os = "windows")]
+    #[gpui_kit::test]
+    fn tooltip_text_wraps_at_260_px_on_the_windows_text_system(cx: &mut TestAppContext) {
+        use super::text_tip;
+        let mut cx = hover::context(cx);
+        let marker = || gpui_kit::rgb(hover::MARKER);
+        speak("en");
+        let window = hover::rest(&mut cx, move |window, cx| {
+            text_tip("Sucrose").bg(marker()).build(window, cx)
+        });
+        let (short_width, short_height) = hover::painted_box(window);
+        assert!(
+            short_width < 260.,
+            "a short text is narrower than the limit: {short_width}"
+        );
+        for locale in ["en", "ar", "ko"] {
+            speak(locale);
+            let text = crate::i18n::tr("Portal.GeneralSettingPage.ApplicationStartup.Description");
+            let window = hover::rest(&mut cx, {
+                let text = text.clone();
+                move |window, cx| text_tip(text.clone()).bg(marker()).build(window, cx)
+            });
+            let one_line = hover::one_line_width(window, &text);
+            assert!(
+                one_line > 260.,
+                "{locale}: the text is wider than the limit on one line: {one_line}"
+            );
+            let (width, height) = hover::painted_box(window);
+            assert!((width - 260.).abs() < 0.5, "{locale}: the box is {width} px wide");
+            assert!(
+                // The box has padding and a border around its lines, so two lines are less than twice a one-line box.
+                height > short_height * 1.5,
+                "{locale}: the box {height} px high is not several lines (one line {short_height} px)"
+            );
+        }
+        speak("en");
+    }
+
+    /// A word longer than the line is broken so every character stays inside the box (maintainer 2026-12-08, "Tamamı
+    /// görünsün"): GPUI takes the glyph where the width is crossed when no break candidate exists. The box is 260 px wide
+    /// and as high as the lines the window's text system gives the text at the box's inner width; a clipped or
+    /// overflowing word would leave a one-line box. Windows only.
+    #[cfg(target_os = "windows")]
+    #[gpui_kit::test]
+    fn tooltip_breaks_a_word_longer_than_the_line_on_the_windows_text_system(cx: &mut TestAppContext) {
+        use super::text_tip;
+        let mut cx = hover::context(cx);
+        let marker = || gpui_kit::rgb(hover::MARKER);
+        speak("en");
+        let window = hover::rest(&mut cx, move |window, cx| {
+            text_tip("Sucrose").bg(marker()).build(window, cx)
+        });
+        let (short_width, one_line_height) = hover::painted_box(window);
+        let inner = 260. - (short_width - hover::one_line_width(window, "Sucrose"));
+        // The line height, from a text that wraps at the same width: the high box less the one line, per extra line.
+        let reference =
+            "A sentence of ordinary words that wraps onto several lines of a tooltip of two hundred and sixty pixels.";
+        let window = hover::rest(&mut cx, move |window, cx| {
+            text_tip(reference).bg(marker()).build(window, cx)
+        });
+        let (_, reference_height) = hover::painted_box(window);
+        let (reference_lines, _) = hover::lines_at(window, reference, inner);
+        assert!(reference_lines > 2, "the reference wraps: {reference_lines}");
+        let line_height = (reference_height - one_line_height) / (reference_lines - 1) as f32;
+        let long_word = "abcdefghij".repeat(13);
+        let path = "C:\\Users\\someone\\AppData\\Roaming\\Sucrose\\Library\\a-theme-folder-with-a-long-name\\Backgrounds\\wallpaper-1920x1080.mp4";
+        let url = "https://example.invalid/themes/some-long-theme-name/download/archive/a-very-long-file-name-without-spaces.zip?token=abcdefghijklmnopqrstuvwxyz0123456789";
+        for text in [long_word.as_str(), path, url] {
+            let window = hover::rest(&mut cx, {
+                let text = text.to_owned();
+                move |window, cx| text_tip(text.clone()).bg(marker()).build(window, cx)
+            });
+            let one_line = hover::one_line_width(window, text);
+            assert!(
+                one_line > 520.,
+                "{text}: the text is more than twice the line wide on one line: {one_line}"
+            );
+            let (width, height) = hover::painted_box(window);
+            assert!((width - 260.).abs() < 0.5, "{text}: the box is {width} px wide");
+            let (lines, widest) = hover::lines_at(window, text, inner);
+            assert!(
+                lines as f32 >= (one_line / inner).ceil(),
+                "{text}: {lines} lines hold {one_line} px at {inner} px"
+            );
+            assert!(
+                widest <= inner + 0.5,
+                "{text}: a line is {widest} px wide, the inner width is {inner}"
+            );
+            let expected = one_line_height + (lines - 1) as f32 * line_height;
+            assert!(
+                (height - expected).abs() < 1.5,
+                "{text}: the box is {height} px high, {lines} lines should give {expected}"
+            );
+        }
+    }
+
+    /// The text a theme file holds (plain), in the tooltip `own_direction_tip` builds: the period stands left of every
+    /// letter and the first letter is the rightmost, on the real text system of Windows; the plain text puts the period at
+    /// the right end, which is the gap (UAT G-05-3a, debug session rtl-tooltip-period-wrong-end). Windows only.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rtl_a_theme_text_tooltip_draws_its_period_at_the_left_on_the_windows_text_system() {
+        for locale in ["ar", "he"] {
+            speak(locale);
+            for key in PERIOD_KEYS {
+                let plain = crate::i18n::tr_plain(key);
+                let marks = marks_of(&plain);
+                assert!(
+                    marks.letters.iter().all(|x| marks.period > *x),
+                    "{locale} {key}: the plain period at {:?} is not right of every letter",
+                    marks.period
+                );
+                test_log::start();
+                drop(super::own_direction_tip(&plain));
+                let drawn = recorded("tooltip").pop().expect("the helper recorded its text");
+                assert!(
+                    drawn.starts_with('\u{202B}') && drawn.ends_with('\u{202C}'),
+                    "{drawn:?}"
+                );
+                let marks = marks_of(&drawn);
+                assert!(
+                    marks.letters.iter().all(|x| marks.period < *x),
+                    "{locale} {key}: the period at {:?} is not left of every letter {:?}",
+                    marks.period,
+                    marks.letters
+                );
+                assert!(
+                    marks.letters.iter().all(|x| marks.first >= *x),
+                    "{locale} {key}: the first letter at {:?} is not the rightmost {:?}",
+                    marks.first,
+                    marks.letters
+                );
             }
         }
         speak("en");

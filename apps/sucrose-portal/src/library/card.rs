@@ -21,7 +21,7 @@ use crate::{
     i18n::{composed_line, tr, tr_count_with, tr_with},
     ipc::ServiceLink,
     settings::performance::rule_keys,
-    theme::{Mirror as _, own_direction},
+    theme::{Mirror as _, own_direction, own_direction_tooltip},
 };
 
 /// Height of the strip with the title and the description.
@@ -635,8 +635,9 @@ pub(crate) fn cover_layer(thumb: Thumb, theme: &Theme) -> AnyElement {
 /// The strip at the bottom of a card: the title over the description, on a dark gradient (the colors are the image-overlay
 /// exceptions of the UI-SPEC). It spans the whole width, so it has no start or end edge to mirror. The title and the
 /// description are drawn in their own direction, whatever the language of the Portal (the legacy card did the same).
-/// `tips` is the card's index when the two lines also carry a tooltip with the plain text (the store card), `None` when the
-/// card has no tooltip of its own on them (the library card).
+/// `tips` is the card's index when the two lines also carry a tooltip (the store card), `None` when the card has no
+/// tooltip of its own on them (the library card). The store lines' tooltips carry the same embedded text the line draws,
+/// in the direction of its own text and at most 260 px wide (`own_direction_tooltip`).
 pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedString>, tips: Option<usize>) -> Div {
     let title_line = div()
         .w_full()
@@ -645,15 +646,13 @@ pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedStrin
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(white())
         .truncate()
+        .debug_selector(|| "card-strip-title".to_string())
         .child(own_direction(title));
     let title_line = match tips {
-        Some(index) => {
-            let tip = title.clone();
-            title_line
-                .id(("store-card-title", index))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .into_any_element()
-        }
+        Some(index) => title_line
+            .id(("store-card-title", index))
+            .tooltip(own_direction_tooltip(title))
+            .into_any_element(),
         None => title_line.into_any_element(),
     };
     let description_line = description.map(|description| {
@@ -663,14 +662,13 @@ pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedStrin
             .line_height(px(16.))
             .text_color(white().opacity(0.82))
             .truncate()
+            .debug_selector(|| "card-strip-description".to_string())
             .child(own_direction(description));
         match tips {
-            Some(index) => {
-                let tip = description.clone();
-                line.id(("store-card-description", index))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .into_any_element()
-            }
+            Some(index) => line
+                .id(("store-card-description", index))
+                .tooltip(own_direction_tooltip(description))
+                .into_any_element(),
             None => line.into_any_element(),
         }
     });
@@ -1739,5 +1737,76 @@ mod tests {
             !paints_every_frame(window, &image),
             "an img() without an element id keeps no frame state, so it never leaves frame 0"
         );
+    }
+
+    /// A box of 270 px with the strip of a store card in it.
+    struct StripHost {
+        title: gpui_kit::SharedString,
+        description: gpui_kit::SharedString,
+    }
+
+    impl Render for StripHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::{ParentElement as _, div};
+            div().relative().w(px(270.)).h(px(120.)).child(super::title_strip(
+                &self.title,
+                Some(&self.description),
+                Some(0),
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn store_card_tooltips_carry_the_drawn_text_aligned_by_its_own_direction(cx: &mut TestAppContext) {
+        const ARABIC: &str =
+            "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645}.";
+        cx.update(gpui_kit::init);
+        // (language of the Portal, description, the edge its tooltip is aligned to, the embedding it starts with)
+        for (code, description, align, embedding) in [
+            ("tr", ARABIC, "right", '\u{202B}'),
+            ("ar", "Rain on the window.", "left", '\u{202A}'),
+            ("en", "Rain on the window.", "left", '\u{202A}'),
+        ] {
+            test_log::set_locale(code);
+            let (_, window) = cx.add_window_view(|_, _| StripHost {
+                title: "Rain".into(),
+                description: description.into(),
+            });
+            window.run_until_parked();
+            window.update(|window, cx| _ = window.draw(cx));
+            let rest_on = |selector: &'static str, window: &mut VisualTestContext| {
+                let at = window
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{code}: the strip has {selector}"))
+                    .center();
+                test_log::start();
+                window.simulate_mouse_move(at, None, Modifiers::none());
+                window.executor().advance_clock(Duration::from_secs(1));
+                window.run_until_parked();
+                let log = test_log::take();
+                let of = |key: &str| -> Vec<String> {
+                    log.iter()
+                        .filter(|(logged, _)| logged == key)
+                        .map(|(_, text)| text.clone())
+                        .collect()
+                };
+                (of("tooltip"), of("tooltip-align"))
+            };
+            let (texts, aligns) = rest_on("card-strip-title", window);
+            assert_eq!(
+                texts,
+                vec!["\u{202A}Rain\u{202C}".to_owned()],
+                "{code}: the title tooltip"
+            );
+            assert_eq!(aligns, vec!["left".to_owned()], "{code}: the title tooltip");
+            let (texts, aligns) = rest_on("card-strip-description", window);
+            assert_eq!(
+                texts,
+                vec![format!("{embedding}{description}\u{202C}")],
+                "{code}: the description tooltip is the text the line draws"
+            );
+            assert_eq!(aligns, vec![align.to_owned()], "{code}: the description tooltip");
+        }
+        test_log::set_locale("en");
     }
 }
