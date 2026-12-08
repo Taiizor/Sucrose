@@ -6,7 +6,7 @@ status: executing
 stopped_at: Completed 05-37-PLAN.md
 last_updated: "2026-12-08T17:31:06.150Z"
 last_activity: 2026-12-08
-last_activity_desc: Executed the Round B UAT gap round (05-34..05-37, tooltips); UI-06 Complete
+last_activity_desc: Round B UAT complete; gaps G-05-3a, G-05-3b and G-05-4 reconciled as resolved
 state_head: e4349afb3b8a49bc91834199d7f50e6fbd3a10b3
 progress:
   total_phases: 8
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — gap round executed
 Plan: 37 of 37
 Status: Round A (05-01..05-20), Round B (05-21..05-33, store) and the Round B UAT gap round (05-34..05-37) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Gap round Complete: UI-06 (05-37, case 1: the maintainer's T1, T2, T3 hovers passed); gaps G-05-3a and G-05-3b closed on screen, G-05-4 closed as legacy behaviour by a docs note (05-36)
-Last activity: 2026-12-08 - Executed the gap round: 05-34 tooltip helpers (TOOLTIP_MAX_WIDTH 260 px, text_tip/text_tooltip, own_direction_tip/own_direction_tooltip; D-060), 05-35 library card tooltips and every remaining text tooltip on the helpers, 05-36 tooltip source scan + 13 marked component tooltips measured in 25 languages (the Ukrainian Restore Default label, 263 px, moved to the helper), 05-37 maintainer hover check on the release build; workspace gate after each plan green (last: 3399 passed, 0 failed, 136 ignored)
-Next step: `/gsd-verify-work 5` reconciles the gaps G-05-3a, G-05-3b and G-05-4 in 05-UAT.md (open observation from 05-34/05-37: the Display Preferences row tooltip in Arabic and Hebrew keeps "resolution, title" as one left-to-right chunk with the monitor name at the right end; its machine test passes, nobody looked at it on screen), then `/gsd-plan-phase 5` → "Add more plans" plans Round C. Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Last activity: 2026-12-08 - `/gsd-verify-work 5` resumed: the three Round B UAT gaps reconciled as resolved by the gap round (05-36, 05-37), 05-UAT.md complete (2 passed, 2 issues resolved)
+Next step: `/gsd-plan-phase 5` → "Add more plans" plans Round C. The Round B UAT is complete (05-UAT.md, d4926733): G-05-3a and G-05-3b resolved by 05-37, G-05-4 by 05-36; the maintainer chose no new on-screen test, so the Display Preferences row tooltip in Arabic and Hebrew ("resolution, title" as one left-to-right chunk, monitor name at the right end) stays proven by its machine test only. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
