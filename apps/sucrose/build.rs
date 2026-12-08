@@ -25,7 +25,8 @@ fn main() {
 /// Embeds `resources/windows/sucrose.manifest.xml` into the sucrose binary with the MSVC linker. CEF also runs this
 /// executable as its GPU, renderer and utility subprocesses (D-036), and Chromium's GPU process needs the Windows 10
 /// `supportedOS` entry that CEF's own sample executables carry: without it the GPU process crashes on its first command
-/// buffer, Chromium turns GL off after three crashes and no page gets WebGL. The test executables need no manifest.
+/// buffer, Chromium turns GL off after three crashes and no page gets WebGL. The manifest also makes the segment heap the
+/// process heap of every sucrose process (D-058). The test executables need no manifest.
 fn embed_manifest() {
     let manifest: PathBuf = [
         std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default().as_str(),

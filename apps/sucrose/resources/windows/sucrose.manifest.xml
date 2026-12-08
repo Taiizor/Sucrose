@@ -3,6 +3,9 @@
   The application manifest of sucrose.exe, embedded by build.rs. The binary is also CEF's GPU, renderer and utility
   subprocess (D-036). Chromium's GPU process needs the Windows 10 supportedOS entry that CEF's sample executables carry
   (compatibility.manifest): without it the GPU process crashes on its first command buffer and no page gets WebGL.
+  The process heap is the segment heap (D-058): the default NT heap keeps freed pages committed when long-lived blocks
+  share them, so the service stayed about 4-5 MB above its idle size after the store worker stopped. Windows versions
+  before Windows 10 2004 ignore the element and keep the NT heap.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -18,4 +21,9 @@
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
 </assembly>
