@@ -18,7 +18,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::{
     compatible::{COMPATIBLE_FILE, CompatibleKey, parse_compatible},
     library::is_url,
-    properties::{PROPERTIES_FILE, parse_properties},
+    properties::{ControlKind, PROPERTIES_FILE, parse_properties},
     theme::{INFO_FILE, WallpaperType},
     version::LegacyVersion,
 };
@@ -681,6 +681,14 @@ fn check_properties(archive: &mut ZipArchive<File>, names: &[String]) -> Result<
         }
     }
     let properties = parse_properties(&text).map_err(|_| C::InvalidProperties)?;
+    // The Portal keeps a control of an unknown type; the legacy reader throws on it, so the archive check refuses it.
+    if properties
+        .list
+        .iter()
+        .any(|(_, control)| matches!(control.kind, ControlKind::Unknown { .. }))
+    {
+        return Err(C::InvalidProperties);
+    }
     if !properties.listener.is_empty() && (!properties.listener.contains("{0}") || !properties.listener.contains("{1}"))
     {
         return Err(C::PropertyListener);
@@ -1538,5 +1546,618 @@ mod tests {
         assert_eq!(caps.total_bytes, 4 * 1024 * 1024 * 1024);
         assert_eq!(caps.ratio, 1000);
         assert_eq!(caps.ratio_from_bytes, 1024 * 1024);
+    }
+
+    #[test]
+    fn archive_compatibility_type_has_the_53_legacy_values_in_order() {
+        // docs/legacy/formats.md §3 and CompatibilityType.cs, in the declaration order.
+        let legacy = "Pass Tags Type Title Access Author Folder Locked Source Contact Encrypt Preview ZipType InfoFile LoopMode \
+                      NotFound Arguments EmptyInfo Extension ThemeType Thumbnail AppVersion InvalidUrl SystemBios SystemDate \
+                      Description InvalidFile InvalidInfo InvalidTags ShuffleMode StretchMode SystemAudio SystemTheme \
+                      TriggerTime VolumeLevel Localization PropertyList SystemMemory SystemBattery SystemGraphic SystemNetwork \
+                      SystemStorage InvalidContact EmptyCompatible EmptyProperties SystemProcessor InvalidExtension \
+                      PropertyListener InvalidCompatible InvalidProperties SystemMotherboard PropertyLocalization \
+                      UnforeseenConsequences";
+        let names: Vec<&str> = CompatibilityType::ALL.iter().map(|code| code.legacy_name()).collect();
+        assert_eq!(names, legacy.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(CompatibilityType::ALL.len(), 53);
+        for (ordinal, code) in CompatibilityType::ALL.iter().enumerate() {
+            assert_eq!(*code as usize, ordinal, "{}", code.legacy_name());
+        }
+    }
+
+    /// The info of a theme whose type, source and source file are these (the file is added when it is not an address).
+    fn typed(kind: Value, source: &str, extra: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        theme_files(info(&[("Type", Some(kind)), ("Source", Some(json!(source)))]), extra)
+    }
+
+    /// A code, what the archive is, and its entries.
+    type Case = (CompatibilityType, &'static str, Vec<(String, Vec<u8>)>);
+
+    #[test]
+    fn archive_every_reachable_code_has_an_archive() {
+        use CompatibilityType as C;
+        let scratch = Scratch::new("every-code");
+        let many = |count: usize, tag: &str| json!((0..count).map(|n| format!("{tag}{n}")).collect::<Vec<_>>());
+        let edit = |edits: &[(&str, Option<Value>)]| theme_files(info(edits), &[]);
+        let with = |extra: &[(&str, &str)]| theme_files(info(&[]), extra);
+        let localized =
+            |title: &str, description: &str| Some(json!({ "EN": { "Title": title, "Description": description } }));
+        let compatible = |key: &str| format!(r#"{{"{key}": "no placeholder here"}}"#);
+        let listener = r#""PropertyListener": "f('{0}', {1});""#;
+        let list = r#""PropertyList": {"x": {"type": "label", "text": "hi"}}"#;
+        let properties = |body: &str| format!("{{{body}}}");
+
+        let mut cases: Vec<Case> = vec![
+            (C::Pass, "a valid theme", with(&[])),
+            (
+                C::Pass,
+                "a valid theme with properties",
+                with(&[("SucroseProperties.json", &properties(&format!("{listener}, {list}")))]),
+            ),
+            (
+                C::Pass,
+                "a valid theme with a compatible file",
+                with(&[("SucroseCompatible.json", r#"{"SystemAudio": "f({0});"}"#)]),
+            ),
+            (
+                C::Pass,
+                "a mail contact",
+                edit(&[("Contact", Some(json!("a.b+c@example.org")))]),
+            ),
+            (
+                C::Pass,
+                "a url contact",
+                edit(&[("Contact", Some(json!("https://example.com/me")))]),
+            ),
+            (C::Pass, "no tags at all", edit(&[("Tags", Some(json!([])))])),
+            (C::Pass, "null tags", edit(&[("Tags", Some(Value::Null))])),
+            (
+                C::Pass,
+                "a type given by its name in another letter case",
+                edit(&[("Type", Some(json!("gif")))]),
+            ),
+            (
+                C::Pass,
+                "a number as the extension of a web source",
+                typed(json!(2), "page.5", &[("page.5", "x")]),
+            ),
+            (
+                C::Pass,
+                "a web source",
+                typed(json!(2), "index.HTML", &[("index.HTML", "<html>")]),
+            ),
+            (
+                C::Pass,
+                "a video address",
+                typed(json!(3), "https://example.com/v.mp4", &[]),
+            ),
+            (C::Pass, "a video file", typed(json!(3), "v.MPEG4", &[("v.MPEG4", "x")])),
+            (
+                C::Pass,
+                "a youtube video",
+                typed(json!(4), "https://www.youtube.com/watch?v=abc", &[]),
+            ),
+            (
+                C::Pass,
+                "a youtube playlist",
+                typed(json!(4), "https://music.youtube.com/playlist?list=PL1", &[]),
+            ),
+            (
+                C::Pass,
+                "an application",
+                typed(json!(5), "setup.Msi", &[("setup.Msi", "x")]),
+            ),
+            (
+                C::Pass,
+                "an address as a url theme",
+                typed(json!(1), "https://example.com/page", &[]),
+            ),
+            (C::Title, "an empty title", edit(&[("Title", Some(json!("")))])),
+            (
+                C::Title,
+                "a title of 51 characters",
+                edit(&[("Title", Some(json!("t".repeat(51))))]),
+            ),
+            (
+                C::Description,
+                "an empty description",
+                edit(&[("Description", Some(json!("")))]),
+            ),
+            (
+                C::Description,
+                "a description of 501 characters",
+                edit(&[("Description", Some(json!("d".repeat(501))))]),
+            ),
+            (C::Author, "an empty author", edit(&[("Author", Some(json!("")))])),
+            (
+                C::Author,
+                "an author of 51 characters",
+                edit(&[("Author", Some(json!("a".repeat(51))))]),
+            ),
+            (C::Contact, "an empty contact", edit(&[("Contact", Some(json!("")))])),
+            (
+                C::Contact,
+                "a contact of 251 characters",
+                edit(&[("Contact", Some(json!("c".repeat(251))))]),
+            ),
+            (
+                C::InvalidContact,
+                "a contact that is neither",
+                edit(&[("Contact", Some(json!("call me")))]),
+            ),
+            (C::Tags, "six tags", edit(&[("Tags", Some(many(6, "t")))])),
+            (C::InvalidTags, "an empty tag", edit(&[("Tags", Some(json!([""])))])),
+            (
+                C::InvalidTags,
+                "a tag of 21 characters",
+                edit(&[("Tags", Some(json!(["t".repeat(21)])))]),
+            ),
+            (C::InvalidTags, "a blank tag", edit(&[("Tags", Some(json!(["   "])))])),
+            (
+                C::Arguments,
+                "arguments of 251 characters",
+                edit(&[("Arguments", Some(json!("a".repeat(251))))]),
+            ),
+            (
+                C::Localization,
+                "an empty localization",
+                edit(&[("Localization", Some(json!({})))]),
+            ),
+            (
+                C::Title,
+                "an empty title in a language",
+                edit(&[("Localization", localized("", "d"))]),
+            ),
+            (
+                C::Description,
+                "an empty description in a language",
+                edit(&[("Localization", localized("t", ""))]),
+            ),
+            (
+                C::InvalidInfo,
+                "a language without a description",
+                edit(&[("Localization", Some(json!({"EN": {"Title": "t"}})))]),
+            ),
+            (
+                C::Thumbnail,
+                "a thumbnail that is not in the archive",
+                edit(&[("Thumbnail", Some(json!("nope.png")))]),
+            ),
+            (
+                C::Preview,
+                "a preview that is not in the archive",
+                edit(&[("Preview", Some(json!("nope.gif")))]),
+            ),
+            (
+                C::AppVersion,
+                "a theme of a newer app",
+                edit(&[("AppVersion", Some(json!("99.0.0.0")))]),
+            ),
+            (C::Type, "a type of 6", edit(&[("Type", Some(json!(6)))])),
+            (
+                C::Source,
+                "a gif source that is not in the archive",
+                edit(&[("Source", Some(json!("nope.gif")))]),
+            ),
+            (
+                C::InvalidExtension,
+                "a gif source that is not a gif",
+                edit(&[("Source", Some(json!("thumb.png")))]),
+            ),
+            (
+                C::InvalidUrl,
+                "a url theme without an address",
+                typed(json!(1), "page.html", &[]),
+            ),
+            (
+                C::Source,
+                "a web source that is not in the archive",
+                typed(json!(2), "index.html", &[]),
+            ),
+            (
+                C::InvalidExtension,
+                "a web source that is not a page",
+                typed(json!(2), "a.gif", &[]),
+            ),
+            (
+                C::Source,
+                "a video file that is not in the archive",
+                typed(json!(3), "v.mp4", &[]),
+            ),
+            (
+                C::InvalidExtension,
+                "a video that is not a video",
+                typed(json!(3), "a.gif", &[]),
+            ),
+            (
+                C::InvalidExtension,
+                "a video address with a query",
+                typed(json!(3), "https://example.com/v.mp4?x=1", &[]),
+            ),
+            (
+                C::InvalidUrl,
+                "a youtube theme with another address",
+                typed(json!(4), "https://example.com/watch?v=abc", &[]),
+            ),
+            (
+                C::Source,
+                "an application that is not in the archive",
+                typed(json!(5), "setup.exe", &[]),
+            ),
+            (
+                C::InvalidExtension,
+                "an application that is not one",
+                typed(json!(5), "a.gif", &[]),
+            ),
+            (
+                C::EmptyProperties,
+                "an empty properties file",
+                with(&[("SucroseProperties.json", "")]),
+            ),
+            (
+                C::InvalidProperties,
+                "a properties file that is not json",
+                with(&[("SucroseProperties.json", "{ nope")]),
+            ),
+            (
+                C::InvalidProperties,
+                "properties without a list",
+                with(&[("SucroseProperties.json", &properties(listener))]),
+            ),
+            (
+                C::InvalidProperties,
+                "a control of an unknown type",
+                with(&[(
+                    "SucroseProperties.json",
+                    &properties(&format!(
+                        r#"{listener}, "PropertyList": {{"x": {{"type": "nope", "text": "t"}}}}"#
+                    )),
+                )]),
+            ),
+            (
+                C::PropertyListener,
+                "a listener without the value",
+                with(&[(
+                    "SucroseProperties.json",
+                    &properties(&format!(r#""PropertyListener": "f('{{0}}');", {list}"#)),
+                )]),
+            ),
+            (
+                C::PropertyList,
+                "an empty property list",
+                with(&[(
+                    "SucroseProperties.json",
+                    &properties(&format!(r#"{listener}, "PropertyList": {{}}"#)),
+                )]),
+            ),
+            (
+                C::PropertyLocalization,
+                "an empty localization table",
+                with(&[(
+                    "SucroseProperties.json",
+                    &properties(&format!(r#"{listener}, {list}, "PropertyLocalization": {{}}"#)),
+                )]),
+            ),
+            (
+                C::EmptyCompatible,
+                "an empty compatible file",
+                with(&[("SucroseCompatible.json", "")]),
+            ),
+            (
+                C::InvalidCompatible,
+                "a compatible file that is not json",
+                with(&[("SucroseCompatible.json", "{ nope")]),
+            ),
+            (
+                C::InvalidCompatible,
+                "a template that is not text",
+                with(&[("SucroseCompatible.json", r#"{"LoopMode": 5}"#)]),
+            ),
+            (
+                C::UnforeseenConsequences,
+                "a null tag",
+                edit(&[("Tags", Some(json!([null])))]),
+            ),
+            (
+                C::UnforeseenConsequences,
+                "a null info",
+                with(&[])
+                    .into_iter()
+                    .map(|(name, data)| {
+                        if name == "SucroseInfo.json" {
+                            (name, b"null".to_vec())
+                        } else {
+                            (name, data)
+                        }
+                    })
+                    .collect(),
+            ),
+        ];
+        // One archive per live-data template: the code has the name of the key.
+        for key in CompatibleKey::ALL {
+            let text = compatible(key.name());
+            let code = CompatibilityType::ALL
+                .into_iter()
+                .find(|code| code.legacy_name() == key.name())
+                .expect("every template key is a code");
+            cases.push((
+                code,
+                "a template without a placeholder",
+                with(&[("SucroseCompatible.json", &text)]),
+            ));
+        }
+        // The order: the first failing step wins over a later one.
+        let two = |a: (&str, Option<Value>), b: (&str, Option<Value>)| edit(&[a, b]);
+        let pairs: Vec<Case> = vec![
+            (
+                C::Title,
+                "title before tags",
+                two(("Title", Some(json!(""))), ("Tags", Some(many(6, "t")))),
+            ),
+            (
+                C::Description,
+                "description before author",
+                two(("Description", Some(json!(""))), ("Author", Some(json!("")))),
+            ),
+            (
+                C::Contact,
+                "contact before its form",
+                two(("Contact", Some(json!(""))), ("Tags", Some(many(6, "t")))),
+            ),
+            (
+                C::InvalidContact,
+                "contact form before tags",
+                two(("Contact", Some(json!("call me"))), ("Tags", Some(many(6, "t")))),
+            ),
+            (
+                C::Tags,
+                "tag count before tag form",
+                two(
+                    ("Tags", Some(many(6, "t"))),
+                    ("Arguments", Some(json!("a".repeat(251)))),
+                ),
+            ),
+            (
+                C::InvalidTags,
+                "tag form before arguments",
+                two(("Tags", Some(json!([""]))), ("Arguments", Some(json!("a".repeat(251))))),
+            ),
+            (
+                C::Arguments,
+                "arguments before localization",
+                two(
+                    ("Arguments", Some(json!("a".repeat(251)))),
+                    ("Localization", Some(json!({}))),
+                ),
+            ),
+            (
+                C::Localization,
+                "localization before thumbnail",
+                two(
+                    ("Localization", Some(json!({}))),
+                    ("Thumbnail", Some(json!("nope.png"))),
+                ),
+            ),
+            (
+                C::Thumbnail,
+                "thumbnail before preview",
+                two(
+                    ("Thumbnail", Some(json!("nope.png"))),
+                    ("Preview", Some(json!("nope.gif"))),
+                ),
+            ),
+            (
+                C::Preview,
+                "preview before the app version",
+                two(
+                    ("Preview", Some(json!("nope.gif"))),
+                    ("AppVersion", Some(json!("99.0.0.0"))),
+                ),
+            ),
+            (
+                C::AppVersion,
+                "app version before type",
+                two(("AppVersion", Some(json!("99.0.0.0"))), ("Type", Some(json!(6)))),
+            ),
+            (
+                C::Type,
+                "type before source",
+                two(("Type", Some(json!(6))), ("Source", Some(json!("nope.gif")))),
+            ),
+            (C::Source, "source before properties", {
+                let mut files = edit(&[("Source", Some(json!("nope.gif")))]);
+                files.push(entry("SucroseProperties.json", b""));
+                files
+            }),
+            (
+                C::EmptyProperties,
+                "properties before compatible",
+                with(&[("SucroseProperties.json", ""), ("SucroseCompatible.json", "")]),
+            ),
+            (
+                C::PropertyListener,
+                "listener before the list",
+                with(&[(
+                    "SucroseProperties.json",
+                    &properties(r#""PropertyListener": "f('{0}');", "PropertyList": {}"#),
+                )]),
+            ),
+            (
+                C::LoopMode,
+                "the first template before the last",
+                with(&[(
+                    "SucroseCompatible.json",
+                    r#"{"SystemMotherboard": "x", "LoopMode": "y"}"#,
+                )]),
+            ),
+        ];
+        cases.extend(pairs);
+
+        let mut covered: HashSet<C> = HashSet::new();
+        for (expected, label, files) in &cases {
+            let path = archive_of(&scratch, "case.zip", files);
+            assert_eq!(check(&path), *expected, "{label}");
+            covered.insert(*expected);
+        }
+
+        // The codes that do not depend on the content of the archive.
+        let valid = theme_files(info(&[]), &[]);
+        let good = archive_of(&scratch, "good.zip", &valid);
+        assert_eq!(check(&scratch.path("missing.zip")), C::NotFound);
+        let upper = archive_of(&scratch, "theme.ZIP", &valid);
+        assert_eq!(check(&upper), C::Extension);
+        let text = scratch.path("text.zip");
+        fs::write(&text, "text").expect("a text file");
+        assert_eq!(check(&text), C::ZipType);
+        let mut folder_first = vec![entry("Folder/", b"")];
+        folder_first.extend(valid.clone());
+        assert_eq!(check(&archive_of(&scratch, "folder.zip", &folder_first)), C::Folder);
+        let without_info: Vec<_> = valid
+            .iter()
+            .filter(|(name, _)| name != "SucroseInfo.json")
+            .cloned()
+            .collect();
+        assert_eq!(check(&archive_of(&scratch, "no-info.zip", &without_info)), C::InfoFile);
+        let mut empty_info = valid.clone();
+        empty_info[0] = entry("SucroseInfo.json", b"");
+        assert_eq!(
+            check(&archive_of(&scratch, "empty-info.zip", &empty_info)),
+            C::EmptyInfo
+        );
+        let mut broken_info = valid.clone();
+        broken_info[0] = entry("SucroseInfo.json", b"{ nope");
+        assert_eq!(
+            check(&archive_of(&scratch, "broken-info.zip", &broken_info)),
+            C::InvalidInfo
+        );
+        covered.extend([
+            C::NotFound,
+            C::Extension,
+            C::ZipType,
+            C::Folder,
+            C::InfoFile,
+            C::EmptyInfo,
+            C::InvalidInfo,
+        ]);
+
+        // Access and Locked need a file another process holds; Windows has such locks (a share mode of none).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&good)
+                .expect("the archive is held open");
+            let in_use = |error: &io::Error| matches!(error.raw_os_error(), Some(32 | 33));
+            assert_eq!(validate_archive(&good, &app(), &in_use), C::Locked);
+            assert_eq!(validate_archive(&good, &app(), &never), C::Access);
+            covered.extend([C::Access, C::Locked]);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(check(&good), C::Pass);
+
+        // Never returned by the check: TriggerTime and Encrypt (unused or commented out in the legacy code) and InvalidFile
+        // (only the extraction refusals use it).
+        let mut missing: Vec<&str> = C::ALL
+            .iter()
+            .filter(|code| !covered.contains(code))
+            .map(|code| code.legacy_name())
+            .collect();
+        missing.sort_unstable();
+        #[cfg(windows)]
+        assert_eq!(missing, ["Encrypt", "InvalidFile", "TriggerTime"]);
+        #[cfg(not(windows))]
+        assert_eq!(missing, ["Access", "Encrypt", "InvalidFile", "Locked", "TriggerTime"]);
+    }
+
+    #[test]
+    fn archive_type_seven_is_type_not_invalid_info() {
+        let scratch = Scratch::new("type-seven");
+        for kind in [json!(7), json!("7"), json!(6), json!(2_147_483_647)] {
+            let files = theme_files(info(&[("Type", Some(kind.clone()))]), &[]);
+            assert_eq!(
+                check(&archive_of(&scratch, "seven.zip", &files)),
+                CompatibilityType::Type,
+                "{kind}"
+            );
+        }
+        // A type that is not a number or a name of the enumeration, or does not fit an int, is an invalid info.
+        for kind in [
+            json!("Nope"),
+            json!(1.5),
+            json!(true),
+            json!(3_000_000_000_u64),
+            Value::Null,
+        ] {
+            let files = theme_files(info(&[("Type", Some(kind.clone()))]), &[]);
+            assert_eq!(
+                check(&archive_of(&scratch, "bad.zip", &files)),
+                CompatibilityType::InvalidInfo,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_mail_url_and_youtube_follow_the_legacy_expressions() {
+        for good in [
+            "a@b.co",
+            "first.last+tag@sub.example.org",
+            "a_b%c-d@x-y.io",
+            "UPPER@EXAMPLE.COM",
+            "a@b.co\n",
+        ] {
+            assert!(is_mail(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            "a@b",
+            "@b.co",
+            "a@.co",
+            "a@b.c",
+            "a@b.c0",
+            "a b@c.de",
+            "a@b@c.de",
+            "mailto:a@b.co",
+            "a@b.co\n\n",
+            "a@b_c.co",
+            "\u{e9}@b.co",
+        ] {
+            assert!(!is_mail(bad), "{bad:?}");
+        }
+        for good in [
+            "https://example.com",
+            "http://a.b/c?d=e#f",
+            "HTTPS://Example.COM/x.",
+            "https://www.youtube.com/watch?v=abc",
+        ] {
+            assert!(is_url(good), "{good:?}");
+        }
+        for bad in ["ftp://a.b", "https://localhost", "example.com", "https://a.b/c d", ""] {
+            assert!(!is_url(bad), "{bad:?}");
+        }
+        for good in [
+            "https://www.youtube.com/watch?v=abc",
+            "https://youtube.com/watch?v=abc",
+            "http://music.youtube.com/watch?v=x",
+            "https://www.youtube.com/playlist?list=PL1",
+            "https://music.youtube.com/playlist?list=PL1",
+        ] {
+            assert!(is_youtube_all(good), "{good:?}");
+        }
+        for bad in [
+            "https://example.com/watch?v=abc",
+            "https://www.youtube.com/channel/x",
+            "HTTPS://www.youtube.com/watch?v=abc",
+            "https://m.youtube.com/watch?v=x",
+            "https://www.music.youtube.com/watch?v=x",
+            "youtube.com/watch?v=x",
+            "https://youtu.be/abc",
+            "",
+        ] {
+            assert!(!is_youtube_all(bad), "{bad:?}");
+        }
     }
 }
