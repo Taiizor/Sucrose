@@ -21,7 +21,7 @@ use crate::{
     i18n::{composed_line, tr, tr_count_with, tr_with},
     ipc::ServiceLink,
     settings::performance::rule_keys,
-    theme::{Mirror as _, own_direction, own_direction_tooltip},
+    theme::{Mirror as _, own_direction, own_direction_tooltip, text_tooltip},
 };
 
 /// Height of the strip with the title and the description.
@@ -402,7 +402,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
     let focus_ring = theme.primary;
     let layer = cover_layer(data.thumb, theme);
     // The strip sits on the image (see [`title_strip`]); the accessible label above keeps the plain title.
-    let strip = title_strip(&data.title, data.description.as_ref(), None);
+    let strip = title_strip(&data.title, data.description.as_ref(), Strip::Library(index));
     div()
         .id(("library-card", index))
         .group(group)
@@ -427,7 +427,7 @@ pub fn render_card(data: CardData, width: Pixels, cx: &App) -> impl IntoElement 
         .when_some(disabled_reason, |card, reason| {
             // A disabled card stays focusable and says why, as its tooltip and as its accessible description.
             card.aria_description(reason.clone())
-                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                .tooltip(text_tooltip(reason.clone()))
         })
         // A click, and Enter or Space on the focused card (GPUI turns those into a click), are Use.
         .on_click(move |_, window, cx| on_use(window, cx))
@@ -632,13 +632,35 @@ pub(crate) fn cover_layer(thumb: Thumb, theme: &Theme) -> AnyElement {
     }
 }
 
+/// Which card a strip belongs to, and the card's index: the index makes the element ids of the lines' tooltips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Strip {
+    /// A store card.
+    Store(usize),
+    /// A library card.
+    Library(usize),
+}
+
+impl Strip {
+    /// The element id of the title line or, with `description`, the description line.
+    fn id(self, description: bool) -> ElementId {
+        let (prefix, index) = match self {
+            Self::Store(index) => ("store-card", index),
+            Self::Library(index) => ("library-card", index),
+        };
+        let name = if description { "description" } else { "title" };
+        ElementId::from((SharedString::from(format!("{prefix}-{name}")), index))
+    }
+}
+
 /// The strip at the bottom of a card: the title over the description, on a dark gradient (the colors are the image-overlay
 /// exceptions of the UI-SPEC). It spans the whole width, so it has no start or end edge to mirror. The title and the
 /// description are drawn in their own direction, whatever the language of the Portal (the legacy card did the same).
-/// `tips` is the card's index when the two lines also carry a tooltip (the store card), `None` when the card has no
-/// tooltip of its own on them (the library card). The store lines' tooltips carry the same embedded text the line draws,
-/// in the direction of its own text and at most 260 px wide (`own_direction_tooltip`).
-pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedString>, tips: Option<usize>) -> Div {
+/// Both cards show the title and the description as tooltips, like the legacy cards (`LibraryCard.xaml.cs:87-101`,
+/// `StoreCard.xaml.cs:492-506`): the same embedded text the line draws, in the direction of its own text and at most
+/// 260 px wide (`own_direction_tooltip`), whether or not the line is cut. A card without a description has no
+/// description line and so no tooltip for it.
+pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedString>, card: Strip) -> Div {
     let title_line = div()
         .w_full()
         .text_size(px(16.))
@@ -647,30 +669,20 @@ pub(crate) fn title_strip(title: &SharedString, description: Option<&SharedStrin
         .text_color(white())
         .truncate()
         .debug_selector(|| "card-strip-title".to_string())
-        .child(own_direction(title));
-    let title_line = match tips {
-        Some(index) => title_line
-            .id(("store-card-title", index))
-            .tooltip(own_direction_tooltip(title))
-            .into_any_element(),
-        None => title_line.into_any_element(),
-    };
+        .child(own_direction(title))
+        .id(card.id(false))
+        .tooltip(own_direction_tooltip(title));
     let description_line = description.map(|description| {
-        let line = div()
+        div()
             .w_full()
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(white().opacity(0.82))
             .truncate()
             .debug_selector(|| "card-strip-description".to_string())
-            .child(own_direction(description));
-        match tips {
-            Some(index) => line
-                .id(("store-card-description", index))
-                .tooltip(own_direction_tooltip(description))
-                .into_any_element(),
-            None => line.into_any_element(),
-        }
+            .child(own_direction(description))
+            .id(card.id(true))
+            .tooltip(own_direction_tooltip(description))
     });
     div()
         .absolute()
@@ -1751,9 +1763,145 @@ mod tests {
             div().relative().w(px(270.)).h(px(120.)).child(super::title_strip(
                 &self.title,
                 Some(&self.description),
-                Some(0),
+                super::Strip::Store(0),
             ))
         }
+    }
+
+    /// A window root that shows one 240 px library card with a title, a description and, when `disabled`, the reason Selected.
+    struct TipHost {
+        description: Option<gpui_kit::SharedString>,
+        disabled: bool,
+        focus: FocusHandle,
+    }
+
+    impl Render for TipHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let data = CardData {
+                index: 0,
+                title: "Rain".into(),
+                description: self.description.clone(),
+                thumb: Thumb::Failed,
+                needs_newer_app: false,
+                selected: false,
+                badges: Vec::new(),
+                pending: false,
+                state: if self.disabled {
+                    CardUse::Disabled(DisabledReason::Selected)
+                } else {
+                    CardUse::Enabled
+                },
+                focus: self.focus.clone(),
+                on_use: Rc::new(|_, _| {}),
+                on_arrow: Rc::new(|_, _, _| {}),
+                preview: None,
+                preview_hide: false,
+                on_hover: Rc::new(|_, _, _| {}),
+                customize: None,
+            };
+            render_card(data, px(240.), cx)
+        }
+    }
+
+    /// Rests the pointer at `at` and returns the tooltip texts and alignments the helpers built.
+    fn rest_at(window: &mut VisualTestContext, at: gpui_kit::Point<Pixels>) -> (Vec<String>, Vec<String>) {
+        test_log::start();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = test_log::take();
+        let of = |key: &str| -> Vec<String> {
+            log.iter()
+                .filter(|(logged, _)| logged == key)
+                .map(|(_, text)| text.clone())
+                .collect()
+        };
+        (of("tooltip"), of("tooltip-align"))
+    }
+
+    /// A tip host drawn once: the window the tests rest the pointer in.
+    fn tip_window<'a>(
+        description: Option<&str>,
+        disabled: bool,
+        cx: &'a mut TestAppContext,
+    ) -> &'a mut VisualTestContext {
+        let description = description.map(gpui_kit::SharedString::from);
+        let (_, window) = cx.add_window_view(|_, cx| TipHost {
+            description,
+            disabled,
+            focus: cx.focus_handle(),
+        });
+        window.run_until_parked();
+        window.update(|window, cx| _ = window.draw(cx));
+        window
+    }
+
+    #[gpui_kit::test]
+    fn library_card_title_and_description_have_tooltips_like_the_legacy_card(cx: &mut TestAppContext) {
+        const ARABIC: &str =
+            "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645}.";
+        cx.update(gpui_kit::init);
+        // (language of the Portal, description, the edge its tooltip is aligned to, the embedding it starts with)
+        for (code, description, align, embedding) in [
+            ("tr", ARABIC, "right", '\u{202B}'),
+            ("ar", ARABIC, "right", '\u{202B}'),
+            ("ar", "Rain on the window.", "left", '\u{202A}'),
+            ("en", "Rain on the window.", "left", '\u{202A}'),
+        ] {
+            test_log::set_locale(code);
+            let window = tip_window(Some(description), false, cx);
+            let at = |window: &mut VisualTestContext, selector: &'static str| {
+                window
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{code}: the card has {selector}"))
+                    .center()
+            };
+            let title_at = at(window, "card-strip-title");
+            let (texts, aligns) = rest_at(window, title_at);
+            assert_eq!(
+                texts,
+                vec!["\u{202A}Rain\u{202C}".to_owned()],
+                "{code}: the title tooltip"
+            );
+            assert_eq!(aligns, vec!["left".to_owned()], "{code}: the title tooltip");
+            let description_at = at(window, "card-strip-description");
+            let (texts, aligns) = rest_at(window, description_at);
+            assert_eq!(
+                texts,
+                vec![format!("{embedding}{description}\u{202C}")],
+                "{code}: the description tooltip is the text the line draws"
+            );
+            assert_eq!(aligns, vec![align.to_owned()], "{code}: the description tooltip");
+        }
+        // A card without a description has no description line and so no tooltip for it.
+        test_log::set_locale("en");
+        let window = tip_window(None, false, cx);
+        assert!(window.debug_bounds("card-strip-description").is_none());
+        let title_at = window
+            .debug_bounds("card-strip-title")
+            .expect("the title line")
+            .center();
+        let (texts, _) = rest_at(window, title_at);
+        assert_eq!(texts, vec!["\u{202A}Rain\u{202C}".to_owned()]);
+    }
+
+    #[gpui_kit::test]
+    fn library_card_a_disabled_card_shows_its_reason_off_the_title_lines(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        test_log::set_locale("en");
+        let window = tip_window(Some("Rain on the window."), true, cx);
+        let reason = DisabledReason::Selected.tooltip().to_string();
+        // The cover, away from the strip at the bottom.
+        let (texts, aligns) = rest_at(window, point(px(120.), px(20.)));
+        assert_eq!(texts, vec![reason], "the cover shows the reason, never the title");
+        assert_eq!(aligns, vec!["left".to_owned()]);
+        // The title line: the innermost tooltip of the frame is the line's own.
+        let title_at = window
+            .debug_bounds("card-strip-title")
+            .expect("the title line")
+            .center();
+        let (texts, _) = rest_at(window, title_at);
+        assert_eq!(texts.last(), Some(&"\u{202A}Rain\u{202C}".to_owned()));
     }
 
     #[gpui_kit::test]

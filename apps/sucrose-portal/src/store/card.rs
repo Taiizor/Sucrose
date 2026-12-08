@@ -30,7 +30,7 @@ use gpui_kit::*;
 use crate::{
     i18n::{tr, tr_with},
     library::{
-        card::{HoverHandler, Thumb, cover_layer, strip_visible, title_strip},
+        card::{HoverHandler, Strip, Thumb, cover_layer, strip_visible, title_strip},
         layout::CARD_HEIGHT,
     },
     theme::Mirror as _,
@@ -200,7 +200,7 @@ pub fn render_store_card(data: StoreCardData, width: Pixels, cx: &App) -> AnyEle
     };
     let strip = match &data.body {
         Body::Ready(text) if strip_visible(data.preview.is_some(), data.preview_hide) => Some(
-            title_strip(&text.title, text.description.as_ref(), Some(index))
+            title_strip(&text.title, text.description.as_ref(), Strip::Store(index))
                 .debug_selector(move || format!("store-card-strip-{index}")),
         ),
         Body::Ready(_) | Body::Waiting | Body::DetailsMissing => None,
