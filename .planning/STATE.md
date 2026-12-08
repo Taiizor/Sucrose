@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-33-PLAN.md
-last_updated: "2026-12-08T11:29:59.665Z"
+last_updated: "2026-12-08T11:48:18.091Z"
 last_activity: 2026-12-08
-last_activity_desc: Completed quick task 261208-jwh: Embed the missing icons/flag.svg asset of the store card's Report Theme item
-state_head: d6fbc26bfe67629bcf1eeebb40b8d6bf93ba196a
+last_activity_desc: Completed quick task 261208-jwm: Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19
+state_head: 42444b6ac3cb250593386959cbb0a59d7d4b1bbe
 progress:
   total_phases: 8
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 05 (M4 — Product features) — Round B executed
 Plan: 33 of 33
 Status: Round A (05-01..05-20) and Round B (05-21..05-33, store) executed; Rounds C–F not planned yet, so phase verification waits (it runs after Round F, 05-CONTEXT D-01). Round B Complete: STOR-04, STOR-05, FMT-05; case 2 (flagged for /gsd-verify-work): STOR-01, STOR-02, STOR-03, UI-06; SVC-06 and UI-04 stay partial (Rounds D, E)
-Last activity: 2026-12-08 - Completed quick task 261208-jwh: Embed the missing icons/flag.svg asset of the store card's Report Theme item
+Last activity: 2026-12-08 - Completed quick task 261208-jwm: Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19
 Next step: the four Round B debug sessions are resolved (see Blockers/Concerns, 2026-12-08). `/gsd-quick` for the missing `icons/flag.svg` asset of Report Theme (207 Portal ERROR lines) and the `cargo deny` advisories (RUSTSEC-2026-0649/-0650 on serde_json 1.0.154, yanked pin-project-lite 0.2.18; the only red job of CI run 47933974493). Then `/gsd-verify-work` re-checks STOR-01, STOR-02, STOR-03 and UI-06 (05-33 case 2; M1 had one page round instead of three; the Portal-driven M4 step of 05-33 was not repeated after D-058), and `/gsd-plan-phase 5` → "Add more plans" plans Round C. Open from the RTL session: wrapped right-to-left text shows its lines in reverse order (docs/GPUI.md limit 8; a design choice, separate `/gsd-debug` or plan). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
@@ -664,6 +664,7 @@ Recent decisions affecting current work:
 | 261205-di3 | Keep only the pinned Rust toolchain on the CI runners before rust-cache (robust to rustup older and newer than 1.28), docs/ARCHITECTURE.md note | 2026-12-05 | e6e643e6 | [261205-di3-keep-only-the-pinned-rust-toolchain-on-t](./quick/261205-di3-keep-only-the-pinned-rust-toolchain-on-t/) |
 | 261205-f1y | 05-18 F4 and F3: tray Close Wallpaper logs per slot as the user's close; tray Customize with the Portal closed shows only the properties editor (--editor-only) | 2026-12-05 | 2ebf5b47 | [261205-f1y-close-wallpaper-log-metni-f4-ve-tray-dek](./quick/261205-f1y-close-wallpaper-log-metni-f4-ve-tray-dek/) |
 | 261208-jwh | Embed the missing icons/flag.svg asset of the store card's Report Theme item | 2026-12-08 | d6fbc26b | [261208-jwh-register-the-missing-icons-flag-svg-asse](./quick/261208-jwh-register-the-missing-icons-flag-svg-asse/) |
+| 261208-jwm | Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19 | 2026-12-08 | 42444b6a | [261208-jwm-clear-the-cargo-deny-failures-advisories](./quick/261208-jwm-clear-the-cargo-deny-failures-advisories/) |
 
 ## Deferred Items
 
