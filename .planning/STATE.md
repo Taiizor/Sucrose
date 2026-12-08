@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-42-PLAN.md
-last_updated: "2026-12-08T23:03:03.554Z"
+stopped_at: Completed 05-43-PLAN.md
+last_updated: "2026-12-08T23:27:42.122Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 05 execution started
-state_head: f6c32bde955463eeac31d83b628a4db39c0b7fbd
+state_head: 7fb670aa7ac1360e3d980e121f71dfb82f4cf4f4
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 224
-  completed_plans: 212
+  completed_plans: 213
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 43 of 54
+Plan: 44 of 54
 Status: Executing Round C (themes, 05-38..05-54) one plan at a time on the main tree; Rounds A, B and the gap round 05-34..05-37 are done; phase verification waits for Round F (05-CONTEXT D-01)
 Last activity: 2026-12-08 — `/gsd-execute-phase 5` started Round C (05-38 first)
 Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -268,6 +268,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P40 | 38 min | 2 tasks | 11 files |
 | Phase 05 P41 | 20 min | 2 tasks | 38 files |
 | Phase 05 P42 | 20 min | 3 tasks | 16 files |
+| Phase 05 P43 | 20 min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -605,6 +606,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-40: the import does not remove old .tmp folders itself (cannot tell a running store install's staging); the store worker's clean_leftovers and the scan's .tmp rule cover a crash
 - [Phase 05]: 05-41: Reason Descriptions list the refused codes only, once each; a lost service connection ends the import dialog wait; a pick is split by count and by encoded request size
 - [Phase 05]: 05-42: a create reports Done from the theme worker and the service loop upgrades it to Started when Auto Start applies the Use; dead-create staging folders are recognised by an empty .creating marker
+- [Phase 05]: 05-43: the YouTube tile shows SquarePlay because the pinned icon set has no Youtube icon; Create Theme sends no Stop Creating (no cancel request in the IPC)
 
 ### Pending Todos
 
@@ -699,6 +701,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T23:02:52.437Z
-Stopped at: Completed 05-42-PLAN.md
+Last session: 2026-12-08T23:27:32.568Z
+Stopped at: Completed 05-43-PLAN.md
 Resume file: None
