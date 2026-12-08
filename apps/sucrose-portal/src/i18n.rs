@@ -834,6 +834,22 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeDelete.Playing",
     "Portal.ThemeDelete.Done",
     "Portal.ThemeDelete.Failed",
+    // Import Theme (Round C, 05-41).
+    "Portal.MainWindow.MenuImport",
+    "Portal.LibraryDrop.Disconnected",
+    "Portal.ThemeImport.Title",
+    "Portal.ThemeImport.Close",
+    "Portal.ThemeImport.Type",
+    "Portal.ThemeImport.Summary",
+    "Portal.ThemeImport.SummaryRunning",
+    "Portal.ThemeImport.Imported",
+    "Portal.ThemeImport.Empty.Title",
+    "Portal.ThemeImport.Empty.Body",
+    "Portal.ThemeImport.Duplicate",
+    "Portal.ThemeImport.LocationError",
+    "Portal.ThemeImport.PickerTitle",
+    "Portal.Enum.CompatibilityType.Access",
+    "Portal.Enum.CompatibilityType.UnforeseenConsequences",
 ];
 
 #[cfg(test)]

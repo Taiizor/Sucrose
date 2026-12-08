@@ -22,6 +22,7 @@ use crate::{
     dialogs::{
         self,
         display::{DisplayPreferences, open_display_preferences},
+        import::pick_and_import,
     },
     i18n::tr,
     ipc::ServiceLink,
@@ -77,6 +78,8 @@ pub struct Header {
     link: ServiceLink,
     /// The Display Preferences dialog's model; its button opens the dialog.
     display: Entity<DisplayPreferences>,
+    /// Whether the service is connected: Import Theme needs it.
+    connected: bool,
     /// Whether the window shows the dark theme (what the toggle's icon reflects).
     dark: bool,
     search: Entity<InputState>,
@@ -131,10 +134,19 @@ impl Header {
             parked_text: String::new(),
             link,
             display,
+            connected: false,
             dark: false,
             search,
             pending: None,
             _subscription: subscription,
+        }
+    }
+
+    /// The link to the service came up or went down: Import Theme is disabled while it is down.
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        if self.connected != connected {
+            self.connected = connected;
+            cx.notify();
         }
     }
 
@@ -228,6 +240,31 @@ impl Render for Header {
     }
 }
 
+/// The more menu's Import Theme: an item drawn as an element so its tooltip can carry the reason it is disabled while the
+/// service is not connected (UI-SPEC "Library card menu, drag and drop"). It opens the native picker.
+fn import_item(connected: bool, link: ServiceLink) -> PopupMenuItem {
+    let label = tr("Portal.MainWindow.MenuImport");
+    let tip = if connected {
+        label.clone()
+    } else {
+        tr("Portal.LibraryDrop.Disconnected")
+    };
+    let accessible = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .id("header-menu-import")
+            .debug_selector(|| "header-menu-import".to_string())
+            .w_full()
+            .truncate()
+            .child(label.clone())
+            .tooltip(text_tooltip(tip.clone()))
+    })
+    .icon(IconName::Upload)
+    .accessibility_label(accessible)
+    .disabled(!connected)
+    .on_click(move |_, window, cx| pick_and_import(link.clone(), window, cx))
+}
+
 impl Header {
     /// The row of the settings mode (UI-SPEC E4): Back, then the General, Personal, Performance, Wallpaper and Other tabs; no search, no actions.
     fn settings_row(&self, tab: SettingsTab, cx: &mut Context<Self>) -> AnyElement {
@@ -286,6 +323,7 @@ impl Header {
         let header = cx.entity();
         // Display Preferences belongs to the library: it is not drawn on the store page.
         let library_page = self.page == TopPage::Library;
+        let (connected, import_link) = (self.connected, self.link.clone());
         theme::row()
             .w_full()
             .h(px(HEADER_HEIGHT))
@@ -380,23 +418,33 @@ impl Header {
                         )
                     })
                     .child(
-                        Button::new("more")
-                            .ghost()
-                            .icon(IconName::EllipsisVertical)
-                            .tooltip(more_tip.clone()) // tooltip: Portal.MainWindow.MenuOtherOptionsTip
-                            .accessibility_label(more_tip)
-                            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
-                                menu.item(
-                                    PopupMenuItem::new(tr("Portal.MainWindow.MenuHelp"))
-                                        .icon(IconName::BookOpen)
-                                        .on_click(|_, window, cx| dialogs::help::open(window, cx)),
-                                )
-                                .item(
-                                    PopupMenuItem::new(tr("Portal.MainWindow.MenuAbout"))
-                                        .icon(IconName::Info)
-                                        .on_click(|_, window, cx| dialogs::about::open(window, cx)),
-                                )
-                            }),
+                        // The wrapper gives the view tests the button's bounds.
+                        div().flex_none().debug_selector(|| "header-more".to_string()).child(
+                            Button::new("more")
+                                .ghost()
+                                .icon(IconName::EllipsisVertical)
+                                .tooltip(more_tip.clone()) // tooltip: Portal.MainWindow.MenuOtherOptionsTip
+                                .accessibility_label(more_tip)
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let menu = menu
+                                        .item(
+                                            PopupMenuItem::new(tr("Portal.MainWindow.MenuHelp"))
+                                                .icon(IconName::BookOpen)
+                                                .on_click(|_, window, cx| dialogs::help::open(window, cx)),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(tr("Portal.MainWindow.MenuAbout"))
+                                                .icon(IconName::Info)
+                                                .on_click(|_, window, cx| dialogs::about::open(window, cx)),
+                                        );
+                                    // Import Theme belongs to the library: the Store page has no such item.
+                                    if library_page {
+                                        menu.item(import_item(connected, import_link.clone()))
+                                    } else {
+                                        menu
+                                    }
+                                }),
+                        ),
                     )
                     .child(divider)
                     .child(
@@ -431,7 +479,7 @@ mod tests {
     use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
     use crossbeam_channel::Receiver;
-    use gpui_kit::component::input::InputEvent;
+    use gpui_kit::component::{WindowExt as _, input::InputEvent};
     use sucrose_ipc::portal::{PortalRequest, SearchPageView};
     use sucrose_store::CacheLayout;
 
@@ -635,6 +683,142 @@ mod tests {
         );
         type_into(&header, "Tavern", window);
         assert_eq!(searched(&requests), [(SearchPageView::Store, "Tavern".to_owned())]);
+    }
+
+    /// The more menu's Import Theme on a header whose service link is up (`connected`) or down.
+    fn menu_window(
+        connected: bool,
+        page: TopPage,
+        cx: &mut TestAppContext,
+    ) -> (&mut VisualTestContext, Receiver<PortalRequest>) {
+        let (header, _library, _store, requests, window) = header_over_both(cx);
+        window.update(|window, cx| {
+            header.update(cx, |header, cx| {
+                header.set_connected(connected, cx);
+                header.set_page(page, window, cx);
+            })
+        });
+        window.run_until_parked();
+        (window, requests)
+    }
+
+    fn open_more_menu(window: &mut VisualTestContext) {
+        let at = window
+            .debug_bounds("header-more")
+            .expect("the header has the more button")
+            .center();
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn import_menu_item_is_on_the_library_page_only_and_disabled_while_disconnected(cx: &mut TestAppContext) {
+        // Connected on the Library page: the item is there and a click asks for the picker.
+        let (window, _requests) = menu_window(true, TopPage::Library, cx);
+        open_more_menu(window);
+        assert!(
+            window.debug_bounds("header-menu-import").is_some(),
+            "the Library page lists Import Theme"
+        );
+
+        // Disconnected: the item is there and does nothing; the tooltip is the disconnected line.
+        let (window, requests) = menu_window(false, TopPage::Library, cx);
+        open_more_menu(window);
+        let at = window
+            .debug_bounds("header-menu-import")
+            .expect("the item is listed while disconnected")
+            .center();
+        crate::i18n::test_log::start();
+        window.simulate_mouse_move(at, None, gpui_kit::Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = crate::i18n::test_log::take();
+        assert!(
+            log.iter()
+                .any(|(key, text)| key == "tooltip" && text.contains("Sucrose can't add themes until it is connected.")),
+            "the reason is the tooltip: {log:?}"
+        );
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        assert!(
+            !window.did_prompt_for_paths(),
+            "a disabled Import Theme opens no picker"
+        );
+        assert!(requests.try_iter().next().is_none());
+
+        // The Store page has no such item, but Help and About are there.
+        let (window, _requests) = menu_window(true, TopPage::Store, cx);
+        crate::i18n::test_log::start();
+        open_more_menu(window);
+        let log = crate::i18n::test_log::take();
+        assert!(
+            window.debug_bounds("header-menu-import").is_none(),
+            "the Store page has no Import Theme"
+        );
+        assert!(
+            log.iter().any(|(key, _)| key == "Portal.MainWindow.MenuHelp")
+                && log.iter().any(|(key, _)| key == "Portal.MainWindow.MenuAbout"),
+            "the menu opened: {log:?}"
+        );
+        assert!(!log.iter().any(|(key, _)| key == "Portal.MainWindow.MenuImport"));
+    }
+
+    #[gpui_kit::test]
+    fn import_menu_item_opens_the_picker_and_sends_the_picked_paths_in_order(cx: &mut TestAppContext) {
+        let (window, requests) = menu_window(true, TopPage::Library, cx);
+        open_more_menu(window);
+        let at = window
+            .debug_bounds("header-menu-import")
+            .expect("the item is listed")
+            .center();
+
+        // A cancelled picker does nothing.
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        assert!(window.did_prompt_for_paths(), "the native picker was asked for");
+        window.simulate_path_prompt_response(|_| None);
+        window.run_until_parked();
+        assert!(requests.try_iter().next().is_none(), "cancelled: nothing is sent");
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "cancelled: no dialog"
+        );
+
+        open_more_menu(window);
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        let picked: Vec<std::path::PathBuf> = (0..150)
+            .map(|index| std::path::PathBuf::from(format!("C:\\Themes\\theme-{index:03}.zip")))
+            .collect();
+        let answer = picked.clone();
+        window.simulate_path_prompt_response(move |options| {
+            assert!(
+                options.files && options.multiple && !options.directories,
+                "several files, no folder"
+            );
+            assert_eq!(options.prompt.as_deref(), Some("Select Theme Files"));
+            Some(answer.clone())
+        });
+        window.run_until_parked();
+
+        let asked: Vec<Vec<String>> = requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::ImportThemes { paths } => Some(paths),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked.iter().map(Vec::len).collect::<Vec<_>>(), [100, 50]);
+        let flat: Vec<String> = asked.concat();
+        let wanted: Vec<String> = picked.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        assert_eq!(flat, wanted, "the paths are sent in the order picked");
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "the Theme Import dialog opened"
+        );
     }
 
     #[test]

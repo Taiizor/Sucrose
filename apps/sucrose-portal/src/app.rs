@@ -18,6 +18,7 @@ use crate::{
     close::close_portal,
     dialogs::{
         display::DisplayPreferences,
+        import,
         install::{self, open_install_dialog},
         report,
         tray_hint::{self, TrayHint, should_hint},
@@ -657,6 +658,7 @@ impl PortalApp {
         let connected = self.state == ConnectionState::Connected;
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
+        self.header.update(cx, |header, cx| header.set_connected(connected, cx));
         self.store.update(cx, |store, cx| store.set_connected(connected, cx));
         self.personal.update(cx, |page, cx| page.set_connected(connected, cx));
         self.general
@@ -666,6 +668,8 @@ impl PortalApp {
         self.wallpaper.update(cx, |page, cx| page.set_connected(connected, cx));
         self.other.update(cx, |page, cx| page.set_connected(connected, cx));
         if !connected {
+            // An import that waits for the service stops waiting: no answer comes any more.
+            import::on_disconnected(window, cx);
             // The memory text shows "—" until the service reports again.
             self.status_bar.update(cx, |bar, cx| bar.set_memory(None, cx));
         }
@@ -971,9 +975,14 @@ impl PortalApp {
                     let library = self.library.clone();
                     library.update(cx, |library, cx| library.on_theme_deleted(&folder, outcome, window, cx));
                 }
-                // The Theme Import dialog that shows these rows arrives with the next plan; the Portal sends no ImportThemes before.
-                PortalEvent::ImportRow { .. } | PortalEvent::ImportDone { .. } => {
-                    tracing::debug!("the service sent an import row the Portal does not show yet");
+                // The rows and the end of an import go to the Theme Import dialog; a done import with themes shows them as cards.
+                PortalEvent::ImportRow {
+                    index, file, outcome, ..
+                } => import::on_row(index, file, outcome, window, cx),
+                PortalEvent::ImportDone { imported, .. } => {
+                    if import::on_done(imported, window, cx) {
+                        self.library.update(cx, |library, cx| library.reload(cx));
+                    }
                 }
                 PortalEvent::Engines(report) => {
                     tracing::debug!(
@@ -1749,6 +1758,83 @@ mod tests {
             std::fs::write(theme.join(file), b"").expect("a file of the theme");
         }
         dir
+    }
+
+    /// Removes the scratch library of a test when the test ends, also when it fails.
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// An import that put themes in the library shows them as cards: the library scans again after an ImportDone with at least
+    /// one imported theme, and not after one without.
+    #[gpui_kit::test]
+    fn import_done_with_themes_reloads_the_library(cx: &mut TestAppContext) {
+        const IMPORTED: &str = "Zx9Cv8Bn7Mq6Wl5Kj4Hg3Fd2S";
+        let library = scratch_library("import-reload");
+        let _remove = RemoveOnDrop(library.clone());
+        let location = library.to_string_lossy().into_owned();
+        let (app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome(&location, Vec::new())], cx);
+        draw(window);
+        let title_of = |window: &mut VisualTestContext, folder: &str| {
+            app.read_with(window, |app, cx| app.library.read(cx).title_of(folder))
+        };
+        assert_eq!(
+            title_of(window, FOLDER).as_deref(),
+            Some(TITLE),
+            "the library shows the theme it had"
+        );
+
+        // A theme arrives in the library folder the way the service's rename puts it there.
+        let folder = library.join(IMPORTED);
+        std::fs::create_dir_all(&folder).expect("the imported theme folder");
+        let info = r#"{"AppVersion":"1.0.0.0","Title":"Imported Theme","Thumbnail":"t.png","Preview":"p.gif","Type":3,"Source":"v.mp4"}"#;
+        std::fs::write(folder.join("SucroseInfo.json"), info).expect("the theme description");
+        for file in ["t.png", "p.gif", "v.mp4"] {
+            std::fs::write(folder.join(file), b"").expect("a file of the theme");
+        }
+
+        let import = |window: &mut VisualTestContext, imported: u32| {
+            let (link, _queue) = ServiceLink::recording();
+            window.update(|window, cx| {
+                crate::dialogs::import::open_import(vec![PathBuf::from("C:\\Themes\\a.zip")], link, window, cx)
+            });
+            draw(window);
+            app.update_in(window, |app, window, cx| {
+                app.on_link_event(
+                    LinkEvent::Event(PortalEvent::ImportRow {
+                        index: 0,
+                        total: 1,
+                        file: "a.zip".to_owned(),
+                        outcome: sucrose_ipc::portal::ImportOutcome::Running,
+                    }),
+                    window,
+                    cx,
+                );
+                app.on_link_event(
+                    LinkEvent::Event(PortalEvent::ImportDone { imported, total: 1 }),
+                    window,
+                    cx,
+                );
+            });
+            draw(window);
+        };
+        import(window, 0);
+        assert_eq!(
+            title_of(window, IMPORTED),
+            None,
+            "an import without a theme scans nothing"
+        );
+        import(window, 1);
+        assert_eq!(
+            title_of(window, IMPORTED).as_deref(),
+            Some("Imported Theme"),
+            "an import with a theme scans the library again"
+        );
     }
 
     /// The folder and the title the editor window shows, when it is open.

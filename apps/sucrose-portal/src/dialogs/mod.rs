@@ -9,6 +9,7 @@
 pub mod about;
 pub mod display;
 pub mod help;
+pub mod import;
 pub mod install;
 pub mod move_library;
 pub mod priority;

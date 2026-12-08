@@ -61,6 +61,8 @@ const PREFIXES: &[&str] = &[
     // The Theme Review and Delete Theme dialogs (Round C, THEM-03).
     "Portal.ThemeReview.",
     "Portal.ThemeDelete.",
+    // The Theme Import dialog (Round C, THEM-04).
+    "Portal.ThemeImport.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -117,6 +119,9 @@ const REPLACED_KEYS: &[&str] = &[
     // button reads Move to the bin (UI-SPEC forced-generic rule: it names what happens and where the theme goes).
     "Portal.LibraryCard.MenuDelete",
     "Portal.ThemeDelete.Delete",
+    // The import dialog says "don't" and says what happened for the last code (UI-SPEC "CompatibilityType texts").
+    "Portal.Enum.CompatibilityType.Access",
+    "Portal.Enum.CompatibilityType.UnforeseenConsequences",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1416,6 +1421,11 @@ mod tests {
         "Portal.LibraryCard.MenuDelete",
         "Portal.LibraryCard.DeletePlaying",
         "Portal.ThemeDelete.",
+        "Portal.MainWindow.MenuImport",
+        "Portal.LibraryDrop.",
+        "Portal.ThemeImport.",
+        "Portal.Enum.CompatibilityType.Access",
+        "Portal.Enum.CompatibilityType.UnforeseenConsequences",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].
