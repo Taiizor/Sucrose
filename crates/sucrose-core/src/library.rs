@@ -12,7 +12,7 @@ use std::{
 use crate::{
     collation::Collation,
     settings::{SortKind, SortMode},
-    theme::{INFO_FILE, SucroseInfo, ThemeError, read_info},
+    theme::{INFO_FILE, LocalizedText, SucroseInfo, ThemeError, read_info},
     version::LegacyVersion,
 };
 
@@ -323,41 +323,34 @@ pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
     Ok(scan)
 }
 
-/// Language of the Portal in Phase 3; the language setting arrives with UI-06. Matched like the legacy culture, ignoring
-/// letter case.
-const CURRENT_LANGUAGE: &str = "EN";
+/// The texts of the UI language `language` in a theme's `Localization`: the entry whose key is that language's code,
+/// matched without regard to letter case as the legacy `LocalizationConverter` matched the UI culture (the files use codes
+/// such as `TR`, the Portal passes its locale such as `tr`).
+fn localized<'a>(info: &'a SucroseInfo, language: &str) -> Option<&'a LocalizedText> {
+    info.localization
+        .as_ref()?
+        .iter()
+        .find(|(code, _)| code.eq_ignore_ascii_case(language))
+        .map(|(_, text)| text)
+}
 
-/// The title to show for a theme: the text of the current language, then the base title, then the folder name.
-pub fn display_title<'a>(info: &'a SucroseInfo, folder: &'a str) -> &'a str {
-    let localized = info
-        .localization
-        .as_ref()
-        .and_then(|texts| {
-            texts
-                .iter()
-                .find(|(language, _)| language.eq_ignore_ascii_case(CURRENT_LANGUAGE))
-        })
-        .map(|(_, text)| text.title.as_str())
-        .filter(|title| !title.trim().is_empty());
-    localized
+/// The title to show for a theme in the UI language `language` (a code such as `TR` or a locale such as `tr`): the text of
+/// that language, then the base title, then the folder name.
+pub fn display_title<'a>(info: &'a SucroseInfo, folder: &'a str, language: &str) -> &'a str {
+    localized(info, language)
+        .map(|text| text.title.as_str())
+        .filter(|title| !title.trim().is_empty())
         .or(Some(info.title.as_str()).filter(|title| !title.trim().is_empty()))
         .unwrap_or(folder)
 }
 
-/// The description to show for a theme: the text of the current language, then the base description; `None` when both
-/// are empty.
-pub fn display_description(info: &SucroseInfo) -> Option<&str> {
-    let localized = info
-        .localization
-        .as_ref()
-        .and_then(|texts| {
-            texts
-                .iter()
-                .find(|(language, _)| language.eq_ignore_ascii_case(CURRENT_LANGUAGE))
-        })
-        .map(|(_, text)| text.description.as_str())
-        .filter(|description| !description.trim().is_empty());
-    localized.or(Some(info.description.as_str()).filter(|description| !description.trim().is_empty()))
+/// The description to show for a theme in the UI language `language`: the text of that language, then the base
+/// description; `None` when both are empty.
+pub fn display_description<'a>(info: &'a SucroseInfo, language: &str) -> Option<&'a str> {
+    localized(info, language)
+        .map(|text| text.description.as_str())
+        .filter(|description| !description.trim().is_empty())
+        .or(Some(info.description.as_str()).filter(|description| !description.trim().is_empty()))
 }
 
 /// Whether `c` is punctuation in the sense of the legacy `\p{P}` (symbols such as `$` and `+` are not). Characters
@@ -422,13 +415,17 @@ fn build_index(info: &SucroseInfo) -> Vec<String> {
 }
 
 /// Sorts themes by the chosen key. The sort is stable by construction: themes with equal keys keep folder-name order,
-/// in both directions. `Name` compares titles in the alphabetical order of the UI language `language` (a locale code
-/// such as `tr`, see [`Collation`]), as the legacy culture comparison of the UI culture did.
+/// in both directions. `Name` compares the titles shown in the UI language `language` (a locale code such as `tr`, see
+/// [`display_title`]) in the alphabetical order of that language (see [`Collation`]), as the legacy sort compared the
+/// titles of the UI culture with its culture comparison.
 pub fn sort(themes: &mut [LibraryTheme], mode: SortMode, kind: SortKind, language: &str) {
     let collation = Collation::new(language);
     themes.sort_by(|a, b| {
         let order = match mode {
-            SortMode::Name => collation.compare(display_title(&a.info, &a.folder), display_title(&b.info, &b.folder)),
+            SortMode::Name => collation.compare(
+                display_title(&a.info, &a.folder, language),
+                display_title(&b.info, &b.folder, language),
+            ),
             SortMode::Creation => a.created.cmp(&b.created),
             SortMode::Modification => a.modified.cmp(&b.modified),
         };

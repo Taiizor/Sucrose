@@ -329,7 +329,7 @@ impl LibraryView {
                 .find(|theme| theme.folder.eq_ignore_ascii_case(folder))
         })?;
         Some(ThemeBrief {
-            title: library::display_title(&theme.info, &theme.folder).to_owned(),
+            title: library::display_title(&theme.info, &theme.folder, &applied_locale()).to_owned(),
             kind: theme.info.kind,
             thumbnail: theme.thumbnail.clone(),
         })
@@ -413,7 +413,7 @@ impl LibraryView {
         self.themes
             .iter()
             .find(|theme| theme.folder == folder)
-            .map(|theme| library::display_title(&theme.info, &theme.folder).to_owned())
+            .map(|theme| library::display_title(&theme.info, &theme.folder, &applied_locale()).to_owned())
     }
 
     /// The service answered a Use request: only the spinner of the folder it names goes away.
@@ -890,6 +890,8 @@ impl LibraryView {
         }
         let handles: Rc<[FocusHandle]> = self.focus[..range.len()].iter().cloned().collect();
         let count = range.len();
+        // The theme texts follow the language of the Portal at every frame, as the texts of the Portal itself do.
+        let language = applied_locale();
         let mut cards = Vec::with_capacity(count);
         for (position, slot) in range.enumerate() {
             let index = self.visible[slot];
@@ -945,8 +947,9 @@ impl LibraryView {
                 .is_some_and(|runtime| runtime.running && runtime.selected.as_deref() == Some(&theme.folder));
             cards.push(CardData {
                 index,
-                title: SharedString::from(library::display_title(&theme.info, &theme.folder).to_owned()),
-                description: library::display_description(&theme.info).map(|text| SharedString::from(text.to_owned())),
+                title: SharedString::from(library::display_title(&theme.info, &theme.folder, &language).to_owned()),
+                description: library::display_description(&theme.info, &language)
+                    .map(|text| SharedString::from(text.to_owned())),
                 thumb,
                 needs_newer_app: matches!(theme.compatibility, library::Compatibility::NeedsNewerApp { .. }),
                 selected,

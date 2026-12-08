@@ -262,7 +262,9 @@ fn the_index_holds_title_description_and_tags_lowercased_without_punctuation() {
 }
 
 #[test]
-fn the_title_is_the_localized_one_then_the_base_one_then_the_folder() {
+fn the_title_is_the_one_of_the_ui_language_then_the_base_one_then_the_folder() {
+    // 05-33 finding D2: the legacy cards show the title of the UI culture (`LocalizationConverter`); the Rust helpers read
+    // the entry of English whatever the language of the Portal was.
     let scratch = Scratch::new("title");
     let location = scratch.library_of(&[
         ("plain", "Base", "", json!(null), json!(null)),
@@ -278,23 +280,39 @@ fn the_title_is_the_localized_one_then_the_base_one_then_the_folder() {
             "Base",
             "",
             json!(null),
-            json!({"TR": {"Title": "Yerel", "Description": "d"}}),
+            json!({"TR": {"Title": "Yerel", "Description": "d"}, "DE": {"Title": "Lokal", "Description": "d"}}),
+        ),
+        (
+            "blank",
+            "Base",
+            "",
+            json!(null),
+            json!({"TR": {"Title": "  ", "Description": "d"}}),
         ),
         ("empty", "", "", json!(null), json!(null)),
     ]);
     let scan = scan(location, &app_version()).expect("scans");
-    let title = |folder: &str| {
+    let title = |folder: &str, language: &str| {
         let theme = scan.themes.iter().find(|t| t.folder == folder).expect("listed");
-        display_title(&theme.info, &theme.folder).to_owned()
+        display_title(&theme.info, &theme.folder, language).to_owned()
     };
-    assert_eq!(title("plain"), "Base");
-    assert_eq!(title("local"), "Local");
-    assert_eq!(title("other"), "Base");
-    assert_eq!(title("empty"), "empty");
+    // The entry of the language, its key matched without regard to letter case (a code or a locale).
+    assert_eq!(title("other", "tr"), "Yerel");
+    assert_eq!(title("other", "TR"), "Yerel");
+    assert_eq!(title("other", "de"), "Lokal");
+    assert_eq!(title("local", "EN"), "Local");
+    // A language the theme has no entry for, or an entry with a blank title, shows the base title.
+    assert_eq!(title("other", "en"), "Base");
+    assert_eq!(title("other", "fr"), "Base");
+    assert_eq!(title("local", "tr"), "Base");
+    assert_eq!(title("blank", "tr"), "Base");
+    assert_eq!(title("plain", "tr"), "Base");
+    // No title at all: the folder name.
+    assert_eq!(title("empty", "tr"), "empty");
 }
 
 #[test]
-fn the_description_is_the_localized_one_then_the_base_one_then_nothing() {
+fn the_description_is_the_one_of_the_ui_language_then_the_base_one_then_nothing() {
     let scratch = Scratch::new("description");
     let location = scratch.library_of(&[
         ("plain", "T", "Base text", json!(null), json!(null)),
@@ -315,14 +333,17 @@ fn the_description_is_the_localized_one_then_the_base_one_then_nothing() {
         ("blank", "T", "   ", json!(null), json!(null)),
     ]);
     let scan = scan(location, &app_version()).expect("scans");
-    let description = |folder: &str| {
+    let description = |folder: &str, language: &str| {
         let theme = scan.themes.iter().find(|t| t.folder == folder).expect("listed");
-        display_description(&theme.info).map(str::to_owned)
+        display_description(&theme.info, language).map(str::to_owned)
     };
-    assert_eq!(description("plain").as_deref(), Some("Base text"));
-    assert_eq!(description("local").as_deref(), Some("Local text"));
-    assert_eq!(description("other").as_deref(), Some("Base text"));
-    assert_eq!(description("blank"), None);
+    assert_eq!(description("plain", "tr").as_deref(), Some("Base text"));
+    assert_eq!(description("local", "en").as_deref(), Some("Local text"));
+    assert_eq!(description("local", "tr").as_deref(), Some("Base text"));
+    assert_eq!(description("other", "tr").as_deref(), Some("Yerel"));
+    assert_eq!(description("other", "Tr").as_deref(), Some("Yerel"));
+    assert_eq!(description("other", "en").as_deref(), Some("Base text"));
+    assert_eq!(description("blank", "tr"), None);
 }
 
 #[test]
@@ -358,7 +379,7 @@ fn sorting_by_name_follows_the_alphabet_of_the_ui_language() {
     let titles = |themes: &[LibraryTheme]| -> Vec<String> {
         themes
             .iter()
-            .map(|theme| format!("{}:{}", theme.folder, display_title(&theme.info, &theme.folder)))
+            .map(|theme| format!("{}:{}", theme.folder, display_title(&theme.info, &theme.folder, "tr")))
             .collect()
     };
     sort(&mut themes, SortMode::Name, SortKind::Ascending, "tr");
@@ -391,6 +412,34 @@ fn sorting_by_name_follows_the_alphabet_of_the_ui_language() {
     // An unknown language sorts by the root order of CLDR, where Ç and Ş are C and S with an accent.
     sort(&mut themes, SortMode::Name, SortKind::Ascending, "");
     assert_eq!(folders(&themes), ["e", "c", "g", "d", "b", "f", "a"]);
+}
+
+#[test]
+fn sorting_by_name_compares_the_titles_of_the_ui_language() {
+    // The legacy sort keyed each theme by `LocalizationConverter.TitleConvert`, the title of the UI culture.
+    let scratch = Scratch::new("sort-localized");
+    let location = scratch.library_of(&[
+        (
+            "a",
+            "Apple",
+            "",
+            json!(null),
+            json!({"TR": {"Title": "Zeytin", "Description": "d"}}),
+        ),
+        (
+            "b",
+            "Zebra",
+            "",
+            json!(null),
+            json!({"TR": {"Title": "Ayva", "Description": "d"}}),
+        ),
+        ("c", "Mango", "", json!(null), json!(null)),
+    ]);
+    let mut themes = scan(location, &app_version()).expect("scans").themes;
+    sort(&mut themes, SortMode::Name, SortKind::Ascending, "en");
+    assert_eq!(folders(&themes), ["a", "c", "b"]);
+    sort(&mut themes, SortMode::Name, SortKind::Ascending, "tr");
+    assert_eq!(folders(&themes), ["b", "c", "a"]);
 }
 
 #[test]

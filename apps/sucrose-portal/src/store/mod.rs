@@ -6,7 +6,7 @@
 //! The memory of the page is bounded (05-CONTEXT D-01 "Planner confirmations" item 4): the Portal holds one parsed index, replaced and
 //! not added to by a refresh; the covers go through the library's thumbnail cache (64 images, 48 MiB) and leave GPUI's image atlas
 //! through [`atlas::release_image`] whenever the page, the category or the whole store page changes; the details of a page's cards
-//! are at most one page of short texts.
+//! are at most one page of short texts (a title and a description in each UI language a theme carries, see [`card_texts`]).
 
 mod browse;
 mod card;
@@ -32,6 +32,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::library::{display_description, display_title};
+use sucrose_core::theme::{LocalizedText, SucroseInfo};
 use sucrose_ipc::portal::{
     PortalRequest, PortalSettings, StoreCardRef, StoreIndexSource, StoreIndexView, StoreInstallFailure,
     StoreInstallView, StoreStageView,
@@ -126,14 +127,31 @@ enum Phase {
 }
 
 /// The details of a card, read from its cache folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Details {
-    title: String,
-    description: Option<String>,
+    /// The texts of its `SucroseInfo.json` (see [`card_texts`]). The language they are shown in is chosen when the card is
+    /// drawn, as the legacy card converted them for the UI culture (`LocalizationConverter`), so a language change shows on
+    /// the cards at once.
+    texts: Box<SucroseInfo>,
+    /// The key of the card, the title of a theme that has none.
+    key: String,
     cover: PathBuf,
     modified: Option<SystemTime>,
     /// Whether the theme needs a newer Sucrose than this one (`AppVersion` of its `SucroseInfo.json`).
     incompatible: bool,
+}
+
+impl Details {
+    /// The title the card shows in the UI language `language` (a locale code such as `tr`): the theme's text of that
+    /// language, else its base title, else the key of the card.
+    fn title(&self, language: &str) -> String {
+        display_title(&self.texts, &self.key, language).to_owned()
+    }
+
+    /// The description the card shows in the UI language `language`, when the theme has one.
+    fn description(&self, language: &str) -> Option<String> {
+        display_description(&self.texts, language).map(str::to_owned)
+    }
 }
 
 /// A preview decode that waits for a free decode slot.
@@ -148,7 +166,7 @@ fn folder_of(category: &str, key: &str) -> String {
 }
 
 /// What the page knows of one card.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum CardState {
     /// Asked for, no answer yet.
     Waiting,
@@ -207,13 +225,59 @@ fn read_details(dir: &Path, cover: &str, fallback_title: &str) -> Option<Details
     let info = sucrose_core::theme::parse_info(&String::from_utf8(bytes).ok()?).ok()?;
     let cover = dir.join(cover);
     let modified = std::fs::metadata(&cover).and_then(|metadata| metadata.modified()).ok();
+    let incompatible = info.app_version > sucrose_core::version::app_version();
     Some(Details {
-        title: display_title(&info, fallback_title).chars().take(TITLE_CHARS).collect(),
-        description: display_description(&info).map(|text| text.chars().take(DESCRIPTION_CHARS).collect()),
+        texts: Box::new(card_texts(info)),
+        key: cut(fallback_title.to_owned(), TITLE_CHARS),
         cover,
         modified,
-        incompatible: info.app_version > sucrose_core::version::app_version(),
+        incompatible,
     })
+}
+
+/// What a card keeps of its `SucroseInfo.json`: the title, the description and the entries of `Localization` whose key is
+/// one of the 25 UI languages, each text cut to what the strip shows; every other field is left empty, so the details of a
+/// page stay a few short texts per card whatever the file holds.
+fn card_texts(info: SucroseInfo) -> SucroseInfo {
+    let localization = info.localization.map(|texts| {
+        texts
+            .into_iter()
+            .filter(|(code, _)| {
+                sucrose_core::language::ALL
+                    .iter()
+                    .any(|language| language.code().eq_ignore_ascii_case(code))
+            })
+            .map(|(code, text)| {
+                let text = LocalizedText {
+                    title: cut(text.title, TITLE_CHARS),
+                    description: cut(text.description, DESCRIPTION_CHARS),
+                };
+                (code, text)
+            })
+            .collect()
+    });
+    SucroseInfo {
+        title: cut(info.title, TITLE_CHARS),
+        description: cut(info.description, DESCRIPTION_CHARS),
+        localization,
+        thumbnail: String::new(),
+        preview: String::new(),
+        author: String::new(),
+        license: None,
+        contact: String::new(),
+        source: String::new(),
+        tags: None,
+        extra: Default::default(),
+        ..info
+    }
+}
+
+/// `text` cut to its first `chars` characters.
+fn cut(mut text: String, chars: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(chars) {
+        text.truncate(end);
+    }
+    text
 }
 
 /// The store page: owned by the Portal's root entity, which feeds it the service's answers and the settings.
@@ -943,7 +1007,7 @@ impl StoreView {
             folder,
             InstallEntry {
                 control: InstallControl::Running { percent: 0 },
-                title: details.title.clone(),
+                title: details.title(&applied_locale()),
             },
         );
         self.link.send(PortalRequest::StoreInstall { card: request.clone() });
@@ -966,7 +1030,7 @@ impl StoreView {
             .iter()
             .find_map(|entry| match &entry.state {
                 CardState::Ready(details) if entry.category == card.category && entry.key == card.key => {
-                    Some(details.title.clone())
+                    Some(details.title(&applied_locale()))
                 }
                 _ => None,
             })
@@ -1182,13 +1246,13 @@ impl StoreView {
 
     /// What the menu item Report Theme of `entry` does: the report dialog opens with the theme's title and the cover the page shows. A
     /// card whose details are not loaded has no title to show and does nothing (its menu item is disabled too).
-    fn report_handler(&self, entry: &PageCard) -> ReportHandler {
+    fn report_handler(&self, entry: &PageCard, language: &str) -> ReportHandler {
         let (CardState::Ready(details), Some(request)) = (&entry.state, &entry.request) else {
             return Rc::new(|_, _| {});
         };
         let key = self.thumb_key(details);
         let thumbnail = self.cache.peek(&key);
-        let title = SharedString::from(details.title.clone());
+        let title = SharedString::from(details.title(language));
         let request = request.clone();
         let link = self.link.clone();
         Rc::new(move |window, cx| {
@@ -1205,6 +1269,8 @@ impl StoreView {
 
     /// The cards of the page, ready to draw. `this` is the page the pointer events go back to.
     fn card_data(&self, this: &WeakEntity<Self>) -> Vec<StoreCardData> {
+        // The theme texts follow the language of the Portal at every frame, as the texts of the Portal itself do.
+        let language = applied_locale();
         self.cards
             .iter()
             .enumerate()
@@ -1223,7 +1289,7 @@ impl StoreView {
                     view.update(cx, |view, cx| view.install_card(&category, &key, cx)).ok();
                 });
                 let folder = folder_of(&entry.category, &entry.key);
-                let on_report = self.report_handler(entry);
+                let on_report = self.report_handler(entry, &language);
                 let preview = self.preview.image_of(&folder).cloned();
                 let install = self
                     .installs
@@ -1273,8 +1339,8 @@ impl StoreView {
                             incompatible: details.incompatible,
                             focus,
                             body: Body::Ready(Text {
-                                title: SharedString::from(details.title.clone()),
-                                description: details.description.clone().map(SharedString::from),
+                                title: SharedString::from(details.title(&language)),
+                                description: details.description(&language).map(SharedString::from),
                             }),
                             thumb: thumb_for(
                                 self.cache.peek(&key),
@@ -3265,8 +3331,8 @@ mod tests {
 
         let details = read_details(&dir, "thumbnail.jpg", "fallback").expect("details");
 
-        assert_eq!(details.title, "Rain Title");
-        assert_eq!(details.description.as_deref(), Some("About Rain Title"));
+        assert_eq!(details.title("en"), "Rain Title");
+        assert_eq!(details.description("en").as_deref(), Some("About Rain Title"));
         assert_eq!(details.cover, dir.join("thumbnail.jpg"));
         assert!(details.modified.is_some());
         // A cover name that could leave the folder, a folder without info and an info that is no theme file have no details.
@@ -3290,14 +3356,128 @@ mod tests {
         )
         .expect("an info file");
         let details = read_details(&dir, "thumbnail.jpg", "fallback").expect("details");
-        assert_eq!(details.title.chars().count(), super::TITLE_CHARS);
+        assert_eq!(details.title("en").chars().count(), super::TITLE_CHARS);
         assert_eq!(
-            details.description.expect("a description").chars().count(),
+            details.description("en").expect("a description").chars().count(),
             super::DESCRIPTION_CHARS
         );
 
         let padding = "y".repeat(usize::try_from(super::INFO_CAP).expect("a size") + 1);
         fs::write(dir.join("SucroseInfo.json"), format!("{{\"Title\":\"{padding}\"}}")).expect("a large file");
         assert!(read_details(&dir, "thumbnail.jpg", "fallback").is_none());
+    }
+
+    // ---- theme texts in the UI language (05-33 finding D2) ----
+
+    /// Writes the `SucroseInfo.json` of a store theme with Turkish and German texts, as Soferity's store files carry them.
+    fn write_localized_info(dir: &std::path::Path, extra: &str) {
+        fs::write(
+            dir.join("SucroseInfo.json"),
+            format!(
+                "{{\"AppVersion\":\"26.10.19.0\",\"Version\":\"1.0.0.0\",\"Title\":\"Zen Garden\",\"Thumbnail\":\"thumbnail.jpg\",\"Preview\":\"preview.gif\",\"Description\":\"Raked sand and mossy stones.\",\"Author\":\"A\",\"Contact\":\"\",\"Type\":3,\"Source\":\"video.mp4\",\"Tags\":[\"zen\"],\"Localization\":{{\"TR\":{{\"Title\":\"Zen Bahçesi\",\"Description\":\"Tırmıklanmış kum ve yosunlu taşlar.\"}},\"de\":{{\"Title\":\"Zengarten\",\"Description\":\"Geharkter Sand.\"}}{extra}}}}}"
+            ),
+        )
+        .expect("the info file");
+    }
+
+    #[test]
+    fn store_details_keep_the_texts_of_the_ui_languages_and_show_the_one_asked_for() {
+        let scratch = Scratch::new("languages");
+        let layout = CacheLayout::new(&scratch.0);
+        write_card(&layout, "Sky", "Zen", "Zen");
+        let dir = layout.card_dir("Sky", "Zen").expect("a folder");
+        let long = "x".repeat(super::TITLE_CHARS * 3);
+        write_localized_info(
+            &dir,
+            &format!(
+                ",\"XX\":{{\"Title\":\"Unknown\",\"Description\":\"d\"}},\"RU\":{{\"Title\":\"{long}\",\"Description\":\"{long}\"}}"
+            ),
+        );
+
+        let details = read_details(&dir, "thumbnail.jpg", "fallback").expect("details");
+
+        // The text of the UI language, whatever the letter case of its key or of the locale.
+        assert_eq!(details.title("tr"), "Zen Bahçesi");
+        assert_eq!(
+            details.description("tr").as_deref(),
+            Some("Tırmıklanmış kum ve yosunlu taşlar.")
+        );
+        assert_eq!(details.title("DE"), "Zengarten");
+        // A language the theme has no text for shows the base texts.
+        assert_eq!(details.title("en"), "Zen Garden");
+        assert_eq!(details.title("fr"), "Zen Garden");
+        assert_eq!(
+            details.description("fr").as_deref(),
+            Some("Raked sand and mossy stones.")
+        );
+        // Only the UI languages are kept, each text cut like the base ones; the fields the card does not show are dropped.
+        let kept: Vec<&str> = details
+            .texts
+            .localization
+            .as_ref()
+            .expect("the localized texts")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(kept, ["RU", "TR", "de"]);
+        assert_eq!(details.title("ru").chars().count(), super::TITLE_CHARS);
+        assert_eq!(
+            details.description("ru").expect("a description").chars().count(),
+            super::DESCRIPTION_CHARS
+        );
+        assert!(details.texts.tags.is_none() && details.texts.extra.is_empty() && details.texts.author.is_empty());
+    }
+
+    /// The (title, description) of each card of the page as the page draws it now.
+    fn drawn_texts(view: &Entity<StoreView>, window: &mut VisualTestContext) -> Vec<Option<(String, Option<String>)>> {
+        use super::card::Body;
+        view.update(window, |view, cx| {
+            view.card_data(&cx.entity().downgrade())
+                .into_iter()
+                .map(|card| match card.body {
+                    Body::Ready(text) => Some((text.title.to_string(), text.description.map(|text| text.to_string()))),
+                    Body::Waiting | Body::DetailsMissing => None,
+                })
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn store_card_shows_the_theme_texts_of_the_ui_language_and_follows_a_switch(cx: &mut TestAppContext) {
+        // 05-33 finding D2: in a Turkish Portal every store card showed the English texts of its theme.
+        let scratch = Scratch::new("card-language");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        write_localized_info(&layout.card_dir("Abstract", "Firewatch Tower-1").expect("a folder"), "");
+        let (view, window, _requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Firewatch Tower-1"), true, cx)
+        });
+        draw(window);
+        let english = Some(("Zen Garden".to_owned(), Some("Raked sand and mossy stones.".to_owned())));
+        assert_eq!(drawn_texts(&view, window)[0], english);
+
+        // The language changes while the card is on the page: its texts follow at the next frame, no new read needed.
+        window.update(|_, cx| {
+            i18n::apply_language(Language::from_code("TR").expect("Turkish"), Source::Settings, cx);
+        });
+        draw(window);
+        assert_eq!(
+            drawn_texts(&view, window)[0],
+            Some((
+                "Zen Bahçesi".to_owned(),
+                Some("Tırmıklanmış kum ve yosunlu taşlar.".to_owned())
+            ))
+        );
+
+        // A language the theme has no text for shows its base texts.
+        window.update(|_, cx| {
+            i18n::apply_language(Language::from_code("FR").expect("French"), Source::Settings, cx);
+        });
+        draw(window);
+        assert_eq!(drawn_texts(&view, window)[0], english);
     }
 }
