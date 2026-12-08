@@ -2037,7 +2037,7 @@ mod tests {
             // description from the right.
             assert_eq!(
                 startup_description(&note).as_ref(),
-                format!("\u{2067}{} {note}\u{2069}", tr(DESCRIPTION)),
+                format!("\u{202B}{} {note}\u{202C}", tr(DESCRIPTION)),
                 "{locale}"
             );
             // Without a note the description is the text of its key, which is a run already.

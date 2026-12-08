@@ -1199,9 +1199,10 @@ mod tests {
 
     #[test]
     fn rtl_the_tooltip_of_a_disabled_card_is_one_right_to_left_sentence() {
-        const RLI: char = '\u{2067}';
-        const FSI: char = '\u{2068}';
-        const PDI: char = '\u{2069}';
+        // Embeddings (docs/GPUI.md limit 2): right-to-left, and the pop. Every part here is an Arabic or Hebrew text, so
+        // the parts of the PausedBy sentence, embedded by their first letter, are right-to-left runs too.
+        const RLE: char = '\u{202B}';
+        const PDF: char = '\u{202C}';
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
             let plain = |key: &str| rust_i18n::t!(key, locale = locale).into_owned();
@@ -1217,20 +1218,20 @@ mod tests {
                 let state = plain(state_key);
                 assert_eq!(
                     reason.tooltip().as_ref(),
-                    format!("{RLI}{RLI}{use_text}{PDI} ({RLI}{state}{PDI}){PDI}"),
+                    format!("{RLE}{RLE}{use_text}{PDF} ({RLE}{state}{PDF}){PDF}"),
                     "{locale}: {reason:?}"
                 );
             }
             // With the condition a rule names, the sentence comes from a key that has no word of its own: it is one
-            // right-to-left run as well, with each part isolated in it.
+            // right-to-left run as well, with each part a run of its own in it.
             let condition = RuleCondition::Memory;
             let filled = plain("Portal.LibraryCard.PausedBy")
-                .replace("%{use}", &format!("{FSI}{use_text}{PDI}"))
-                .replace("%{state}", &format!("{FSI}{}{PDI}", plain("Portal.LibraryCard.Paused")))
-                .replace("%{condition}", &format!("{FSI}{}{PDI}", plain(rule_keys(condition).0)));
+                .replace("%{use}", &format!("{RLE}{use_text}{PDF}"))
+                .replace("%{state}", &format!("{RLE}{}{PDF}", plain("Portal.LibraryCard.Paused")))
+                .replace("%{condition}", &format!("{RLE}{}{PDF}", plain(rule_keys(condition).0)));
             assert_eq!(
                 DisabledReason::Paused(Some(condition)).tooltip().as_ref(),
-                format!("{RLI}{filled}{PDI}"),
+                format!("{RLE}{filled}{PDF}"),
                 "{locale}"
             );
         }

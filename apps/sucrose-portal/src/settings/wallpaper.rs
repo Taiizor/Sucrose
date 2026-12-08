@@ -2227,7 +2227,7 @@ mod tests {
             // the hint follows the sentence from the right.
             assert_eq!(
                 alert_text(kind, engine, Some(fallback), &files).as_ref(),
-                format!("\u{2067}{sentence} {hint}\u{2069}"),
+                format!("\u{202B}{sentence} {hint}\u{202C}"),
                 "{locale}"
             );
             // Without a hint the alert is the sentence, which is a run already.

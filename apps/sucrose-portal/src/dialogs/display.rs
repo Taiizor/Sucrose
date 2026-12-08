@@ -1496,12 +1496,12 @@ mod tests {
     fn display_row_detail_keeps_the_theme_title_plain_for_the_tooltip_and_in_its_own_direction_for_the_drawn_line() {
         let monitor = super::row_detail(Some((1920, 1080)), Some("שלום 2"));
         assert_eq!(monitor.tooltip, "1920 x 1080, שלום 2");
-        assert_eq!(monitor.drawn.as_ref(), "1920 x 1080, \u{2068}שלום 2\u{2069}");
+        assert_eq!(monitor.drawn.as_ref(), "1920 x 1080, \u{202B}שלום 2\u{202C}");
         // A row without a size: all screens, or a monitor that is not connected.
         let all_screens = super::row_detail(None, Some("Rain"));
         assert_eq!(all_screens.tooltip, "Rain");
-        assert_eq!(all_screens.drawn.as_ref(), "\u{2068}Rain\u{2069}");
-        // Without a theme both forms say the same text, which is no title and gets no isolate of its own.
+        assert_eq!(all_screens.drawn.as_ref(), "\u{202A}Rain\u{202C}");
+        // Without a theme both forms say the same text, which is no title and gets no run of its own.
         let empty = super::row_detail(Some((1920, 1080)), None);
         let none = crate::i18n::tr("Portal.DisplayPreferences.NoWallpaper");
         assert_eq!(empty.tooltip, format!("1920 x 1080, {none}"));

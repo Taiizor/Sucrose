@@ -117,7 +117,7 @@ mod tests {
             crate::i18n::test_log::set_locale(locale);
             assert_eq!(
                 version_line("26.11.22.1"),
-                format!("\u{2067}{text}\u{2069}"),
+                format!("\u{202B}{text}\u{202C}"),
                 "{locale}"
             );
         }

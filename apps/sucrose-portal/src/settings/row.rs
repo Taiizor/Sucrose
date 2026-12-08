@@ -917,10 +917,10 @@ mod tests {
     fn settings_footer_label_of_two_lines_keeps_its_control_when_right_to_left_glyphs_are_stored_from_the_left(
         cx: &mut TestAppContext,
     ) {
-        // The words of "A footer label of two lines" in Hebrew letters, isolated as `tr_label` isolates a Hebrew label:
+        // The words of "A footer label of two lines" in Hebrew letters, wrapped as `tr_label` wraps a Hebrew label:
         // 29 characters where 18 fit beside the control, and its better half is 16. In this text system the first
         // stored glyph of the line is its last character, at the left edge.
-        const LABEL: &str = "\u{2067}א בגדהוז חטיכל מנ סעפ צקרשת\u{2069}";
+        const LABEL: &str = "\u{202B}א בגדהוז חטיכל מנ סעפ צקרשת\u{202C}";
         let mut cx = TestAppContext::build_with_text_system(
             cx.dispatcher.clone(),
             None,
@@ -1011,7 +1011,7 @@ mod tests {
                     .with_suffix(suffix.clone())
                     .full_text()
                     .as_ref(),
-                format!("\u{2067}{title} ({suffix})\u{2069}"),
+                format!("\u{202B}{title} ({suffix})\u{202C}"),
                 "{locale}"
             );
             // Without a suffix the option is its title, which is a run already.
@@ -1123,7 +1123,7 @@ mod tests {
             );
             assert_eq!(
                 &*label_text(key),
-                format!("\u{2067}{}\u{2069}", legacy.trim_end_matches(':')),
+                format!("\u{202B}{}\u{202C}", legacy.trim_end_matches(':')),
                 "{locale}"
             );
         }

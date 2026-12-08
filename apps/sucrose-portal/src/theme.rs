@@ -416,22 +416,22 @@ pub fn flip_icon(name: IconName) -> Icon {
     }
 }
 
-/// What a text run is isolated as inside a sentence.
+/// What a text run is set as inside a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Run {
     /// A right-to-left run (a sentence of an RTL language).
     Rtl,
     /// A left-to-right run (an English fallback, a number, a path).
     Ltr,
-    /// The direction of the first strong character (a value of unknown direction, such as a theme title).
+    /// The direction of the first letter (a value of unknown direction, such as a theme title).
     FirstStrong,
 }
 
-/// The Unicode isolates: right-to-left, left-to-right and first-strong isolate, and the pop that closes any of them.
-const RLI: char = '\u{2067}';
-const LRI: char = '\u{2066}';
-const FSI: char = '\u{2068}';
-const PDI: char = '\u{2069}';
+/// The Unicode embeddings: right-to-left and left-to-right embedding, and the pop that closes either. Not the isolates
+/// (U+2066 .. U+2069): DirectWrite, which lays out GPUI's text on Windows, ignores them (`docs/GPUI.md` limit 2).
+const RLE: char = '\u{202B}';
+const LRE: char = '\u{202A}';
+const PDF: char = '\u{202C}';
 
 /// Whether `character` is a bidirectional control: a mark, an embedding, an override or an isolate.
 fn is_bidi_control(character: char) -> bool {
@@ -439,31 +439,56 @@ fn is_bidi_control(character: char) -> bool {
 }
 
 /// `text` without the bidirectional controls it carries. A value that comes from a theme file or the file system is
-/// cleaned with this before it is isolated, so it cannot close the isolate early or reorder the sentence around it (T-05-04).
+/// cleaned with this before it is wrapped, so it cannot close its run early or reorder the sentence around it (T-05-04).
 pub fn strip_bidi_controls(text: &str) -> String {
     text.chars().filter(|character| !is_bidi_control(*character)).collect()
 }
 
-/// `text` as one isolated run of the given kind (Unicode isolates, U+2066 .. U+2069): the surrounding sentence does not
-/// reorder it and it does not reorder the sentence.
+/// Whether `character` is a letter of a right-to-left script (Unicode bidirectional class R or AL): Hebrew, Arabic,
+/// Syriac, Thaana, N'Ko and the other scripts of U+0590 .. U+08FF (the range the legacy `IsRightToLeftText` looked
+/// at), their presentation forms and the right-to-left blocks of the supplementary planes.
+fn is_rtl_letter(character: char) -> bool {
+    character.is_alphabetic()
+        && matches!(
+            character,
+            '\u{0590}'..='\u{08FF}'
+                | '\u{FB1D}'..='\u{FDFF}'
+                | '\u{FE70}'..='\u{FEFE}'
+                | '\u{10800}'..='\u{10FFF}'
+                | '\u{1E800}'..='\u{1EFFF}'
+        )
+}
+
+/// Whether the first letter of `text` is a right-to-left one: the direction a first-strong isolate gives a text (UAX #9
+/// rules P2 and P3), decided by letters. A text without a letter (digits and punctuation only) is left to right, as a
+/// first-strong isolate without a strong character is.
+fn first_letter_is_rtl(text: &str) -> bool {
+    text.chars()
+        .find(|character| character.is_alphabetic())
+        .is_some_and(is_rtl_letter)
+}
+
+/// `text` as one embedded run of the given kind (Unicode embeddings, U+202B or U+202A ... U+202C): its own order is
+/// kept, a period or a value at its end stays on its side, and a word of the other direction inside it does not split
+/// it. A first-strong run is embedded in the direction of its first letter.
 pub fn bidi_wrap(text: &str, run: Run) -> String {
-    let open = match run {
-        Run::Rtl => RLI,
-        Run::Ltr => LRI,
-        Run::FirstStrong => FSI,
+    let rtl = match run {
+        Run::Rtl => true,
+        Run::Ltr => false,
+        Run::FirstStrong => first_letter_is_rtl(text),
     };
     let mut wrapped = String::with_capacity(text.len() + 6);
-    wrapped.push(open);
+    wrapped.push(if rtl { RLE } else { LRE });
     wrapped.push_str(text);
-    wrapped.push(PDI);
+    wrapped.push(PDF);
     wrapped
 }
 
 /// `text` as it is drawn in its own direction (UI-SPEC Mixed-direction text): cleaned of bidirectional controls and
-/// isolated by its first strong character, in every language of the Portal. For a text that comes from a theme file (a
-/// title, a description) at the place it is drawn: a Hebrew or Arabic title is ordered from the right in an English Portal
-/// too, and no title reorders what stands next to it. The legacy card set the flow direction of both texts from the text.
-/// Tooltips, accessible names and search keep the plain text.
+/// embedded in the direction of its first letter, in every language of the Portal. For a text that comes from a theme
+/// file (a title, a description) at the place it is drawn: a Hebrew or Arabic title is ordered from the right in an
+/// English Portal too, and no title reorders what stands next to it. The legacy card set the flow direction of both texts
+/// from the text. Tooltips, accessible names and search keep the plain text.
 pub fn own_direction(text: &str) -> SharedString {
     SharedString::from(bidi_wrap(&strip_bidi_controls(text), Run::FirstStrong))
 }
@@ -845,7 +870,7 @@ mod tests {
         assert_eq!(align("en"), Some(TextAlign::Left));
         assert_eq!(align("ar"), Some(TextAlign::Right));
         assert_eq!(align("he"), Some(TextAlign::Right));
-        // An English fallback text is one left-to-right run inside the container that aligns right: the run is isolated,
+        // An English fallback text is one left-to-right run inside the container that aligns right: the run is embedded,
         // the container decides the edge. The sentence rule is asked with the English text of a key as what the lookup
         // returned, so this needs no key that Arabic has no text for. Nothing is drawn here: the test reads the style of
         // the container and the code points of the text, and the alignment on screen rests on a capture.
@@ -854,7 +879,7 @@ mod tests {
         let english = rust_i18n::t!(key, locale = "en").into_owned();
         let fallback = crate::i18n::isolate_sentence(key, english.clone(), &english);
         assert!(
-            fallback.starts_with(super::LRI) && fallback.ends_with(super::PDI),
+            fallback.starts_with(super::LRE) && fallback.ends_with(super::PDF),
             "{fallback:?}"
         );
         speak("en");
@@ -889,37 +914,144 @@ mod tests {
 
     #[test]
     fn theme_bidi_wrap_isolates_a_run_of_each_kind() {
-        assert_eq!(bidi_wrap("v26.12", Run::Ltr), "\u{2066}v26.12\u{2069}");
-        assert_eq!(bidi_wrap("نص", Run::Rtl), "\u{2067}نص\u{2069}");
-        assert_eq!(bidi_wrap("x", Run::FirstStrong), "\u{2068}x\u{2069}");
-        assert_eq!(bidi_wrap("", Run::Ltr), "\u{2066}\u{2069}");
+        // The name is older than the switch to embeddings; plan summaries cite it. Embeddings, not isolates: DirectWrite ignores U+2066 .. U+2069 (docs/GPUI.md limit 2), so none may be written.
+        assert_eq!(bidi_wrap("v26.12", Run::Ltr), "\u{202A}v26.12\u{202C}");
+        assert_eq!(bidi_wrap("نص", Run::Rtl), "\u{202B}نص\u{202C}");
+        assert_eq!(bidi_wrap("x", Run::FirstStrong), "\u{202A}x\u{202C}");
+        assert_eq!(bidi_wrap("نص", Run::FirstStrong), "\u{202B}نص\u{202C}");
+        assert_eq!(bidi_wrap("", Run::Ltr), "\u{202A}\u{202C}");
+        // The run kind decides, not the text: an English sentence can be set right to left and the other way round.
+        assert_eq!(bidi_wrap("x", Run::Rtl), "\u{202B}x\u{202C}");
+        assert_eq!(bidi_wrap("נ", Run::Ltr), "\u{202A}נ\u{202C}");
+        for run in [Run::Rtl, Run::Ltr, Run::FirstStrong] {
+            assert!(
+                !bidi_wrap("a نص", run).contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
+                "{run:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_a_first_strong_run_takes_the_direction_of_its_first_letter() {
+        let rtl = |text: &str| bidi_wrap(text, Run::FirstStrong).starts_with(super::RLE);
+        // The first letter decides; digits, spaces and punctuation before it do not.
+        assert!(rtl("שלום Rain"));
+        assert!(!rtl("Rain שלום"));
+        assert!(rtl("2 (سلام)"));
+        assert!(!rtl("100 MB"));
+        // A text without a letter is left to right, like a first-strong isolate without a strong character.
+        assert!(!rtl("100"));
+        assert!(!rtl(""));
+        assert!(!rtl("٣٤ ..."));
+        // Each end of the right-to-left ranges with its left-to-right neighbour: Armenian (L) before Hebrew, Arabic
+        // Extended-A (AL) before Devanagari (L), Armenian ligatures (L) before the Hebrew presentation forms, the Arabic
+        // presentation forms B (AL) before the fullwidth Latin letters (L), and the supplementary planes: Phoenician (R)
+        // against Deseret (L), Adlam (R) against Latin mathematical letters (L).
+        assert!(!rtl("\u{0586}"));
+        assert!(rtl("\u{05D0}"));
+        assert!(rtl("\u{08A0}"));
+        assert!(!rtl("\u{0904}"));
+        assert!(!rtl("\u{FB17}"));
+        assert!(rtl("\u{FB1D}"));
+        assert!(rtl("\u{FEFC}"));
+        assert!(!rtl("\u{FF21}"));
+        assert!(rtl("\u{10900}"));
+        assert!(!rtl("\u{10400}"));
+        assert!(rtl("\u{1E900}"));
+        assert!(!rtl("\u{1D400}"));
     }
 
     #[test]
     fn theme_bidi_controls_in_a_value_are_dropped_before_it_is_isolated() {
-        // An isolate closer inside a value would end the isolate early; an override would reverse what follows.
-        let hostile = "a\u{2069}b\u{202E}c\u{2066}d\u{200F}e\u{061C}f";
-        assert_eq!(strip_bidi_controls(hostile), "abcdef");
+        // A pop inside a value would end its run early; an override would reverse what follows.
+        let hostile = "a\u{2069}b\u{202E}c\u{2066}d\u{200F}e\u{061C}f\u{202C}g\u{202B}h";
+        assert_eq!(strip_bidi_controls(hostile), "abcdefgh");
         assert_eq!(strip_bidi_controls("C:\\Users\\x"), "C:\\Users\\x");
     }
 
     #[test]
     fn theme_a_text_of_a_theme_is_drawn_in_its_own_direction_in_every_language() {
-        // The language of the Portal does not matter: the text decides, by its first strong character.
+        // The language of the Portal does not matter: the text decides, by its first letter.
         for code in ["en", "ar"] {
             speak(code);
             assert_eq!(
                 own_direction("שלום עולם 2").as_ref(),
-                "\u{2068}שלום עולם 2\u{2069}",
+                "\u{202B}שלום עולם 2\u{202C}",
                 "{code}"
             );
-            assert_eq!(own_direction("Rain 2").as_ref(), "\u{2068}Rain 2\u{2069}", "{code}");
-            // A title is not trusted: a control it carries cannot close the isolate early or turn the text around.
+            assert_eq!(own_direction("Rain 2").as_ref(), "\u{202A}Rain 2\u{202C}", "{code}");
+            // A title is not trusted: a control it carries cannot close its run early or turn the text around.
             assert_eq!(
-                own_direction("a\u{2069}b\u{202E}c").as_ref(),
-                "\u{2068}abc\u{2069}",
+                own_direction("a\u{202C}b\u{202E}c\u{2069}").as_ref(),
+                "\u{202A}abc\u{202C}",
                 "{code}"
             );
+        }
+        speak("en");
+    }
+
+    /// The real text system of Windows (DirectWrite through GPUI, the path a line of the release Portal takes) given each
+    /// General page sentence of Arabic and Hebrew as `tr` returns it: the sentence reads from the right, its first letter
+    /// at the right end, and its final period at the left end, after the last word (docs/GPUI.md limit 2, the A2 capture
+    /// against an Edge reference). With the isolates U+2066 .. U+2069 DirectWrite drew the period at the right end and the
+    /// parts of a sentence around a Latin word ("Sucrose") in left-to-right order. Windows only: the platform of the other
+    /// systems needs a display, and their text systems were not measured.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rtl_the_windows_text_system_draws_a_sentence_from_the_right_with_its_period_at_the_left() {
+        use gpui_kit::{FontRun, font};
+        let text_system = gpui_kit::platform::current_platform(false).text_system();
+        let font_id = text_system
+            .font_id(&font("Segoe UI"))
+            .expect("Segoe UI is a font of every Windows");
+        for locale in ["ar", "he"] {
+            speak(locale);
+            for key in [
+                "Portal.GeneralSettingPage.ApplicationLanguage.Description",
+                "Portal.GeneralSettingPage.ApplicationStartup.Description",
+                "Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry",
+                "Portal.GeneralSettingPage.NotifyIcon.Description",
+            ] {
+                let text = crate::i18n::tr(key);
+                let layout = text_system.layout_line(
+                    &text,
+                    px(20.),
+                    &[FontRun {
+                        len: text.len(),
+                        font_id,
+                    }],
+                );
+                let x_of = |index: usize| {
+                    layout
+                        .runs
+                        .iter()
+                        .flat_map(|run| run.glyphs.iter())
+                        .find(|glyph| glyph.index == index)
+                        .map(|glyph| glyph.position.x)
+                };
+                let letters: Vec<_> = text
+                    .char_indices()
+                    .filter(|(_, character)| character.is_alphabetic())
+                    .filter_map(|(index, _)| x_of(index))
+                    .collect();
+                let first = text
+                    .char_indices()
+                    .find(|(_, character)| character.is_alphabetic())
+                    .and_then(|(index, _)| x_of(index))
+                    .unwrap_or_else(|| panic!("{locale} {key}: no glyph for the first letter of {text:?}"));
+                let period = text
+                    .rfind('.')
+                    .and_then(x_of)
+                    .unwrap_or_else(|| panic!("{locale} {key}: no glyph for the final period of {text:?}"));
+                assert!(
+                    letters.iter().all(|x| period < *x),
+                    "{locale} {key}: the period at {period:?} is not left of every letter {letters:?}"
+                );
+                assert!(
+                    letters.iter().all(|x| first >= *x),
+                    "{locale} {key}: the first letter at {first:?} is not the rightmost letter {letters:?}"
+                );
+            }
         }
         speak("en");
     }

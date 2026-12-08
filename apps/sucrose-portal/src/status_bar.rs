@@ -165,7 +165,7 @@ impl StatusBar {
 
     /// Puts the quote on the clipboard and shows the result for two seconds.
     fn copy_quote(&mut self, cx: &mut Context<Self>) {
-        // The text without the isolates a right-to-left language draws it with.
+        // The text without the runs a right-to-left language draws it with.
         let text = tr_plain(&quote_key(self.quote));
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let read_back = cx.read_from_clipboard().and_then(|item| item.text());
@@ -341,11 +341,11 @@ mod tests {
     #[test]
     fn rtl_every_line_of_the_tooltip_is_one_run_with_its_size_isolated() {
         // A label and its size are two texts: without the run around the line the label of a right-to-left language
-        // would stand at the left of its size, and without the isolate "100 MB" would be drawn as "MB 100".
+        // would stand at the left of its size, and without the run of its own "100 MB" would be drawn as "MB 100".
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
             let tip = memory_tooltip(Some(&report())).expect("a report has a tooltip");
-            let line = |label: String, size: &str| format!("\u{2067}{label}: \u{2068}{size}\u{2069}\u{2069}");
+            let line = |label: String, size: &str| format!("\u{202B}{label}: \u{202A}{size}\u{202C}\u{202C}");
             let renderer = tr("Portal.StatusBar.MemoryRenderer");
             let expected = [
                 line(tr("Portal.StatusBar.MemoryService").to_string(), "100 MB"),

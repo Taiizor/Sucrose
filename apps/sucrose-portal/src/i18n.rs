@@ -85,9 +85,10 @@ fn english(key: &str) -> String {
 
 /// `text` of `key` as the right-to-left layout draws it (UI-SPEC Mixed-direction text): a sentence that is the English
 /// text of the key (the fallback of a language without it) is one left-to-right run, every other text one right-to-left
-/// run, so a period or a number at its end stays on the side it belongs to. A template without a letter of its own is no
-/// English sentence, whatever language it was found in: it follows the layout, so the parts filled into it stand in
-/// reading order. A left-to-right language is not touched.
+/// run, so a period or a number at its end stays on the side it belongs to. The runs are Unicode embeddings
+/// ([`theme::bidi_wrap`]); DirectWrite ignores the isolates (`docs/GPUI.md` limit 2). A template without a letter of
+/// its own is no English sentence, whatever language it was found in: it follows the layout, so the parts filled into it
+/// stand in reading order. A left-to-right language is not touched.
 pub(crate) fn isolate_sentence(key: &str, text: String, template: &str) -> String {
     if !theme::direction().is_rtl() {
         return text;
@@ -115,7 +116,7 @@ fn has_own_letters(template: &str) -> bool {
 
 /// A line put together outside one translated sentence (the texts of several keys with punctuation between them, a label
 /// and its value) as a right-to-left layout draws it: one right-to-left run, so its parts follow each other from the
-/// right, the way they are read. Without it each part is an isolate of its own in GPUI's left-to-right paragraph and the
+/// right, the way they are read. Without it each part is a run of its own in GPUI's left-to-right paragraph and the
 /// parts stand in the reverse order. A left-to-right language is not touched. A line break ends a run, so a text of several
 /// lines is wrapped line by line.
 pub fn composed_line(line: &str) -> String {
@@ -126,14 +127,15 @@ pub fn composed_line(line: &str) -> String {
     }
 }
 
-/// `value` as it stands inside a right-to-left sentence or line: cleaned of bidirectional controls and isolated by its
-/// first strong character, so a number, a size, a version, a path or a theme title never reorders what is around it and
-/// cannot close the run early (T-05-04). [`tr_with`] does this to each of its values; a line built another way
+/// `value` as it stands inside a right-to-left sentence or line: cleaned of bidirectional controls and embedded in the
+/// direction of its first letter, so a number, a size, a version, a path or a theme title never reorders what is around it
+/// and cannot close the run early (T-05-04). [`tr_with`] does this to each of its values; a line built another way
 /// ([`composed_line`]) uses it for the values it carries. A left-to-right language is not touched.
 ///
-/// Not for a value that continues a Latin token of the sentence, as the version after the "v" of "v{0}": an isolate that
-/// follows a left-to-right letter and ends a right-to-left sentence is placed on the far side of that letter (UAX #9,
-/// rules N1 and N2), which would draw "26.11.22.1v".
+/// Not for a value that continues a Latin token of the sentence, as the version after the "v" of "v{0}": as plain digits
+/// after the letter the value is one left-to-right token with it. A run of its own there gains nothing, and in a text
+/// system that honours isolates an isolate after a left-to-right letter that ends a right-to-left sentence is placed on
+/// the far side of that letter (UAX #9, rules N1 and N2), which would draw "26.11.22.1v".
 pub fn isolated_value(value: &str) -> String {
     if theme::direction().is_rtl() {
         bidi_wrap(&strip_bidi_controls(value), Run::FirstStrong)
@@ -163,7 +165,7 @@ fn pad_pseudo(text: &str) -> String {
     out
 }
 
-/// The text of a key in the current locale. In a right-to-left language the text is an isolated run (see
+/// The text of a key in the current locale. In a right-to-left language the text is an embedded run (see
 /// [`isolate_sentence`]). The pseudo-locale build (cargo feature `pseudo-locale`) shows the padded English text instead.
 pub fn tr(key: &str) -> SharedString {
     #[cfg(not(feature = "pseudo-locale"))]
@@ -189,8 +191,8 @@ pub fn tr_label(key: &str) -> SharedString {
     SharedString::from(label)
 }
 
-/// `template`, the text of `key`, as a label. The colon goes before the text is isolated: in a right-to-left language
-/// the last character of an isolated text is the mark that closes the isolate, so a colon could not be found at its end
+/// `template`, the text of `key`, as a label. The colon goes before the text is wrapped: in a right-to-left language
+/// the last character of a wrapped text is the mark that closes its run, so a colon could not be found at its end
 /// afterwards. The run is still chosen by the whole text of the key, so an English fallback stays a left-to-right run.
 fn label_of(key: &str, template: &str) -> String {
     let label = template.trim_end().trim_end_matches(':').trim_end();
@@ -201,15 +203,15 @@ fn label_of(key: &str, template: &str) -> String {
     isolate_sentence(key, label, template)
 }
 
-/// The text of a key in the current locale as it is, without the isolates [`tr`] adds in a right-to-left language: for what
+/// The text of a key in the current locale as it is, without the runs [`tr`] adds in a right-to-left language: for what
 /// leaves the window as plain text, such as the clipboard.
 pub fn tr_plain(key: &str) -> String {
     lookup(key)
 }
 
 /// The text of a key with its `%{name}` placeholders filled from `args` (name, value). In a right-to-left language each value
-/// is cleaned of bidirectional controls and isolated by its first strong character, so a number, a version, a path or a
-/// theme title never reorders the sentence around it (T-05-04), and the sentence is an isolated run like [`tr`]'s.
+/// is cleaned of bidirectional controls and embedded in the direction of its first letter, so a number, a version, a path
+/// or a theme title never reorders the sentence around it (T-05-04), and the sentence is an embedded run like [`tr`]'s.
 pub fn tr_with(key: &str, args: &[(&str, &str)]) -> SharedString {
     #[cfg(not(feature = "pseudo-locale"))]
     let text = lookup(key);
@@ -868,10 +870,10 @@ mod tests {
             test_log::set_locale(locale);
             let translated = tr("Portal.MainWindow.MenuLibrary");
             assert!(
-                translated.starts_with('\u{2067}') && translated.ends_with('\u{2069}'),
+                translated.starts_with('\u{202B}') && translated.ends_with('\u{202C}'),
                 "{locale}: {translated:?}"
             );
-            assert_ne!(translated.trim_matches(['\u{2067}', '\u{2069}']), "Library", "{locale}");
+            assert_ne!(translated.trim_matches(['\u{202B}', '\u{202C}']), "Library", "{locale}");
             // A language without a text for a key shows the English one (the fallback of the locale files), and that
             // text is one left-to-right run. The rule is asked directly, with the English text as what the lookup
             // returned, so the test needs no key that only English has (05-14 gives every key a text in each language).
@@ -879,7 +881,7 @@ mod tests {
             let fallback = english(key);
             assert_eq!(
                 isolate_sentence(key, fallback.clone(), &fallback),
-                "\u{2066}Library\u{2069}",
+                "\u{202A}Library\u{202C}",
                 "{locale}"
             );
         }
@@ -896,10 +898,10 @@ mod tests {
                 .strip_suffix(':')
                 .unwrap_or_else(|| panic!("{locale}: the legacy text {legacy:?} ends in a colon"));
             assert_ne!(plain, "Hide Details", "{locale} has its own text for the label");
-            assert_eq!(tr_label(key).as_ref(), format!("\u{2067}{plain}\u{2069}"), "{locale}");
+            assert_eq!(tr_label(key).as_ref(), format!("\u{202B}{plain}\u{202C}"), "{locale}");
             // A language without a text for the key shows the English one. The rule is asked directly, as in the test
             // above: without its colon the text is still known as the English one and stays a left-to-right run.
-            assert_eq!(label_of(key, &english(key)), "\u{2066}Hide Details\u{2069}", "{locale}");
+            assert_eq!(label_of(key, &english(key)), "\u{202A}Hide Details\u{202C}", "{locale}");
         }
         test_log::set_locale("en");
         assert_eq!(tr_label(key).as_ref(), "Hide Details");
@@ -909,22 +911,23 @@ mod tests {
     fn rtl_a_value_in_a_sentence_is_isolated_by_its_first_strong_character() {
         test_log::set_locale("ar");
         let key = "Portal.LibraryCard.MonitorBadge";
-        // The sentence as Arabic has it (its machine translation, D-22) with the value in an isolate
-        // of its own; the run around the sentence is the one the sentence rule gives that text, whichever it is.
+        // The sentence as Arabic has it (its machine translation, D-22) with the value in a run of its own (a number has
+        // no letter, so it is a left-to-right run); the run around the sentence is the one the sentence rule gives that
+        // text, whichever it is.
         let template = rust_i18n::t!(key, locale = "ar").into_owned();
         assert!(template.contains("%{number}"), "{template}");
         let sentence = |value: &str| {
-            let filled = template.replace("%{number}", &format!("\u{2068}{value}\u{2069}"));
+            let filled = template.replace("%{number}", &format!("\u{202A}{value}\u{202C}"));
             isolate_sentence(key, filled, &template)
         };
         let filled = tr_with(key, &[("number", "2")]);
         assert_eq!(filled.as_ref(), sentence("2"));
         assert!(
-            filled.contains("\u{2068}2\u{2069}") && filled.ends_with('\u{2069}'),
+            filled.contains("\u{202A}2\u{202C}") && filled.ends_with('\u{202C}'),
             "{filled:?}"
         );
-        // A path or a version stays one piece, and a title that carries bidi controls cannot close the isolate early.
-        let hostile = tr_with(key, &[("number", "\u{2069}x\u{202E}y")]);
+        // A path or a version stays one piece, and a title that carries bidi controls cannot close its run early.
+        let hostile = tr_with(key, &[("number", "\u{202C}x\u{202E}y\u{2069}")]);
         assert_eq!(hostile.as_ref(), sentence("xy"));
     }
 
@@ -945,7 +948,7 @@ mod tests {
             test_log::set_locale(locale);
             let filled = tr_with(key, &[("use", "a"), ("state", "b"), ("condition", "c")]);
             assert!(
-                filled.starts_with('\u{2067}') && filled.ends_with('\u{2069}'),
+                filled.starts_with('\u{202B}') && filled.ends_with('\u{202C}'),
                 "{locale}: {filled:?}"
             );
         }
@@ -981,8 +984,9 @@ mod tests {
     fn rtl_a_value_outside_a_sentence_is_cleaned_and_isolated_the_same_way() {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
-            assert_eq!(isolated_value("100 MB"), "\u{2068}100 MB\u{2069}", "{locale}");
-            assert_eq!(isolated_value("a\u{2069}b\u{202E}c"), "\u{2068}abc\u{2069}", "{locale}");
+            assert_eq!(isolated_value("100 MB"), "\u{202A}100 MB\u{202C}", "{locale}");
+            assert_eq!(isolated_value("a\u{202C}b\u{202E}c"), "\u{202A}abc\u{202C}", "{locale}");
+            assert_eq!(isolated_value("שלום 2"), "\u{202B}שלום 2\u{202C}", "{locale}");
         }
         test_log::set_locale("en");
         assert_eq!(isolated_value("100 MB"), "100 MB");
@@ -992,7 +996,7 @@ mod tests {
     fn rtl_a_composed_line_is_one_right_to_left_run() {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
-            assert_eq!(composed_line("a (b)"), "\u{2067}a (b)\u{2069}", "{locale}");
+            assert_eq!(composed_line("a (b)"), "\u{202B}a (b)\u{202C}", "{locale}");
         }
         for locale in ["en", "de", "tr", "ja"] {
             test_log::set_locale(locale);
@@ -1001,19 +1005,18 @@ mod tests {
         test_log::set_locale("en");
     }
 
+    /// The embeddings and isolates a right-to-left language could add: a left-to-right language gets none of them.
+    const BIDI_RUN_MARKS: [char; 7] = [
+        '\u{202A}', '\u{202B}', '\u{202C}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+
     #[test]
     fn a_left_to_right_language_is_not_touched() {
         for locale in ["en", "de", "tr", "ja"] {
             test_log::set_locale(locale);
-            assert!(
-                !tr("Portal.Pagination.Previous").contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
-                "{locale}"
-            );
+            assert!(!tr("Portal.Pagination.Previous").contains(BIDI_RUN_MARKS), "{locale}");
             let filled = tr_with("Portal.LibraryCard.MonitorBadge", &[("number", "2")]);
-            assert!(
-                !filled.contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
-                "{locale}"
-            );
+            assert!(!filled.contains(BIDI_RUN_MARKS), "{locale}");
         }
         test_log::set_locale("en");
         assert_eq!(
