@@ -6,13 +6,16 @@
 mod fake_server;
 
 use std::{
+    collections::HashMap,
+    fs,
     net::TcpListener,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fake_server::{FakeServer, Recorded, Route};
@@ -20,8 +23,8 @@ use serde_json::Value;
 use sucrose_http::{
     Client, ErrorKind, HttpError, is_valid_user_agent,
     soferity::{
-        DownloadPostError, DownloadTelemetry, ReportPayload, SearchTelemetry, ZERO_GUID, check_report, identity_guid,
-        post_download, post_report, post_search,
+        DownloadPostError, DownloadTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES, ZERO_GUID,
+        check_report, check_upload, identity_guid, post_download, post_report, post_search, post_upload,
     },
 };
 
@@ -700,4 +703,529 @@ fn the_report_debug_text_leaves_out_the_email_and_the_notes() {
     assert!(!text.contains("someone@example.com"), "{text}");
     assert!(!text.contains("It is not theirs."), "{text}");
     assert!(text.contains("AbCdEfGhIjKlMnOpQrStUvWxY"), "{text}");
+}
+
+/// A per-process scratch folder for the files an upload test sends; removed when it drops.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sucrose-http-posts-{}-{}-{name}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).expect("a scratch folder");
+        Self(dir)
+    }
+
+    /// A file of `bytes` bytes: a repeating pattern first, then zeros.
+    fn file(&self, name: &str, bytes: u64) -> PathBuf {
+        let path = self.0.join(name);
+        let pattern: Vec<u8> = (0..bytes.min(4096)).map(|n| (n % 251) as u8).collect();
+        fs::write(&path, pattern).expect("a scratch file");
+        if bytes > 4096 {
+            let file = fs::OpenOptions::new().write(true).open(&path).expect("reopen");
+            file.set_len(bytes).expect("its length");
+        }
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The daily limit of the server (`SucroseUploadConst.MaxUploadThemeCount`).
+const DAILY_UPLOADS: u32 = 3;
+
+/// The uploads the fake server has accepted, by identity (one test day).
+type Counts = Arc<Mutex<HashMap<String, u32>>>;
+
+/// `%XX` sequences of a path segment, as ASP.NET decodes them.
+fn decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(hex) = segment.get(at + 1..at + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What the server's controller answers to `GET /v8/Optional/Upload/Theme/Check/<guid>` and `POST /v8/Optional/Upload/Theme/<guid>/<category>/<appVersion>`
+/// (`UploadOptionalController.cs`): 422 for the zero GUID, an invalid User-Agent and an identity that has uploaded 3 themes today; for the
+/// post also 422 for a missing or empty file, one of more than 100 MiB, an extension other than `.zip`, a category of 0 or more than 100 characters
+/// and an appVersion of 0 or more than 15; else 200 (and the upload is counted).
+fn upload_rules(counts: Counts) -> impl Fn(&Recorded) -> Route + Send + Sync + 'static {
+    move |request: &Recorded| {
+        const BASE: &str = "/v8/Optional/Upload/Theme/";
+        let Some(rest) = request.path.strip_prefix(BASE) else {
+            return Route::status(404);
+        };
+        let agent_ok = request
+            .headers
+            .get("user-agent")
+            .is_some_and(|agent| is_valid_user_agent(agent));
+        let identity_ok = |guid: &str| {
+            let done = counts.lock().expect("counts").get(guid).copied().unwrap_or(0);
+            guid != ZERO_GUID && agent_ok && done < DAILY_UPLOADS
+        };
+        let refused = Route::status(422);
+        if let Some(guid) = rest.strip_prefix("Check/") {
+            return if request.method == "GET" && identity_ok(guid) {
+                Route::ok("{\"Success\":true}")
+            } else if request.method == "GET" {
+                refused
+            } else {
+                Route::status(405)
+            };
+        }
+        if request.method != "POST" {
+            return Route::status(405);
+        }
+        let segments: Vec<&str> = rest.split('/').collect();
+        let [guid, category, app_version] = segments.as_slice() else {
+            return Route::status(404);
+        };
+        if !identity_ok(guid) {
+            return refused;
+        }
+        let Some(part) = request.file_part() else {
+            return refused;
+        };
+        let extension = Path::new(&part.file_name)
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy().to_ascii_lowercase()));
+        let length = part.bytes.len() as u64;
+        let (category, app_version) = (decode(category), decode(app_version));
+        let bad = part.name != "file"
+            || length == 0
+            || length > 100 * 1024 * 1024
+            || extension.as_deref() != Some(".zip")
+            || category.is_empty()
+            || category.encode_utf16().count() > 100
+            || app_version.is_empty()
+            || app_version.encode_utf16().count() > 15;
+        if bad {
+            return refused;
+        }
+        *counts.lock().expect("counts").entry((*guid).to_owned()).or_insert(0) += 1;
+        Route::ok("{\"Success\":true}")
+    }
+}
+
+fn upload_server() -> (FakeServer, Counts) {
+    let counts: Counts = Arc::default();
+    (FakeServer::start_handler(upload_rules(Arc::clone(&counts))), counts)
+}
+
+fn ignore_progress() -> impl FnMut(u64, Option<u64>) {
+    |_, _| {}
+}
+
+#[test]
+fn upload_check_then_post_follow_the_controller_rules() {
+    let (server, _) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("rules");
+    let theme = scratch.file("Rain.zip", 3000);
+    let cancel = AtomicBool::new(false);
+
+    assert_eq!(check_upload(&client, &server.url(), GUID), Ok(200));
+    let status = post_upload(
+        &client,
+        &server.url(),
+        GUID,
+        "Line Art",
+        "26.11.22.1",
+        "Rain.zip",
+        &theme,
+        &cancel,
+        &mut ignore_progress(),
+    )
+    .expect("the server accepts it");
+    assert_eq!(status, 200);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "one check and one post, no retry");
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, format!("/v8/Optional/Upload/Theme/Check/{GUID}"));
+    let post = &requests[1];
+    assert_eq!(post.method, "POST");
+    assert_eq!(
+        post.path,
+        format!("/v8/Optional/Upload/Theme/{GUID}/Line%20Art/26.11.22.1"),
+        "the category is percent-encoded in the path"
+    );
+    assert!(is_valid_user_agent(&post.headers["user-agent"]));
+    assert_eq!(
+        post.headers["content-length"].parse::<usize>().ok(),
+        Some(post.body.len()),
+        "the Content-Length is the length of the body"
+    );
+    assert!(!post.headers.contains_key("transfer-encoding"), "no chunked body");
+    let part = post.file_part().expect("a multipart body with one file");
+    assert_eq!(part.name, "file");
+    assert_eq!(part.file_name, "Rain.zip");
+    assert_eq!(part.content_type, "application/zip");
+    assert_eq!(
+        part.bytes,
+        fs::read(&theme).expect("the file"),
+        "the file arrives whole"
+    );
+    let boundary = post.headers["content-type"]
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("a boundary");
+    assert!(boundary.len() >= 24 && boundary.is_ascii(), "{boundary}");
+
+    // The zero GUID and a bad identity are never sent.
+    for guid in [ZERO_GUID, "../../x"] {
+        assert_eq!(
+            check_upload(&client, &server.url(), guid),
+            Err(DownloadPostError::NotSent("identity"))
+        );
+        assert_eq!(
+            post_upload(
+                &client,
+                &server.url(),
+                guid,
+                "Anime",
+                "1.0",
+                "a.zip",
+                &theme,
+                &cancel,
+                &mut ignore_progress()
+            ),
+            Err(DownloadPostError::NotSent("identity"))
+        );
+    }
+    assert_eq!(server.requests().len(), 2, "nothing more was sent");
+}
+
+#[test]
+fn upload_refuses_what_the_server_refuses() {
+    let (server, counts) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("refusals");
+    let cancel = AtomicBool::new(false);
+    // Every post is made by an identity of its own, so the daily limit of three does not end the run.
+    let next_identity = std::cell::Cell::new(0_u32);
+    let post_by_hand = |segments: &str, name: &str, path: &Path| {
+        next_identity.set(next_identity.get() + 1);
+        let guid = format!("00000000-0000-0000-0000-{:012}", next_identity.get());
+        client
+            .post_file(
+                &server.at(&format!("/v8/Optional/Upload/Theme/{guid}/{segments}")),
+                "file",
+                name,
+                "application/zip",
+                path,
+                1024,
+                &cancel,
+                &mut ignore_progress(),
+            )
+            .map(|(status, _)| status)
+    };
+    let good = scratch.file("good.zip", 1000);
+
+    assert_eq!(post_by_hand("Anime/1.0", "good.zip", &good), Ok(200));
+    assert_eq!(
+        post_by_hand("Anime/1.0", "good.ZIP", &good),
+        Ok(200),
+        "the extension is compared in lower case"
+    );
+    assert_eq!(
+        post_by_hand("Anime/1.0", "good.rar", &good),
+        Err(HttpError::Status(422)),
+        "an extension other than .zip"
+    );
+    assert_eq!(
+        post_by_hand("Anime/1.0", "good", &good),
+        Err(HttpError::Status(422)),
+        "no extension"
+    );
+    let empty = scratch.file("empty.zip", 0);
+    assert_eq!(
+        post_by_hand("Anime/1.0", "empty.zip", &empty),
+        Err(HttpError::Status(422)),
+        "an empty file"
+    );
+    assert_eq!(
+        post_by_hand(&format!("{}/1.0", "c".repeat(101)), "good.zip", &good),
+        Err(HttpError::Status(422)),
+        "a category of 101 characters"
+    );
+    assert_eq!(
+        post_by_hand(&format!("{}/1.0", "c".repeat(100)), "good.zip", &good),
+        Ok(200)
+    );
+    assert_eq!(
+        post_by_hand(&format!("Anime/{}", "1".repeat(16)), "good.zip", &good),
+        Err(HttpError::Status(422)),
+        "an appVersion of 16 characters"
+    );
+    assert_eq!(
+        post_by_hand(&format!("Anime/{}", "1".repeat(15)), "good.zip", &good),
+        Ok(200)
+    );
+    let too_big = scratch.file("big.zip", 100 * 1024 * 1024 + 1);
+    assert_eq!(
+        post_by_hand("Anime/1.0", "big.zip", &too_big),
+        Err(HttpError::Status(422)),
+        "more than 100 MiB"
+    );
+    assert_eq!(
+        counts.lock().expect("counts").values().sum::<u32>(),
+        4,
+        "the refused posts were not counted"
+    );
+
+    // What the server checks of the identity is tried on a request by hand: the client never sends a bad User-Agent.
+    let rules = upload_rules(Arc::default());
+    let mut headers = HashMap::new();
+    headers.insert("user-agent".to_owned(), "curl/8.0".to_owned());
+    let by_hand = Recorded {
+        method: "GET".to_owned(),
+        path: format!("/v8/Optional/Upload/Theme/Check/{GUID}"),
+        headers,
+        body: Vec::new(),
+    };
+    assert_eq!(rules(&by_hand).status, 422, "a bad User-Agent");
+    let zero = Recorded {
+        path: format!("/v8/Optional/Upload/Theme/Check/{ZERO_GUID}"),
+        ..by_hand
+    };
+    assert_eq!(rules(&zero).status, 422, "the zero GUID");
+
+    // The client's own limits are the ones of the server, with the 90 MiB of the legacy limit instead of 100.
+    assert_eq!(UPLOAD_MAX_BYTES, 90 * 1024 * 1024);
+    let over = scratch.file("over.zip", UPLOAD_MAX_BYTES + 1);
+    for (category, version, file, field) in [
+        ("", "1.0", &good, "category"),
+        ("a/b", "1.0", &good, "category"),
+        ("Anime", "", &good, "appVersion"),
+        ("Anime", "1234567890123456", &good, "appVersion"),
+        ("Anime", "1.0", &empty, "file"),
+        ("Anime", "1.0", &over, "file"),
+    ] {
+        assert_eq!(
+            post_upload(
+                &client,
+                &server.url(),
+                GUID,
+                category,
+                version,
+                "a.zip",
+                file,
+                &cancel,
+                &mut ignore_progress()
+            ),
+            Err(DownloadPostError::NotSent(field)),
+            "{category} {version}"
+        );
+    }
+    assert_eq!(
+        post_upload(
+            &client,
+            &server.url(),
+            GUID,
+            "Anime",
+            "1.0",
+            "a.zip",
+            &scratch.0.join("missing.zip"),
+            &cancel,
+            &mut ignore_progress()
+        ),
+        Err(DownloadPostError::NotSent("file"))
+    );
+}
+
+#[test]
+fn upload_daily_limit_answers_422_after_three() {
+    let (server, counts) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("limit");
+    let theme = scratch.file("Rain.zip", 500);
+    let cancel = AtomicBool::new(false);
+    let upload = |guid: &str| {
+        post_upload(
+            &client,
+            &server.url(),
+            guid,
+            "Anime",
+            "26.11.22.1",
+            "Rain.zip",
+            &theme,
+            &cancel,
+            &mut ignore_progress(),
+        )
+    };
+
+    for _ in 0..DAILY_UPLOADS {
+        assert_eq!(check_upload(&client, &server.url(), GUID), Ok(200));
+        assert_eq!(upload(GUID), Ok(200));
+    }
+
+    assert_eq!(
+        check_upload(&client, &server.url(), GUID),
+        Err(DownloadPostError::Http(HttpError::Status(422))),
+        "the fourth check of the day is refused"
+    );
+    assert_eq!(upload(GUID), Err(DownloadPostError::Http(HttpError::Status(422))));
+    assert_eq!(counts.lock().expect("counts").get(GUID).copied(), Some(3));
+    let other = "11111111-2222-3333-4444-555555555555";
+    assert_eq!(
+        check_upload(&client, &server.url(), other),
+        Ok(200),
+        "another identity has its own count"
+    );
+}
+
+#[test]
+fn post_file_streams_with_progress_and_stops_on_cancel() {
+    let (server, _) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("progress");
+    let size = 6 * 1024 * 1024;
+    let theme = scratch.file("Big.zip", size);
+    let url = server.at(&format!("/v8/Optional/Upload/Theme/{GUID}/Anime/1.0"));
+
+    let cancel = AtomicBool::new(false);
+    let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
+    let started = Instant::now();
+    let (status, _) = client
+        .post_file(
+            &url,
+            "file",
+            "Big.zip",
+            "application/zip",
+            &theme,
+            1024,
+            &cancel,
+            &mut |sent, total| seen.push((sent, total)),
+        )
+        .expect("the upload works");
+    let elapsed = started.elapsed();
+    assert_eq!(status, 200);
+    assert!(seen.len() >= 2, "a first and a last call: {seen:?}");
+    assert!(
+        seen.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "the bytes only grow"
+    );
+    assert!(seen.iter().all(|(sent, total)| *total == Some(size) && *sent <= size));
+    assert_eq!(seen.last(), Some(&(size, Some(size))), "the last call is the end");
+    assert!(seen[0].0 > 0, "the first call comes with the first bytes");
+    let most = 2 + elapsed.as_millis() / 250;
+    assert!(
+        seen.len() as u128 <= most + 1,
+        "at most four calls a second: {} in {elapsed:?}",
+        seen.len()
+    );
+
+    // A stop between two chunks ends the upload: the server never sees a whole body, and the answer says so.
+    let cancel = AtomicBool::new(false);
+    let result = client.post_file(
+        &url,
+        "file",
+        "Big.zip",
+        "application/zip",
+        &theme,
+        1024,
+        &cancel,
+        &mut |_, _| cancel.store(true, Ordering::SeqCst),
+    );
+    assert_eq!(result, Err(HttpError::Cancelled));
+    // A stop that is set before the request sends nothing at all.
+    let before = server.requests().len();
+    assert_eq!(
+        client.post_file(
+            &url,
+            "file",
+            "Big.zip",
+            "application/zip",
+            &theme,
+            1024,
+            &AtomicBool::new(true),
+            &mut ignore_progress()
+        ),
+        Err(HttpError::Cancelled)
+    );
+    assert_eq!(server.requests().len(), before, "no request was made");
+    // The address policy is the one of every request.
+    assert_eq!(
+        Client::new(None)
+            .post_file(
+                "http://example.com/x",
+                "file",
+                "a.zip",
+                "application/zip",
+                &theme,
+                1024,
+                &AtomicBool::new(false),
+                &mut ignore_progress()
+            )
+            .map_err(|error| error.kind()),
+        Err(ErrorKind::Insecure)
+    );
+}
+
+#[test]
+fn post_file_part_names_a_non_ascii_title_with_filename_star() {
+    let (server, _) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("names");
+    let theme = scratch.file("a.zip", 100);
+    let url = server.at(&format!("/v8/Optional/Upload/Theme/{GUID}/Anime/1.0"));
+    let cancel = AtomicBool::new(false);
+    let send = |name: &str| {
+        client
+            .post_file(
+                &url,
+                "file",
+                name,
+                "application/zip",
+                &theme,
+                1024,
+                &cancel,
+                &mut ignore_progress(),
+            )
+            .expect("accepted");
+        server.requests().last().expect("a request").clone()
+    };
+
+    let plain = send("Rain at Night.zip");
+    let part = plain.file_part().expect("a part");
+    assert_eq!(part.file_name, "Rain at Night.zip");
+    assert!(
+        !part.disposition.contains("filename*"),
+        "an ASCII name has no filename*: {}",
+        part.disposition
+    );
+
+    // Quotes, backslashes and line breaks are removed, so the title cannot end the parameter or the header.
+    let hostile = send("Ya\u{11f}mur \"q\"\\z\r\nX-Evil: 1.zip");
+    let part = hostile.file_part().expect("a part still parses");
+    assert_eq!(part.file_name, "Ya_mur qzX-Evil: 1.zip");
+    assert!(
+        part.disposition
+            .ends_with("filename*=utf-8''Ya%C4%9Fmur%20qzX-Evil%3A%201.zip"),
+        "{}",
+        part.disposition
+    );
+    let text = String::from_utf8_lossy(&hostile.body).into_owned();
+    assert_eq!(text.matches("Content-Disposition").count(), 1);
+    assert!(!text.contains("\r\nX-Evil"), "no injected header line");
 }

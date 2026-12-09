@@ -84,6 +84,62 @@ pub struct Recorded {
     pub body: Vec<u8>,
 }
 
+/// The one file part of a `multipart/form-data` request, as the server reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePart {
+    /// The `name` of the part's Content-Disposition.
+    pub name: String,
+    /// The whole Content-Disposition line (its value), so a test can look at every parameter.
+    pub disposition: String,
+    /// The `filename` parameter, unquoted.
+    pub file_name: String,
+    /// The part's Content-Type.
+    pub content_type: String,
+    /// The bytes between the part's headers and the closing boundary.
+    pub bytes: Vec<u8>,
+}
+
+impl Recorded {
+    /// The only part of a one-part `multipart/form-data` body, or `None` when the request is not one (no boundary, no part, no
+    /// closing boundary, no `name` or `filename`).
+    pub fn file_part(&self) -> Option<FilePart> {
+        let content_type = self.headers.get("content-type")?;
+        let boundary = content_type
+            .strip_prefix("multipart/form-data; boundary=")?
+            .trim_matches('"');
+        let opening = format!("--{boundary}\r\n").into_bytes();
+        let closing = format!("\r\n--{boundary}--\r\n").into_bytes();
+        let rest = self.body.strip_prefix(opening.as_slice())?;
+        let end = rest.len().checked_sub(closing.len())?;
+        if !rest[end..].eq(closing.as_slice()) {
+            return None;
+        }
+        let rest = &rest[..end];
+        let split = rest.windows(4).position(|window| window == b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&rest[..split]).into_owned();
+        let header = |wanted: &str| {
+            headers
+                .split("\r\n")
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.trim().to_owned())
+        };
+        let disposition = header("content-disposition")?;
+        let parameter = |key: &str| {
+            let start = disposition.find(&format!("{key}=\""))? + key.len() + 2;
+            let tail = &disposition[start..];
+            Some(tail[..tail.find('"')?].to_owned())
+        };
+        Some(FilePart {
+            name: parameter("name")?,
+            file_name: parameter("filename")?,
+            content_type: header("content-type").unwrap_or_default(),
+            bytes: rest[split + 4..].to_vec(),
+            disposition,
+        })
+    }
+}
+
 /// What answers a request: the routes of `start`, or the function of `start_handler`.
 type Handler = dyn Fn(&Recorded) -> Route + Send + Sync;
 

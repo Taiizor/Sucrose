@@ -11,7 +11,7 @@
 //! - rustls speaks TLS 1.2 and 1.3 only: SSL 2, SSL 3, TLS 1.0 and TLS 1.1 do not exist in this stack;
 //! - every call has a byte cap that is counted on the bytes read (never trusted from `Content-Length`), and timeouts on
 //!   the name lookup, on connecting and on every read;
-//! - a write ([`Client::post_json`], the Soferity posts of [`soferity`]) goes through the same address policy, is never retried (a
+//! - a write ([`Client::post_json`], the Soferity posts and the theme upload [`Client::post_file`] of [`soferity`]) goes through the same address policy, is never retried (a
 //!   second try could double it) and ends after [`POST_TIMEOUT`], so a server that does not answer never holds the caller long;
 //! - a whole request, body included, may take [`TOTAL_TIMEOUT`]; a download may take as long as its cap needs at
 //!   [`MIN_BYTES_PER_SECOND`] (64 KiB/s, the slowest average rate a download is given time for) when that is longer, so a
@@ -40,7 +40,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Cursor, Read, Write},
     net::ToSocketAddrs,
     path::{Path, PathBuf},
     sync::{
@@ -54,7 +54,7 @@ use std::{
 pub mod soferity;
 
 use ureq::{
-    Agent, Body, RequestBuilder,
+    Agent, Body, RequestBuilder, SendBody,
     http::{Response, Uri},
     tls::{RootCerts, TlsConfig},
     typestate::WithoutBody,
@@ -337,6 +337,69 @@ impl Client {
         read_body(response, cap).map(|bytes| (status, bytes))
     }
 
+    /// POSTs one file as a hand-built `multipart/form-data` body (SEC-01; no ureq `multipart` feature, no crate): one part named `field`
+    /// whose file name is `file_name` (quotes, backslashes and line breaks removed; a name that is not ASCII is also sent as
+    /// `filename*=utf-8''<percent-encoded>`, as .NET's `MultipartFormDataContent` does) and whose `Content-Type` is `content_type`,
+    /// after a boundary of random hex. The Content-Length is known in advance, so the file is streamed from disk and never held in
+    /// memory. `progress` gets the bytes of the file sent and its size on the first bytes, at most four times a second after, and
+    /// once at the end; `cancel` is looked at before the request and before every read. The address must pass the same policy as a
+    /// GET (https only), a redirect is not followed, and the upload is never tried again, not even after a failed connection: the
+    /// server may have taken it. The whole request may take [`TOTAL_TIMEOUT`]. An answer of more than `answer_cap` bytes is
+    /// [`ErrorKind::TooLarge`] and any status outside 200 to 299 is [`ErrorKind::Status`].
+    ///
+    /// # Errors
+    ///
+    /// An [`HttpError`] of the class that says what happened; [`HttpError::Cancelled`] when `cancel` was set.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one multipart upload")]
+    pub fn post_file(
+        &self,
+        url: &str,
+        field: &str,
+        file_name: &str,
+        content_type: &str,
+        path: &Path,
+        answer_cap: u64,
+        cancel: &AtomicBool,
+        progress: Progress<'_>,
+    ) -> Result<(u16, Vec<u8>), HttpError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(HttpError::Cancelled);
+        }
+        let uri = self.check(url)?;
+        let read_error = |error: io::Error| HttpError::Io(format!("the file could not be read: {error}"));
+        let file = File::open(path).map_err(read_error)?;
+        let size = file.metadata().map_err(read_error)?.len();
+        let boundary = boundary();
+        let (head, tail) = multipart_frame(&boundary, field, file_name, content_type);
+        let length = head.len() as u64 + size + tail.len() as u64;
+        let mut body = UploadBody {
+            head: Cursor::new(head),
+            file,
+            file_left: size,
+            tail: Cursor::new(tail),
+            size,
+            cancel,
+            progress,
+            last_report: None,
+            finished: false,
+        };
+        let result = self
+            .agent
+            .post(url)
+            .content_type(format!("multipart/form-data; boundary={boundary}"))
+            .header("Content-Length", length.to_string())
+            .send(SendBody::from_reader(&mut body));
+        if cancel.load(Ordering::SeqCst) {
+            return Err(HttpError::Cancelled);
+        }
+        let response = result.map_err(|error| classify(error, || lookup_fails(&uri)))?;
+        let status = response.status().as_u16();
+        if !(200..=299).contains(&status) {
+            return Err(HttpError::Status(status));
+        }
+        read_body(response, answer_cap).map(|bytes| (status, bytes))
+    }
+
     /// GETs `url` into `dest` through `<dest>.part`, which is renamed on success and removed on any failure. `cancel` is looked at
     /// before the request and before every read; `progress` is called on the first bytes, at most every 250 ms after, and once at the
     /// end. A body of more than `cap` bytes, or shorter than a given `Content-Length`, fails. The whole download may take the time
@@ -448,6 +511,107 @@ impl Client {
                 uri.scheme_str().unwrap_or("none")
             )))
         }
+    }
+}
+
+/// A random boundary of 32 hex characters (two randomly keyed hashers, so no two uploads share one).
+fn boundary() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut text = String::from("sucrose-");
+    for _ in 0..2 {
+        text.push_str(&format!("{:016x}", RandomState::new().build_hasher().finish()));
+    }
+    text
+}
+
+/// `value` as a header parameter: the characters that could end the quoted value or the line are removed.
+fn header_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !matches!(character, '"' | '\\' | '\r' | '\n') && !character.is_control())
+        .collect()
+}
+
+/// `text` percent-encoded byte by byte (UTF-8): only letters, digits and `-._~` stay, so the result is safe in a path segment and
+/// is a valid RFC 8187 `ext-value`.
+pub(crate) fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// The bytes before and after the file of a one-part multipart body.
+fn multipart_frame(boundary: &str, field: &str, file_name: &str, content_type: &str) -> (Vec<u8>, Vec<u8>) {
+    let name = header_text(file_name);
+    let ascii: String = name.chars().map(|c| if c.is_ascii() { c } else { '_' }).collect();
+    let mut disposition = format!("form-data; name=\"{}\"; filename=\"{ascii}\"", header_text(field));
+    if !name.is_ascii() {
+        disposition.push_str(&format!("; filename*=utf-8''{}", percent_encode(&name)));
+    }
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: {disposition}\r\nContent-Type: {}\r\n\r\n",
+        header_text(content_type)
+    );
+    (head.into_bytes(), format!("\r\n--{boundary}--\r\n").into_bytes())
+}
+
+/// The body of an upload: the head of the frame, the file, the tail. It counts the bytes of the file for the progress and stops
+/// at the next read once the cancel flag is set.
+struct UploadBody<'a> {
+    head: Cursor<Vec<u8>>,
+    file: File,
+    file_left: u64,
+    tail: Cursor<Vec<u8>>,
+    size: u64,
+    cancel: &'a AtomicBool,
+    progress: Progress<'a>,
+    last_report: Option<Instant>,
+    finished: bool,
+}
+
+impl Read for UploadBody<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the upload was cancelled"));
+        }
+        let count = self.head.read(buffer)?;
+        if count > 0 {
+            return Ok(count);
+        }
+        if self.file_left > 0 {
+            let wanted = usize::try_from(self.file_left).map_or(buffer.len(), |left| left.min(buffer.len()));
+            let count = self.file.read(&mut buffer[..wanted])?;
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the file got shorter while it was sent",
+                ));
+            }
+            self.file_left -= count as u64;
+            let sent = self.size - self.file_left;
+            if self.file_left == 0 {
+                if !self.finished {
+                    self.finished = true;
+                    (self.progress)(sent, Some(self.size));
+                }
+            } else if self.last_report.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                self.last_report = Some(Instant::now());
+                (self.progress)(sent, Some(self.size));
+            }
+            return Ok(count);
+        }
+        if !self.finished {
+            // An empty file: nothing was read, so the end is reported here.
+            self.finished = true;
+            (self.progress)(self.size, Some(self.size));
+        }
+        self.tail.read(buffer)
     }
 }
 

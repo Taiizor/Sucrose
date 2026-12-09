@@ -1000,6 +1000,8 @@ impl PortalApp {
                     let library = self.library.clone();
                     library.update(cx, |library, cx| library.on_export_result(&folder, outcome, window, cx));
                 }
+                // The stages of a publish (THEM-05): nothing in the Portal sends PublishTheme yet, so they are only logged.
+                PortalEvent::Publish(stage) => tracing::debug!(?stage, "the service sent a publish stage"),
                 // The stages of a create go to the Create Theme dialog; a theme that is in the library shows as a card.
                 PortalEvent::CreateProgress(stage) => {
                     if create::on_stage(stage, window, cx) {

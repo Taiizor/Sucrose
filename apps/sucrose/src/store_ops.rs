@@ -1110,7 +1110,7 @@ fn send_search(fetch: &dyn StoreFetch, payload: &SearchTelemetry) {
 /// The identity GUID of this computer (legacy: MD5 of user name, model and SID), worked out once per process. `None` on an OS
 /// that has no identity inputs yet (macOS and Linux until Phases 6 and 7): nothing is sent there. The three inputs are dropped
 /// at once; only the GUID is kept, and it is never logged.
-fn machine_guid() -> Option<&'static str> {
+pub(crate) fn machine_guid() -> Option<&'static str> {
     static GUID: OnceLock<Option<String>> = OnceLock::new();
     GUID.get_or_init(|| match sucrose_sysinfo::identity::identity_inputs() {
         Ok(inputs) => Some(soferity::identity_guid(

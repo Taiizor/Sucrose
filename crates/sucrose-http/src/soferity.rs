@@ -7,10 +7,12 @@
 //! bytes of SHA-256 only when the OS refused MD5 under a FIPS policy, and no policy can refuse this one, so there is no fallback
 //! and the GUID equals the C# one wherever the C# MD5 ran. The three inputs never leave the process; only the GUID is sent.
 
+use std::{path::Path, sync::atomic::AtomicBool};
+
 use md5::{Digest, Md5};
 use serde::Serialize;
 
-use crate::{Client, HttpError};
+use crate::{Client, HttpError, Progress, percent_encode};
 
 /// The identity the server refuses (the legacy fallback when the identity could not be built).
 pub const ZERO_GUID: &str = "00000000-0000-0000-0000-000000000000";
@@ -316,4 +318,87 @@ pub fn post_report(client: &Client, base: &str, guid: &str, payload: &ReportPayl
     }
     payload.validate().map_err(DownloadPostError::NotSent)?;
     send_to(client, base, "Optional/Report", guid, payload)
+}
+
+/// The most bytes of a theme archive the Publish step uploads: 90 MiB (the legacy `LimitSize`; the server's own limit is 100 MiB).
+pub const UPLOAD_MAX_BYTES: u64 = 90 * 1024 * 1024;
+
+/// The longest category the server takes, in characters (legacy `UploadOptionalController`).
+const UPLOAD_CATEGORY_MAX: usize = 100;
+
+/// The longest app version the server takes, in characters.
+const UPLOAD_VERSION_MAX: usize = 15;
+
+/// Why an upload check or an upload did not succeed: the same cases as the Download post's.
+pub type UploadError = DownloadPostError;
+
+/// Asks the server whether this identity may upload a theme now: `GET <base>/v8/Optional/Upload/Theme/Check/<guid>`. The server answers
+/// 200, or 422 when it refuses the identity or its daily limit (3 uploads a day); the check creates the person's record on the
+/// server, so it is made only when the person pressed Publish Theme. Returns 200 when the server agreed.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request (the all-zero GUID, which the server refuses, is never sent), or
+/// [`DownloadPostError::Http`] with the request's error (a refusal is [`HttpError::Status`]).
+pub fn check_upload(client: &Client, base: &str, guid: &str) -> Result<u16, UploadError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    let url = format!("{}/v8/Optional/Upload/Theme/Check/{guid}", base.trim_end_matches('/'));
+    client.get_bytes(&url, ANSWER_CAP)?;
+    Ok(200)
+}
+
+/// Uploads the archive at `path` as `file_name` to `<base>/v8/Optional/Upload/Theme/<guid>/<category>/<app_version>` and returns the
+/// status the server answered. The upload is checked first (a `category` of 1 to 100 characters with no `/`, an `app_version` of 1 to
+/// 15 characters, a file of 1 byte to [`UPLOAD_MAX_BYTES`]) and never tried again; the all-zero GUID is never sent. `progress` and
+/// `cancel` are those of [`Client::post_file`]; a stop is [`HttpError::Cancelled`] inside [`DownloadPostError::Http`].
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
+#[allow(clippy::too_many_arguments, reason = "the parts of one upload")]
+pub fn post_upload(
+    client: &Client,
+    base: &str,
+    guid: &str,
+    category: &str,
+    app_version: &str,
+    file_name: &str,
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: Progress<'_>,
+) -> Result<u16, UploadError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    let characters = category.encode_utf16().count();
+    if characters == 0 || characters > UPLOAD_CATEGORY_MAX || category.contains('/') || category.contains('\\') {
+        return Err(DownloadPostError::NotSent("category"));
+    }
+    let characters = app_version.encode_utf16().count();
+    if characters == 0 || characters > UPLOAD_VERSION_MAX || app_version.contains('/') {
+        return Err(DownloadPostError::NotSent("appVersion"));
+    }
+    match path.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= UPLOAD_MAX_BYTES => {}
+        _ => return Err(DownloadPostError::NotSent("file")),
+    }
+    let url = format!(
+        "{}/v8/Optional/Upload/Theme/{guid}/{}/{}",
+        base.trim_end_matches('/'),
+        percent_encode(category),
+        percent_encode(app_version)
+    );
+    let (status, _) = client.post_file(
+        &url,
+        "file",
+        file_name,
+        "application/zip",
+        path,
+        ANSWER_CAP,
+        cancel,
+        progress,
+    )?;
+    Ok(status)
 }

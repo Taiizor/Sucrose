@@ -36,8 +36,8 @@ use sucrose_ipc::{
         CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, ExportOutcome, Launch,
         LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
         PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode, StoreCardRef,
-        StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
+        PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode,
+        StoreCardRef, StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3278,6 +3278,36 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         }
                                         (None, None) => {}
                                     }
+                                }
+                                PortalRequest::PublishTheme { folder, category } => {
+                                    // The category is a store key and the folder a theme of the person: only the kind of the request and the
+                                    // folder (a random key) are logged; the worker checks the category and the theme's marks.
+                                    let refusal = if !theme_ops::is_library_folder(&folder) {
+                                        Some("not a library folder")
+                                    } else if legacy_root.is_none() {
+                                        Some("no library")
+                                    } else {
+                                        None
+                                    };
+                                    match (refusal, legacy_root.as_deref()) {
+                                        (Some(reason), _) => {
+                                            tracing::info!(%folder, reason, "theme publish refused");
+                                            portals.send(PortalEvent::Publish(PublishStageView::Failed { status: None }));
+                                        }
+                                        (None, Some(root)) => {
+                                            themes.publish(
+                                                folder,
+                                                category,
+                                                host.settings().library_location(root),
+                                                host.settings().general.user_agent.clone(),
+                                            );
+                                        }
+                                        (None, None) => {}
+                                    }
+                                }
+                                PortalRequest::CancelPublish => {
+                                    // Stop Upload: the theme worker stops the publish that runs or waits; one that ended is left as it is.
+                                    themes.cancel_publish();
                                 }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.

@@ -321,6 +321,24 @@ pub enum PortalRequest {
         /// The absolute path of the archive, at most [`MAX_PATH_TEXT`] bytes.
         destination: String,
     },
+    /// Publish a theme of the library in the Soferity store (Round C, THEM-05): the service's theme worker runs the legacy steps of the
+    /// Theme Sharing dialog in order and answers each as a [`PortalEvent::Publish`]: the daily limit check, the archive in the temp folder,
+    /// its size (90 MiB), its integrity check and the upload to `category`. A theme that carries `SucroseStore.json` or
+    /// `SucrosePremium.json` is refused ([`PublishStageView::Blocked`]), a `category` of 0 or more than 100 characters, or with a `/`, is
+    /// refused ([`PublishStageView::Failed`]), and a publish that is already queued or running refuses a second one (nothing is answered,
+    /// so the first one's stages keep their place). The temporary archive is deleted at the end in every case. Only the Publish Theme
+    /// button sends it; nothing retries it. The theme's title, author and contact are never logged. Appended after
+    /// [`PortalRequest::ExportTheme`].
+    PublishTheme {
+        /// The theme's folder name in the library (never a path).
+        folder: String,
+        /// The store category the theme goes to: a key of the store index (at most 100 characters, no `/`).
+        category: String,
+    },
+    /// Stop Upload (Round C, THEM-05): the publish that runs or waits ends at its next check with [`PublishStageView::Cancelled`] and its
+    /// temporary archive is deleted. A publish that already ended is not affected and nothing is answered. Appended after
+    /// [`PortalRequest::PublishTheme`].
+    CancelPublish,
 }
 
 /// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
@@ -496,6 +514,8 @@ impl PortalRequest {
             Self::CancelCreate => "CancelCreate",
             Self::SaveTheme { .. } => "SaveTheme",
             Self::ExportTheme { .. } => "ExportTheme",
+            Self::PublishTheme { .. } => "PublishTheme",
+            Self::CancelPublish => "CancelPublish",
         }
     }
 }
@@ -727,6 +747,9 @@ pub enum PortalEvent {
         /// How the export ended.
         outcome: ExportOutcome,
     },
+    /// The progress and the end of a [`PortalRequest::PublishTheme`] (Round C, THEM-05): one event for each step the service enters and
+    /// one for how it ended, in the order of [`PublishStageView`]. Appended after [`PortalEvent::ExportResult`].
+    Publish(PublishStageView),
 }
 
 /// How a [`PortalRequest::ExportTheme`] ended.
@@ -742,6 +765,53 @@ pub enum ExportOutcome {
     /// Nothing was written: the folder is not a theme of the library, the destination is not usable, or the archive could not be
     /// written (the partial file is removed).
     Failed,
+}
+
+/// Where a theme that is being published is, and how the publish ended (the lines of the legacy Theme Sharing dialog). The stages up to
+/// [`PublishStageView::Uploading`] are steps; the rest end the publish.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum PublishStageView {
+    /// The service took the request.
+    Preparing,
+    /// The daily upload limit is being checked.
+    Checking,
+    /// The theme is being compressed into the temporary archive.
+    Compressing,
+    /// The size of the archive is being measured (90 MiB at most).
+    Measuring,
+    /// The archive is being checked with the legacy rules (the same as an import).
+    Verifying,
+    /// The archive is being uploaded; `percent` is 0 to 100.
+    Uploading {
+        /// How much of the archive the server has received.
+        percent: u8,
+    },
+    /// The archive was uploaded and is published after the server checked it.
+    Done,
+    /// The server refuses the identity or its daily limit (3 uploads a day): nothing was uploaded.
+    LimitReached,
+    /// The host cannot be reached (no connection, or the secure connection fails): nothing was uploaded.
+    Offline,
+    /// The limit check failed for a reason other than a refusal.
+    CheckFailed,
+    /// The archive could not be written.
+    CompressFailed,
+    /// The archive is larger than the 90 MiB the store takes: nothing was uploaded.
+    TooLarge,
+    /// The archive does not pass the legacy check; the code says which rule it breaks.
+    VerifyFailed(CompatibilityType),
+    /// The upload failed or was answered with an error; `status` is the HTTP status when the server answered one.
+    Failed {
+        /// The status the server answered, when it did.
+        status: Option<u16>,
+    },
+    /// The publish was stopped by [`PortalRequest::CancelPublish`]: nothing is published and the temporary archive is gone.
+    Cancelled,
+    /// The theme was installed from a store and is not published; `premium` tells which one.
+    Blocked {
+        /// `true` for `SucrosePremium.json`, `false` for `SucroseStore.json`.
+        premium: bool,
+    },
 }
 
 /// How a [`PortalRequest::SaveTheme`] ended.
@@ -2405,6 +2475,11 @@ mod tests {
                 folder: String::new(),
                 destination: String::new(),
             },
+            PortalRequest::PublishTheme {
+                folder: String::new(),
+                category: String::new(),
+            },
+            PortalRequest::CancelPublish,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2544,6 +2619,7 @@ mod tests {
                 folder: String::new(),
                 outcome: ExportOutcome::Premium,
             },
+            PortalEvent::Publish(PublishStageView::Preparing),
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -3576,6 +3652,60 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn publish_requests_round_trip() {
+        let request = PortalRequest::PublishTheme {
+            folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            category: "Line Art".to_owned(),
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "PublishTheme");
+        let stop = PortalRequest::CancelPublish;
+        let bytes = postcard::to_stdvec(&stop).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), stop);
+        assert_eq!(stop.kind(), "CancelPublish");
+        // The longest request: a folder name and a category of the most characters of three bytes each.
+        let longest = PortalRequest::PublishTheme {
+            folder: "A".repeat(255),
+            category: "\u{20ac}".repeat(100),
+        };
+        let bytes = postcard::to_stdvec(&longest).expect("encode");
+        assert!(bytes.len() < MAX_FRAME as usize, "{} bytes", bytes.len());
+    }
+
+    #[test]
+    fn publish_stages_round_trip() {
+        for stage in [
+            PublishStageView::Preparing,
+            PublishStageView::Checking,
+            PublishStageView::Compressing,
+            PublishStageView::Measuring,
+            PublishStageView::Verifying,
+            PublishStageView::Uploading { percent: 0 },
+            PublishStageView::Uploading { percent: 100 },
+            PublishStageView::Done,
+            PublishStageView::LimitReached,
+            PublishStageView::Offline,
+            PublishStageView::CheckFailed,
+            PublishStageView::CompressFailed,
+            PublishStageView::TooLarge,
+            PublishStageView::VerifyFailed(CompatibilityType::InvalidFile),
+            PublishStageView::Failed { status: None },
+            PublishStageView::Failed { status: Some(422) },
+            PublishStageView::Cancelled,
+            PublishStageView::Blocked { premium: false },
+            PublishStageView::Blocked { premium: true },
+        ] {
+            let event = PortalEvent::Publish(stage);
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+        // Appended: the stages before the new ones keep their index.
+        assert_eq!(index(&PublishStageView::Preparing), 0);
+        assert_eq!(index(&PublishStageView::Blocked { premium: false }), 15);
     }
 
     #[test]

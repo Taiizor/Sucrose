@@ -30,24 +30,30 @@ use std::{
 use sucrose_core::{
     archive::{CompatibilityType, ExtractCaps, ExtractError, compress_theme, extract_theme, validate_archive},
     author::{
-        COVER_EXTENSIONS, FieldError, PREMIUM_FILE, PREVIEW_EXTENSIONS, ThemeFields, has_extension, increment_version,
-        known_language_code, validate_fields, validate_localization, validate_texts,
+        COVER_EXTENSIONS, FieldError, PREMIUM_FILE, PREVIEW_EXTENSIONS, ThemeFields, file_name_for, has_extension,
+        increment_version, known_language_code, validate_fields, validate_localization, validate_texts,
     },
     guard::{GuardError, GuardLimits, GuardOutcome, KnownFolders, scan_folder},
     library::{check_theme, is_staging, scan},
+    store_marker::STORE_MARKER,
     theme::{INFO_FILE, SucroseInfo, ThemeError, WallpaperType, read_info, write_info},
     version::{LegacyVersion, app_version},
 };
+use sucrose_http::{
+    Client, ErrorKind, HttpError, Progress,
+    soferity::{self, DownloadPostError, UPLOAD_MAX_BYTES, UploadError},
+};
 use sucrose_ipc::portal::{
     CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ExportOutcome, ImportOutcome, MAX_PATH_TEXT,
-    PortalEvent, SaveOutcome, ThemeEditView,
+    PortalEvent, PublishStageView, SaveOutcome, ThemeEditView,
 };
 use sucrose_platform::Thumbnail;
-use sucrose_store::install::install_key;
+use sucrose_store::{SOFERITY, install::install_key};
 
 use crate::{
     library_ops::{Trash, copy_tree_cancellable},
     service::properties::{PropertiesKind, copy_path},
+    store_ops::machine_guid,
     theme_preview::{self, PreviewError, PreviewOutcome},
 };
 
@@ -137,6 +143,16 @@ enum ThemeJob {
         destination: String,
         library: PathBuf,
     },
+    /// Publish the theme `folder` of `library` in the store category `category`.
+    Publish {
+        folder: String,
+        category: String,
+        library: PathBuf,
+        /// `General.UserAgent`, read when the request was accepted.
+        user_agent: String,
+        /// Set by [`ThemeWorker::cancel_publish`]: Stop Upload.
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 /// Where the worker's answers go (the service sends them to the Portal).
@@ -169,6 +185,9 @@ struct State {
     queue: VecDeque<ThemeJob>,
     /// The cancel flag of the create that runs now; none while no create runs, so a cancel that arrives late does nothing.
     running_create: Option<Arc<AtomicBool>>,
+    /// The cancel flag of the publish that waits or runs; none while there is none, so a second publish is refused and a cancel
+    /// that arrives late does nothing.
+    publishing: Option<Arc<AtomicBool>>,
 }
 
 struct Shared {
@@ -197,6 +216,7 @@ pub struct ThemeWorker {
     trash: Arc<Bin>,
     report: Arc<Report>,
     shell: Arc<Shell>,
+    publisher: Arc<Publisher>,
     idle: Duration,
 }
 
@@ -214,14 +234,26 @@ impl ThemeWorker {
                     stopping: false,
                     queue: VecDeque::new(),
                     running_create: None,
+                    publishing: None,
                 }),
                 wake: Condvar::new(),
             }),
             trash,
             report,
             shell: Arc::new(os_shell),
+            publisher: Arc::new(Publisher {
+                uploader: Box::new(|user_agent: &str| Box::new(SystemUploader::new(user_agent)) as Box<dyn Uploader>),
+                temp: std::env::temp_dir(),
+            }),
             idle,
         }
+    }
+
+    /// The same worker with another way to reach the store server and another folder for the temporary archive (tests).
+    #[cfg(test)]
+    fn with_publisher(mut self, uploader: Box<UploaderFactory>, temp: PathBuf) -> Self {
+        self.publisher = Arc::new(Publisher { uploader, temp });
+        self
     }
 
     /// Queues the delete of the theme `folder`; the answer is a [`PortalEvent::ThemeDeleted`]. The caller has checked the
@@ -308,6 +340,49 @@ impl ThemeWorker {
         }
     }
 
+    /// Queues the publish of the theme `folder` of `library` in the store category `category` ([`publish`]); the answers are
+    /// [`PortalEvent::Publish`]. `user_agent` is `General.UserAgent`. One publish runs at a time: a request while one waits or runs is
+    /// refused and logged, and answers nothing (the stages on their way belong to the first one). A full queue or a thread that
+    /// cannot start answers [`PublishStageView::Failed`] at once; a worker that is closing answers nothing.
+    pub fn publish(&self, folder: String, category: String, library: PathBuf, user_agent: String) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = lock(&self.shared);
+            if state.stopping {
+                return;
+            }
+            if state.publishing.is_some() {
+                tracing::warn!("theme publish refused, one is already queued or running");
+                return;
+            }
+            state.publishing = Some(Arc::clone(&cancel));
+        }
+        let job = ThemeJob::Publish {
+            folder,
+            category,
+            library,
+            user_agent,
+            cancel,
+        };
+        match self.queue(job) {
+            Queued::Taken => {}
+            Queued::Refused => {
+                lock(&self.shared).publishing = None;
+                tracing::warn!("theme publish failed, the theme worker cannot take it");
+                (self.report)(PortalEvent::Publish(PublishStageView::Failed { status: None }));
+            }
+            Queued::Closing => lock(&self.shared).publishing = None,
+        }
+    }
+
+    /// Stop Upload: the publish that runs or waits stops at its next check and answers [`PublishStageView::Cancelled`]; inside the
+    /// upload the next chunk is not sent. A publish that already ended is not affected.
+    pub fn cancel_publish(&self) {
+        if let Some(cancel) = &lock(&self.shared).publishing {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Stop Creating: the create that runs and every create that waits stop at their next check and answer
     /// [`CreateStageView::Cancelled`]. A create that already finished is not affected.
     pub fn cancel_create(&self) {
@@ -353,6 +428,10 @@ impl ThemeWorker {
             let mut state = lock(&self.shared);
             state.stopping = true;
             state.queue.clear();
+            // A publish that runs ends at its next check and deletes its temporary archive.
+            if let Some(cancel) = state.publishing.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
         }
         self.shared.wake.notify_all();
     }
@@ -372,10 +451,11 @@ impl ThemeWorker {
         let trash = Arc::clone(&self.trash);
         let report = Arc::clone(&self.report);
         let shell = Arc::clone(&self.shell);
+        let publisher = Arc::clone(&self.publisher);
         let idle = self.idle;
         let spawned = thread::Builder::new()
             .name("theme".to_owned())
-            .spawn(move || run(&shared, &*trash, &*report, &*shell, idle));
+            .spawn(move || run(&shared, &*trash, &*report, &*shell, &publisher, idle));
         match spawned {
             Ok(_) => {
                 state.running = true;
@@ -430,7 +510,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
     }
 }
 
-fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Duration) {
+fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: &Publisher, idle: Duration) {
     let _panic_mark = PanicMark(shared);
     tracing::info!("theme worker started");
     while let Some(job) = next_job(shared, idle) {
@@ -463,6 +543,27 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Durat
                         ExportOutcome::Failed
                     });
                 report(PortalEvent::ExportResult { folder, outcome });
+            }
+            ThemeJob::Publish {
+                folder,
+                category,
+                library,
+                user_agent,
+                cancel,
+            } => {
+                let uploader = (publisher.uploader)(&user_agent);
+                let say = |stage: PublishStageView| report(PortalEvent::Publish(stage));
+                // A panic in one publish answers failed and does not end the worker or leave the dialog waiting; the temporary
+                // archive is deleted while the stack unwinds.
+                if catch_unwind(AssertUnwindSafe(|| {
+                    publish(&folder, &category, &library, &publisher.temp, &*uploader, &cancel, &say);
+                }))
+                .is_err()
+                {
+                    tracing::error!("theme publish failed, the publish panicked");
+                    say(PublishStageView::Failed { status: None });
+                }
+                lock(shared).publishing = None;
             }
             ThemeJob::Import { paths, library } => {
                 let stopping = || lock(shared).stopping;
@@ -699,6 +800,357 @@ pub fn export(folder: &str, destination: &str, library: &Path) -> ExportOutcome 
             tracing::warn!(%folder, %error, "theme export failed, the archive could not be written");
             ExportOutcome::Failed
         }
+    }
+}
+
+/// The steps of a publish that reach the store server: the identity check and the upload ([`soferity::check_upload`] and
+/// [`soferity::post_upload`] in the product; a fake in tests, so no test reaches the real server, D-03).
+pub trait Uploader: Send {
+    /// The daily-limit check: 200 when the server agrees, an error (`Status(422)` for a refusal) when it does not.
+    ///
+    /// # Errors
+    ///
+    /// The error of the request.
+    fn check(&self) -> Result<u16, UploadError>;
+
+    /// Uploads the archive at `path`, sent under `file_name`, to the store category `category`. `progress` gets the bytes sent and the
+    /// size; `cancel` stops the upload between two chunks ([`HttpError::Cancelled`]).
+    ///
+    /// # Errors
+    ///
+    /// The error of the request.
+    fn upload(
+        &self,
+        category: &str,
+        file_name: &str,
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: Progress<'_>,
+    ) -> Result<u16, UploadError>;
+}
+
+/// How the worker makes an [`Uploader`] for one publish; the argument is `General.UserAgent`.
+type UploaderFactory = dyn Fn(&str) -> Box<dyn Uploader> + Send + Sync;
+
+/// What a publish needs besides the library: its way to the server and the folder of the temporary archive.
+struct Publisher {
+    uploader: Box<UploaderFactory>,
+    temp: PathBuf,
+}
+
+/// The real server: one HTTP client of `sucrose-http` and the identity of this computer ([`machine_guid`], never logged).
+struct SystemUploader {
+    client: Client,
+}
+
+impl SystemUploader {
+    fn new(user_agent: &str) -> Self {
+        Self {
+            client: Client::new(Some(user_agent)),
+        }
+    }
+}
+
+impl Uploader for SystemUploader {
+    fn check(&self) -> Result<u16, UploadError> {
+        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
+        soferity::check_upload(&self.client, SOFERITY, guid)
+    }
+
+    fn upload(
+        &self,
+        category: &str,
+        file_name: &str,
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: Progress<'_>,
+    ) -> Result<u16, UploadError> {
+        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
+        soferity::post_upload(
+            &self.client,
+            SOFERITY,
+            guid,
+            category,
+            &app_version().to_string(),
+            file_name,
+            path,
+            cancel,
+            progress,
+        )
+    }
+}
+
+/// How many times the temporary archive of a publish is deleted before the worker gives up, and how long it waits between two tries.
+const DELETE_TRIES: u32 = 20;
+const DELETE_WAIT: Duration = Duration::from_millis(50);
+
+/// The temporary archive of a publish: a file in the temp folder named `<cleaned title>.zip` (a `-2`, `-3` ... suffix when that name is
+/// taken, so a second Sucrose never overwrites it), deleted, with its `.part` file, when this value drops: on every end, a panic too.
+struct TempArchive(PathBuf);
+
+impl TempArchive {
+    /// Claims a free name in `dir` for `name` (which ends in `.zip`).
+    fn claim(dir: &Path, name: &str) -> io::Result<Self> {
+        let stem = name.strip_suffix(".zip").unwrap_or(name);
+        for number in 1..=1000_u32 {
+            let candidate = if number == 1 {
+                name.to_owned()
+            } else {
+                format!("{stem}-{number}.zip")
+            };
+            let path = dir.join(candidate);
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::other("every name for the temporary archive is taken"))
+    }
+}
+
+impl Drop for TempArchive {
+    fn drop(&mut self) {
+        let mut part = self.0.as_os_str().to_owned();
+        part.push(".part");
+        for path in [PathBuf::from(part), self.0.clone()] {
+            // A virus scanner may hold the file for a moment right after it was written: Windows then refuses the delete.
+            for attempt in 0..DELETE_TRIES {
+                match fs::remove_file(&path) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                    Err(error) if attempt + 1 == DELETE_TRIES => {
+                        tracing::warn!(%error, "the temporary archive of a publish could not be deleted");
+                    }
+                    Err(_) => thread::sleep(DELETE_WAIT),
+                }
+            }
+        }
+    }
+}
+
+/// Publishes the theme `folder` of `library` in the store category `category` with the steps of the legacy Theme Sharing dialog, and
+/// says each one through `say`: [`PublishStageView::Preparing`], the daily-limit check, the archive in `temp_dir`, its size (at most
+/// [`UPLOAD_MAX_BYTES`]), its check with the import's rules ([`validate_archive`]), the upload with its percent, and how it ended (the
+/// last stage said is the end: [`PublishStageView::Done`] or one of the refusals). A theme that carries `SucroseStore.json` or
+/// `SucrosePremium.json` is [`PublishStageView::Blocked`] before any step, and a `category` that is not 1 to 100 characters without a
+/// `/` or a folder that is not a theme of the library is [`PublishStageView::Failed`]. `cancel` is looked at between the steps and inside
+/// the upload. The temporary archive is deleted on every end. Nothing is retried, and nothing that is the person's own (title, author,
+/// contact, category) is logged.
+pub fn publish(
+    folder: &str,
+    category: &str,
+    library: &Path,
+    temp_dir: &Path,
+    uploader: &dyn Uploader,
+    cancel: &AtomicBool,
+    say: &dyn Fn(PublishStageView),
+) {
+    publish_within(
+        folder,
+        category,
+        library,
+        temp_dir,
+        uploader,
+        cancel,
+        UPLOAD_MAX_BYTES,
+        say,
+    );
+}
+
+/// [`publish`] with the largest archive it uploads as an argument, so a test can reach the size step without a 90 MiB file.
+#[allow(clippy::too_many_arguments, reason = "the parts of one publish")]
+fn publish_within(
+    folder: &str,
+    category: &str,
+    library: &Path,
+    temp_dir: &Path,
+    uploader: &dyn Uploader,
+    cancel: &AtomicBool,
+    limit: u64,
+    say: &dyn Fn(PublishStageView),
+) {
+    let say_and_log = |stage: PublishStageView| {
+        tracing::info!(stage = ?stage, "publish stage");
+        say(stage);
+    };
+    let end = publish_steps(
+        folder,
+        category,
+        library,
+        temp_dir,
+        uploader,
+        cancel,
+        limit,
+        &say_and_log,
+    );
+    say_and_log(end);
+}
+
+/// The steps of [`publish`]; the stage that ends it is returned and not said.
+#[allow(clippy::too_many_arguments, reason = "the parts of one publish")]
+fn publish_steps(
+    folder: &str,
+    category: &str,
+    library: &Path,
+    temp_dir: &Path,
+    uploader: &dyn Uploader,
+    cancel: &AtomicBool,
+    limit: u64,
+    say: &dyn Fn(PublishStageView),
+) -> PublishStageView {
+    use PublishStageView as Stage;
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let failed = Stage::Failed { status: None };
+    if !is_library_folder(folder) {
+        tracing::info!(%folder, reason = "not a library folder", "theme publish refused");
+        return failed;
+    }
+    let dir = library.join(folder);
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        _ => {
+            tracing::info!(%folder, reason = "not a plain folder", "theme publish refused");
+            return failed;
+        }
+    }
+    // The legacy order: the store mark is looked at first, then the premium mark.
+    if dir.join(STORE_MARKER).exists() {
+        tracing::info!(%folder, reason = "installed from the store", "theme publish refused");
+        return Stage::Blocked { premium: false };
+    }
+    if dir.join(PREMIUM_FILE).exists() {
+        tracing::info!(%folder, reason = "installed from the premium store", "theme publish refused");
+        return Stage::Blocked { premium: true };
+    }
+    let characters = category.encode_utf16().count();
+    if characters == 0 || characters > 100 || category.contains('/') {
+        tracing::info!(%folder, reason = "the category is not one the store takes", "theme publish refused");
+        return failed;
+    }
+    let Ok(info) = read_info(&dir) else {
+        tracing::info!(%folder, reason = "the theme cannot be read", "theme publish refused");
+        return failed;
+    };
+    say(Stage::Preparing);
+    if stopped() {
+        return Stage::Cancelled;
+    }
+
+    say(Stage::Checking);
+    match uploader.check() {
+        Ok(status) => tracing::info!(status, "publish check"),
+        Err(error) => {
+            return match &error {
+                DownloadPostError::Http(http) => {
+                    match http.kind() {
+                        ErrorKind::Status(status) => tracing::info!(status, "publish check"),
+                        kind => tracing::info!(?kind, "publish check failed"),
+                    }
+                    check_end(http)
+                }
+                DownloadPostError::NotSent(reason) => {
+                    tracing::info!(reason, "publish check not sent");
+                    Stage::CheckFailed
+                }
+            };
+        }
+    }
+    if stopped() {
+        return Stage::Cancelled;
+    }
+
+    say(Stage::Compressing);
+    let file_name = format!("{}.zip", file_name_for(&info.title));
+    let archive = match TempArchive::claim(temp_dir, &file_name) {
+        Ok(archive) => archive,
+        Err(error) => {
+            tracing::warn!(%error, "the temporary archive of a publish cannot be made");
+            return Stage::CompressFailed;
+        }
+    };
+    if let Err(error) = compress_theme(&dir, &archive.0) {
+        tracing::warn!(%error, "the archive of a publish could not be written");
+        return Stage::CompressFailed;
+    }
+    if stopped() {
+        return Stage::Cancelled;
+    }
+
+    say(Stage::Measuring);
+    let Ok(size) = fs::metadata(&archive.0).map(|meta| meta.len()) else {
+        return Stage::CompressFailed;
+    };
+    if size > limit {
+        tracing::info!(size, "publish stopped, the archive is larger than the store takes");
+        return Stage::TooLarge;
+    }
+    if stopped() {
+        return Stage::Cancelled;
+    }
+
+    say(Stage::Verifying);
+    let code = validate_archive(&archive.0, &app_version(), &sucrose_platform::file_in_use);
+    if code != CompatibilityType::Pass {
+        tracing::info!(code = %code.legacy_name(), "publish stopped, the archive does not pass the check");
+        return Stage::VerifyFailed(code);
+    }
+    if stopped() {
+        return Stage::Cancelled;
+    }
+
+    say(Stage::Uploading { percent: 0 });
+    let mut last = 0_u8;
+    let mut progress = |sent: u64, total: Option<u64>| {
+        let percent = match total {
+            Some(total) if total > 0 => {
+                u8::try_from((u128::from(sent) * 100 / u128::from(total)).min(100)).unwrap_or(100)
+            }
+            _ => 0,
+        };
+        if percent != last {
+            last = percent;
+            say(Stage::Uploading { percent });
+        }
+    };
+    match uploader.upload(category, &file_name, &archive.0, cancel, &mut progress) {
+        Ok(status) => {
+            tracing::info!(status, "publish upload");
+            Stage::Done
+        }
+        Err(error) => match &error {
+            DownloadPostError::Http(http) => {
+                match http.kind() {
+                    ErrorKind::Status(status) => tracing::info!(status, "publish upload"),
+                    kind => tracing::info!(?kind, "publish upload failed"),
+                }
+                upload_end(http)
+            }
+            DownloadPostError::NotSent(reason) => {
+                tracing::info!(reason, "publish upload not sent");
+                failed
+            }
+        },
+    }
+}
+
+/// How a limit check that did not succeed ends the publish: a refusal by the server is the daily limit (legacy), a host that cannot be
+/// reached is offline, anything else is a failed check.
+fn check_end(error: &HttpError) -> PublishStageView {
+    match error.kind() {
+        ErrorKind::Status(_) => PublishStageView::LimitReached,
+        ErrorKind::Unreachable => PublishStageView::Offline,
+        _ => PublishStageView::CheckFailed,
+    }
+}
+
+/// How an upload that did not succeed ends the publish.
+fn upload_end(error: &HttpError) -> PublishStageView {
+    match error.kind() {
+        ErrorKind::Cancelled => PublishStageView::Cancelled,
+        ErrorKind::Status(status) => PublishStageView::Failed { status: Some(status) },
+        ErrorKind::Unreachable => PublishStageView::Offline,
+        _ => PublishStageView::Failed { status: None },
     }
 }
 
@@ -1345,7 +1797,7 @@ fn create_theme(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, atomic::AtomicU32};
 
     use sucrose_core::{
         guard::{GuardRefusal, KnownFolder},
@@ -3542,6 +3994,496 @@ mod tests {
                 },
             ]
         );
+        worker.stop();
+    }
+
+    /// What the fake store server did, in order.
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A server that answers as it is told: `check` and `upload` are its answers, the archive is looked at while it is uploaded.
+    struct FakeUploader {
+        calls: Calls,
+        check: Result<u16, UploadError>,
+        upload: Result<u16, UploadError>,
+        /// Whether the upload waits for Stop Upload (and then fails with a stop) instead of answering.
+        hold: bool,
+        /// Set when the upload starts.
+        started: Arc<AtomicBool>,
+        /// Whether the upload panics.
+        panics: bool,
+    }
+
+    impl FakeUploader {
+        fn answering(check: Result<u16, UploadError>, upload: Result<u16, UploadError>) -> (Self, Calls) {
+            let calls = Calls::default();
+            (
+                Self {
+                    calls: Arc::clone(&calls),
+                    check,
+                    upload,
+                    hold: false,
+                    started: Arc::new(AtomicBool::new(false)),
+                    panics: false,
+                },
+                calls,
+            )
+        }
+
+        fn accepting() -> (Self, Calls) {
+            Self::answering(Ok(200), Ok(200))
+        }
+    }
+
+    impl Uploader for FakeUploader {
+        fn check(&self) -> Result<u16, UploadError> {
+            self.calls.lock().expect("calls").push("check".to_owned());
+            self.check.clone()
+        }
+
+        fn upload(
+            &self,
+            category: &str,
+            file_name: &str,
+            path: &Path,
+            cancel: &AtomicBool,
+            progress: Progress<'_>,
+        ) -> Result<u16, UploadError> {
+            let size = fs::metadata(path)
+                .expect("the archive exists while it is uploaded")
+                .len();
+            let passes = validate_archive(path, &app_version(), &|_| false) == CompatibilityType::Pass;
+            self.calls.lock().expect("calls").push(format!(
+                "upload category={category} file={file_name} archive_ok={passes}"
+            ));
+            self.started.store(true, Ordering::SeqCst);
+            assert!(!self.panics, "the fake server panics");
+            for step in 1..=4 {
+                if self.hold {
+                    while !cancel.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(DownloadPostError::Http(HttpError::Cancelled));
+                }
+                progress(size * step / 4, Some(size));
+            }
+            self.upload.clone()
+        }
+    }
+
+    /// Runs one publish and returns the stages it said.
+    fn run_publish(
+        library: &Path,
+        folder: &str,
+        temp: &Path,
+        uploader: &dyn Uploader,
+        cancel: &AtomicBool,
+    ) -> Vec<PublishStageView> {
+        let stages = Mutex::new(Vec::new());
+        publish(folder, "Anime", library, temp, uploader, cancel, &|stage| {
+            stages.lock().expect("stages").push(stage);
+        });
+        stages.into_inner().expect("stages")
+    }
+
+    /// Whether the temp folder holds no file. Windows lists a file that was deleted while a virus scanner still holds it until the
+    /// scanner lets go, so the folder is looked at again for a few seconds before the answer is no.
+    fn nothing_left(temp: &Path) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_dir(temp).expect("the temp folder").next().is_none() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn theme_ops_publish_runs_the_legacy_steps_in_order() {
+        let scratch = Scratch::new("publish-steps");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        fs::create_dir_all(scratch.path("Temp")).expect("the temp folder");
+        let (uploader, calls) = FakeUploader::accepting();
+
+        let stages = run_publish(
+            &library,
+            "Rain",
+            &scratch.path("Temp"),
+            &uploader,
+            &AtomicBool::new(false),
+        );
+
+        assert_eq!(
+            stages,
+            [
+                PublishStageView::Preparing,
+                PublishStageView::Checking,
+                PublishStageView::Compressing,
+                PublishStageView::Measuring,
+                PublishStageView::Verifying,
+                PublishStageView::Uploading { percent: 0 },
+                PublishStageView::Uploading { percent: 25 },
+                PublishStageView::Uploading { percent: 50 },
+                PublishStageView::Uploading { percent: 75 },
+                PublishStageView::Uploading { percent: 100 },
+                PublishStageView::Done,
+            ]
+        );
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            [
+                "check".to_owned(),
+                "upload category=Anime file=Old title.zip archive_ok=true".to_owned()
+            ],
+            "the check comes before the upload, the archive passes the import's check and is named after the cleaned title"
+        );
+        assert!(nothing_left(&scratch.path("Temp")), "the temporary archive is deleted");
+        assert!(library.join("Rain").join(INFO_FILE).is_file(), "the theme is untouched");
+    }
+
+    #[test]
+    fn theme_ops_publish_refuses_store_and_premium_themes() {
+        let scratch = Scratch::new("publish-blocked");
+        let library = scratch.path("Library");
+        fs::create_dir_all(scratch.path("Temp")).expect("the temp folder");
+        let store = theme_to_export(&library, "FromStore");
+        let premium = theme_to_export(&library, "FromPremium");
+        let both = theme_to_export(&library, "Both");
+        // The legacy marker is an empty file; the Rust one holds the store identity.
+        fs::write(store.join(STORE_MARKER), b"").expect("a legacy marker");
+        fs::write(both.join(STORE_MARKER), b"{\"Category\":\"Anime\"}").expect("a marker with content");
+        for dir in [&premium, &both] {
+            fs::write(dir.join(PREMIUM_FILE), b"{}").expect("the premium mark");
+        }
+        let (uploader, calls) = FakeUploader::accepting();
+
+        for (folder, premium) in [("FromStore", false), ("FromPremium", true), ("Both", false)] {
+            assert_eq!(
+                run_publish(
+                    &library,
+                    folder,
+                    &scratch.path("Temp"),
+                    &uploader,
+                    &AtomicBool::new(false)
+                ),
+                [PublishStageView::Blocked { premium }],
+                "{folder}: the store mark is looked at first, as legacy"
+            );
+        }
+        assert!(calls.lock().expect("calls").is_empty(), "the server was not asked");
+        assert!(nothing_left(&scratch.path("Temp")));
+
+        // A folder that is not a theme of the library, and a category the store cannot take, are failures that ask nothing.
+        for folder in ["Missing", "..", "a/b"] {
+            assert_eq!(
+                run_publish(
+                    &library,
+                    folder,
+                    &scratch.path("Temp"),
+                    &uploader,
+                    &AtomicBool::new(false)
+                ),
+                [PublishStageView::Failed { status: None }],
+                "{folder}"
+            );
+        }
+        theme_to_export(&library, "Plain");
+        for category in ["", "a/b", &"c".repeat(101)] {
+            let stages = Mutex::new(Vec::new());
+            publish(
+                "Plain",
+                category,
+                &library,
+                &scratch.path("Temp"),
+                &uploader,
+                &AtomicBool::new(false),
+                &|stage| stages.lock().expect("stages").push(stage),
+            );
+            assert_eq!(
+                *stages.lock().expect("stages"),
+                [PublishStageView::Failed { status: None }],
+                "category {category:?}"
+            );
+        }
+        assert!(
+            calls.lock().expect("calls").is_empty(),
+            "the server was still not asked"
+        );
+    }
+
+    #[test]
+    fn theme_ops_publish_too_large_stops_before_the_upload() {
+        let scratch = Scratch::new("publish-large");
+        let library = scratch.path("Library");
+        let dir = theme_to_export(&library, "Big");
+        // Bytes that do not compress, so the archive is about as large as the file.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let noise: Vec<u8> = (0..40_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect();
+        fs::write(dir.join("noise.bin"), noise).expect("incompressible bytes");
+        fs::create_dir_all(scratch.path("Temp")).expect("the temp folder");
+        let (uploader, calls) = FakeUploader::accepting();
+        let stages = Mutex::new(Vec::new());
+
+        publish_within(
+            "Big",
+            "Anime",
+            &library,
+            &scratch.path("Temp"),
+            &uploader,
+            &AtomicBool::new(false),
+            20_000,
+            &|stage| stages.lock().expect("stages").push(stage),
+        );
+
+        assert_eq!(
+            *stages.lock().expect("stages"),
+            [
+                PublishStageView::Preparing,
+                PublishStageView::Checking,
+                PublishStageView::Compressing,
+                PublishStageView::Measuring,
+                PublishStageView::TooLarge
+            ]
+        );
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            ["check".to_owned()],
+            "nothing was uploaded"
+        );
+        assert!(
+            nothing_left(&scratch.path("Temp")),
+            "the archive that was too large is deleted"
+        );
+        assert_eq!(UPLOAD_MAX_BYTES, 90 * 1024 * 1024, "the limit of the legacy dialog");
+    }
+
+    #[test]
+    fn theme_ops_publish_deletes_the_temporary_archive_in_every_case() {
+        let scratch = Scratch::new("publish-temp");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        let old = theme_to_export(&library, "Old");
+        let text = fs::read_to_string(old.join(INFO_FILE)).expect("the description");
+        fs::write(
+            old.join(INFO_FILE),
+            text.replace("\"AppVersion\": \"1.0.0.0\"", "\"AppVersion\": \"99.0.0.0\""),
+        )
+        .expect("a theme made for a newer app");
+        let temp = scratch.path("Temp");
+        fs::create_dir_all(&temp).expect("the temp folder");
+        let status = |code: u16| DownloadPostError::Http(HttpError::Status(code));
+        let unreachable = || DownloadPostError::Http(HttpError::Unreachable("down".to_owned()));
+
+        let cases: Vec<(&str, FakeUploader, PublishStageView)> = vec![
+            ("done", FakeUploader::accepting().0, PublishStageView::Done),
+            (
+                "limit",
+                FakeUploader::answering(Err(status(422)), Ok(200)).0,
+                PublishStageView::LimitReached,
+            ),
+            (
+                "offline at the check",
+                FakeUploader::answering(Err(unreachable()), Ok(200)).0,
+                PublishStageView::Offline,
+            ),
+            (
+                "failed check",
+                FakeUploader::answering(Err(DownloadPostError::NotSent("identity")), Ok(200)).0,
+                PublishStageView::CheckFailed,
+            ),
+            (
+                "an error status",
+                FakeUploader::answering(Ok(200), Err(status(500))).0,
+                PublishStageView::Failed { status: Some(500) },
+            ),
+            (
+                "offline at the upload",
+                FakeUploader::answering(Ok(200), Err(unreachable())).0,
+                PublishStageView::Offline,
+            ),
+            (
+                "an upload that was not sent",
+                FakeUploader::answering(Ok(200), Err(DownloadPostError::NotSent("file"))).0,
+                PublishStageView::Failed { status: None },
+            ),
+        ];
+        for (name, uploader, end) in cases {
+            let stages = run_publish(&library, "Rain", &temp, &uploader, &AtomicBool::new(false));
+            assert_eq!(stages.last(), Some(&end), "{name}: {stages:?}");
+            assert!(nothing_left(&temp), "{name}: the temporary archive is deleted");
+        }
+
+        // The archive of a theme made for a newer app does not pass the import's check: the end names the code.
+        let (uploader, calls) = FakeUploader::accepting();
+        let stages = run_publish(&library, "Old", &temp, &uploader, &AtomicBool::new(false));
+        assert_eq!(
+            stages.last(),
+            Some(&PublishStageView::VerifyFailed(CompatibilityType::AppVersion)),
+            "{stages:?}"
+        );
+        assert!(
+            !calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .any(|call| call.starts_with("upload"))
+        );
+        assert!(nothing_left(&temp), "a failed check deletes the archive");
+
+        // A stop, before the work and inside the upload.
+        let (uploader, _) = FakeUploader::accepting();
+        let stages = run_publish(&library, "Rain", &temp, &uploader, &AtomicBool::new(true));
+        assert_eq!(stages, [PublishStageView::Preparing, PublishStageView::Cancelled]);
+        let cancel = AtomicBool::new(false);
+        let stages = Mutex::new(Vec::new());
+        publish("Rain", "Anime", &library, &temp, &uploader, &cancel, &|stage| {
+            if stage == (PublishStageView::Uploading { percent: 0 }) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            stages.lock().expect("stages").push(stage);
+        });
+        assert_eq!(
+            stages.lock().expect("stages").last(),
+            Some(&PublishStageView::Cancelled)
+        );
+        assert!(nothing_left(&temp), "Stop Upload deletes the archive");
+
+        // A name that is taken gets a suffix, and a panic deletes the archive as the stack unwinds.
+        fs::write(temp.join("Old title.zip"), b"someone else's file").expect("a file of another program");
+        let (mut panicking, _) = FakeUploader::accepting();
+        panicking.panics = true;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            run_publish(&library, "Rain", &temp, &panicking, &AtomicBool::new(false))
+        }));
+        assert!(result.is_err(), "the fake server panicked");
+        assert_eq!(
+            fs::read(temp.join("Old title.zip")).expect("the other file"),
+            b"someone else's file",
+            "a file that was there is never overwritten"
+        );
+        assert_eq!(
+            fs::read_dir(&temp).expect("temp").count(),
+            1,
+            "only the other file is left"
+        );
+    }
+
+    #[test]
+    fn theme_ops_publish_cancel_reports_cancelled() {
+        let scratch = Scratch::new("publish-cancel");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        let temp = scratch.path("Temp");
+        fs::create_dir_all(&temp).expect("the temp folder");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let worker = ThemeWorker::new(
+            Arc::new(FakeBin::new(&scratch, false)),
+            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+        )
+        .with_publisher(
+            Box::new(|_| {
+                let (mut uploader, _) = FakeUploader::accepting();
+                uploader.hold = true;
+                Box::new(uploader)
+            }),
+            temp.clone(),
+        );
+
+        worker.publish("Rain".to_owned(), "Anime".to_owned(), library, String::new());
+        wait_until("the upload to start", || {
+            seen.lock()
+                .expect("readable")
+                .contains(&PortalEvent::Publish(PublishStageView::Uploading { percent: 0 }))
+        });
+        worker.cancel_publish();
+        wait_until("the end", || {
+            seen.lock().expect("readable").last() == Some(&PortalEvent::Publish(PublishStageView::Cancelled))
+        });
+
+        assert!(nothing_left(&temp), "Stop Upload deleted the archive");
+        worker.stop();
+    }
+
+    #[test]
+    fn theme_ops_a_second_publish_while_one_runs_is_refused() {
+        let scratch = Scratch::new("publish-second");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        let temp = scratch.path("Temp");
+        fs::create_dir_all(&temp).expect("the temp folder");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let made = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&made);
+        let worker = ThemeWorker::new(
+            Arc::new(FakeBin::new(&scratch, false)),
+            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+        )
+        .with_publisher(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let (mut uploader, _) = FakeUploader::accepting();
+                uploader.hold = true;
+                Box::new(uploader)
+            }),
+            temp.clone(),
+        );
+
+        worker.publish("Rain".to_owned(), "Anime".to_owned(), library.clone(), String::new());
+        // Refused while the first waits or runs: the same theme, or another one.
+        worker.publish("Rain".to_owned(), "Anime".to_owned(), library.clone(), String::new());
+        wait_until("the upload to start", || {
+            seen.lock()
+                .expect("readable")
+                .contains(&PortalEvent::Publish(PublishStageView::Uploading { percent: 0 }))
+        });
+        worker.publish("Other".to_owned(), "Sky".to_owned(), library.clone(), String::new());
+        worker.cancel_publish();
+        wait_until("the end", || {
+            seen.lock().expect("readable").last() == Some(&PortalEvent::Publish(PublishStageView::Cancelled))
+        });
+        wait_until("the worker to be free", || lock(&worker.shared).publishing.is_none());
+
+        let events = seen.lock().expect("readable").clone();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| **event == PortalEvent::Publish(PublishStageView::Preparing))
+                .count(),
+            1,
+            "one publish ran: {events:?}"
+        );
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            1,
+            "one server was made, for the first publish"
+        );
+
+        // After it ended, a publish is taken again.
+        worker.publish("Rain".to_owned(), "Anime".to_owned(), library, String::new());
+        wait_until("the second run", || made.load(Ordering::SeqCst) == 2);
+        worker.cancel_publish();
+        wait_until("the second end", || {
+            seen.lock()
+                .expect("readable")
+                .iter()
+                .filter(|event| **event == PortalEvent::Publish(PublishStageView::Cancelled))
+                .count()
+                == 2
+        });
         worker.stop();
     }
 }
