@@ -1561,6 +1561,15 @@ pub enum SettingChange {
     /// Reset Cycle List: nothing is excluded any more (an empty list writes nothing). Appended after
     /// [`SettingChange::CyclingExclude`].
     CyclingResetList,
+    /// Discord Rich Presence on or off (`Hook.DiscordConnect`, Round D, SVC-02): the Discord module starts or stops at once.
+    /// Appended after [`SettingChange::CyclingResetList`].
+    DiscordConnect(bool),
+    /// Connection Refresh on or off (`Hook.DiscordRefreshConnect`): the presence is sent again every interval. Appended after
+    /// [`SettingChange::DiscordConnect`].
+    DiscordRefresh(bool),
+    /// Seconds between two refreshes (`Hook.DiscordRefreshDelay`), clamped to 60..=3600. Appended after
+    /// [`SettingChange::DiscordRefresh`].
+    DiscordDelay(u32),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -1830,6 +1839,12 @@ pub struct PortalSettings {
     /// The folders cycling skips (`Cycling.Exclusion`), at most [`MAX_CYCLING_EXCLUSION`] names of at most
     /// [`MAX_CYCLING_FOLDER`] bytes. Appended after `cycling_monitors`.
     pub cycling_exclusion: Vec<String>,
+    /// Whether the Discord presence is on (`Hook.DiscordConnect`; Round D, SVC-02). Appended after `cycling_exclusion`.
+    pub discord_connect: bool,
+    /// Whether the presence is sent again every interval (`Hook.DiscordRefreshConnect`). Appended after `discord_connect`.
+    pub discord_refresh: bool,
+    /// Seconds between two refreshes (`Hook.DiscordRefreshDelay`), 60..=3600. Appended after `discord_refresh`.
+    pub discord_delay: u32,
 }
 
 impl Default for PortalSettings {
@@ -1900,6 +1915,9 @@ impl Default for PortalSettings {
             cycling_mode: TransitionCycleType::default(),
             cycling_monitors: CycleMonitorType::default(),
             cycling_exclusion: Vec::new(),
+            discord_connect: true,
+            discord_refresh: true,
+            discord_delay: 60,
         }
     }
 }
@@ -1978,6 +1996,9 @@ impl PortalSettings {
                 }
             }
             SettingChange::CyclingResetList => self.cycling_exclusion.clear(),
+            SettingChange::DiscordConnect(value) => self.discord_connect = *value,
+            SettingChange::DiscordRefresh(value) => self.discord_refresh = *value,
+            SettingChange::DiscordDelay(value) => self.discord_delay = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -4223,6 +4244,40 @@ mod tests {
         let limit = usize::try_from(MAX_FRAME / 2).expect("the limit fits");
         assert!(bytes.len() < limit, "{} bytes", bytes.len());
         assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), welcome);
+    }
+
+    #[test]
+    fn round_d_discord_messages_round_trip() {
+        let changes = [
+            SettingChange::DiscordConnect(false),
+            SettingChange::DiscordRefresh(false),
+            SettingChange::DiscordDelay(3600),
+        ];
+        for change in &changes {
+            let request = PortalRequest::Change(change.clone());
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+            assert_eq!(request.kind(), "Change");
+            let event = PortalEvent::Changed(change.clone());
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+
+        // The view starts with the legacy defaults, and each change sets exactly its own field.
+        let mut shown = PortalSettings::default();
+        assert!(shown.discord_connect && shown.discord_refresh && shown.discord_delay == 60);
+        for change in &changes {
+            shown.apply(change);
+        }
+        assert_eq!(
+            shown,
+            PortalSettings {
+                discord_connect: false,
+                discord_refresh: false,
+                discord_delay: 3600,
+                ..PortalSettings::default()
+            }
+        );
     }
 
     #[test]

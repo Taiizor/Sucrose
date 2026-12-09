@@ -368,6 +368,8 @@
 "Portal.OtherSettingPage.InstallationId.NewTitle": "Make a new installation ID?"
 "Portal.OtherSettingPage.InstallationId.NewBody": "Sucrose will use a new random ID from now on. What was sent before stays with the old ID and can no longer be linked to this installation."
 "Portal.OtherSettingPage.InstallationId.Keep": "Keep Current ID"
+# Round D (05-66): the hint under the Discord rows of the Other page (SVC-02, D-34).
+"Portal.OtherSettingPage.DiscordHook.Hint": "Sucrose never shows your theme names on Discord."
 # Round D (05-61): the crash dialog of the Portal, a separate process (SVC-05, D-31). Its window title, its details lines and Close are the legacy Watchdog keys.
 "Portal.Crash.Title": "Sucrose stopped working."
 "Portal.Crash.Body": "Sucrose ran into an unexpected problem and had to close."

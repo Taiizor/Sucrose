@@ -165,9 +165,16 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
             check_cycling_folder(&folder, excluded)?;
             SettingChange::CyclingExclude { folder, excluded }
         }
+        SettingChange::DiscordDelay(value) => {
+            SettingChange::DiscordDelay(value.clamp(MIN_DISCORD_DELAY, MAX_DISCORD_DELAY))
+        }
         other => other,
     })
 }
+
+/// The shortest and the longest refresh interval of the Discord presence in seconds (legacy `DiscordRefreshDelay`).
+const MIN_DISCORD_DELAY: u32 = 60;
+const MAX_DISCORD_DELAY: u32 = 3600;
 
 /// The shortest and the longest interval of cycling in seconds (legacy `TransitionTime`).
 const MIN_CYCLING_TIME: u32 = 10;
@@ -543,6 +550,9 @@ fn write(settings: &mut Settings, change: &SettingChange) {
             }
         }
         SettingChange::CyclingResetList => settings.cycling.exclusion.clear(),
+        SettingChange::DiscordConnect(value) => settings.hook.discord_connect = *value,
+        SettingChange::DiscordRefresh(value) => settings.hook.discord_refresh_connect = *value,
+        SettingChange::DiscordDelay(value) => settings.hook.discord_refresh_delay = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -684,6 +694,9 @@ fn view_of(settings: &Settings) -> PortalSettings {
             .take(MAX_CYCLING_EXCLUSION)
             .cloned()
             .collect(),
+        discord_connect: settings.hook.discord_connect,
+        discord_refresh: settings.hook.discord_refresh_connect,
+        discord_delay: settings.hook.discord_refresh_delay,
     }
 }
 
@@ -1596,6 +1609,31 @@ mod tests {
         let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
         let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
         assert_eq!(json["Engine"]["AllowInvalidCertificates"], true);
+    }
+
+    #[test]
+    fn discord_changes_clamp_the_interval_and_are_stored_under_the_legacy_hook_keys() {
+        let scratch = Scratch::new("discord");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert!(shown.discord_connect && shown.discord_refresh && shown.discord_delay == 60);
+
+        for (sent, stored) in [(0, 60), (59, 60), (600, 600), (3600, 3600), (100_000, 3600)] {
+            assert_eq!(
+                host.apply(SettingChange::DiscordDelay(sent)),
+                Ok(SettingChange::DiscordDelay(stored))
+            );
+            assert_eq!(host.view().discord_delay, stored);
+        }
+        host.apply(SettingChange::DiscordConnect(false)).expect("stored");
+        host.apply(SettingChange::DiscordRefresh(false)).expect("stored");
+        let shown = host.view();
+        assert!(!shown.discord_connect && !shown.discord_refresh);
+        let file = scratch.0.join(sucrose_config::store::SETTINGS_FILE);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).expect("the file exists")).expect("JSON");
+        assert_eq!(json["Hook"]["DiscordConnect"], false);
+        assert_eq!(json["Hook"]["DiscordRefreshConnect"], false);
+        assert_eq!(json["Hook"]["DiscordRefreshDelay"], 3600);
     }
 
     #[test]

@@ -18,8 +18,8 @@ use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuntimeState, SettingCh
 
 use super::{
     row::{
-        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, PortField, SettingRow, choice_select, control_state,
-        footer_line, label_text, on_choice, select_box, show_choice,
+        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, PortField, SettingRow, choice_select,
+        control_state, footer_line, label_text, on_choice, select_box, show_choice,
     },
     wallpaper::info_alert,
 };
@@ -63,6 +63,9 @@ pub fn open_devtools_state(running: &[(String, EngineType)]) -> DevToolsState {
 
 /// The most characters the Internet Agent field shows (the maximum length of the legacy field, UI-SPEC E2).
 pub const AGENT_MAX_CHARS: usize = 100;
+
+/// The shortest and the longest Discord refresh interval in seconds (legacy `DiscordRefreshDelay`).
+const DISCORD_DELAY: (u32, u32) = (60, 3600);
 
 /// What the Internet Agent field shows for `value`, the `User-Agent` of Sucrose's own HTTP requests: a value of at most
 /// [`AGENT_MAX_CHARS`] characters as it is, a longer one cut to its first `AGENT_MAX_CHARS - 1` characters and an ellipsis
@@ -126,6 +129,8 @@ pub struct OtherPage {
     chosen: Option<String>,
     /// The Debugging Port field.
     port: PortField,
+    /// The Discord Refresh Interval field (60..=3600 seconds).
+    discord_delay: NumberField,
     /// The read-only Internet Agent field.
     agent: Entity<InputState>,
     /// The read-only Installation ID field (D-43).
@@ -171,6 +176,7 @@ impl OtherPage {
             cx.notify();
         });
         let port = PortField::new(window, cx);
+        let discord_delay = NumberField::new(DISCORD_DELAY.0, DISCORD_DELAY.1, window, cx);
         let agent = cx.new(|cx| InputState::new(window, cx));
         let installation_id = cx.new(|cx| InputState::new(window, cx));
         // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
@@ -179,6 +185,15 @@ impl OtherPage {
                 this.commit_port(window, cx);
             }
         });
+        let delay_commit = cx.subscribe_in(
+            &discord_delay.state,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_delay(window, cx);
+                }
+            },
+        );
         Self {
             link,
             settings: None,
@@ -187,10 +202,11 @@ impl OtherPage {
             screens,
             chosen: None,
             port,
+            discord_delay,
             agent,
             installation_id,
             clipboard: system_clipboard(),
-            _subscriptions: vec![subscription, port_commit],
+            _subscriptions: vec![subscription, port_commit, delay_commit],
         }
     }
 
@@ -207,6 +223,7 @@ impl OtherPage {
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
         self.port.show(settings.developer_port, window, cx);
+        self.discord_delay.show(settings.discord_delay, window, cx);
         let shown = SharedString::from(internet_agent_display(&settings.user_agent));
         self.agent.update(cx, |state, cx| state.set_value(shown, window, cx));
         self.show_installation_id(&settings.installation_id, window, cx);
@@ -225,6 +242,7 @@ impl OtherPage {
     pub fn replace_settings(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(settings.clone());
         self.show_installation_id(&settings.installation_id, window, cx);
+        self.discord_delay.show(settings.discord_delay, window, cx);
         cx.notify();
     }
 
@@ -251,6 +269,9 @@ impl OtherPage {
         if matches!(change, SettingChange::DeveloperPort(_)) {
             self.port.show(settings.developer_port, window, cx);
         }
+        if matches!(change, SettingChange::DiscordDelay(_)) {
+            self.discord_delay.show(settings.discord_delay, window, cx);
+        }
         cx.notify();
     }
 
@@ -266,6 +287,22 @@ impl OtherPage {
         if let Some(port) = self.port.commit(previous, window, cx) {
             self.link
                 .send(PortalRequest::Change(SettingChange::DeveloperPort(port)));
+        }
+    }
+
+    /// Commits the Refresh Interval field: the clamped value is shown and sent when it differs from the stored one; an empty
+    /// field reverts, and so does a field that is disabled (Discord or its refresh is off).
+    fn commit_delay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let previous = settings.discord_delay;
+        let active = settings.discord_connect && settings.discord_refresh;
+        if self.state() != ControlState::Enabled || !active {
+            self.discord_delay.show(previous, window, cx);
+            return;
+        }
+        if let Some(delay) = self.discord_delay.commit(previous, window, cx) {
+            self.link
+                .send(PortalRequest::Change(SettingChange::DiscordDelay(delay)));
         }
     }
 
@@ -419,6 +456,81 @@ impl OtherPage {
             self.link
                 .send(PortalRequest::Change(data_change(settings, statistics, value)));
         }
+    }
+
+    /// A switch of the Hook group: it shows `checked`, is disabled while `off` (or the service is unreachable) and sends the
+    /// change `make` builds from its new value. The view tests find it by `id`.
+    fn hook_switch(
+        &self,
+        id: &'static str,
+        checked: bool,
+        off: bool,
+        label: SharedString,
+        make: fn(bool) -> SettingChange,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div().flex_none().debug_selector(move || id.to_owned()).child(
+            Switch::new(id)
+                .checked(checked)
+                .disabled(self.state().disabled() || off)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, value: &bool, _, _| {
+                    if this.state() == ControlState::Enabled {
+                        this.link.send(PortalRequest::Change(make(*value)));
+                    }
+                })),
+        )
+    }
+
+    /// The Hook group (SVC-02, UI-04): Discord with Connection Refresh and Refresh Interval in its footer and the hint that no
+    /// theme name is ever shown. Refresh waits for Discord, and the interval for both switches.
+    fn hook_group(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (connect, refresh) = self.settings.as_ref().map_or((false, false), |settings| {
+            (settings.discord_connect, settings.discord_refresh)
+        });
+        let both = connect && refresh;
+        let row = SettingRow::new(
+            tr("Portal.OtherSettingPage.DiscordHook"),
+            Some(tr("Portal.OtherSettingPage.DiscordHook.Description")),
+        )
+        .control(
+            self.hook_switch(
+                "discord-connect",
+                connect,
+                false,
+                label_text("Portal.OtherSettingPage.DiscordHook"),
+                SettingChange::DiscordConnect,
+                cx,
+            ),
+            40.,
+        )
+        .footer(footer_line(
+            label_text("Portal.OtherSettingPage.DiscordHook.DiscordRefresh"),
+            self.hook_switch(
+                "discord-refresh",
+                refresh,
+                !connect,
+                label_text("Portal.OtherSettingPage.DiscordHook.DiscordRefresh"),
+                SettingChange::DiscordRefresh,
+                cx,
+            ),
+        ))
+        .footer(footer_line(
+            label_text("Portal.OtherSettingPage.DiscordHook.DiscordDelay"),
+            div()
+                .w(px(NUMBER_WIDTH))
+                .debug_selector(|| "discord-delay".to_owned())
+                .child(Input::new(&self.discord_delay.state).disabled(self.state().disabled() || !both)),
+        ))
+        .footer(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("Portal.OtherSettingPage.DiscordHook.Hint")),
+        )
+        .state(self.state())
+        .build(cx);
+        super::group(tr("Portal.Area.Hook"), vec![row])
     }
 
     /// Puts the installation ID on the clipboard and says so.
@@ -601,7 +713,12 @@ impl Render for OtherPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::column(
             "settings-other",
-            vec![self.data_group(cx), self.priority_group(cx), self.developer_group(cx)],
+            vec![
+                self.data_group(cx),
+                self.hook_group(cx),
+                self.priority_group(cx),
+                self.developer_group(cx),
+            ],
         )
     }
 }
@@ -612,6 +729,9 @@ pub const KEYS: &[&str] = &[
     "Portal.OtherSettingPage.ReportData",
     "Portal.OtherSettingPage.StatisticsData",
     "Portal.OtherSettingPage.InstallationId",
+    "Portal.OtherSettingPage.DiscordHook",
+    "Portal.OtherSettingPage.DiscordHook.DiscordRefresh",
+    "Portal.OtherSettingPage.DiscordHook.DiscordDelay",
     "Portal.OtherSettingPage.Agent",
     "Portal.OtherSettingPage.Developer",
     "Portal.OtherSettingPage.Developer.DeveloperMode",
@@ -1028,6 +1148,83 @@ mod tests {
             window.debug_bounds("data-statistics").is_none() && window.debug_bounds("data-report").is_none(),
             "loading: no switch yet"
         );
+    }
+
+    /// The setting changes `queue` holds.
+    fn changes(queue: &crossbeam_channel::Receiver<sucrose_ipc::portal::PortalRequest>) -> Vec<SettingChange> {
+        queue
+            .try_iter()
+            .filter_map(|request| match request {
+                sucrose_ipc::portal::PortalRequest::Change(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn other_hook_rows_save_discord_refresh_and_the_interval(cx: &mut gpui_kit::TestAppContext) {
+        let stored = PortalSettings {
+            discord_connect: true,
+            discord_refresh: true,
+            discord_delay: 120,
+            ..settings()
+        };
+        let (page, window, queue, _copied) = data_page(cx, &stored, true);
+
+        // Both switches save their change under their own setting.
+        press(window, "discord-refresh");
+        assert_eq!(changes(&queue), [SettingChange::DiscordRefresh(false)]);
+        press(window, "discord-connect");
+        assert_eq!(changes(&queue), [SettingChange::DiscordConnect(false)]);
+
+        // The interval clamps to 60..3600 and is sent only when it differs from the stored one.
+        let commit = |window: &mut gpui_kit::VisualTestContext, text: &'static str| {
+            page.update_in(window, |page, window, cx| {
+                page.discord_delay
+                    .state
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+                page.commit_delay(window, cx);
+            });
+        };
+        commit(window, "5000");
+        assert_eq!(changes(&queue), [SettingChange::DiscordDelay(3600)]);
+        commit(window, "30");
+        assert_eq!(changes(&queue), [SettingChange::DiscordDelay(60)]);
+        commit(window, "120");
+        assert!(changes(&queue).is_empty(), "the stored value is not sent again");
+        commit(window, "");
+        assert!(changes(&queue).is_empty(), "an empty field reverts");
+        assert_eq!(
+            page.read_with(window, |page, cx| page.discord_delay.state.read(cx).value()),
+            "120"
+        );
+
+        // While either switch is off the interval is disabled: nothing is sent and the stored value shows again.
+        let off = PortalSettings {
+            discord_refresh: false,
+            ..stored.clone()
+        };
+        page.update_in(window, |page, window, cx| page.replace_settings(&off, window, cx));
+        commit(window, "300");
+        assert!(changes(&queue).is_empty(), "disabled: nothing is sent");
+        assert_eq!(
+            page.read_with(window, |page, cx| page.discord_delay.state.read(cx).value()),
+            "120"
+        );
+        let no_discord = PortalSettings {
+            discord_connect: false,
+            ..stored
+        };
+        page.update_in(window, |page, window, cx| {
+            page.replace_settings(&no_discord, window, cx)
+        });
+        commit(window, "300");
+        assert!(changes(&queue).is_empty(), "Discord off: nothing is sent");
+
+        // The switches do not answer while the service is unreachable.
+        let (_page, window, queue, _copied) = data_page(cx, &no_discord, false);
+        press(window, "discord-connect");
+        assert!(changes(&queue).is_empty(), "a disabled switch sends nothing");
     }
 
     #[gpui_kit::test]

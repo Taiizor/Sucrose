@@ -321,6 +321,11 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Area.Developer",
     "Portal.Area.Priority",
     "Portal.Area.Data",
+    "Portal.Area.Hook",
+    "Portal.OtherSettingPage.DiscordHook",
+    "Portal.OtherSettingPage.DiscordHook.Description",
+    "Portal.OtherSettingPage.DiscordHook.DiscordRefresh",
+    "Portal.OtherSettingPage.DiscordHook.DiscordDelay",
     "Portal.OtherSettingPage.ReportData",
     "Portal.OtherSettingPage.ReportData.Description",
     "Portal.OtherSettingPage.StatisticsData",
@@ -1028,6 +1033,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.OtherSettingPage.InstallationId.NewTitle",
     "Portal.OtherSettingPage.InstallationId.NewBody",
     "Portal.OtherSettingPage.InstallationId.Keep",
+    // Round D (05-66): the hint under the Discord rows (the row titles are legacy keys).
+    "Portal.OtherSettingPage.DiscordHook.Hint",
     // Round D (05-61): the crash dialog (the Watchdog keys are legacy, the Portal.Crash keys are new).
     "Watchdog.WindowTitle",
     "Watchdog.ErrorMessage",

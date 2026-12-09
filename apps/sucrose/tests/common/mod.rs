@@ -24,7 +24,7 @@ use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
-        UseOutcome,
+        SettingChange, UseOutcome,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -124,7 +124,28 @@ impl TestService {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }
         fs::create_dir_all(&dir).expect("the scratch folder can be created");
-        Self::spawn_on(dir, None)
+        let service = Self::spawn_on(dir, None);
+        // The migrated settings may have Discord on, and the maintainer's own Discord runs on this machine: turn the module
+        // off as soon as the endpoint answers, long before its first try (5 s after it starts, SVC-02).
+        service.turn_discord_off();
+        service
+    }
+
+    /// Sends `SettingChange::DiscordConnect(false)` as a Portal would and waits for the service to say it was stored.
+    pub fn turn_discord_off(&self) {
+        let (mut portal, first) = PortalClient::hello(self, None);
+        assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+        portal.request(&PortalRequest::Change(SettingChange::DiscordConnect(false)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match portal.next_event() {
+                Some(PortalEvent::Changed(SettingChange::DiscordConnect(false))) => return,
+                Some(PortalEvent::Rejected { change, reason }) => panic!("{change:?} was rejected: {reason}"),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        panic!("the service did not store DiscordConnect=false in time");
     }
 
     /// The process id of the service, the root of the process tree a measurement reads (its renderers and their web

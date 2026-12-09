@@ -6122,3 +6122,17 @@ fn the_test_harness_turns_discord_off() {
     let log = common::wait_for_service_log(&service, "module off name=\"discord\"", 20);
     assert!(!log.contains("discord connected"), "no Discord pipe was used: {log}");
 }
+
+/// The way `TestService::start_migrated` turns Discord off before the module's first try: over IPC, as a Portal would. It is
+/// proven on a harness service (Discord already off), because `start_migrated` itself plays a real wallpaper.
+#[test]
+fn the_harness_turns_discord_off_over_ipc() {
+    if !service_runs("the_harness_turns_discord_off_over_ipc") {
+        return;
+    }
+    let service = TestService::start("harness-discord-off-ipc", &json!({}));
+
+    service.turn_discord_off();
+
+    assert_eq!(service.settings_file()["Hook"]["DiscordConnect"], json!(false));
+}
