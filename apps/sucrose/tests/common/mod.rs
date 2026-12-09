@@ -366,12 +366,13 @@ impl PortalClient {
     }
 
     /// The next event, or `None` when none arrives within [`EVENT_TIMEOUT`] or the connection ended. The engine report
-    /// the service sends after the Welcome is skipped, so a test sees the events its own requests lead to; read it with
+    /// the service sends after the Welcome and the Memory report it sends about once a second while a Portal is
+    /// connected are skipped, so a test sees the events its own requests lead to; read them with
     /// [`PortalClient::next_event_any`].
     pub fn next_event(&self) -> Option<PortalEvent> {
         loop {
             match self.next_event_any()? {
-                PortalEvent::Engines(_) => {}
+                PortalEvent::Engines(_) | PortalEvent::Memory(_) => {}
                 event => return Some(event),
             }
         }

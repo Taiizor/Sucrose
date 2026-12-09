@@ -119,7 +119,7 @@ fn memory_reports_arrive_while_connected() {
 
     let mut reports = Vec::new();
     while reports.len() < 2 {
-        match portal.next_event() {
+        match portal.next_event_any() {
             Some(PortalEvent::Memory(report)) => reports.push(report),
             Some(_) => {}
             None => panic!("only {} Memory events arrived", reports.len()),
