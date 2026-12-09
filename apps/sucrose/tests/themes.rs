@@ -20,15 +20,15 @@ use common::{
     wait_for_service_log, write_gif_theme,
 };
 use serde_json::json;
-use sucrose_core::archive::{CompatibilityType, compress_theme};
+use sucrose_core::archive::{CompatibilityType, compress_theme, validate_archive};
 use sucrose_core::{
     author::FieldError,
     theme::{WallpaperType, check_selected, read_info},
     version::app_version,
 };
 use sucrose_ipc::portal::{
-    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, PortalEvent, PortalRequest,
-    SaveOutcome, ThemeEditView, UseOutcome,
+    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ExportOutcome, ImportOutcome, PortalEvent,
+    PortalRequest, SaveOutcome, ThemeEditView, UseOutcome,
 };
 
 /// How long the service gets to answer a delete.
@@ -116,6 +116,111 @@ fn save(portal: &mut PortalClient, folder: &str, edit: ThemeEditView) -> SaveOut
         }
     }
     panic!("no ThemeSaved for {folder:?} within {ANSWER_WAIT:?}");
+}
+
+/// Sends an export of `folder` to `destination` and returns how it ended, skipping the other events.
+fn export(portal: &mut PortalClient, folder: &str, destination: &str) -> ExportOutcome {
+    portal.request(&PortalRequest::ExportTheme {
+        folder: folder.to_owned(),
+        destination: destination.to_owned(),
+    });
+    let deadline = Instant::now() + ANSWER_WAIT;
+    while Instant::now() < deadline {
+        if let Some(PortalEvent::ExportResult {
+            folder: answered,
+            outcome,
+        }) = portal.next_event_any()
+        {
+            assert_eq!(answered, folder, "the answer names the folder it is for");
+            return outcome;
+        }
+    }
+    panic!("no ExportResult for {folder:?} within {ANSWER_WAIT:?}");
+}
+
+/// The files of `dir` with their sizes, by name, sorted.
+fn file_sizes(dir: &Path) -> Vec<(String, u64)> {
+    let mut found: Vec<(String, u64)> = fs::read_dir(dir)
+        .expect("the folder reads")
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.metadata().expect("metadata").len(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn themes_export_then_import_round_trips_through_the_service() {
+    const NAME: &str = "themes_export_then_import_round_trips_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-export");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let stages = create(&mut portal, create_view(WallpaperType::Url, "http://127.0.0.1/page"));
+    let Some(CreateStageView::Done { folder }) = stages.last() else {
+        panic!("the theme is created first: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+
+    // The export writes the archive the legacy check accepts, and nothing else.
+    let out = service.dir.join("Exports");
+    fs::create_dir_all(&out).expect("the export folder");
+    let archive = out.join("Created.zip");
+    let destination = archive.to_string_lossy().into_owned();
+    assert_eq!(
+        export(&mut portal, folder, &destination),
+        ExportOutcome::Exported {
+            path: destination.clone()
+        }
+    );
+    assert_eq!(
+        validate_archive(&archive, &app_version(), &|_| false),
+        CompatibilityType::Pass
+    );
+    assert_eq!(fs::read_dir(&out).expect("reads").count(), 1, "no .part file is left");
+    wait_for_service_log(&service, &format!("theme exported folder={folder}"), 10);
+
+    // A relative path, a folder that is not a theme and a premium theme write nothing.
+    assert_eq!(export(&mut portal, folder, "relative.zip"), ExportOutcome::Failed);
+    assert_eq!(export(&mut portal, "NoSuchTheme", &destination), ExportOutcome::Failed);
+    assert_eq!(export(&mut portal, "..", &destination), ExportOutcome::Failed);
+    fs::write(theme.join("SucrosePremium.json"), b"{}").expect("the premium mark");
+    let premium = out.join("Premium.zip");
+    assert_eq!(
+        export(&mut portal, folder, &premium.to_string_lossy()),
+        ExportOutcome::Premium
+    );
+    assert!(!premium.exists());
+    fs::remove_file(theme.join("SucrosePremium.json")).expect("the mark goes");
+
+    // A second service imports the archive: the same file names and sizes come back.
+    let second = TestService::start(
+        "themes-export-second",
+        &json!({ "General": { "TelemetryData": false }, "Engine": { "LibraryStart": false } }),
+    );
+    let (mut other, _) = PortalClient::hello(&second, None);
+    let events = import(&mut other, &[destination]);
+    let [
+        _,
+        PortalEvent::ImportRow {
+            outcome: ImportOutcome::Imported { folder: imported, .. },
+            ..
+        },
+        PortalEvent::ImportDone { imported: 1, total: 1 },
+    ] = events.as_slice()
+    else {
+        panic!("the archive imports: {events:?}");
+    };
+    assert_eq!(
+        file_sizes(&second.dir.join("Library").join(imported)),
+        file_sizes(&theme)
+    );
 }
 
 #[test]

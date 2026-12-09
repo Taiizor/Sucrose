@@ -995,6 +995,11 @@ impl PortalApp {
                         self.library.update(cx, |library, cx| library.reload(cx));
                     }
                 }
+                // The answer of an export goes to the library: the toast, and the Theme Sharing dialog is free again.
+                PortalEvent::ExportResult { folder, outcome } => {
+                    let library = self.library.clone();
+                    library.update(cx, |library, cx| library.on_export_result(&folder, outcome, window, cx));
+                }
                 // The stages of a create go to the Create Theme dialog; a theme that is in the library shows as a card.
                 PortalEvent::CreateProgress(stage) => {
                     if create::on_stage(stage, window, cx) {

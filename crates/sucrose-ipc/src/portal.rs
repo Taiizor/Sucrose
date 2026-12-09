@@ -310,6 +310,17 @@ pub enum PortalRequest {
         /// What the Edit Theme dialog holds.
         edit: ThemeEditView,
     },
+    /// Export a theme of the library as a `.zip` the legacy app imports (Round C, THEM-05): the service's theme worker refuses a
+    /// theme that carries `SucrosePremium.json`, refuses a `destination` that is not an absolute path (or lies inside the theme's own
+    /// folder), and writes the theme's files at the root of the archive through `<destination>.part` and a rename, so the chosen path
+    /// never holds half a file. The answer is [`PortalEvent::ExportResult`]. The destination is the path the person chose in the save
+    /// dialog and is never logged. Appended after [`PortalRequest::SaveTheme`].
+    ExportTheme {
+        /// The theme's folder name in the library (never a path).
+        folder: String,
+        /// The absolute path of the archive, at most [`MAX_PATH_TEXT`] bytes.
+        destination: String,
+    },
 }
 
 /// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
@@ -484,6 +495,7 @@ impl PortalRequest {
             Self::CreateTheme(..) => "CreateTheme",
             Self::CancelCreate => "CancelCreate",
             Self::SaveTheme { .. } => "SaveTheme",
+            Self::ExportTheme { .. } => "ExportTheme",
         }
     }
 }
@@ -707,6 +719,29 @@ pub enum PortalEvent {
         /// How the save ended.
         outcome: SaveOutcome,
     },
+    /// The answer to a [`PortalRequest::ExportTheme`] (Round C, THEM-05): how the export ended. Appended after
+    /// [`PortalEvent::ThemeSaved`].
+    ExportResult {
+        /// The theme's folder name, as the request named it.
+        folder: String,
+        /// How the export ended.
+        outcome: ExportOutcome,
+    },
+}
+
+/// How a [`PortalRequest::ExportTheme`] ended.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum ExportOutcome {
+    /// The archive is written at `path` (the destination the request named).
+    Exported {
+        /// Where the archive is.
+        path: String,
+    },
+    /// The theme was installed from the premium store and is not exported: nothing was written.
+    Premium,
+    /// Nothing was written: the folder is not a theme of the library, the destination is not usable, or the archive could not be
+    /// written (the partial file is removed).
+    Failed,
 }
 
 /// How a [`PortalRequest::SaveTheme`] ended.
@@ -2366,6 +2401,10 @@ mod tests {
                 folder: String::new(),
                 edit: edit_view(),
             },
+            PortalRequest::ExportTheme {
+                folder: String::new(),
+                destination: String::new(),
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2500,6 +2539,10 @@ mod tests {
             PortalEvent::ThemeSaved {
                 folder: String::new(),
                 outcome: SaveOutcome::Missing,
+            },
+            PortalEvent::ExportResult {
+                folder: String::new(),
+                outcome: ExportOutcome::Premium,
             },
         ];
         for (expected, event) in events.iter().enumerate() {
@@ -3508,6 +3551,43 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn export_messages_round_trip_and_keep_their_kinds() {
+        let request = PortalRequest::ExportTheme {
+            folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            destination: "C:\\Users\\Someone\\Desktop\\Rain at Night.zip".to_owned(),
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "ExportTheme");
+        for outcome in [
+            ExportOutcome::Exported {
+                path: "C:\\Users\\Someone\\Desktop\\Rain at Night.zip".to_owned(),
+            },
+            ExportOutcome::Premium,
+            ExportOutcome::Failed,
+        ] {
+            let event = PortalEvent::ExportResult {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+                outcome,
+            };
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn the_longest_export_request_fits_a_frame() {
+        // The longest destination of three-byte characters the service accepts, and the longest folder name.
+        let request = PortalRequest::ExportTheme {
+            folder: "A".repeat(255),
+            destination: "\u{20ac}".repeat(MAX_PATH_TEXT / 3),
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert!(bytes.len() < MAX_FRAME as usize, "{} bytes", bytes.len());
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
     }
 
     #[test]

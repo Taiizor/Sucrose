@@ -28,9 +28,9 @@ use std::{
 };
 
 use sucrose_core::{
-    archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
+    archive::{CompatibilityType, ExtractCaps, ExtractError, compress_theme, extract_theme, validate_archive},
     author::{
-        COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, increment_version,
+        COVER_EXTENSIONS, FieldError, PREMIUM_FILE, PREVIEW_EXTENSIONS, ThemeFields, has_extension, increment_version,
         known_language_code, validate_fields, validate_localization, validate_texts,
     },
     guard::{GuardError, GuardLimits, GuardOutcome, KnownFolders, scan_folder},
@@ -39,8 +39,8 @@ use sucrose_core::{
     version::{LegacyVersion, app_version},
 };
 use sucrose_ipc::portal::{
-    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent,
-    SaveOutcome, ThemeEditView,
+    CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ExportOutcome, ImportOutcome, MAX_PATH_TEXT,
+    PortalEvent, SaveOutcome, ThemeEditView,
 };
 use sucrose_platform::Thumbnail;
 use sucrose_store::install::install_key;
@@ -129,6 +129,12 @@ enum ThemeJob {
     Save {
         folder: String,
         edit: Box<ThemeEditView>,
+        library: PathBuf,
+    },
+    /// Write the theme `folder` of `library` as the archive `destination`.
+    Export {
+        folder: String,
+        destination: String,
         library: PathBuf,
     },
 }
@@ -284,6 +290,24 @@ impl ThemeWorker {
         }
     }
 
+    /// Queues the export of the theme `folder` of `library` as the archive `destination` (an absolute path the person chose); the
+    /// answer is a [`PortalEvent::ExportResult`]. The caller has checked the name; [`export`] checks everything again. A full queue
+    /// or a thread that cannot start answers [`ExportOutcome::Failed`] at once; a worker that is closing answers nothing.
+    pub fn export(&self, folder: String, destination: String, library: PathBuf) {
+        let job = ThemeJob::Export {
+            folder: folder.clone(),
+            destination,
+            library,
+        };
+        if self.queue(job) == Queued::Refused {
+            tracing::warn!(%folder, "theme export failed, the theme worker cannot take it");
+            (self.report)(PortalEvent::ExportResult {
+                folder,
+                outcome: ExportOutcome::Failed,
+            });
+        }
+    }
+
     /// Stop Creating: the create that runs and every create that waits stop at their next check and answer
     /// [`CreateStageView::Cancelled`]. A create that already finished is not affected.
     pub fn cancel_create(&self) {
@@ -426,6 +450,19 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Durat
                     SaveOutcome::Failed
                 });
                 report(PortalEvent::ThemeSaved { folder, outcome });
+            }
+            ThemeJob::Export {
+                folder,
+                destination,
+                library,
+            } => {
+                // A panic in one export answers failed and does not end the worker or leave the dialog waiting.
+                let outcome = catch_unwind(AssertUnwindSafe(|| export(&folder, &destination, &library)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!(%folder, "theme export failed, the export panicked");
+                        ExportOutcome::Failed
+                    });
+                report(PortalEvent::ExportResult { folder, outcome });
             }
             ThemeJob::Import { paths, library } => {
                 let stopping = || lock(shared).stopping;
@@ -599,6 +636,69 @@ pub fn save(folder: &str, edit: &ThemeEditView, library: &Path) -> SaveOutcome {
     tracing::info!(%folder, version = %info.version, "theme saved");
     SaveOutcome::Saved {
         version: info.version.to_string(),
+    }
+}
+
+/// Exports the theme `folder` of `library` as the archive `destination` (THEM-05): the files of the theme at the root of a `.zip`
+/// the legacy app imports, written through `<destination>.part` and a rename ([`compress_theme`]), so the chosen path holds the old
+/// file or the new one and never half of one. A theme that carries `SucrosePremium.json` is never exported ([`ExportOutcome::Premium`]).
+/// A name that is not one library folder, a link, a folder that is gone, a destination that is not an absolute path (or is longer than
+/// [`MAX_PATH_TEXT`]), that is a folder, whose folder does not exist or that lies inside the theme's own folder (the archive would
+/// swallow its own partial file) write nothing and answer [`ExportOutcome::Failed`]. The destination is never logged.
+pub fn export(folder: &str, destination: &str, library: &Path) -> ExportOutcome {
+    if !is_library_folder(folder) {
+        tracing::info!(%folder, reason = "not a library folder", "theme export refused");
+        return ExportOutcome::Failed;
+    }
+    let dir = library.join(folder);
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => {
+            tracing::info!(%folder, reason = "not a plain folder", "theme export refused");
+            return ExportOutcome::Failed;
+        }
+        Err(error) => {
+            tracing::info!(%folder, %error, reason = "gone", "theme export refused");
+            return ExportOutcome::Failed;
+        }
+    }
+    if dir.join(PREMIUM_FILE).exists() {
+        tracing::info!(%folder, reason = "premium", "theme export refused");
+        return ExportOutcome::Premium;
+    }
+    let target = Path::new(destination);
+    if destination.len() > MAX_PATH_TEXT || !target.is_absolute() || target.file_name().is_none() {
+        tracing::info!(%folder, reason = "the destination is not an absolute file path", "theme export refused");
+        return ExportOutcome::Failed;
+    }
+    if target.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        tracing::info!(%folder, reason = "the destination is a folder", "theme export refused");
+        return ExportOutcome::Failed;
+    }
+    let inside = match (target.parent().map(fs::canonicalize), fs::canonicalize(&dir)) {
+        (Some(Ok(parent)), Ok(theme)) => parent.starts_with(theme),
+        // A destination folder that is not there cannot take the file.
+        _ => {
+            tracing::info!(%folder, reason = "the destination folder cannot be read", "theme export refused");
+            return ExportOutcome::Failed;
+        }
+    };
+    if inside {
+        tracing::info!(%folder, reason = "the destination is inside the theme", "theme export refused");
+        return ExportOutcome::Failed;
+    }
+    match compress_theme(&dir, target) {
+        Ok(stats) => {
+            let bytes = fs::metadata(target).map_or(stats.bytes, |meta| meta.len());
+            tracing::info!(%folder, bytes, "theme exported");
+            ExportOutcome::Exported {
+                path: destination.to_owned(),
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%folder, %error, "theme export failed, the archive could not be written");
+            ExportOutcome::Failed
+        }
     }
 }
 
@@ -3244,6 +3344,198 @@ mod tests {
                     folder: "Gone".to_owned(),
                     outcome: SaveOutcome::Missing
                 }
+            ]
+        );
+        worker.stop();
+    }
+
+    /// The files of `dir` and their sizes, by path relative to `dir`, sorted.
+    fn tree(dir: &Path) -> Vec<(String, u64)> {
+        fn walk(base: &Path, dir: &Path, into: &mut Vec<(String, u64)>) {
+            for entry in fs::read_dir(dir).expect("the folder reads") {
+                let entry = entry.expect("an entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, into);
+                } else {
+                    let name = path
+                        .strip_prefix(base)
+                        .expect("inside")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    into.push((name, fs::metadata(&path).expect("a file").len()));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, dir, &mut found);
+        found.sort();
+        found
+    }
+
+    /// A Web theme with a nested folder in `library`.
+    fn theme_to_export(library: &Path, name: &str) -> PathBuf {
+        let dir = theme_to_edit(library, name, 2);
+        fs::write(dir.join("t.png"), vec![7u8; 3000]).expect("a cover");
+        fs::write(dir.join("p.gif"), vec![3u8; 500]).expect("a preview");
+        fs::write(dir.join("index.html"), b"<html></html>").expect("the page");
+        fs::create_dir_all(dir.join("bin")).expect("a nested folder");
+        fs::write(dir.join("bin").join("app.exe"), vec![1u8; 70_000]).expect("a nested file");
+        dir
+    }
+
+    #[test]
+    fn theme_ops_export_writes_a_zip_with_files_at_the_root() {
+        let scratch = Scratch::new("export-writes");
+        let library = scratch.path("Library");
+        let dir = theme_to_export(&library, "Exported");
+        fs::create_dir_all(scratch.path("Out")).expect("the destination folder");
+        let destination = scratch.path("Out").join("Rain.zip");
+        let text = destination.to_string_lossy().into_owned();
+
+        assert_eq!(
+            export("Exported", &text, &library),
+            ExportOutcome::Exported { path: text.clone() }
+        );
+        assert_eq!(
+            fs::read_dir(scratch.path("Out")).expect("reads").count(),
+            1,
+            "no .part file is left"
+        );
+        assert_eq!(
+            validate_archive(&destination, &app_version(), &|_| false),
+            CompatibilityType::Pass,
+            "the legacy check accepts the archive"
+        );
+        // The files sit at the root of the archive: extracting gives back the folder's own tree.
+        let back = scratch.path("Back");
+        extract_theme(&destination, &back, &ExtractCaps::DEFAULT).expect("the archive extracts");
+        assert_eq!(tree(&back), tree(&dir));
+        assert!(back.join(INFO_FILE).is_file(), "SucroseInfo.json is at the root");
+
+        // Exporting again to the same path replaces the file (the save dialog asked about it) and leaves nothing else.
+        fs::write(&destination, b"old").expect("an old file");
+        assert_eq!(
+            export("Exported", &text, &library),
+            ExportOutcome::Exported { path: text }
+        );
+        assert_eq!(
+            validate_archive(&destination, &app_version(), &|_| false),
+            CompatibilityType::Pass
+        );
+        assert_eq!(fs::read_dir(scratch.path("Out")).expect("reads").count(), 1);
+    }
+
+    #[test]
+    fn theme_ops_export_refuses_a_premium_theme_and_a_relative_path() {
+        let scratch = Scratch::new("export-refuses");
+        let library = scratch.path("Library");
+        let dir = theme_to_export(&library, "Premium");
+        theme_to_export(&library, "Plain");
+        fs::write(dir.join(PREMIUM_FILE), b"{}").expect("the premium mark");
+        fs::create_dir_all(scratch.path("Out")).expect("the destination folder");
+        let absolute = |name: &str| scratch.path("Out").join(name).to_string_lossy().into_owned();
+
+        assert_eq!(export("Premium", &absolute("a.zip"), &library), ExportOutcome::Premium);
+        assert!(
+            !scratch.path("Out").join("a.zip").exists(),
+            "a premium theme writes nothing"
+        );
+
+        // A path that is not absolute, a folder, a folder that is not there and the theme's own folder are refused.
+        assert_eq!(export("Plain", "relative/b.zip", &library), ExportOutcome::Failed);
+        assert_eq!(export("Plain", "b.zip", &library), ExportOutcome::Failed);
+        assert_eq!(
+            export("Plain", &scratch.path("Out").to_string_lossy(), &library),
+            ExportOutcome::Failed,
+            "a folder is no archive"
+        );
+        assert_eq!(
+            export("Plain", &absolute("missing/c.zip").replace('/', "\\"), &library),
+            ExportOutcome::Failed
+        );
+        let inside = library.join("Plain").join("self.zip").to_string_lossy().into_owned();
+        assert_eq!(export("Plain", &inside, &library), ExportOutcome::Failed);
+        assert!(!library.join("Plain").join("self.zip").exists());
+        assert!(!library.join("Plain").join("self.zip.part").exists());
+        assert_eq!(
+            export("Plain", &"x".repeat(MAX_PATH_TEXT + 1), &library),
+            ExportOutcome::Failed
+        );
+        // A name that is not a library folder and a folder that is gone.
+        assert_eq!(export("..", &absolute("d.zip"), &library), ExportOutcome::Failed);
+        assert_eq!(export("Nope", &absolute("d.zip"), &library), ExportOutcome::Failed);
+        assert_eq!(export("Plain.tmp", &absolute("d.zip"), &library), ExportOutcome::Failed);
+        assert_eq!(
+            fs::read_dir(scratch.path("Out")).expect("reads").count(),
+            0,
+            "no refusal wrote a file"
+        );
+    }
+
+    #[test]
+    fn theme_ops_export_leaves_no_part_file_on_failure() {
+        let scratch = Scratch::new("export-part");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Failing");
+        // The archive's own name is taken by a folder that cannot be replaced by a file: the rename fails after the .part
+        // file was written, and the partial file must go.
+        let out = scratch.path("Out");
+        fs::create_dir_all(out.join("Target.zip").join("keep")).expect("a folder in the way");
+        let text = out.join("Target.zip").to_string_lossy().into_owned();
+        // The folder check refuses it before anything is written.
+        assert_eq!(export("Failing", &text, &library), ExportOutcome::Failed);
+        assert_eq!(fs::read_dir(&out).expect("reads").count(), 1, "only the folder stays");
+
+        // An unreadable source (a file the walk cannot open) fails in the middle of the archive: no .part file stays and no archive.
+        let dir = library.join("Failing");
+        fs::create_dir_all(dir.join("locked")).expect("a nested folder");
+        let locked = dir.join("locked").join("data.bin");
+        fs::write(&locked, b"data").expect("a file");
+        let held = fs::OpenOptions::new().write(true).open(&locked).expect("held");
+        let destination = out.join("Second.zip").to_string_lossy().into_owned();
+        let outcome = export("Failing", &destination, &library);
+        drop(held);
+        // Where the OS lets another handle read the file the export succeeds; either way the folder has no .part file.
+        match outcome {
+            ExportOutcome::Exported { .. } => assert!(out.join("Second.zip").is_file()),
+            other => {
+                assert_eq!(other, ExportOutcome::Failed);
+                assert!(!out.join("Second.zip").exists());
+            }
+        }
+        assert!(!out.join("Second.zip.part").exists(), "no .part file stays");
+    }
+
+    #[test]
+    fn theme_ops_export_runs_on_the_worker_in_order_with_the_other_jobs() {
+        let (worker, seen, scratch) = collecting_worker();
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Queued");
+        fs::create_dir_all(scratch.path("Out")).expect("the destination folder");
+        let first = scratch.path("Out").join("one.zip").to_string_lossy().into_owned();
+        let second = scratch.path("Out").join("two.zip").to_string_lossy().into_owned();
+
+        worker.export("Queued".to_owned(), first.clone(), library.clone());
+        worker.export("Gone".to_owned(), second, library.clone());
+        worker.export("Queued".to_owned(), "relative.zip".to_owned(), library);
+        wait_until("three answers", || seen.lock().expect("readable").len() == 3);
+        let answers = seen.lock().expect("readable").clone();
+        assert_eq!(
+            answers,
+            [
+                PortalEvent::ExportResult {
+                    folder: "Queued".to_owned(),
+                    outcome: ExportOutcome::Exported { path: first }
+                },
+                PortalEvent::ExportResult {
+                    folder: "Gone".to_owned(),
+                    outcome: ExportOutcome::Failed
+                },
+                PortalEvent::ExportResult {
+                    folder: "Queued".to_owned(),
+                    outcome: ExportOutcome::Failed
+                },
             ]
         );
         worker.stop();

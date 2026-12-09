@@ -33,11 +33,11 @@ use sucrose_ipc::{
     Connection, IpcError, Listener, blob,
     frame::{MAX_FRAME, encoded_len},
     portal::{
-        CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, Launch, LaunchReply,
-        MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal, PortalEvent,
-        PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome, ReportStateView, RuleState,
-        RuntimeState, SaveOutcome, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView,
-        UseOutcome, UseRefusal,
+        CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, ExportOutcome, Launch,
+        LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
+        PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
+        ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode, StoreCardRef,
+        StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -3249,6 +3249,32 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         // A theme that plays is saved too: only SucroseInfo.json changes, nothing restarts.
                                         (None, Some(root)) => {
                                             themes.save(folder, edit, host.settings().library_location(root));
+                                        }
+                                        (None, None) => {}
+                                    }
+                                }
+                                PortalRequest::ExportTheme { folder, destination } => {
+                                    // The destination is the person's own path: only the kind of the request and the folder are logged.
+                                    let refusal = if !theme_ops::is_library_folder(&folder) {
+                                        Some("not a library folder")
+                                    } else if destination.len() > MAX_PATH_TEXT || !Path::new(&destination).is_absolute() {
+                                        Some("the destination is not an absolute path")
+                                    } else if legacy_root.is_none() {
+                                        Some("no library")
+                                    } else {
+                                        None
+                                    };
+                                    match (refusal, legacy_root.as_deref()) {
+                                        (Some(reason), _) => {
+                                            tracing::info!(%folder, reason, "theme export refused");
+                                            portals.send(PortalEvent::ExportResult {
+                                                folder,
+                                                outcome: ExportOutcome::Failed,
+                                            });
+                                        }
+                                        // Reading the library while it moves is no harm to the export: the folder is checked on the disk.
+                                        (None, Some(root)) => {
+                                            themes.export(folder, destination, host.settings().library_location(root));
                                         }
                                         (None, None) => {}
                                     }

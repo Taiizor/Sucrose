@@ -965,6 +965,17 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeEdit.Incomplete",
     "Portal.ThemeEdit.VersionNote",
     "Portal.ThemeEdit.Failed",
+    // Share Theme (Round C, 05-48).
+    "Portal.LibraryCard.MenuShare",
+    "Portal.ThemeShare.Title",
+    "Portal.ThemeShare.Close",
+    "Portal.ThemeShare.ThemeExport",
+    "Portal.ThemeShare.ThemeExport.Premium.Title",
+    "Portal.ThemeShare.ThemeExport.Premium.Message",
+    "Portal.ThemeShare.ThemeExport.Premium.Close",
+    "Portal.ThemeShare.ExportBody",
+    "Portal.ThemeShare.ExportDone",
+    "Portal.ThemeShare.ExportFailed",
 ];
 
 #[cfg(test)]

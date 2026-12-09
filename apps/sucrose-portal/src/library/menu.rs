@@ -1,10 +1,10 @@
 //! The library card menu (LIB-05, UI-SPEC "Library card menu"): it opens on a right click at the pointer, from the More button
 //! of the card and with Shift+F10 or the Menu key while the card has the focus.
 //!
-//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, Edit Theme (Round C,
-//! THEM-02), a separator, Delete Theme (Round C, D-27: last, in the destructive color, unavailable while the theme plays). The item of
-//! the next Round C plan (Share Theme; it goes between Show in Folder and Edit Theme), of Round D (Add to Cycle, Remove from Cycle) and
-//! of Round F (Lock Screen) join when the plan that backs them lands; no disabled placeholder stands for them.
+//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, Share Theme (Round C,
+//! THEM-05), Edit Theme (Round C, THEM-02), a separator, Delete Theme (Round C, D-27: last, in the destructive color, unavailable while
+//! the theme plays). The items of Round D (Add to Cycle, Remove from Cycle) and of Round F (Lock Screen) join when the plan that backs
+//! them lands; no disabled placeholder stands for them.
 //!
 //! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
 //! Closed, Paused, Unavailable) and the reason as a tooltip, and a choice goes through the same handler as a click on the card.
@@ -37,6 +37,8 @@ pub struct MenuActions {
     pub on_review: ActionHandler,
     /// Show in Folder: opens the theme's folder in the OS file manager.
     pub on_folder: ActionHandler,
+    /// Share Theme: opens the Theme Sharing dialog of the card's theme.
+    pub on_share: ActionHandler,
     /// Edit Theme: opens the Edit Theme dialog of the card's theme.
     pub on_edit: ActionHandler,
     /// Delete Theme: opens the Delete Theme confirmation of the card's theme.
@@ -106,11 +108,12 @@ fn item(
     .on_click(move |_, window, cx| on_click(window, cx))
 }
 
-/// The card menu: Review Theme, Use, Customize, Show in Folder and Delete Theme, in the order of the UI-SPEC.
+/// The card menu: Review Theme, Use, Customize, Show in Folder, Share Theme, Edit Theme and Delete Theme, in the order of the UI-SPEC.
 pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu {
     let index = spec.index;
     let on_review = Rc::clone(&spec.actions.on_review);
     let on_folder = Rc::clone(&spec.actions.on_folder);
+    let on_share = Rc::clone(&spec.actions.on_share);
     let on_edit = Rc::clone(&spec.actions.on_edit);
     let on_delete = Rc::clone(&spec.actions.on_delete);
     let destructive = cx.theme().danger;
@@ -169,6 +172,16 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
             None,
             true,
             move |window, cx| on_folder(window, cx),
+        ))
+        .item(item(
+            "library-menu-share",
+            index,
+            tr("Portal.LibraryCard.MenuShare"),
+            None,
+            IconName::Share2,
+            None,
+            true,
+            move |window, cx| on_share(window, cx),
         ))
         .item(item(
             "library-menu-edit",
@@ -239,7 +252,7 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DeleteOutcome, EngineReportView, PortalRequest, PortalSettings, RuleState, RuntimeState,
+        DeleteOutcome, EngineReportView, ExportOutcome, PortalRequest, PortalSettings, RuleState, RuntimeState,
     };
 
     use crate::{
@@ -513,7 +526,7 @@ mod tests {
         // A separator stands after Review Theme and after Customize: the gaps there are larger than between Use and Customize.
         assert!(use_ - review > customize - use_, "a separator after Review Theme");
         assert!(folder - customize > customize - use_, "a separator after Customize");
-        for later in ["share", "cycle-add", "cycle-remove", "lock"] {
+        for later in ["cycle-add", "cycle-remove", "lock"] {
             assert!(
                 !has(window, &format!("library-menu-{later}-{card}")),
                 "no placeholder for {later}"
@@ -687,8 +700,8 @@ mod tests {
             "Edit Theme is between Show in Folder and Delete Theme"
         );
         assert!(
-            edit - folder <= step + px(1.),
-            "no separator stands between Show in Folder and Edit Theme"
+            edit - folder <= step * 2. + px(1.),
+            "no separator stands between Show in Folder, Share Theme and Edit Theme"
         );
         assert!(delete - edit > step + px(1.), "a separator stands before Delete Theme");
 
@@ -713,6 +726,129 @@ mod tests {
         window.simulate_keystrokes("escape");
         draw(window);
         assert!(!dialog_open(window), "nothing was changed, so Escape closes it");
+    }
+
+    /// The requests of the Portal that ask for an export.
+    fn asked_exports(rig: &Rig) -> Vec<(String, String)> {
+        rig.requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::ExportTheme { folder, destination } => Some((folder, destination)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_lists_share_between_show_in_folder_and_edit(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "share-menu", true, None);
+        let card = card_of(&rig, window, WEB);
+        right_click_on(window, &format!("library-card-{card}"));
+        let top =
+            |window: &mut VisualTestContext, name: &str| bounds(window, &format!("library-menu-{name}-{card}")).top();
+        let (customize, use_, folder, share, edit) = (
+            top(window, "customize"),
+            top(window, "use"),
+            top(window, "folder"),
+            top(window, "share"),
+            top(window, "edit"),
+        );
+        let step = customize - use_;
+        assert!(
+            folder < share && share < edit,
+            "Share Theme is between Show in Folder and Edit Theme"
+        );
+        assert!(
+            share - folder <= step + px(1.) && edit - share <= step + px(1.),
+            "no separator stands between the three items"
+        );
+
+        // The item opens the Theme Sharing dialog of the theme; choosing it sends nothing.
+        let _ = asked_exports(&rig);
+        click_on(window, &format!("library-menu-share-{card}"));
+        assert!(dialog_open(window), "the Theme Sharing dialog opened");
+        assert!(has(window, "share-export-section") && has(window, "share-title"));
+        assert!(
+            rig.requests.try_iter().next().is_none(),
+            "choosing the item sends nothing"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+        window.executor().advance_clock(Duration::from_secs(1));
+        draw(window);
+        assert!(!dialog_open(window), "Escape closes the dialog");
+    }
+
+    #[gpui_kit::test]
+    fn share_export_result_toasts(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "share-result", true, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_exports(&rig);
+        // Menu, dialog, Export Theme, a chosen path: one request names the folder and the path.
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-share-{card}"));
+        click_on(window, "share-export");
+        window.run_until_parked();
+        assert!(window.did_prompt_for_new_path(), "the save dialog was asked for");
+        let target = rig._scratch.0.join("Out.zip");
+        let chosen = target.clone();
+        window.simulate_new_path_selection(move |_| Some(chosen.clone()));
+        window.run_until_parked();
+        draw(window);
+        let target_text = target.to_string_lossy().into_owned();
+        assert_eq!(
+            asked_exports(&rig),
+            [(WEB.to_owned(), target_text.clone())],
+            "the service is asked once"
+        );
+        assert_eq!(toasts(window), 0, "no toast before the answer");
+        let waiting = |window: &mut VisualTestContext| {
+            rig.view.read_with(window, |view, cx| {
+                view.share_dialog
+                    .as_ref()
+                    .and_then(|(_, dialog)| dialog.upgrade())
+                    .is_some_and(|dialog| dialog.read(cx).exporting())
+            })
+        };
+        assert!(waiting(window), "Export Theme waits for the answer");
+
+        let answer = |window: &mut VisualTestContext, outcome: ExportOutcome| {
+            window.update(|window, cx| {
+                rig.view
+                    .update(cx, |view, cx| view.on_export_result(WEB, outcome, window, cx))
+            });
+            draw(window);
+        };
+        // Exported: the info toast, and the dialog is free again.
+        answer(window, ExportOutcome::Exported { path: target_text });
+        assert_eq!(toasts(window), 1, "Exported shows the info toast");
+        assert!(!waiting(window), "the answer frees the button");
+        assert!(rig.view.read_with(window, |view, _| view.exporting.is_empty()));
+        // Failed: an error toast.
+        answer(window, ExportOutcome::Failed);
+        assert_eq!(toasts(window), 2, "Failed shows the error toast");
+        // Premium (the service's own refusal): the same warning as the dialog's check.
+        answer(window, ExportOutcome::Premium);
+        assert!(has(window, "share-premium-warning"), "the Export Warning opened");
+        assert_eq!(toasts(window), 2, "Premium shows a dialog, no toast");
+    }
+
+    #[gpui_kit::test]
+    fn share_export_without_a_connection_fails_at_once(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "share-offline", false, None);
+        let card = card_of(&rig, window, WEB);
+        let _ = asked_exports(&rig);
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-share-{card}"));
+        assert!(dialog_open(window), "Share Theme needs no service to open");
+        click_on(window, "share-export");
+        window.run_until_parked();
+        let target = rig._scratch.0.join("Offline.zip");
+        window.simulate_new_path_selection(move |_| Some(target.clone()));
+        window.run_until_parked();
+        draw(window);
+        assert!(asked_exports(&rig).is_empty(), "nothing can be asked");
+        assert_eq!(toasts(window), 1, "the person is told it failed");
     }
 
     #[gpui_kit::test]
@@ -946,6 +1082,7 @@ mod tests {
                 menu: Some(super::MenuActions {
                     on_review: Rc::new(|_, _| {}),
                     on_folder: Rc::new(|_, _| {}),
+                    on_share: Rc::new(|_, _| {}),
                     on_edit: Rc::new(|_, _| {}),
                     on_delete: Rc::new(|_, _| {}),
                     playing: false,

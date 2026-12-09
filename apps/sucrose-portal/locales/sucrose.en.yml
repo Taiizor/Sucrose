@@ -329,3 +329,10 @@
 "Portal.ThemeEdit.Incomplete": "Add both a title and a description for %{language}, or clear both."
 "Portal.ThemeEdit.VersionNote": "Saving raises the theme version to %{version}."
 "Portal.ThemeEdit.Failed": "The theme couldn't be saved. Your changes are still here. Try again."
+# Round C (05-48): Share Theme (THEM-05). The card menu's Share, the Export button and the blocked-export dialog's Close are reworded (REPLACED_KEYS); the rest is new.
+"Portal.LibraryCard.MenuShare": "Share Theme"
+"Portal.ThemeShare.ThemeExport": "Export Theme"
+"Portal.ThemeShare.ThemeExport.Premium.Close": "Close"
+"Portal.ThemeShare.ExportBody": "Save this theme as a .zip file that you can share or import into Sucrose again."
+"Portal.ThemeShare.ExportDone": "%{title} was exported to %{path}."
+"Portal.ThemeShare.ExportFailed": "The theme couldn't be exported. Choose another location and try again."

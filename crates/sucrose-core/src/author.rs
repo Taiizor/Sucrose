@@ -276,6 +276,23 @@ pub fn increment_version(version: LegacyVersion) -> LegacyVersion {
     LegacyVersion::new(major, minor, build, revision)
 }
 
+/// The file a theme installed from the premium store carries; such a theme is neither exported nor published.
+pub const PREMIUM_FILE: &str = "SucrosePremium.json";
+
+/// `title` as a file name: the characters a Windows file name cannot hold (`"`, `<`, `>`, `|`, `:`, `*`, `?`, `\`, `/` and the
+/// control characters) are removed, nothing else changes (the legacy `Clean.FileName`, which drops `Path.GetInvalidFileNameChars()`).
+/// The same set on every OS, so an archive exported on one OS has a name every OS accepts.
+#[must_use]
+pub fn file_name_for(title: &str) -> String {
+    title
+        .chars()
+        .filter(|one| {
+            !(one.is_control() && u32::from(*one) < 32)
+                && !matches!(one, '"' | '<' | '>' | '|' | ':' | '*' | '?' | '\\' | '/')
+        })
+        .collect()
+}
+
 /// Whether `path` has one of `allowed` as its extension, in any letter case.
 #[must_use]
 pub fn has_extension(path: &str, allowed: &[&str]) -> bool {
@@ -288,6 +305,21 @@ pub fn has_extension(path: &str, allowed: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn author_file_name_for_cleans_like_the_legacy_helper() {
+        // Clean.FileName removes the invalid characters and keeps everything else, a trailing dot or space and the letters of
+        // any script included.
+        assert_eq!(file_name_for("a:b/c?*"), "abc");
+        assert_eq!(file_name_for("\"x\" <y> |z| a\\b"), "x y z ab");
+        assert_eq!(file_name_for("tab\there\nnow\u{1f}\0"), "tabherenow");
+        assert_eq!(file_name_for("Gece Yağmuru. "), "Gece Yağmuru. ");
+        assert_eq!(
+            file_name_for("\u{4e2d}\u{6587} \u{1f327}"),
+            "\u{4e2d}\u{6587} \u{1f327}"
+        );
+        assert_eq!(file_name_for("???"), "");
+    }
 
     fn fields() -> ThemeFields {
         ThemeFields {

@@ -92,6 +92,7 @@ gpui_kit::assets::icon_assets!(
         Settings,
         Shapes,
         Shield,
+        Share2,
         Shirt,
         Skull,
         SlidersHorizontal,

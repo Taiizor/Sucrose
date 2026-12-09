@@ -34,7 +34,8 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::portal::{
-    DeleteOutcome, EngineReportView, MaintainReport, PortalRequest, PortalSettings, RuntimeState, UseOutcome,
+    DeleteOutcome, EngineReportView, ExportOutcome, MaintainReport, PortalRequest, PortalSettings, RuntimeState,
+    UseOutcome,
 };
 
 use card::{CardData, Thumb};
@@ -46,10 +47,11 @@ use crate::atlas;
 use crate::dialogs::{
     create,
     edit::EditData,
-    review::{self, ReviewData, ReviewView},
+    review::{self, ReviewData, ReviewView, ShareView},
 };
 use crate::i18n::{applied_locale, tr, tr_with};
 use crate::ipc::ServiceLink;
+use crate::theme::own_direction;
 use crate::toast;
 use thumbs::{Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail};
 
@@ -283,6 +285,10 @@ pub struct LibraryView {
     /// The deletes the service has not answered yet, with the title each theme had when it was asked: the toast names it
     /// after the theme has left the library.
     deleting: Vec<(String, String)>,
+    /// The Theme Sharing dialog that is open, with the folder it is for: it learns when its export is taken and answered.
+    share_dialog: Option<(String, WeakEntity<ShareView>)>,
+    /// The exports the service has not answered yet, with the title each theme had when it was asked.
+    exporting: Vec<(String, String)>,
     /// The jump field of the pagination bar.
     jump: Entity<InputState>,
     /// The page count the jump field limits its digits by.
@@ -344,6 +350,8 @@ impl LibraryView {
             opener: Rc::new(|path, cx| cx.open_with_system(path)),
             delete_dialog: None,
             deleting: Vec::new(),
+            share_dialog: None,
+            exporting: Vec::new(),
             jump,
             jump_total,
             jump_synced: 0,
@@ -410,6 +418,11 @@ impl LibraryView {
             // The next connection asks again; a report that was on its way is lost with this one.
             self.maintain_sent = false;
             self.preparing = false;
+            // An export that was on its way is lost with the connection: the dialog's button is free again.
+            self.exporting.clear();
+            if let Some((_, dialog)) = &self.share_dialog {
+                dialog.update(cx, |view, cx| view.set_exporting(false, cx)).ok();
+            }
         }
         cx.notify();
     }
@@ -461,6 +474,88 @@ impl LibraryView {
         // The cover the card shows, when the cache still holds it.
         let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
         review::open_review(data, thumbnail, window, cx);
+    }
+
+    /// Share Theme was chosen on the card of `folder`: opens the Theme Sharing dialog of that theme. The archive is written by the
+    /// service, to the path the save dialog gave ([`Self::export_theme`]).
+    fn share_theme(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.iter().find(|theme| theme.folder == folder) else {
+            return;
+        };
+        let data = ReviewData::from_theme(theme, &applied_locale());
+        let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
+        let (this, asked_folder, title) = (cx.weak_entity(), folder.to_owned(), data.title.clone());
+        let view = review::open_share(
+            data,
+            thumbnail,
+            move |destination, window, cx| {
+                this.update(cx, |view, cx| {
+                    view.export_theme(&asked_folder, &title, destination, window, cx);
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+        self.share_dialog = Some((folder.to_owned(), view.downgrade()));
+    }
+
+    /// The person chose where the archive of the theme in `folder` (whose title is `title`) goes: asks the service to write it.
+    /// Without a connection nothing can be asked, which the user is told as a failure.
+    fn export_theme(
+        &mut self,
+        folder: &str,
+        title: &str,
+        destination: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.connected {
+            toast::show_error(tr("Portal.ThemeShare.ExportFailed"), window, cx);
+            return;
+        }
+        tracing::debug!("export requested");
+        self.exporting.push((folder.to_owned(), title.to_owned()));
+        if let Some((open, dialog)) = &self.share_dialog
+            && open == folder
+        {
+            dialog.update(cx, |view, cx| view.set_exporting(true, cx)).ok();
+        }
+        self.link.send(PortalRequest::ExportTheme {
+            folder: folder.to_owned(),
+            destination,
+        });
+    }
+
+    /// The service answered an Export request (THEM-05): the dialog is free again and the user hears how it ended. A premium theme
+    /// that reached the service shows the same warning as the dialog's own check.
+    pub fn on_export_result(
+        &mut self,
+        folder: &str,
+        outcome: ExportOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.exporting.iter().position(|(asked, _)| asked == folder);
+        let title = asked.map_or_else(|| folder.to_owned(), |at| self.exporting.remove(at).1);
+        if let Some((open, dialog)) = &self.share_dialog
+            && open == folder
+        {
+            dialog.update(cx, |view, cx| view.set_exporting(false, cx)).ok();
+        }
+        tracing::debug!(?outcome, "export answered");
+        match outcome {
+            ExportOutcome::Exported { path } => toast::show_info(
+                tr_with(
+                    "Portal.ThemeShare.ExportDone",
+                    &[("title", &own_direction(&title)), ("path", &own_direction(&path))],
+                ),
+                window,
+                cx,
+            ),
+            ExportOutcome::Premium => review::open_export_blocked(window, cx),
+            ExportOutcome::Failed => toast::show_error(tr("Portal.ThemeShare.ExportFailed"), window, cx),
+        }
     }
 
     /// Edit Theme was chosen on the card of `folder`: opens the Edit Theme dialog with what the scan read of that theme. Saving is the
@@ -1067,6 +1162,12 @@ impl LibraryView {
             });
             let (opener, theme_dir) = (Rc::clone(&self.opener), theme.dir.clone());
             let on_folder: ActionHandler = Rc::new(move |_, cx| opener(&theme_dir, cx));
+            let (share_view, share_folder) = (this.clone(), theme.folder.clone());
+            let on_share: ActionHandler = Rc::new(move |window, cx| {
+                share_view
+                    .update(cx, |view, cx| view.share_theme(&share_folder, window, cx))
+                    .ok();
+            });
             let (edit_view, edit_folder) = (this.clone(), theme.folder.clone());
             let on_edit: ActionHandler = Rc::new(move |window, cx| {
                 edit_view
@@ -1131,6 +1232,7 @@ impl LibraryView {
                 menu: Some(MenuActions {
                     on_review,
                     on_folder,
+                    on_share,
                     on_edit,
                     on_delete,
                     playing: self.is_playing(&theme.folder),

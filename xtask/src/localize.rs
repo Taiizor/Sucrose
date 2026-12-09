@@ -67,6 +67,8 @@ const PREFIXES: &[&str] = &[
     "Portal.ThemeCreate.",
     // The Edit Theme dialog (Round C, THEM-02).
     "Portal.ThemeEdit.",
+    // The Theme Sharing dialog (Round C, THEM-05): the export now, the store publishing lines for 05-49.
+    "Portal.ThemeShare.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -136,6 +138,11 @@ const REPLACED_KEYS: &[&str] = &[
     // The card menu's Edit becomes Edit Theme, and the Edit dialog's Save names what it does (UI-SPEC forced-generic rule).
     "Portal.LibraryCard.MenuEdit",
     "Portal.ThemeEdit.Save",
+    // The card menu's Share becomes Share Theme; the export button is Export Theme and the blocked-export dialog closes with Close
+    // (UI-SPEC forced-generic rule).
+    "Portal.LibraryCard.MenuShare",
+    "Portal.ThemeShare.ThemeExport",
+    "Portal.ThemeShare.ThemeExport.Premium.Close",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1443,6 +1450,8 @@ mod tests {
         "Portal.ThemeCreate.",
         "Portal.LibraryCard.MenuEdit",
         "Portal.ThemeEdit.",
+        "Portal.LibraryCard.MenuShare",
+        "Portal.ThemeShare.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].

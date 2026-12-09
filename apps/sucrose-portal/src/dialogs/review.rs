@@ -7,12 +7,24 @@
 //! it is an e-mail address (opened as `mailto:`) or an http or https address the legacy `IsUrl` accepts; any other text is
 //! shown as plain text and never opened (T-05-80). Everything here only reads.
 //!
+//! The Theme Sharing dialog (THEM-05, UI-SPEC "Theme dialogs", legacy `ThemeShare`): [`open_share`] shows the Review header (a 96 x 60
+//! thumbnail, the title and the description, one line each) and the Export Theme section. Export Theme asks the native save dialog
+//! for a path (it starts in the Desktop folder, with the name `<title>.zip`) and hands the chosen path to the library, which asks the
+//! service to write the archive; a theme that carries `SucrosePremium.json` shows the legacy Export Warning instead and asks for
+//! nothing. The dialog writes no file itself. The Publish in Store section joins with the plan that backs it.
+//!
 //! The Delete Theme confirmation (THEM-03, D-27) is the same body with the consequence paragraph above the thumbnail row: [`open_delete`]
 //! opens it with Keep Theme (which holds the focus) and Move to the bin (destructive); while the theme plays the second button
 //! is disabled and the playing note stands under the paragraph. The dialog sends nothing itself: the confirm button runs the
 //! handler it was given.
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::SystemTime,
+};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -23,11 +35,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::{
+    author::{PREMIUM_FILE, file_name_for},
+    guard::{KnownFolder, KnownFolders},
     library::{self, LibraryTheme},
     theme::WallpaperType,
 };
 
-use super::{ABOUT_WIDTH, body, footer, open_link, report::is_mail};
+use super::{ABOUT_WIDTH, DIALOG_WIDTH, body, close_footer, footer, open_link, report::is_mail};
 use crate::{
     i18n::{tr, tr_with},
     library::bin_name,
@@ -551,6 +565,239 @@ fn open_delete_focusing(
     shown
 }
 
+/// The thumbnail of the Theme Sharing header (UI-SPEC: 96 x 60, 8 px radius).
+const SHARE_THUMB: (f32, f32) = (96.0, 60.0);
+
+/// What runs when the person chose where the archive goes: it gets the absolute path.
+type ExportHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// The name the save dialog offers: the title without the characters a file name cannot hold, and `.zip` (legacy `Clean.FileName`).
+pub fn export_file_name(title: &str) -> String {
+    format!("{}.zip", file_name_for(title))
+}
+
+/// The folder the save dialog starts in: the Desktop, as the legacy export did. An OS that lists no Desktop folder (until its
+/// phase) gives an empty path, which leaves the choice to the OS dialog.
+pub fn export_start_folder(known: &KnownFolders) -> PathBuf {
+    known
+        .get(KnownFolder::Desktop)
+        .next()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// The legacy Export Warning (a theme installed from the premium store is never exported): a title, the message and Close. The
+/// Portal shows it before the save dialog, and when the service refuses a premium theme itself.
+pub fn open_export_blocked(window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, _cx| {
+        dialog
+            .title(tr("Portal.ThemeShare.ThemeExport.Premium.Title"))
+            .w(px(DIALOG_WIDTH))
+            .child(body(
+                window,
+                [div()
+                    .debug_selector(|| "share-premium-warning".to_string())
+                    .text_sm()
+                    .text_start()
+                    .child(tr("Portal.ThemeShare.ThemeExport.Premium.Message"))
+                    .into_any_element()],
+            ))
+            .footer(close_footer(tr("Portal.ThemeShare.ThemeExport.Premium.Close")))
+    });
+}
+
+/// The body of the Theme Sharing dialog: the theme's header and the Export Theme section.
+pub struct ShareView {
+    data: ReviewData,
+    thumbnail: Option<Arc<RenderImage>>,
+    on_export: ExportHandler,
+    /// Whether the person is choosing a path (the check for the premium mark runs, or the save dialog is open).
+    asking: bool,
+    /// Whether the service has the request and has not answered yet.
+    exporting: bool,
+}
+
+impl ShareView {
+    /// Whether Export Theme is disabled: a path is being chosen or the service has not answered.
+    fn busy(&self) -> bool {
+        self.asking || self.exporting
+    }
+
+    /// The library tells the dialog that the service took the request (`true`) or answered it (`false`).
+    pub fn set_exporting(&mut self, exporting: bool, cx: &mut Context<Self>) {
+        if self.exporting != exporting {
+            self.exporting = exporting;
+            cx.notify();
+        }
+    }
+
+    /// Whether the dialog waits for the service's answer.
+    #[cfg(test)]
+    pub fn exporting(&self) -> bool {
+        self.exporting
+    }
+
+    /// Export Theme was pressed: a premium theme shows the warning; any other asks the OS for a path and hands it to the library.
+    /// The mark is looked for off the UI thread.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.asking = true;
+        cx.notify();
+        let dir = self.data.dir.clone();
+        let premium = cx
+            .background_executor()
+            .spawn(async move { dir.join(PREMIUM_FILE).exists() });
+        let name = export_file_name(&self.data.title);
+        let on_export = Rc::clone(&self.on_export);
+        let this = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let blocked = premium.await;
+                let chosen = if blocked {
+                    None
+                } else {
+                    let picked = cx
+                        .update(|_, cx| {
+                            let start = export_start_folder(&sucrose_platform::current().known_folders());
+                            cx.prompt_for_new_path(&start, Some(&name))
+                        })
+                        .ok();
+                    match picked {
+                        Some(picked) => picked.await.ok().and_then(Result::ok).flatten(),
+                        None => None,
+                    }
+                };
+                cx.update(|window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.asking = false;
+                        cx.notify();
+                    })
+                    .ok();
+                    if blocked {
+                        open_export_blocked(window, cx);
+                    } else if let Some(path) = chosen {
+                        match path.into_os_string().into_string() {
+                            Ok(text) => on_export(text, window, cx),
+                            Err(_) => tracing::info!("the chosen export path is not text, nothing was exported"),
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+    }
+}
+
+impl Render for ShareView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (muted, secondary) = {
+            let colors = cx.theme();
+            (colors.muted_foreground, colors.secondary)
+        };
+        let data = &self.data;
+        let thumbnail = {
+            let frame = div()
+                .debug_selector(|| "share-thumbnail".to_string())
+                .flex_none()
+                .w(px(SHARE_THUMB.0))
+                .h(px(SHARE_THUMB.1))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(secondary);
+            match &self.thumbnail {
+                Some(image) => frame.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
+                None => frame,
+            }
+        };
+        let title = SharedString::from(data.title.clone());
+        let heading = div()
+            .id("share-title")
+            .debug_selector(|| "share-title".to_string())
+            .w_full()
+            .text_size(px(16.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate()
+            .text_start()
+            .child(own_direction(&title))
+            .tooltip(own_direction_tooltip(&title));
+        let description = data.description.as_ref().map(|text| {
+            div()
+                .id("share-description")
+                .debug_selector(|| "share-description".to_string())
+                .w_full()
+                .text_sm()
+                .line_height(px(20.))
+                .text_color(muted)
+                .truncate()
+                .text_start()
+                .child(own_direction(text))
+                .tooltip(own_direction_tooltip(text))
+        });
+        let header = theme::row()
+            .w_full()
+            .gap_4()
+            .items_center()
+            .child(thumbnail)
+            .child(v_flex().flex_1().min_w_0().gap_1().child(heading).children(description));
+        let export = v_flex()
+            .debug_selector(|| "share-export-section".to_string())
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded(px(8.))
+            .bg(secondary)
+            .child(
+                div()
+                    .debug_selector(|| "share-export-text".to_string())
+                    .w_full()
+                    .text_sm()
+                    .text_start()
+                    .child(tr("Portal.ThemeShare.ExportBody")),
+            )
+            .child(
+                gpui_kit::base::LogicalStyledExt::justify_flex_end(theme::row().w_full()).child(
+                    Button::new("share-export")
+                        .debug_selector(|| "share-export".to_string())
+                        .label(tr("Portal.ThemeShare.ThemeExport"))
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
+                ),
+            );
+        body(window, [header.into_any_element(), export.into_any_element()])
+    }
+}
+
+/// Opens the Theme Sharing dialog of `data`; `thumbnail` is the decoded cover the library already holds, when it still does.
+/// `on_export` runs with the absolute path the person chose in the save dialog. The returned view is the dialog's body: the library
+/// tells it when the service took the request and when it answered.
+pub fn open_share(
+    data: ReviewData,
+    thumbnail: Option<Arc<RenderImage>>,
+    on_export: impl Fn(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ShareView> {
+    let view = cx.new(|_| ShareView {
+        data,
+        thumbnail,
+        on_export: Rc::new(on_export),
+        asking: false,
+        exporting: false,
+    });
+    let shown = view.clone();
+    window.open_dialog(cx, move |dialog, _, _cx| {
+        dialog
+            .title(tr("Portal.ThemeShare.Title"))
+            .w(px(ABOUT_WIDTH))
+            .child(view.clone())
+            .footer(close_footer(tr("Portal.ThemeShare.Close")))
+    });
+    shown
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, fs, path::PathBuf, rc::Rc, time::Duration};
@@ -560,6 +807,7 @@ mod tests {
         VisualTestContext, Window, base::Root, div, px, size,
     };
     use sucrose_core::{
+        guard::{KnownFolder, KnownFolders},
         language::{Language, Source},
         library::{Compatibility, LibraryTheme},
         theme::{SucroseInfo, WallpaperType},
@@ -567,8 +815,9 @@ mod tests {
     };
 
     use super::{
-        DASH, ReviewData, ReviewView, Size, consequence_text, contact_target, open_delete_focusing, open_review,
-        open_review_focusing, size_text, tags_shown,
+        DASH, ReviewData, ReviewView, ShareView, Size, consequence_text, contact_target, export_file_name,
+        export_start_folder, open_delete_focusing, open_review, open_review_focusing, open_share, size_text,
+        tags_shown,
     };
     use crate::{i18n, library::bin_name, theme};
 
@@ -1185,5 +1434,222 @@ mod tests {
             assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
         }
         assert!(!bin_name().is_empty(), "the bin has a name");
+    }
+
+    /// The paths the Theme Sharing dialog handed on.
+    type Chosen = Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A window in the language of `code` with the Theme Sharing dialog of `data` open.
+    fn share_window<'a>(
+        cx: &'a mut TestAppContext,
+        code: &str,
+        data: ReviewData,
+    ) -> (Entity<ShareView>, Chosen, &'a mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::install);
+        cx.update(|cx| {
+            i18n::apply_language(
+                Language::from_code(code).expect("one of the 25 languages"),
+                Source::Settings,
+                cx,
+            )
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            Root::new(host, window, cx)
+        });
+        window.simulate_resize(size(px(900.), px(900.)));
+        let chosen: Chosen = Rc::default();
+        let sink = Rc::clone(&chosen);
+        let view = window
+            .update(|window, cx| open_share(data, None, move |path, _, _| sink.borrow_mut().push(path), window, cx));
+        draw(window);
+        (view, chosen, window)
+    }
+
+    #[test]
+    fn share_export_names_the_file_after_the_clean_title_and_starts_in_the_desktop() {
+        assert_eq!(export_file_name("Rain at Night"), "Rain at Night.zip");
+        assert_eq!(export_file_name("a:b/c?*"), "abc.zip", "the legacy Clean.FileName");
+        assert_eq!(
+            export_file_name("Gece Ya\u{11f}murlar\u{131}"),
+            "Gece Ya\u{11f}murlar\u{131}.zip"
+        );
+        let known = KnownFolders {
+            entries: vec![
+                (PathBuf::from("Profile"), KnownFolder::Profile),
+                (PathBuf::from("Profile").join("Desktop"), KnownFolder::Desktop),
+            ],
+            case_insensitive: false,
+        };
+        assert_eq!(export_start_folder(&known), PathBuf::from("Profile").join("Desktop"));
+        assert_eq!(
+            export_start_folder(&KnownFolders::default()),
+            PathBuf::new(),
+            "an OS without a Desktop folder gives the dialog no start folder"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn share_export_opens_the_save_dialog_with_the_clean_title(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-save");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, chosen, window) = share_window(cx, "EN", data_of(&theme));
+        assert!(has(window, "share-export-section"), "the Export Theme section is drawn");
+        assert!(!window.did_prompt_for_new_path(), "nothing is asked before the click");
+
+        click_named(window, "share-export");
+        window.run_until_parked();
+        draw(window);
+        assert!(window.did_prompt_for_new_path(), "the native save dialog was asked for");
+        assert!(
+            view.read_with(window, |view, _| view.busy()),
+            "the button waits for the person"
+        );
+
+        // The test platform answers with the folder the dialog started in; the person's choice goes on to the library handler.
+        let expected = export_start_folder(&sucrose_platform::current().known_folders());
+        let target = scratch.0.join("Chosen.zip");
+        let answer = target.clone();
+        window.simulate_new_path_selection(move |start| {
+            assert_eq!(start, expected, "the dialog starts in the Desktop folder");
+            Some(answer.clone())
+        });
+        window.run_until_parked();
+        draw(window);
+        assert_eq!(*chosen.borrow(), [target.to_string_lossy().into_owned()]);
+        assert!(!target.exists(), "the dialog writes nothing: the service does");
+        assert!(
+            !view.read_with(window, |view, _| view.busy()),
+            "the button is free again"
+        );
+
+        // A cancelled dialog hands on nothing.
+        click_named(window, "share-export");
+        window.run_until_parked();
+        window.simulate_new_path_selection(|_| None);
+        window.run_until_parked();
+        draw(window);
+        assert_eq!(chosen.borrow().len(), 1);
+        assert!(!view.read_with(window, |view, _| view.busy()));
+    }
+
+    #[gpui_kit::test]
+    fn share_export_of_a_premium_theme_shows_the_warning_and_sends_nothing(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-premium");
+        fs::write(scratch.0.join("SucrosePremium.json"), b"{}").expect("the premium mark");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (_view, chosen, window) = share_window(cx, "EN", data_of(&theme));
+
+        click_named(window, "share-export");
+        window.run_until_parked();
+        draw(window);
+        assert!(
+            has(window, "share-premium-warning"),
+            "the legacy Export Warning is shown"
+        );
+        assert!(!window.did_prompt_for_new_path(), "no save dialog is asked for");
+        assert!(chosen.borrow().is_empty(), "nothing is handed on");
+    }
+
+    #[gpui_kit::test]
+    fn share_dialog_keeps_the_export_button_disabled_while_the_service_works(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-busy");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, _chosen, window) = share_window(cx, "EN", data_of(&theme));
+        view.update(window, |view, cx| view.set_exporting(true, cx));
+        draw(window);
+        click_named(window, "share-export");
+        window.run_until_parked();
+        assert!(!window.did_prompt_for_new_path(), "a disabled button asks for nothing");
+        view.update(window, |view, cx| view.set_exporting(false, cx));
+        draw(window);
+        click_named(window, "share-export");
+        window.run_until_parked();
+        assert!(window.did_prompt_for_new_path(), "free again");
+    }
+
+    fn share_edges(cx: &mut TestAppContext, code: &str) -> [Bounds<Pixels>; 4] {
+        let scratch = Scratch::new("share-rtl");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (_view, _chosen, window) = share_window(cx, code, data_of(&theme));
+        [
+            bounds(window, "share-thumbnail"),
+            bounds(window, "share-title"),
+            bounds(window, "share-export-section"),
+            bounds(window, "share-export"),
+        ]
+    }
+
+    #[gpui_kit::test]
+    fn rtl_share_dialog_mirrors(cx: &mut TestAppContext) {
+        let [thumbnail, title, section, button] = share_edges(cx, "EN");
+        assert!(
+            thumbnail.right() <= title.left(),
+            "English: the thumbnail, then the title"
+        );
+        assert!(
+            (f32::from(thumbnail.size.width) - 96.0).abs() < 0.5
+                && (f32::from(thumbnail.size.height) - 60.0).abs() < 0.5,
+            "the thumbnail is 96 x 60: {thumbnail:?}"
+        );
+        assert!(
+            section.right() - button.right() < px(20.) && button.left() - section.left() > px(100.),
+            "English: Export Theme at the right end of its section: {section:?} {button:?}"
+        );
+        for code in ["AR", "HE"] {
+            let [thumbnail, title, section, button] = share_edges(cx, code);
+            assert!(
+                title.right() <= thumbnail.left(),
+                "{code}: the thumbnail at the start (right) edge"
+            );
+            assert!(
+                button.left() - section.left() < px(20.) && section.right() - button.right() > px(100.),
+                "{code}: Export Theme at the left (end) edge of its section: {section:?} {button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn share_every_text_resolves() {
+        // Every key the Theme Sharing dialog and the card menu's Share Theme item pass to `tr(...)`, read from their sources, has an
+        // English text, and so have the toasts the library chooses between.
+        let mut keys: Vec<String> = Vec::new();
+        for source in [include_str!("review.rs"), include_str!("../library/mod.rs")] {
+            let production = source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .expect("the production part");
+            for opener in ["tr(\"", "tr_with(\""] {
+                for part in production.split(opener).skip(1) {
+                    if let Some(key) = part.split('"').next()
+                        && key.starts_with("Portal.ThemeShare.")
+                    {
+                        keys.push(key.to_owned());
+                    }
+                }
+            }
+        }
+        // The done toast is chosen in a call whose key is on its own line, so it is listed here.
+        keys.extend(["Portal.LibraryCard.MenuShare", "Portal.ThemeShare.ExportDone"].map(str::to_owned));
+        for needed in [
+            "Portal.ThemeShare.Title",
+            "Portal.ThemeShare.Close",
+            "Portal.ThemeShare.ThemeExport",
+            "Portal.ThemeShare.ExportBody",
+            "Portal.ThemeShare.ExportDone",
+            "Portal.ThemeShare.ExportFailed",
+            "Portal.ThemeShare.ThemeExport.Premium.Title",
+            "Portal.ThemeShare.ThemeExport.Premium.Message",
+            "Portal.ThemeShare.ThemeExport.Premium.Close",
+        ] {
+            assert!(
+                keys.iter().any(|key| key == needed),
+                "{needed} is used by the code: {keys:?}"
+            );
+        }
+        for key in keys {
+            assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
+        }
     }
 }
