@@ -86,9 +86,6 @@ pub struct DeviceLists {
     pub cores: u64,
 }
 
-/// The text of an unreadable name, as the legacy code writes it (`SMMRG.Default`).
-const UNREADABLE_NAME: &str = "Default";
-
 /// Reads [`DeviceLists`] from WMI now. The caller keeps the result for the run: WMI is slow, so this never belongs on a main loop.
 ///
 /// # Errors
@@ -96,6 +93,8 @@ const UNREADABLE_NAME: &str = "Default";
 /// provider. A list that failed while another succeeded is empty, as the legacy code's per-list fallback.
 #[cfg(windows)]
 pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
+    /// The text of an unreadable name, as the legacy code writes it (`SMMRG.Default`).
+    const UNREADABLE_NAME: &str = "Default";
     let names = |class: &str| {
         query::rows(&format!("SELECT Name FROM {class}")).map(|rows| {
             rows.iter()

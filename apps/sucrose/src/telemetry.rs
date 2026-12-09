@@ -5,8 +5,13 @@
 //! nothing is sent. It owns one thread of its own that posts one request at a time. Today it sends the Online heartbeat of the
 //! legacy Reportdog: `Time` 1 at its start, then one post every interval, an interval of 120 to 149 seconds that is drawn once
 //! per run (the legacy `OnlineTime` is a static random value used as the period of its timer), with `Time` equal to that interval.
-//! A post that fails is not repeated; the next tick still comes. The Analytic post (05-58) and the crash-report upload
-//! (05-59) join the same module.
+//! A post that fails is not repeated; the next tick still comes.
+//!
+//! The Analytic post (05-58, legacy `SendAnalytic`) goes out right after the first Online post and then every 10 minutes until the
+//! first success; after that the Analytic timer of this run is over (a restart of the module, the switch off and on, sends it again).
+//! A network error or a 5xx keeps the 10-minute cadence; a 4xx is a rejection and the third one in a run stops the Analytic post
+//! for good (the legacy code repeated every 10 minutes for ever, which a 422 never cures). The device (WMI) is read once per run
+//! on the module's own thread, at the first Analytic try. The crash-report upload (05-59) joins the same module.
 //!
 //! The thread is stopped by a message on a channel: a stop during a post ends the module after that post and nothing after it.
 //! The installation ID is never logged.
@@ -22,18 +27,26 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounde
 use sucrose_config::model::Settings;
 use sucrose_core::version::app_version;
 use sucrose_http::{
-    Client,
+    Client, HttpError,
+    analytic::{self, AnalyticTelemetry},
     soferity::{self, DownloadPostError, OnlineTelemetry},
 };
 use sucrose_platform::PlatformError;
 
 use crate::{
+    analytic::{Device, analytic_payload, read_device},
     modules::{ModuleAction, module_off, start_module, wanted_action},
     privacy,
 };
 
 /// The module's name in the log.
 pub const MODULE: &str = "telemetry";
+
+/// The wait between two tries of the Analytic post (legacy `AnalyticTime`: 10 minutes).
+const ANALYTIC_PERIOD: Duration = Duration::from_secs(10 * 60);
+
+/// How many rejections (4xx answers) in one run stop the Analytic post.
+const ANALYTIC_REJECTIONS: u32 = 3;
 
 /// The shortest and the longest Online interval, in seconds (legacy `Randomise.Next(120, 150)`: the upper bound is exclusive).
 const MIN_INTERVAL_SECONDS: u32 = 120;
@@ -48,6 +61,9 @@ pub const fn writes_base() -> &'static str {
 pub trait TelemetrySink: Send {
     /// One Online post for the installation `identity`; the status the server answered.
     fn post_online(&mut self, identity: &str, payload: &OnlineTelemetry) -> Result<u16, DownloadPostError>;
+
+    /// One Analytic post for the installation `identity`; the status the server answered.
+    fn post_analytic(&mut self, identity: &str, payload: &AnalyticTelemetry) -> Result<u16, DownloadPostError>;
 }
 
 /// The real sink: one HTTP client of `sucrose-http` (https only, the legacy User-Agent) and [`writes_base`].
@@ -67,6 +83,10 @@ impl HttpSink {
 impl TelemetrySink for HttpSink {
     fn post_online(&mut self, identity: &str, payload: &OnlineTelemetry) -> Result<u16, DownloadPostError> {
         soferity::post_online(&self.client, writes_base(), identity, payload)
+    }
+
+    fn post_analytic(&mut self, identity: &str, payload: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
+        analytic::post_analytic(&self.client, writes_base(), identity, payload)
     }
 }
 
@@ -131,34 +151,49 @@ impl Pause for RealPause {
     }
 }
 
-/// The running module: its thread, its stop channel and the installation ID its next post carries.
+/// What the thread reads at every post: the installation ID its next post carries and the settings its next Analytic payload
+/// is built from. Both follow the service's settings (see [`TelemetryHost::follow`]).
+struct Shared {
+    identity: Mutex<String>,
+    settings: Mutex<Settings>,
+}
+
+/// Reads the computer for the Analytic payload; the real one asks the platform and WMI ([`real_device`]). It runs once per run, on
+/// the module's thread, at the first Analytic try.
+pub type DeviceReader = fn() -> Device;
+
+/// The running module: its thread, its stop channel and what its next post is built from.
 pub struct TelemetryModule {
     stop: Sender<()>,
-    identity: Arc<Mutex<String>>,
+    shared: Arc<Shared>,
     /// Kept for the tests, which wait for the end of the thread; the service lets it go.
     #[cfg(test)]
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl TelemetryModule {
-    /// Starts the thread; its first post (`Time` 1) goes out at once.
+    /// Starts the thread; its first Online post (`Time` 1) goes out at once and the Analytic post right after it.
     ///
     /// # Errors
     ///
     /// The thread could not be started.
     pub fn start(
-        identity: &str,
+        settings: &Settings,
         sink: Box<dyn TelemetrySink>,
         pause: Box<dyn Pause>,
+        device: DeviceReader,
         schedule: Schedule,
     ) -> Result<Self, PlatformError> {
         let (stop, stopped) = bounded(1);
-        let shared = Arc::new(Mutex::new(identity.to_owned()));
+        let shared = Arc::new(Shared {
+            identity: Mutex::new(settings.general.installation_id.clone()),
+            settings: Mutex::new(settings.clone()),
+        });
         let thread = thread::Builder::new()
             .name("telemetry".to_owned())
             .spawn({
                 let shared = Arc::clone(&shared);
-                move || run(sink, pause, schedule, &shared, &stopped)
+                move || run(sink, pause, device, schedule, &shared, &stopped)
             })
             .map_err(|error| PlatformError::Failed {
                 context: "telemetry thread",
@@ -169,7 +204,7 @@ impl TelemetryModule {
         let _ = thread;
         Ok(Self {
             stop,
-            identity: shared,
+            shared,
             #[cfg(test)]
             thread: Some(thread),
         })
@@ -177,9 +212,17 @@ impl TelemetryModule {
 
     /// Makes the next post carry `identity` (the person made a new installation ID).
     pub fn set_identity(&self, identity: &str) {
-        let mut stored = self.identity.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored = self.shared.identity.lock().unwrap_or_else(PoisonError::into_inner);
         if *stored != identity {
             identity.clone_into(&mut stored);
+        }
+    }
+
+    /// Makes the next Analytic payload follow `settings`.
+    pub fn set_settings(&self, settings: &Settings) {
+        let mut stored = self.shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stored != *settings {
+            stored.clone_from(settings);
         }
     }
 
@@ -196,37 +239,125 @@ impl TelemetryModule {
     }
 }
 
-/// The thread: a post, then a wait for the next tick, until told to stop. The stop is looked at before every post.
+/// Whether the module was told to stop (or its owner is gone).
+fn stopped(stop: &Receiver<()>) -> bool {
+    !matches!(stop.try_recv(), Err(TryRecvError::Empty))
+}
+
+/// What the Analytic post does next.
+enum AnalyticStep {
+    /// Over for this run: sent, or stopped after three rejections.
+    Done,
+    /// Try again after [`ANALYTIC_PERIOD`].
+    Retry,
+}
+
+/// The Analytic post's state inside one run: the rejections so far and the device, which is read at the first try.
+#[derive(Default)]
+struct AnalyticPost {
+    rejections: u32,
+    device: Option<Device>,
+}
+
+impl AnalyticPost {
+    /// One try. A success ends the post for this run; a 4xx is a rejection and the third stops it; a network error, a 5xx and a
+    /// payload the server would refuse (nothing was sent) wait for the next period. Nothing logged holds the payload or the ID.
+    fn attempt(
+        &mut self,
+        sink: &mut dyn TelemetrySink,
+        identity: &str,
+        settings: &Settings,
+        read: DeviceReader,
+    ) -> AnalyticStep {
+        let device = self.device.get_or_insert_with(read);
+        let payload = analytic_payload(settings, device);
+        match sink.post_analytic(identity, &payload) {
+            Ok(status) => {
+                tracing::info!(status, "analytic post");
+                tracing::info!("analytic sent");
+                AnalyticStep::Done
+            }
+            Err(DownloadPostError::NotSent(what)) => {
+                tracing::warn!(what, "analytic post not sent, the next try comes in 10 minutes");
+                AnalyticStep::Retry
+            }
+            Err(DownloadPostError::Http(HttpError::Status(status))) if (400..500).contains(&status) => {
+                self.rejections += 1;
+                tracing::warn!(status, rejections = self.rejections, "analytic post refused");
+                if self.rejections >= ANALYTIC_REJECTIONS {
+                    tracing::warn!(status, "analytic stopped after 3 rejections");
+                    AnalyticStep::Done
+                } else {
+                    AnalyticStep::Retry
+                }
+            }
+            Err(DownloadPostError::Http(error)) => {
+                tracing::warn!(kind = ?error.kind(), "analytic post failed, the next try comes in 10 minutes");
+                AnalyticStep::Retry
+            }
+        }
+    }
+}
+
+/// The thread: the Online post, then the Analytic post, then a wait for whichever is due next, until told to stop. The stop is looked
+/// at before every post. The Online post is due every interval of the run; the Analytic post at the start and every 10 minutes until
+/// its first success (or its third rejection), after which only the Online wait is left.
 fn run(
     mut sink: Box<dyn TelemetrySink>,
     mut pause: Box<dyn Pause>,
+    device: DeviceReader,
     schedule: Schedule,
-    identity: &Mutex<String>,
+    shared: &Shared,
     stop: &Receiver<()>,
 ) {
     let version = app_version().to_string();
     let mut time = 1;
+    let mut online_left = Duration::ZERO;
+    let mut analytic_left = Some(Duration::ZERO);
+    let mut analytic = AnalyticPost::default();
     loop {
-        if !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
+        if stopped(stop) {
             return;
         }
-        let id = identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let payload = OnlineTelemetry {
-            app_version: version.clone(),
-            time,
-        };
-        match sink.post_online(&id, &payload) {
-            Ok(status) => tracing::info!(status, "online post"),
-            Err(DownloadPostError::NotSent(what)) => tracing::warn!(what, "online post not sent"),
-            Err(DownloadPostError::Http(error)) => {
-                tracing::warn!(kind = ?error.kind(), "online post failed, the next tick comes");
+        if online_left.is_zero() {
+            let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let payload = OnlineTelemetry {
+                app_version: version.clone(),
+                time,
+            };
+            match sink.post_online(&id, &payload) {
+                Ok(status) => tracing::info!(status, "online post"),
+                Err(DownloadPostError::NotSent(what)) => tracing::warn!(what, "online post not sent"),
+                Err(DownloadPostError::Http(error)) => {
+                    tracing::warn!(kind = ?error.kind(), "online post failed, the next tick comes");
+                }
             }
+            time = schedule.seconds();
+            online_left = schedule.interval();
         }
-        time = schedule.seconds();
-        if pause.wait(stop, schedule.interval()) == Wake::Stop {
+        if analytic_left == Some(Duration::ZERO) {
+            if stopped(stop) {
+                return;
+            }
+            let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            analytic_left = match analytic.attempt(sink.as_mut(), &id, &settings, device) {
+                AnalyticStep::Done => None,
+                AnalyticStep::Retry => Some(ANALYTIC_PERIOD),
+            };
+        }
+        let span = analytic_left.map_or(online_left, |left| left.min(online_left));
+        if pause.wait(stop, span) == Wake::Stop {
             return;
         }
+        online_left = online_left.saturating_sub(span);
+        analytic_left = analytic_left.map(|left| left.saturating_sub(span));
     }
+}
+
+/// The real device read: the platform's SMBIOS names and the WMI lists.
+pub fn real_device() -> Device {
+    read_device(&sucrose_platform::device_names(), sucrose_sysinfo::device_lists())
 }
 
 /// What the module is built from; the real one is [`real_parts`].
@@ -235,13 +366,16 @@ pub struct Parts {
     pub sink: Box<dyn TelemetrySink>,
     /// How it waits.
     pub pause: Box<dyn Pause>,
+    /// How the computer is read for the Analytic post.
+    pub device: DeviceReader,
 }
 
-/// The real sink and the real wait for these settings.
+/// The real sink, the real wait and the real device read for these settings.
 pub fn real_parts(settings: &Settings) -> Parts {
     Parts {
         sink: Box::new(HttpSink::new(&settings.general.user_agent)),
         pause: Box::new(RealPause),
+        device: real_device,
     }
 }
 
@@ -272,6 +406,7 @@ impl TelemetryHost {
         if wanted == self.wanted {
             if let Some(module) = &self.module {
                 module.set_identity(&settings.general.installation_id);
+                module.set_settings(settings);
             }
             return;
         }
@@ -298,8 +433,8 @@ impl TelemetryHost {
 }
 
 fn create(settings: &Settings, parts: fn(&Settings) -> Parts) -> Result<TelemetryModule, PlatformError> {
-    let Parts { sink, pause } = parts(settings);
-    TelemetryModule::start(&settings.general.installation_id, sink, pause, Schedule::draw())
+    let Parts { sink, pause, device } = parts(settings);
+    TelemetryModule::start(settings, sink, pause, device, Schedule::draw())
 }
 
 #[cfg(test)]
@@ -310,19 +445,50 @@ mod tests {
         time::Instant,
     };
 
-    use crossbeam_channel::{select, unbounded};
-    use sucrose_http::HttpError;
-
     use super::*;
+    use crossbeam_channel::{select, unbounded};
+
+    /// The tests of this module log through scoped collectors and start threads that log; run side by side they would race over
+    /// which callsite a collector sees (the process-wide interest cache), so they take turns.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     const ID: &str = "3d3b197b-1833-4444-906f-41ddf733783b";
 
+    /// A device that needs no WMI: the module reads it at its first Analytic try.
+    fn fake_device() -> Device {
+        Device {
+            model: "Model A".to_owned(),
+            manufacturer: "Maker A".to_owned(),
+            graphic_adapters: "Graphics A".to_owned(),
+            network_adapters: "Network A".to_owned(),
+            processors: "Processor A".to_owned(),
+            cores: 4,
+            processor_count: 8,
+            total_memory: 8 * 1024 * 1024 * 1024,
+            ui_language: Some("en-US".to_owned()),
+        }
+    }
+
     type Posts = Arc<Mutex<Vec<(String, OnlineTelemetry)>>>;
+
+    /// The Analytic posts a fake sink saw: when (the sum of the waits so far), for which installation and what.
+    type AnalyticLog = Arc<Mutex<Vec<(Duration, String, AnalyticTelemetry)>>>;
+
+    /// Where a fake sink records its Analytic posts, and the waits of the fake clock it takes the time from.
+    struct AnalyticWatch {
+        log: AnalyticLog,
+        spans: Arc<Mutex<Vec<Duration>>>,
+    }
 
     /// Records every post and answers from a queue (200 when it is empty).
     struct FakeSink {
         posts: Posts,
         answers: VecDeque<Result<u16, DownloadPostError>>,
+        analytic_answers: VecDeque<Result<u16, DownloadPostError>>,
+        watch: Option<AnalyticWatch>,
     }
 
     impl FakeSink {
@@ -330,7 +496,24 @@ mod tests {
             Self {
                 posts: Arc::clone(posts),
                 answers: VecDeque::new(),
+                analytic_answers: VecDeque::new(),
+                watch: None,
             }
+        }
+
+        /// Answers the Analytic posts from `answers` (200 when it is empty) and records them in `log`, timed by `spans`.
+        fn with_analytic(
+            mut self,
+            answers: Vec<Result<u16, DownloadPostError>>,
+            log: &AnalyticLog,
+            spans: &Arc<Mutex<Vec<Duration>>>,
+        ) -> Self {
+            self.analytic_answers = answers.into();
+            self.watch = Some(AnalyticWatch {
+                log: Arc::clone(log),
+                spans: Arc::clone(spans),
+            });
+            self
         }
     }
 
@@ -341,6 +524,18 @@ mod tests {
                 .expect("posts")
                 .push((identity.to_owned(), payload.clone()));
             self.answers.pop_front().unwrap_or(Ok(200))
+        }
+
+        fn post_analytic(&mut self, identity: &str, payload: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
+            if let Some(watch) = &self.watch {
+                let elapsed = watch.spans.lock().expect("spans").iter().sum();
+                watch
+                    .log
+                    .lock()
+                    .expect("analytic log")
+                    .push((elapsed, identity.to_owned(), payload.clone()));
+            }
+            self.analytic_answers.pop_front().unwrap_or(Ok(200))
         }
     }
 
@@ -407,16 +602,18 @@ mod tests {
 
     #[test]
     fn the_first_online_post_says_1_and_the_next_come_at_one_interval_drawn_once_in_120_to_149_seconds() {
+        let _serial = serial();
         let posts = Posts::default();
         let spans = Arc::default();
         let schedule = Schedule::draw();
         let mut module = TelemetryModule::start(
-            ID,
+            &settings(true, true),
             Box::new(FakeSink::new(&posts)),
             Box::new(FakeClock {
                 left: 20,
                 spans: Arc::clone(&spans),
             }),
+            fake_device,
             schedule,
         )
         .expect("the thread starts");
@@ -483,7 +680,12 @@ mod tests {
     fn lines_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
         let collector = Collector::default();
         let lines = Arc::clone(&collector.0);
-        let value = tracing::subscriber::with_default(collector, run);
+        // Tests run in parallel on other threads, and a callsite first reached there (with no collector) caches "never"; making every
+        // callsite ask again, now that this collector is the current one, keeps its lines from going missing.
+        let value = tracing::subscriber::with_default(collector, || {
+            tracing::callsite::rebuild_interest_cache();
+            run()
+        });
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
         (value, lines)
     }
@@ -495,11 +697,13 @@ mod tests {
         Parts {
             sink: Box::new(FakeSink::new(&Posts::default())),
             pause: Box::new(Ticked { ticks, seen_stop }),
+            device: fake_device,
         }
     }
 
     #[test]
     fn the_telemetry_module_exists_only_while_answered_and_on() {
+        let _serial = serial();
         for (answered, statistics) in [(false, true), (false, false), (true, false)] {
             let (host, lines) =
                 lines_during(|| TelemetryHost::start_with(&settings(answered, statistics), quiet_parts));
@@ -539,13 +743,15 @@ mod tests {
 
     #[test]
     fn switching_statistics_off_stops_the_module_before_the_next_post() {
+        let _serial = serial();
         let posts = Posts::default();
         let (tick, ticks) = unbounded();
         let (seen_stop, stopped) = unbounded();
         let mut module = TelemetryModule::start(
-            ID,
+            &settings(true, true),
             Box::new(FakeSink::new(&posts)),
             Box::new(Ticked { ticks, seen_stop }),
+            fake_device,
             Schedule::draw(),
         )
         .expect("the thread starts");
@@ -584,16 +790,21 @@ mod tests {
             let _ = self.release.recv_timeout(Duration::from_secs(10));
             Ok(200)
         }
+
+        fn post_analytic(&mut self, _: &str, _: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
+            Ok(200)
+        }
     }
 
     #[test]
     fn a_stop_during_a_post_ends_the_module_after_that_post_and_nothing_after_it() {
+        let _serial = serial();
         let posts = Posts::default();
         let (entered, inside) = unbounded();
         let (release, held) = unbounded();
         let spans = Arc::default();
         let mut module = TelemetryModule::start(
-            ID,
+            &settings(true, true),
             Box::new(GatedSink {
                 entered,
                 release: held,
@@ -601,6 +812,7 @@ mod tests {
             }),
             // Would tick at once, so only the stop keeps a second post away.
             Box::new(FakeClock { left: 5, spans }),
+            fake_device,
             Schedule::draw(),
         )
         .expect("the thread starts");
@@ -618,6 +830,7 @@ mod tests {
 
     #[test]
     fn a_failed_online_post_is_not_repeated_and_the_next_tick_still_comes() {
+        let _serial = serial();
         let posts = Posts::default();
         let mut sink = FakeSink::new(&posts);
         sink.answers
@@ -625,12 +838,13 @@ mod tests {
         sink.answers
             .push_back(Err(DownloadPostError::Http(HttpError::Unreachable("down".to_owned()))));
         let mut module = TelemetryModule::start(
-            ID,
+            &settings(true, true),
             Box::new(sink),
             Box::new(FakeClock {
                 left: 3,
                 spans: Arc::default(),
             }),
+            fake_device,
             Schedule::draw(),
         )
         .expect("the thread starts");
@@ -645,13 +859,15 @@ mod tests {
 
     #[test]
     fn a_new_installation_id_reaches_the_next_post() {
+        let _serial = serial();
         let posts = Posts::default();
         let (tick, ticks) = unbounded();
         let (seen_stop, _stopped) = unbounded();
         let mut module = TelemetryModule::start(
-            ID,
+            &settings(true, true),
             Box::new(FakeSink::new(&posts)),
             Box::new(Ticked { ticks, seen_stop }),
+            fake_device,
             Schedule::draw(),
         )
         .expect("the thread starts");
@@ -668,5 +884,187 @@ mod tests {
         let posts = posts.lock().expect("posts");
         assert_eq!(posts[0].0, ID);
         assert_eq!(posts[1].0, other);
+    }
+
+    fn rejected(status: u16) -> Result<u16, DownloadPostError> {
+        Err(DownloadPostError::Http(HttpError::Status(status)))
+    }
+
+    fn unreachable_now() -> Result<u16, DownloadPostError> {
+        Err(DownloadPostError::Http(HttpError::Unreachable("down".to_owned())))
+    }
+
+    fn analytic_times(log: &AnalyticLog) -> Vec<u64> {
+        log.lock()
+            .expect("analytic log")
+            .iter()
+            .map(|(elapsed, ..)| elapsed.as_secs())
+            .collect()
+    }
+
+    #[test]
+    fn analytic_is_sent_at_start_and_every_10_minutes_until_the_first_success() {
+        let _serial = serial();
+        let posts = Posts::default();
+        let log = AnalyticLog::default();
+        let spans = Arc::default();
+        let sink = FakeSink::new(&posts).with_analytic(vec![unreachable_now(), rejected(503), Ok(200)], &log, &spans);
+        let schedule = Schedule::draw();
+        let mut module = TelemetryModule::start(
+            &settings(true, true),
+            Box::new(sink),
+            Box::new(FakeClock {
+                left: 60,
+                spans: Arc::clone(&spans),
+            }),
+            fake_device,
+            schedule,
+        )
+        .expect("the thread starts");
+
+        module.take_thread().join().expect("the thread ends");
+
+        // At the start (after the first Online post) and every 10 minutes, and nothing after the first success.
+        assert_eq!(analytic_times(&log), [0, 600, 1200]);
+        let log = log.lock().expect("analytic log");
+        assert!(log.iter().all(|(_, identity, _)| identity == ID));
+        for (_, _, payload) in log.iter() {
+            assert_eq!(payload.validate(), Ok(()), "what the server accepts");
+            assert!(payload.is_telemetry, "the post exists only with statistics on");
+            assert_eq!(payload.user_name, "-");
+            assert_eq!(payload.device_model, "Model A", "the device the module read");
+        }
+        let posts = posts.lock().expect("posts");
+        assert!(
+            posts.len() > 20,
+            "the Online ticks go on after the first Analytic success"
+        );
+        assert_eq!(posts[0].1.time, 1);
+        let spans = spans.lock().expect("spans");
+        let interval = Duration::from_secs(u64::from(schedule.seconds()));
+        assert!(spans.iter().all(|span| *span <= interval), "{spans:?}");
+        assert!(
+            spans.iter().rev().take(40).all(|span| *span == interval),
+            "after the success only the Online wait is left"
+        );
+    }
+
+    #[test]
+    fn analytic_stops_after_three_rejections_and_logs_once() {
+        let _serial = serial();
+        let posts = Posts::default();
+        let log = AnalyticLog::default();
+        let spans = Arc::default();
+        let sink = FakeSink::new(&posts).with_analytic((0..10).map(|_| rejected(422)).collect(), &log, &spans);
+        // The sink's clock is the run's clock: the spans are shared.
+        let shared_spans: Arc<Mutex<Vec<Duration>>> = Arc::clone(&spans);
+        let shared = Shared {
+            identity: Mutex::new(ID.to_owned()),
+            settings: Mutex::new(settings(true, true)),
+        };
+        let (_keep, stopped) = bounded::<()>(1);
+
+        let ((), lines) = lines_during(|| {
+            run(
+                Box::new(sink),
+                Box::new(FakeClock {
+                    left: 40,
+                    spans: shared_spans,
+                }),
+                fake_device,
+                Schedule::draw(),
+                &shared,
+                &stopped,
+            );
+        });
+
+        assert_eq!(analytic_times(&log), [0, 600, 1200], "three tries, then no more");
+        let stops: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("analytic stopped after 3 rejections"))
+            .collect();
+        assert_eq!(stops.len(), 1, "one line: {lines:?}");
+        assert!(stops[0].contains("status=422"), "{}", stops[0]);
+        assert!(!lines.iter().any(|line| line.contains("analytic sent")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains(ID) || line.contains("Model A")),
+            "no ID and no payload in the log: {lines:?}"
+        );
+        assert!(posted(&posts) > 30, "the Online ticks go on");
+    }
+
+    #[test]
+    fn analytic_retries_network_errors_and_5xx_with_the_legacy_cadence() {
+        let _serial = serial();
+        let posts = Posts::default();
+        let log = AnalyticLog::default();
+        let spans = Arc::default();
+        // Only the two 4xx answers count as rejections (two is below the limit), so the run goes on to the success.
+        let sink = FakeSink::new(&posts).with_analytic(
+            vec![
+                unreachable_now(),
+                rejected(500),
+                rejected(429),
+                rejected(503),
+                rejected(404),
+                Err(DownloadPostError::Http(HttpError::Io("reset".to_owned()))),
+                Ok(200),
+            ],
+            &log,
+            &spans,
+        );
+        let shared = Shared {
+            identity: Mutex::new(ID.to_owned()),
+            settings: Mutex::new(settings(true, true)),
+        };
+        let (_keep, stopped) = bounded::<()>(1);
+
+        let ((), lines) = lines_during(|| {
+            run(
+                Box::new(sink),
+                Box::new(FakeClock {
+                    left: 80,
+                    spans: Arc::clone(&spans),
+                }),
+                fake_device,
+                Schedule::draw(),
+                &shared,
+                &stopped,
+            );
+        });
+
+        assert_eq!(analytic_times(&log), [0, 600, 1200, 1800, 2400, 3000, 3600]);
+        assert!(!lines.iter().any(|line| line.contains("analytic stopped")), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("analytic sent")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_restarted_module_sends_the_analytic_post_again() {
+        let _serial = serial();
+        for _ in 0..2 {
+            let posts = Posts::default();
+            let log = AnalyticLog::default();
+            let spans = Arc::default();
+            let sink = FakeSink::new(&posts).with_analytic(Vec::new(), &log, &spans);
+            let shared = Shared {
+                identity: Mutex::new(ID.to_owned()),
+                settings: Mutex::new(settings(true, true)),
+            };
+            let (_keep, stopped) = bounded::<()>(1);
+
+            run(
+                Box::new(sink),
+                Box::new(FakeClock {
+                    left: 12,
+                    spans: Arc::clone(&spans),
+                }),
+                fake_device,
+                Schedule::draw(),
+                &shared,
+                &stopped,
+            );
+
+            assert_eq!(analytic_times(&log), [0], "one post per run, none after the success");
+        }
     }
 }

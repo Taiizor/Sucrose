@@ -22,7 +22,9 @@ use fake_server::{FakeServer, Recorded, Route};
 use md5::{Digest, Md5};
 use serde_json::Value;
 use sucrose_http::{
-    Client, ErrorKind, HttpError, is_valid_user_agent,
+    Client, ErrorKind, HttpError,
+    analytic::{AnalyticTelemetry, PLACEHOLDER, post_analytic},
+    is_valid_user_agent,
     soferity::{
         DownloadPostError, DownloadTelemetry, OnlineTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES,
         ZERO_GUID, check_report, check_upload, post_download, post_online, post_report, post_search, post_upload,
@@ -590,6 +592,421 @@ fn the_fake_server_refuses_an_online_post_like_the_controller() {
         client
             .post_json_with_status(&url(ZERO_GUID), &body("{\"AppVersion\":\"1.0\",\"Time\":5}"), 1024)
             .expect_err("zero guid"),
+        HttpError::Status(422)
+    );
+}
+
+fn analytic() -> AnalyticTelemetry {
+    AnalyticTelemetry {
+        app_exit: false,
+        is_server: false,
+        run_startup: 0,
+        app_visible: false,
+        store_adult: false,
+        store_start: false,
+        update_auto: false,
+        user_name: "-".to_owned(),
+        engine_gif: "Sample".to_owned(),
+        engine_url: "Sample".to_owned(),
+        engine_web: "Sample".to_owned(),
+        is_exception: false,
+        is_telemetry: true,
+        library_move: false,
+        theme_type: "Sample".to_owned(),
+        total_memory: 17179869184,
+        app_version: "26.11.22.1".to_owned(),
+        developer_port: 0,
+        library_start: false,
+        number_of_cores: 8,
+        store_duration: 12,
+        store_preview: false,
+        volume_silent: false,
+        culture_code: "TR".to_owned(),
+        culture_name: "tr-TR".to_owned(),
+        cycling_active: false,
+        developer_mode: false,
+        device_model: "Sample".to_owned(),
+        engine_video: "Sample".to_owned(),
+        is_workstation: false,
+        stretch_type: "Sample".to_owned(),
+        wallpaper_loop: false,
+        app_framework: "Rust".to_owned(),
+        discord_connect: false,
+        library_preview: false,
+        store_pagination: 10,
+        wallpaper_volume: 50,
+        advertising_delay: 30,
+        engine_you_tube: "Sample".to_owned(),
+        background_opacity: 100,
+        culture_display: "Sample".to_owned(),
+        graphic_adapter: "".to_owned(),
+        library_pagination: 10,
+        network_adapter: "".to_owned(),
+        update_auto_type: "Sample".to_owned(),
+        user_identifier: "-".to_owned(),
+        wallpaper_shuffle: false,
+        advertising_active: false,
+        app_architecture: "Sample".to_owned(),
+        background_image: "".to_owned(),
+        engine_input_type: "Sample".to_owned(),
+        graphic_adapters: "Adapter A,Adapter B".to_owned(),
+        input_module_type: "Sample".to_owned(),
+        library_location: "-".to_owned(),
+        lock_performance: "Sample".to_owned(),
+        network_adapters: "Network A".to_owned(),
+        number_of_processors: 16,
+        operating_system: "Sample".to_owned(),
+        store_server_type: "Sample".to_owned(),
+        user_identifying: "-".to_owned(),
+        device_processors: "Processor A".to_owned(),
+        engine_screen_type: "Sample".to_owned(),
+        focus_performance: "Sample".to_owned(),
+        engine_input_desktop: false,
+        pause_performance: "Sample".to_owned(),
+        performance_counter: false,
+        sleep_performance: "Sample".to_owned(),
+        update_module_type: "Sample".to_owned(),
+        update_server_type: "Sample".to_owned(),
+        background_stretch: "Sample".to_owned(),
+        communication_type: "Sample".to_owned(),
+        display_screen_type: "Sample".to_owned(),
+        engine_application: "Sample".to_owned(),
+        engine_volume_desktop: false,
+        manufacturer_brand: "Sample".to_owned(),
+        memory_performance: "Sample".to_owned(),
+        remote_performance: "Sample".to_owned(),
+        update_channel_type: "Sample".to_owned(),
+        battery_performance: "Sample".to_owned(),
+        console_performance: "Sample".to_owned(),
+        cycling_transition_time: 1800,
+        graphic_performance: "Sample".to_owned(),
+        library_delete_confirm: false,
+        library_delete_corrupt: false,
+        network_performance: "Sample".to_owned(),
+        session_performance: "Sample".to_owned(),
+        virtual_performance: "Sample".to_owned(),
+        process_architecture: "Sample".to_owned(),
+        update_extension_type: "Sample".to_owned(),
+        advertising_menu_visible: false,
+        operating_system_build: "Sample".to_owned(),
+        processor_performance: "Sample".to_owned(),
+        volume_silent_sensitivity: 5,
+        cycling_transition_type: "Sample".to_owned(),
+        full_screen_performance: "Sample".to_owned(),
+        processor_architecture: "Sample".to_owned(),
+        screen_saver_performance: "Sample".to_owned(),
+        battery_saver_performance: "Sample".to_owned(),
+        operating_system_architecture: "Sample".to_owned(),
+    }
+}
+
+/// The 99 JSON names of the legacy `AnalyticTemeletryData` model, in its order.
+const ANALYTIC_ORDER: [&str; 99] = [
+    "AppExit",
+    "IsServer",
+    "RunStartup",
+    "AppVisible",
+    "StoreAdult",
+    "StoreStart",
+    "UpdateAuto",
+    "UserName",
+    "EngineGif",
+    "EngineUrl",
+    "EngineWeb",
+    "IsException",
+    "IsTelemetry",
+    "LibraryMove",
+    "ThemeType",
+    "TotalMemory",
+    "AppVersion",
+    "DeveloperPort",
+    "LibraryStart",
+    "NumberOfCores",
+    "StoreDuration",
+    "StorePreview",
+    "VolumeSilent",
+    "CultureCode",
+    "CultureName",
+    "CyclingActive",
+    "DeveloperMode",
+    "DeviceModel",
+    "EngineVideo",
+    "IsWorkstation",
+    "StretchType",
+    "WallpaperLoop",
+    "AppFramework",
+    "DiscordConnect",
+    "LibraryPreview",
+    "StorePagination",
+    "WallpaperVolume",
+    "AdvertisingDelay",
+    "EngineYouTube",
+    "BackgroundOpacity",
+    "CultureDisplay",
+    "GraphicAdapter",
+    "LibraryPagination",
+    "NetworkAdapter",
+    "UpdateAutoType",
+    "UserIdentifier",
+    "WallpaperShuffle",
+    "AdvertisingActive",
+    "AppArchitecture",
+    "BackgroundImage",
+    "EngineInputType",
+    "GraphicAdapters",
+    "InputModuleType",
+    "LibraryLocation",
+    "LockPerformance",
+    "NetworkAdapters",
+    "NumberOfProcessors",
+    "OperatingSystem",
+    "StoreServerType",
+    "UserIdentifying",
+    "DeviceProcessors",
+    "EngineScreenType",
+    "FocusPerformance",
+    "EngineInputDesktop",
+    "PausePerformance",
+    "PerformanceCounter",
+    "SleepPerformance",
+    "UpdateModuleType",
+    "UpdateServerType",
+    "BackgroundStretch",
+    "CommunicationType",
+    "DisplayScreenType",
+    "EngineApplication",
+    "EngineVolumeDesktop",
+    "ManufacturerBrand",
+    "MemoryPerformance",
+    "RemotePerformance",
+    "UpdateChannelType",
+    "BatteryPerformance",
+    "ConsolePerformance",
+    "CyclingTransitionTime",
+    "GraphicPerformance",
+    "LibraryDeleteConfirm",
+    "LibraryDeleteCorrupt",
+    "NetworkPerformance",
+    "SessionPerformance",
+    "VirtualPerformance",
+    "ProcessArchitecture",
+    "UpdateExtensionType",
+    "AdvertisingMenuVisible",
+    "OperatingSystemBuild",
+    "ProcessorPerformance",
+    "VolumeSilentSensitivity",
+    "CyclingTransitionType",
+    "FullScreenPerformance",
+    "ProcessorArchitecture",
+    "ScreenSaverPerformance",
+    "BatterySaverPerformance",
+    "OperatingSystemArchitecture",
+];
+
+/// The payload with the JSON field `name` set to `value` (through the JSON form, so every field is reachable by its name).
+fn analytic_with(name: &str, value: Value) -> AnalyticTelemetry {
+    let mut json = serde_json::to_value(analytic()).expect("json");
+    json[name] = value;
+    serde_json::from_value(json).expect("a payload of the same shape")
+}
+
+#[test]
+fn analytic_payload_keys_follow_the_legacy_model_order() {
+    let text = serde_json::to_string(&analytic()).expect("json");
+
+    let mut at = 0;
+    for name in ANALYTIC_ORDER {
+        let found = text[at..]
+            .find(&format!("\"{name}\":"))
+            .unwrap_or_else(|| panic!("{name} follows the one before it: {text}"));
+        at += found + name.len();
+    }
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value.as_object().expect("an object").len(), 99, "exactly the 99 fields");
+    assert_eq!(analytic().validate(), Ok(()));
+}
+
+#[test]
+fn analytic_post_reaches_the_fake_server_with_the_placeholders() {
+    let server = FakeServer::start_handler(fake_server::analytic_rules);
+    let client = client_for(&server);
+
+    let status = post_analytic(&client, &server.url(), GUID, &analytic()).expect("the server accepts it");
+
+    assert_eq!(status, 200);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "one post, no retry");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, format!("/v8/Telemetry/Analytic/{GUID}"));
+    assert!(is_valid_user_agent(&request.headers["user-agent"]));
+    let value: Value = serde_json::from_slice(&request.body).expect("json");
+    for name in ["UserName", "UserIdentifier", "UserIdentifying", "LibraryLocation"] {
+        assert_eq!(value[name], PLACEHOLDER, "{name}");
+    }
+    assert_eq!(value["BackgroundImage"], "");
+    assert_eq!(value["AppFramework"], "Rust");
+    assert_eq!(value["TotalMemory"], 17_179_869_184_i64);
+    assert_eq!(PLACEHOLDER, "-");
+
+    assert_eq!(
+        post_analytic(&client, &server.url(), ZERO_GUID, &analytic()),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_analytic(&client, &server.url(), "../../x", &analytic()),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "an identity the server refuses is never sent"
+    );
+}
+
+#[test]
+fn analytic_validation_refuses_what_the_controller_refuses() {
+    let server = FakeServer::start_handler(fake_server::analytic_rules);
+    let client = client_for(&server);
+    let url = server.at(&format!("/v8/Telemetry/Analytic/{GUID}"));
+    let sends = |payload: &AnalyticTelemetry| {
+        let body = serde_json::to_vec(payload).expect("json");
+        match client.post_json_with_status(&url, &body, 1024) {
+            Ok((200, _)) => true,
+            Err(HttpError::Status(422)) => false,
+            other => panic!("unexpected answer {other:?}"),
+        }
+    };
+    let base: Value = serde_json::to_value(analytic()).expect("json");
+
+    // Every field with values around every limit the controller has: validate and the controller agree on all of them.
+    let mut refused = 0;
+    for (name, value) in base.as_object().expect("an object") {
+        let candidates: Vec<Value> = if value.is_string() {
+            [
+                0_usize, 1, 2, 3, 10, 11, 15, 16, 25, 26, 50, 100, 101, 250, 251, 4096, 4097, 10240, 10241,
+            ]
+            .iter()
+            .map(|length| Value::from("x".repeat(*length)))
+            .collect()
+        } else if value.is_i64() || value.is_u64() {
+            [
+                -1_i64, 0, 1, 10, 11, 24, 25, 29, 30, 99, 100, 101, 720, 721, 65535, 65536, 99999, 100_000,
+            ]
+            .iter()
+            .map(|number| Value::from(*number))
+            .collect()
+        } else {
+            continue;
+        };
+        for candidate in candidates {
+            let payload = analytic_with(name, candidate.clone());
+            let accepted = sends(&payload);
+            assert_eq!(
+                payload.validate().is_ok(),
+                accepted,
+                "{name} = {candidate}: validate and the controller disagree"
+            );
+            if !accepted {
+                refused += 1;
+                assert_eq!(
+                    payload.validate(),
+                    Err(ANALYTIC_ORDER[ANALYTIC_ORDER.iter().position(|n| n == name).expect("known")])
+                );
+            }
+        }
+    }
+    assert!(refused > 300, "the sweep reached the limits of every field: {refused}");
+
+    // The rules the plan names, one by one.
+    let named: [(&str, Value, bool); 17] = [
+        ("UserName", Value::from(""), false),
+        ("LibraryLocation", Value::from(""), false),
+        ("DeviceProcessors", Value::from(""), false),
+        ("BackgroundImage", Value::from(""), true),
+        ("GraphicAdapters", Value::from(""), true),
+        ("CultureCode", Value::from("TRX"), false),
+        ("RunStartup", Value::from(-1), false),
+        ("StoreDuration", Value::from(25), false),
+        ("StorePagination", Value::from(101), false),
+        ("LibraryPagination", Value::from(0), false),
+        ("WallpaperVolume", Value::from(101), false),
+        ("AdvertisingDelay", Value::from(29), false),
+        ("CyclingTransitionTime", Value::from(100_000), false),
+        ("VolumeSilentSensitivity", Value::from(11), false),
+        ("DeveloperPort", Value::from(65536), false),
+        ("TotalMemory", Value::from(-1), false),
+        ("NumberOfProcessors", Value::from(-1), false),
+    ];
+    for (name, value, accepted) in named {
+        let payload = analytic_with(name, value);
+        assert_eq!(payload.validate().is_ok(), accepted, "{name}");
+        if !accepted {
+            assert_eq!(
+                payload.validate(),
+                Err(ANALYTIC_ORDER[ANALYTIC_ORDER.iter().position(|n| *n == name).expect("known")])
+            );
+        }
+    }
+    assert_eq!(
+        analytic_with("NumberOfCores", Value::from(-1)).validate(),
+        Err("NumberOfCores")
+    );
+    // The post of a payload validate refuses sends nothing.
+    let before = server.requests().len();
+    assert_eq!(
+        post_analytic(
+            &client,
+            &server.url(),
+            GUID,
+            &analytic_with("UserName", Value::from(""))
+        ),
+        Err(DownloadPostError::NotSent("UserName"))
+    );
+    assert_eq!(server.requests().len(), before);
+}
+
+#[test]
+fn the_fake_server_refuses_an_empty_required_analytic_field_like_the_controller() {
+    let server = FakeServer::start_handler(fake_server::analytic_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Telemetry/Analytic/{guid}"));
+    let post = |guid: &str, value: &Value| client.post_json_with_status(&url(guid), value.to_string().as_bytes(), 1024);
+    let base: Value = serde_json::to_value(analytic()).expect("json");
+
+    assert_eq!(post(GUID, &base).expect("ok").0, 200);
+    let mut emptied = base.clone();
+    emptied["EngineGif"] = Value::from("");
+    assert_eq!(
+        post(GUID, &emptied).expect_err("an empty required text"),
+        HttpError::Status(422)
+    );
+    let mut missing = base.clone();
+    missing.as_object_mut().expect("an object").remove("AppExit");
+    assert_eq!(
+        post(GUID, &missing).expect_err("a missing field"),
+        HttpError::Status(422)
+    );
+    let mut mistyped = base.clone();
+    mistyped["StoreAdult"] = Value::from("true");
+    assert_eq!(
+        post(GUID, &mistyped).expect_err("a text for a flag"),
+        HttpError::Status(422)
+    );
+    let mut long = base.clone();
+    long["AppVersion"] = Value::from("x".repeat(16));
+    assert_eq!(post(GUID, &long).expect_err("over its length"), HttpError::Status(422));
+    let mut range = base.clone();
+    range["StoreDuration"] = Value::from(0);
+    assert_eq!(
+        post(GUID, &range).expect_err("outside its range"),
+        HttpError::Status(422)
+    );
+    assert_eq!(post(ZERO_GUID, &base).expect_err("zero guid"), HttpError::Status(422));
+    assert_eq!(
+        client
+            .post_json_with_status(&url(GUID), b"not json", 1024)
+            .expect_err("not json"),
         HttpError::Status(422)
     );
 }

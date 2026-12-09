@@ -51,6 +51,170 @@ pub fn online_rules(request: &Recorded) -> Route {
     Route::ok("{\"Success\":true}")
 }
 
+/// What the server's `AnalyticTelemetryController` answers to `POST /v8/Telemetry/Analytic/<guid>`: 415 without a JSON body, 422 for the
+/// zero GUID, an invalid User-Agent, a missing or mistyped field, an empty required text, a text over its length (UTF-16 code units, as
+/// C# counts) and a number outside its range, else 200. Written from the controller, not from the Rust payload type.
+pub fn analytic_rules(request: &Recorded) -> Route {
+    const BOOLS: [&str; 26] = [
+        "AppExit",
+        "IsServer",
+        "AppVisible",
+        "StoreAdult",
+        "StoreStart",
+        "UpdateAuto",
+        "IsException",
+        "IsTelemetry",
+        "LibraryMove",
+        "LibraryStart",
+        "StorePreview",
+        "VolumeSilent",
+        "CyclingActive",
+        "DeveloperMode",
+        "IsWorkstation",
+        "WallpaperLoop",
+        "DiscordConnect",
+        "LibraryPreview",
+        "WallpaperShuffle",
+        "AdvertisingActive",
+        "EngineInputDesktop",
+        "PerformanceCounter",
+        "EngineVolumeDesktop",
+        "LibraryDeleteConfirm",
+        "LibraryDeleteCorrupt",
+        "AdvertisingMenuVisible",
+    ];
+    // (name, most characters, must not be empty)
+    const TEXTS: [(&str, usize, bool); 60] = [
+        ("UserName", 250, true),
+        ("EngineGif", 25, true),
+        ("EngineUrl", 25, true),
+        ("EngineWeb", 25, true),
+        ("ThemeType", 25, true),
+        ("AppVersion", 15, true),
+        ("CultureCode", 2, true),
+        ("CultureName", 10, true),
+        ("DeviceModel", 250, true),
+        ("EngineVideo", 25, true),
+        ("StretchType", 25, true),
+        ("AppFramework", 25, true),
+        ("EngineYouTube", 25, true),
+        ("CultureDisplay", 100, true),
+        ("GraphicAdapter", 250, false),
+        ("NetworkAdapter", 250, false),
+        ("UpdateAutoType", 25, true),
+        ("UserIdentifier", 100, true),
+        ("AppArchitecture", 10, true),
+        ("BackgroundImage", 4096, false),
+        ("EngineInputType", 25, true),
+        ("GraphicAdapters", 10240, false),
+        ("InputModuleType", 25, true),
+        ("LibraryLocation", 4096, true),
+        ("LockPerformance", 25, true),
+        ("NetworkAdapters", 10240, false),
+        ("OperatingSystem", 50, true),
+        ("StoreServerType", 25, true),
+        ("UserIdentifying", 100, true),
+        ("DeviceProcessors", 10240, true),
+        ("EngineScreenType", 25, true),
+        ("FocusPerformance", 25, true),
+        ("PausePerformance", 25, true),
+        ("SleepPerformance", 25, true),
+        ("UpdateModuleType", 25, true),
+        ("UpdateServerType", 25, true),
+        ("BackgroundStretch", 25, true),
+        ("CommunicationType", 25, true),
+        ("DisplayScreenType", 25, true),
+        ("EngineApplication", 25, true),
+        ("ManufacturerBrand", 250, true),
+        ("MemoryPerformance", 25, true),
+        ("RemotePerformance", 25, true),
+        ("UpdateChannelType", 25, true),
+        ("BatteryPerformance", 25, true),
+        ("ConsolePerformance", 25, true),
+        ("GraphicPerformance", 25, true),
+        ("NetworkPerformance", 25, true),
+        ("SessionPerformance", 25, true),
+        ("VirtualPerformance", 25, true),
+        ("ProcessArchitecture", 10, true),
+        ("UpdateExtensionType", 25, true),
+        ("OperatingSystemBuild", 25, true),
+        ("ProcessorPerformance", 25, true),
+        ("CyclingTransitionType", 25, true),
+        ("FullScreenPerformance", 25, true),
+        ("ProcessorArchitecture", 10, true),
+        ("ScreenSaverPerformance", 25, true),
+        ("BatterySaverPerformance", 25, true),
+        ("OperatingSystemArchitecture", 25, true),
+    ];
+    // (name, least, most)
+    const NUMBERS: [(&str, i64, i64); 13] = [
+        ("RunStartup", 0, i64::MAX),
+        ("TotalMemory", 0, i64::MAX),
+        ("DeveloperPort", 0, 65535),
+        ("NumberOfCores", 0, i64::MAX),
+        ("StoreDuration", 1, 24),
+        ("StorePagination", 1, 100),
+        ("WallpaperVolume", 0, 100),
+        ("AdvertisingDelay", 30, 720),
+        ("BackgroundOpacity", 0, 100),
+        ("LibraryPagination", 1, 100),
+        ("NumberOfProcessors", 0, i64::MAX),
+        ("CyclingTransitionTime", 1, 99999),
+        ("VolumeSilentSensitivity", 1, 10),
+    ];
+    let Some(guid) = request.path.strip_prefix("/v8/Telemetry/Analytic/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| sucrose_http::is_valid_user_agent(agent));
+    if guid == sucrose_http::soferity::ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        return Route::status(422);
+    };
+    // Newtonsoft's `Required.Always`: every property is there and has its type.
+    if BOOLS.iter().any(|name| !value[*name].is_boolean())
+        || TEXTS.iter().any(|(name, ..)| !value[*name].is_string())
+        || NUMBERS.iter().any(|(name, ..)| !value[*name].is_i64())
+    {
+        return Route::status(422);
+    }
+    if TEXTS
+        .iter()
+        .any(|(name, _, required)| *required && value[*name].as_str().is_some_and(str::is_empty))
+    {
+        return Route::status(422);
+    }
+    if TEXTS.iter().any(|(name, limit, _)| {
+        value[*name]
+            .as_str()
+            .is_some_and(|text| text.encode_utf16().count() > *limit)
+    }) {
+        return Route::status(422);
+    }
+    if NUMBERS.iter().any(|(name, least, most)| {
+        value[*name]
+            .as_i64()
+            .is_some_and(|number| number < *least || number > *most)
+    }) {
+        return Route::status(422);
+    }
+    Route::ok("{\"Success\":true}")
+}
+
 /// What a path answers.
 #[derive(Clone)]
 pub struct Route {

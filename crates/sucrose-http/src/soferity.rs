@@ -107,7 +107,7 @@ pub fn post_download(
 }
 
 /// Serialises `payload` and posts it to `<base>/v8/Telemetry/<kind>/<guid>`; the caller has checked the identity and the payload.
-fn send<T: Serialize>(
+pub(crate) fn send<T: Serialize>(
     client: &Client,
     base: &str,
     kind: &str,

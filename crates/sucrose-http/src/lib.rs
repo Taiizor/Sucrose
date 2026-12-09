@@ -51,6 +51,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod analytic;
 pub mod soferity;
 
 use ureq::{
