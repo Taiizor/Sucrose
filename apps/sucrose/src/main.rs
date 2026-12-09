@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analytic;
+mod crash;
 mod data_hub;
 mod engines;
 mod fullscreen;
@@ -41,6 +42,7 @@ mod tray_menu;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
+use sucrose_core::crash_report::AppKind;
 use sucrose_platform::ElevatedVerb;
 
 // The service's own locale set (D-24): the legacy Launcher texts and the service's keys. Missing texts read in English.
@@ -98,10 +100,12 @@ fn main() -> anyhow::Result<ExitCode> {
         Ok(Mode::Elevated(verb)) => Ok(ExitCode::from(sucrose_platform::run_verb(verb))),
         Ok(Mode::Render(slot)) => {
             let _log = sucrose_log::init(&format!("Renderer-{slot}"))?;
+            crash::install(AppKind::Renderer);
             render::run(slot)
         }
         Ok(Mode::Service { open_portal }) => {
             let _log = sucrose_log::init("Service")?;
+            crash::install(AppKind::Service);
             tracing::info!(open_portal, pid = std::process::id(), "the service is starting");
             service::run(open_portal).map(|()| ExitCode::SUCCESS)
         }

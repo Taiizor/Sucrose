@@ -178,6 +178,26 @@ pub fn post_online(
     send(client, base, "Online", guid, payload)
 }
 
+/// Sends one crash report to `<base>/v8/Exception/Throw/<guid>` and returns the status the server answered. `report` is the JSON text of
+/// the legacy `ThrowExceptionData` (`sucrose_core::crash_report::CrashReport`, which the caller has validated); an empty one and the
+/// all-zero GUID, which the server refuses, are never sent. The post is made once; what to do with the report after a refusal or a
+/// failure is the caller's decision.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
+pub fn post_exception(client: &Client, base: &str, guid: &str, report: &[u8]) -> Result<u16, DownloadPostError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    if report.is_empty() {
+        return Err(DownloadPostError::NotSent("payload"));
+    }
+    let url = format!("{}/v8/Exception/Throw/{guid}", base.trim_end_matches('/'));
+    let (status, _) = client.post_json_with_status(&url, report, ANSWER_CAP)?;
+    Ok(status)
+}
+
 /// The payload of the Search post (legacy `SearchTelemetryData`); the JSON names and their order are the legacy ones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]

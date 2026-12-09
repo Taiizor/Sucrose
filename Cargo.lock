@@ -7779,6 +7779,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sucrose-config",
+ "sucrose-core",
  "sucrose-http",
  "thiserror 2.0.21",
  "tracing",

@@ -22,7 +22,7 @@ const LIST_MAX_UNITS: usize = 10_240;
 const NAME_MAX_UNITS: usize = 250;
 
 /// The text of `AppFramework`: this build has no .NET framework (05-RESEARCH).
-const FRAMEWORK: &str = "Rust";
+pub(crate) const FRAMEWORK: &str = "Rust";
 
 /// The computer the payload describes, read once per run of the module (WMI is slow, so never on a main loop).
 #[derive(Clone, PartialEq, Eq)]
@@ -55,7 +55,7 @@ impl std::fmt::Debug for Device {
 }
 
 /// `text` cut at `units` UTF-16 code units, never inside a character.
-fn cut(text: &str, units: usize) -> String {
+pub(crate) fn cut(text: &str, units: usize) -> String {
     let mut used = 0;
     let mut kept = String::new();
     for character in text.chars() {
@@ -77,7 +77,7 @@ fn join(names: &[String]) -> String {
 }
 
 /// The name, or [`UNREADABLE`] where it is missing.
-fn name_or_default(name: Option<&str>) -> String {
+pub(crate) fn name_or_default(name: Option<&str>) -> String {
     name.map_or_else(|| UNREADABLE.to_owned(), |name| cut(name, NAME_MAX_UNITS))
 }
 
@@ -120,7 +120,7 @@ fn int(value: impl TryInto<i32>) -> i32 {
 }
 
 /// The Windows edition name of this build number as the legacy `OperatingSystemType` names it for the two supported lines.
-fn operating_system() -> &'static str {
+pub(crate) fn operating_system() -> &'static str {
     if cfg!(windows) {
         if sucrose_platform::os_build() >= 22_000 {
             "Windows11"
@@ -135,7 +135,7 @@ fn operating_system() -> &'static str {
 }
 
 /// The OS build as the legacy text without the update revision (`10.0.<build>`); `0` where the OS has no build number.
-fn operating_system_build() -> String {
+pub(crate) fn operating_system_build() -> String {
     match sucrose_platform::os_build() {
         0 => "0".to_owned(),
         build => format!("10.0.{build}"),
@@ -145,7 +145,7 @@ fn operating_system_build() -> String {
 /// The architecture of this build in the three spellings the legacy fields use: the app (`ArchitectureType`), the process
 /// (.NET `Architecture`) and the processor (`PROCESSOR_ARCHITECTURE`). The Rust app is built per architecture, so the process and the
 /// app are the same; the OS architecture is taken to be the same too (an x86 build on a 64-bit OS reports x86, a known approximation).
-fn architectures() -> (&'static str, &'static str, &'static str) {
+pub(crate) fn architectures() -> (&'static str, &'static str, &'static str) {
     if cfg!(target_arch = "x86_64") {
         ("x64", "X64", "AMD64")
     } else if cfg!(target_arch = "x86") {

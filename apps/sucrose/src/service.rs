@@ -59,6 +59,7 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
+    crash,
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
@@ -2479,6 +2480,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
     // otherwise nothing is created, and the module says so once.
     let mut telemetry = TelemetryHost::start(host.settings());
+    // The panic hook learns the consent answer and the installation ID from the same settings (SVC-05): until here, and while the
+    // answer is missing or error reporting is off, a panic writes no report.
+    crash::follow(host.settings());
     // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
     // is active; an OS without the capability is never asked.
     let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
@@ -4301,6 +4305,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // The telemetry module follows the consent answer and Share Usage Statistics after every event: it is created or
         // dropped at once, and a post is never sent after the change.
         telemetry.follow(host.settings());
+        crash::follow(host.settings());
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
         follow_os_picture(&mut os_picture, &mut host, &fleet, legacy_root.as_deref(), &notifier, quitting);

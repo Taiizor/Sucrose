@@ -22,6 +22,8 @@ test-support = []
 # The tests of tests/ need `Client::for_test`; a dev-dependency on the crate itself turns the feature on for test builds only.
 sucrose-http = { path = ".", features = ["test-support"] }
 sucrose-config = { workspace = true }
+# The crash report the Exception post carries and its fixed AppIds (05-59).
+sucrose-core = { workspace = true }
 # The legacy MD5-GUID of a text, which proves the crash-report AppIds (05-59); no MD5 runs in the app (D-43).
 md-5 = { workspace = true }
 

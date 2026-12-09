@@ -38,10 +38,6 @@ pub const fn may_send_statistics(settings: &Settings) -> bool {
 }
 
 /// Whether a crash report may be written or sent: the person has answered and error reporting is on.
-#[allow(
-    dead_code,
-    reason = "the crash-report writer of 05-59 asks it; until then only its tests do"
-)]
 #[must_use]
 pub const fn may_write_reports(settings: &Settings) -> bool {
     settings.general.consent_answered && settings.general.exception_data

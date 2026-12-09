@@ -215,6 +215,77 @@ pub fn analytic_rules(request: &Recorded) -> Route {
     Route::ok("{\"Success\":true}")
 }
 
+/// What the server's `ThrowExceptionController` answers to `POST /v8/Exception/Throw/<guid>`: 415 without a JSON body, 422 for the zero GUID,
+/// an invalid User-Agent, a missing or mistyped property, an empty required text, a text over its length (UTF-16 code units, as C# counts),
+/// an `Exception` that is not an object or whose indented text is over 50,000 characters, else 200. Written from the controller and
+/// `ThrowExceptionData.cs`, not from the Rust report type.
+pub fn exception_rules(request: &Recorded) -> Route {
+    // (name, most characters); every one is required and not empty
+    const TEXTS: [(&str, usize); 15] = [
+        ("AppName", 100),
+        ("UserName", 250),
+        ("AppVersion", 15),
+        ("CultureCode", 2),
+        ("CultureName", 10),
+        ("DeviceModel", 250),
+        ("AppFramework", 25),
+        ("CultureDisplay", 100),
+        ("AppArchitecture", 10),
+        ("OperatingSystem", 50),
+        ("ManufacturerBrand", 250),
+        ("ProcessArchitecture", 10),
+        ("OperatingSystemBuild", 25),
+        ("ProcessorArchitecture", 10),
+        ("OperatingSystemArchitecture", 25),
+    ];
+    let Some(guid) = request.path.strip_prefix("/v8/Exception/Throw/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| sucrose_http::is_valid_user_agent(agent));
+    if guid == sucrose_http::soferity::ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        return Route::status(422);
+    };
+    // Newtonsoft's `Required.Always`: every property is there and has its type; the three ids are GUIDs.
+    if ["Id", "Sid", "AppId"]
+        .iter()
+        .any(|name| !value[*name].as_str().is_some_and(sucrose_http::soferity::is_guid_text))
+        || !value["IsServer"].is_boolean()
+        || !value["IsWorkstation"].is_boolean()
+        || TEXTS.iter().any(|(name, _)| !value[*name].is_string())
+        || !value["Exception"].is_object()
+    {
+        return Route::status(422);
+    }
+    if TEXTS.iter().any(|(name, limit)| {
+        value[*name]
+            .as_str()
+            .is_some_and(|text| text.is_empty() || text.encode_utf16().count() > *limit)
+    }) {
+        return Route::status(422);
+    }
+    let exception = serde_json::to_string_pretty(&value["Exception"]).unwrap_or_default();
+    if exception.encode_utf16().count() > 50_000 {
+        return Route::status(422);
+    }
+    Route::ok("{\"Success\":true}")
+}
+
 /// What a path answers.
 #[derive(Clone)]
 pub struct Route {

@@ -1,8 +1,9 @@
-//! The telemetry module (SVC-06, D-008, D-42): the one home of what the service sends to Soferity on its own.
+//! The telemetry module (SVC-05, SVC-06, D-008, D-42): the one home of what the service sends to Soferity on its own.
 //!
 //! The module exists only while the person has answered the data question and allowed statistics
-//! ([`privacy::may_send_statistics`]): with the answer missing or the switch off nothing here is created, no thread runs and
-//! nothing is sent. It owns one thread of its own that posts one request at a time. Today it sends the Online heartbeat of the
+//! ([`privacy::may_send_statistics`]) or error reporting ([`privacy::may_write_reports`]): with the answer missing or both switches
+//! off nothing here is created, no thread runs and nothing is sent. Inside the module each job follows its own switch: the posts below
+//! only with statistics, the crash-report upload only with error reporting. It owns one thread of its own that posts one request at a time. Today it sends the Online heartbeat of the
 //! legacy Reportdog: `Time` 1 at its start, then one post every interval, an interval of 120 to 149 seconds that is drawn once
 //! per run (the legacy `OnlineTime` is a static random value used as the period of its timer), with `Time` equal to that interval.
 //! A post that fails is not repeated; the next tick still comes.
@@ -11,13 +12,25 @@
 //! first success; after that the Analytic timer of this run is over (a restart of the module, the switch off and on, sends it again).
 //! A network error or a 5xx keeps the 10-minute cadence; a 4xx is a rejection and the third one in a run stops the Analytic post
 //! for good (the legacy code repeated every 10 minutes for ever, which a 422 never cures). The device (WMI) is read once per run
-//! on the module's own thread, at the first Analytic try. The crash-report upload (05-59) joins the same module.
+//! on the module's own thread, at the first Analytic try.
+//!
+//! The crash-report upload (05-59) scans `<data>/Cache/Report` at the module's start and every 60 s while error reporting is allowed
+//! (a report of a renderer that crashed is picked up by the next scan) and sends each valid report once to
+//! `POST /v8/Exception/Throw/<installation id>`. A 200 deletes the file; a file that cannot be read, does not pass the controller's rules
+//! ([`sucrose_core::crash_report::CrashReport::validate`]) or is answered with a 4xx is deleted with one log line; a network error or a
+//! 5xx keeps it for the next scan (and ends this scan). A report is sent at most once per run of the service: one whose delete failed is
+//! remembered and only deleted again. With error reporting off or the answer missing the files wait untouched. When only one switch
+//! changes while the module exists, the thread sees it at its next wake (at most 60 s later).
 //!
 //! The thread is stopped by a message on a channel: a stop during a post ends the module after that post and nothing after it.
 //! The installation ID is never logged.
 
 use std::{
+    collections::HashSet,
+    fs,
     hash::{BuildHasher, Hasher, RandomState},
+    io,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,7 +38,10 @@ use std::{
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounded};
 use sucrose_config::model::Settings;
-use sucrose_core::version::app_version;
+use sucrose_core::{
+    crash_report::{read_reports, report_dir},
+    version::app_version,
+};
 use sucrose_http::{
     Client, HttpError,
     analytic::{self, AnalyticTelemetry},
@@ -41,6 +57,9 @@ use crate::{
 
 /// The module's name in the log.
 pub const MODULE: &str = "telemetry";
+
+/// The wait between two scans of the report folder (an assumed value: the legacy Reportdog watched the folder and waited 1 s).
+const REPORT_PERIOD: Duration = Duration::from_secs(60);
 
 /// The wait between two tries of the Analytic post (legacy `AnalyticTime`: 10 minutes).
 const ANALYTIC_PERIOD: Duration = Duration::from_secs(10 * 60);
@@ -64,6 +83,9 @@ pub trait TelemetrySink: Send {
 
     /// One Analytic post for the installation `identity`; the status the server answered.
     fn post_analytic(&mut self, identity: &str, payload: &AnalyticTelemetry) -> Result<u16, DownloadPostError>;
+
+    /// One Exception post for the installation `identity`: the JSON text of a validated crash report; the status the server answered.
+    fn post_exception(&mut self, identity: &str, report: &[u8]) -> Result<u16, DownloadPostError>;
 }
 
 /// The real sink: one HTTP client of `sucrose-http` (https only, the legacy User-Agent) and [`writes_base`].
@@ -87,6 +109,10 @@ impl TelemetrySink for HttpSink {
 
     fn post_analytic(&mut self, identity: &str, payload: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
         analytic::post_analytic(&self.client, writes_base(), identity, payload)
+    }
+
+    fn post_exception(&mut self, identity: &str, report: &[u8]) -> Result<u16, DownloadPostError> {
+        soferity::post_exception(&self.client, writes_base(), identity, report)
     }
 }
 
@@ -177,12 +203,29 @@ impl TelemetryModule {
     /// # Errors
     ///
     /// The thread could not be started.
+    #[cfg(test)]
     pub fn start(
         settings: &Settings,
         sink: Box<dyn TelemetrySink>,
         pause: Box<dyn Pause>,
         device: DeviceReader,
         schedule: Schedule,
+    ) -> Result<Self, PlatformError> {
+        Self::start_scanning(settings, sink, pause, device, schedule, None)
+    }
+
+    /// [`TelemetryModule::start`] that also uploads the crash reports found in `reports` while error reporting is allowed.
+    ///
+    /// # Errors
+    ///
+    /// The thread could not be started.
+    pub fn start_scanning(
+        settings: &Settings,
+        sink: Box<dyn TelemetrySink>,
+        pause: Box<dyn Pause>,
+        device: DeviceReader,
+        schedule: Schedule,
+        reports: Option<PathBuf>,
     ) -> Result<Self, PlatformError> {
         let (stop, stopped) = bounded(1);
         let shared = Arc::new(Shared {
@@ -193,7 +236,7 @@ impl TelemetryModule {
             .name("telemetry".to_owned())
             .spawn({
                 let shared = Arc::clone(&shared);
-                move || run(sink, pause, device, schedule, &shared, &stopped)
+                move || run(sink, pause, device, schedule, &shared, &stopped, reports.as_deref())
             })
             .map_err(|error| PlatformError::Failed {
                 context: "telemetry thread",
@@ -299,9 +342,110 @@ impl AnalyticPost {
     }
 }
 
+/// The report files of this run of the service whose post was answered 200 but whose delete failed: they are only deleted again, never
+/// sent again. One set for every module thread of the process, held for the whole of a scan, so a module that was dropped and made again
+/// never sends a report twice and two threads never post the same file at once.
+static SENT_REPORTS: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+/// Why a scan of the report folder ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanEnd {
+    /// Every file was dealt with, or the rest waits for the next scan.
+    Done,
+    /// The module was told to stop; the thread ends.
+    Stopped,
+}
+
+/// Deletes `path` and says why in the log; `false` when the file stays.
+fn delete_report(path: &Path, reason: &str, remove: &dyn Fn(&Path) -> io::Result<()>) -> bool {
+    match remove(path) {
+        Ok(()) => {
+            tracing::info!(reason = %reason, "crash report deleted");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "crash report cannot be deleted");
+            false
+        }
+    }
+}
+
+/// One scan of `dir`: sends each valid report once and deletes what the rules say (see the module's text). `remove` is the delete, so a
+/// test can make it fail. The stop message is looked at before every post.
+fn scan_reports(
+    dir: &Path,
+    identity: &str,
+    sink: &mut dyn TelemetrySink,
+    stop: &Receiver<()>,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+) -> ScanEnd {
+    let mut guard = SENT_REPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let sent = guard.get_or_insert_with(HashSet::new);
+    let found = match read_reports(dir) {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "the crash report folder cannot be read");
+            return ScanEnd::Done;
+        }
+    };
+    // What is remembered only matters while its file is there (the files of this folder; another folder's are not this scan's to judge).
+    sent.retain(|path| path.parent() != Some(dir) || found.valid.iter().any(|(valid, _)| valid == path));
+    for path in &found.corrupt {
+        delete_report(path, "unreadable", remove);
+    }
+    for (path, report) in found.valid {
+        if sent.contains(&path) {
+            if delete_report(&path, "sent", remove) {
+                sent.remove(&path);
+            }
+            continue;
+        }
+        if let Err(field) = report.validate() {
+            tracing::warn!(field, "crash report refused by the rules");
+            delete_report(&path, "invalid", remove);
+            continue;
+        }
+        let Ok(bytes) = serde_json::to_vec(&report) else {
+            delete_report(&path, "invalid", remove);
+            continue;
+        };
+        if stopped(stop) {
+            return ScanEnd::Stopped;
+        }
+        match sink.post_exception(identity, &bytes) {
+            Ok(status) => {
+                tracing::info!(status, "exception post");
+                sent.insert(path.clone());
+                if delete_report(&path, "sent", remove) {
+                    sent.remove(&path);
+                }
+            }
+            Err(DownloadPostError::NotSent("identity")) => {
+                tracing::warn!("exception post not sent, there is no usable installation id");
+                break;
+            }
+            Err(DownloadPostError::NotSent(what)) => {
+                tracing::warn!(what, "exception post not sent");
+                delete_report(&path, "invalid", remove);
+            }
+            Err(DownloadPostError::Http(HttpError::Status(status))) if (400..500).contains(&status) => {
+                tracing::info!(status, "exception post");
+                delete_report(&path, "refused", remove);
+            }
+            Err(DownloadPostError::Http(error)) => {
+                tracing::warn!(kind = ?error.kind(), "exception post failed, the report waits for the next scan");
+                break;
+            }
+        }
+    }
+    ScanEnd::Done
+}
+
 /// The thread: the Online post, then the Analytic post, then a wait for whichever is due next, until told to stop. The stop is looked
-/// at before every post. The Online post is due every interval of the run; the Analytic post at the start and every 10 minutes until
-/// its first success (or its third rejection), after which only the Online wait is left.
+/// at before every post. Each job follows its own switch, read from the settings at every turn: the Online post is due every interval
+/// of the run and the Analytic post at the start and every 10 minutes until its first success (or its third rejection), only while
+/// statistics are allowed (a gate that closes and opens again starts them over); the crash reports are scanned at the start and every 60
+/// seconds, only while error reporting is allowed and the module has a report folder.
 fn run(
     mut sink: Box<dyn TelemetrySink>,
     mut pause: Box<dyn Pause>,
@@ -309,49 +453,89 @@ fn run(
     schedule: Schedule,
     shared: &Shared,
     stop: &Receiver<()>,
+    reports: Option<&Path>,
 ) {
     let version = app_version().to_string();
     let mut time = 1;
     let mut online_left = Duration::ZERO;
     let mut analytic_left = Some(Duration::ZERO);
     let mut analytic = AnalyticPost::default();
+    let mut scan_left = Duration::ZERO;
     loop {
         if stopped(stop) {
             return;
         }
-        if online_left.is_zero() {
-            let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let payload = OnlineTelemetry {
-                app_version: version.clone(),
-                time,
-            };
-            match sink.post_online(&id, &payload) {
-                Ok(status) => tracing::info!(status, "online post"),
-                Err(DownloadPostError::NotSent(what)) => tracing::warn!(what, "online post not sent"),
-                Err(DownloadPostError::Http(error)) => {
-                    tracing::warn!(kind = ?error.kind(), "online post failed, the next tick comes");
+        let (statistics, reporting) = {
+            let settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                privacy::may_send_statistics(&settings),
+                reports.is_some() && privacy::may_write_reports(&settings),
+            )
+        };
+        if statistics {
+            if online_left.is_zero() {
+                let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let payload = OnlineTelemetry {
+                    app_version: version.clone(),
+                    time,
+                };
+                match sink.post_online(&id, &payload) {
+                    Ok(status) => tracing::info!(status, "online post"),
+                    Err(DownloadPostError::NotSent(what)) => tracing::warn!(what, "online post not sent"),
+                    Err(DownloadPostError::Http(error)) => {
+                        tracing::warn!(kind = ?error.kind(), "online post failed, the next tick comes");
+                    }
                 }
+                time = schedule.seconds();
+                online_left = schedule.interval();
             }
-            time = schedule.seconds();
-            online_left = schedule.interval();
-        }
-        if analytic_left == Some(Duration::ZERO) {
-            if stopped(stop) {
-                return;
+            if analytic_left == Some(Duration::ZERO) {
+                if stopped(stop) {
+                    return;
+                }
+                let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                analytic_left = match analytic.attempt(sink.as_mut(), &id, &settings, device) {
+                    AnalyticStep::Done => None,
+                    AnalyticStep::Retry => Some(ANALYTIC_PERIOD),
+                };
             }
-            let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            analytic_left = match analytic.attempt(sink.as_mut(), &id, &settings, device) {
-                AnalyticStep::Done => None,
-                AnalyticStep::Retry => Some(ANALYTIC_PERIOD),
-            };
+        } else {
+            // Closed: when the gate opens again the Online post says 1 and the Analytic post is tried again.
+            time = 1;
+            online_left = Duration::ZERO;
+            analytic_left = Some(Duration::ZERO);
+            analytic = AnalyticPost::default();
         }
-        let span = analytic_left.map_or(online_left, |left| left.min(online_left));
+        if let (true, Some(dir)) = (reporting, reports) {
+            if scan_left.is_zero() {
+                let id = shared.identity.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if scan_reports(dir, &id, sink.as_mut(), stop, &|path| fs::remove_file(path)) == ScanEnd::Stopped {
+                    return;
+                }
+                scan_left = REPORT_PERIOD;
+            }
+        } else {
+            scan_left = Duration::ZERO;
+        }
+        let mut span = None;
+        if statistics {
+            span = Some(analytic_left.map_or(online_left, |left| left.min(online_left)));
+        }
+        if reporting {
+            span = Some(span.map_or(scan_left, |span: Duration| span.min(scan_left)));
+        }
+        let span = span.unwrap_or(REPORT_PERIOD);
         if pause.wait(stop, span) == Wake::Stop {
             return;
         }
-        online_left = online_left.saturating_sub(span);
-        analytic_left = analytic_left.map(|left| left.saturating_sub(span));
+        if statistics {
+            online_left = online_left.saturating_sub(span);
+            analytic_left = analytic_left.map(|left| left.saturating_sub(span));
+        }
+        if reporting {
+            scan_left = scan_left.saturating_sub(span);
+        }
     }
 }
 
@@ -368,6 +552,8 @@ pub struct Parts {
     pub pause: Box<dyn Pause>,
     /// How the computer is read for the Analytic post.
     pub device: DeviceReader,
+    /// The folder of the crash reports the module uploads; `None` where the OS reports no data folder.
+    pub reports: Option<PathBuf>,
 }
 
 /// The real sink, the real wait and the real device read for these settings.
@@ -376,10 +562,11 @@ pub fn real_parts(settings: &Settings) -> Parts {
         sink: Box::new(HttpSink::new(&settings.general.user_agent)),
         pause: Box::new(RealPause),
         device: real_device,
+        reports: report_dir(),
     }
 }
 
-/// The module's owner in the service: it follows the settings, so the module exists exactly while statistics are allowed.
+/// The module's owner in the service: it follows the settings, so the module exists exactly while statistics or crash reports are allowed.
 pub struct TelemetryHost {
     module: Option<TelemetryModule>,
     /// What the settings said when the owner last looked, so a start that failed is not retried (and logged) on every event.
@@ -388,13 +575,13 @@ pub struct TelemetryHost {
 }
 
 impl TelemetryHost {
-    /// At the start of the service: the module is built when statistics are allowed, else `module off` is logged once.
+    /// At the start of the service: the module is built when statistics or crash reports are allowed, else `module off` is logged once.
     pub fn start(settings: &Settings) -> Self {
         Self::start_with(settings, real_parts)
     }
 
     fn start_with(settings: &Settings, parts: fn(&Settings) -> Parts) -> Self {
-        let wanted = privacy::may_send_statistics(settings);
+        let wanted = wanted(settings);
         let module = start_module(MODULE, wanted, || create(settings, parts));
         Self { module, wanted, parts }
     }
@@ -402,7 +589,7 @@ impl TelemetryHost {
     /// Brings the module in step with the settings; called after every event of the loop. Only a change of the answer creates or
     /// drops the module, so a second identical change starts nothing.
     pub fn follow(&mut self, settings: &Settings) {
-        let wanted = privacy::may_send_statistics(settings);
+        let wanted = wanted(settings);
         if wanted == self.wanted {
             if let Some(module) = &self.module {
                 module.set_identity(&settings.general.installation_id);
@@ -432,9 +619,19 @@ impl TelemetryHost {
     }
 }
 
+/// Whether the module is wanted: the person answered and allowed statistics or crash reports.
+fn wanted(settings: &Settings) -> bool {
+    privacy::may_send_statistics(settings) || privacy::may_write_reports(settings)
+}
+
 fn create(settings: &Settings, parts: fn(&Settings) -> Parts) -> Result<TelemetryModule, PlatformError> {
-    let Parts { sink, pause, device } = parts(settings);
-    TelemetryModule::start(settings, sink, pause, device, Schedule::draw())
+    let Parts {
+        sink,
+        pause,
+        device,
+        reports,
+    } = parts(settings);
+    TelemetryModule::start_scanning(settings, sink, pause, device, Schedule::draw(), reports)
 }
 
 #[cfg(test)]
@@ -446,6 +643,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::crash::test_support::{Scratch, sample_report};
     use crossbeam_channel::{select, unbounded};
 
     /// The tests of this module log through scoped collectors and start threads that log; run side by side they would race over
@@ -536,6 +734,10 @@ mod tests {
                     .push((elapsed, identity.to_owned(), payload.clone()));
             }
             self.analytic_answers.pop_front().unwrap_or(Ok(200))
+        }
+
+        fn post_exception(&mut self, _identity: &str, _report: &[u8]) -> Result<u16, DownloadPostError> {
+            Ok(200)
         }
     }
 
@@ -698,6 +900,7 @@ mod tests {
             sink: Box::new(FakeSink::new(&Posts::default())),
             pause: Box::new(Ticked { ticks, seen_stop }),
             device: fake_device,
+            reports: None,
         }
     }
 
@@ -792,6 +995,10 @@ mod tests {
         }
 
         fn post_analytic(&mut self, _: &str, _: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
+            Ok(200)
+        }
+
+        fn post_exception(&mut self, _: &str, _: &[u8]) -> Result<u16, DownloadPostError> {
             Ok(200)
         }
     }
@@ -975,6 +1182,7 @@ mod tests {
                 Schedule::draw(),
                 &shared,
                 &stopped,
+                None,
             );
         });
 
@@ -1030,6 +1238,7 @@ mod tests {
                 Schedule::draw(),
                 &shared,
                 &stopped,
+                None,
             );
         });
 
@@ -1062,9 +1271,336 @@ mod tests {
                 Schedule::draw(),
                 &shared,
                 &stopped,
+                None,
             );
 
             assert_eq!(analytic_times(&log), [0], "one post per run, none after the success");
         }
+    }
+
+    // The crash-report upload (05-59).
+
+    type ExceptionPosts = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// How a fake sink answers an Exception post: by the message of the exception in the report.
+    type Answer = Box<dyn FnMut(&str) -> Result<u16, DownloadPostError> + Send>;
+
+    /// Records every Exception post (the identity and the bytes) and answers through `answer`; the other posts are accepted.
+    struct ExceptionSink {
+        posts: ExceptionPosts,
+        answer: Answer,
+    }
+
+    impl ExceptionSink {
+        fn new(posts: &ExceptionPosts, answer: Answer) -> Self {
+            Self {
+                posts: Arc::clone(posts),
+                answer,
+            }
+        }
+
+        fn accepting(posts: &ExceptionPosts) -> Self {
+            Self::new(posts, Box::new(|_| Ok(200)))
+        }
+    }
+
+    impl TelemetrySink for ExceptionSink {
+        fn post_online(&mut self, _: &str, _: &OnlineTelemetry) -> Result<u16, DownloadPostError> {
+            Ok(200)
+        }
+
+        fn post_analytic(&mut self, _: &str, _: &AnalyticTelemetry) -> Result<u16, DownloadPostError> {
+            Ok(200)
+        }
+
+        fn post_exception(&mut self, identity: &str, report: &[u8]) -> Result<u16, DownloadPostError> {
+            self.posts
+                .lock()
+                .expect("posts")
+                .push((identity.to_owned(), report.to_vec()));
+            let value: serde_json::Value = serde_json::from_slice(report).expect("the report is JSON");
+            let message = value["Exception"]["Message"].as_str().unwrap_or_default().to_owned();
+            (self.answer)(&message)
+        }
+    }
+
+    /// A report with this id and exception message, written into `dir`.
+    fn saved(dir: &Path, id: &str, message: &str) -> PathBuf {
+        let mut report = sample_report();
+        report.id = id.to_owned();
+        report.exception = sucrose_core::crash_report::exception_object(message, "src/a.rs:1:2", "0: a");
+        sucrose_core::crash_report::write_report(dir, &report).expect("written")
+    }
+
+    fn never_stopped() -> (Sender<()>, Receiver<()>) {
+        bounded(1)
+    }
+
+    fn really_remove(path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn id_of(number: u32) -> String {
+        format!("aaaaaaaa-0000-4000-8000-{number:012}")
+    }
+
+    /// Settings of a module that uploads crash reports: answered, error reporting on, statistics as given.
+    fn reporting_settings(statistics: bool) -> Settings {
+        let mut settings = settings(true, statistics);
+        settings.general.exception_data = true;
+        settings
+    }
+
+    #[test]
+    fn a_saved_report_is_sent_once_and_deleted() {
+        let scratch = Scratch::new("sent-once");
+        let posts = ExceptionPosts::default();
+        let report = sample_report();
+        let path = sucrose_core::crash_report::write_report(&scratch.0, &report).expect("written");
+        let (_keep, stop) = never_stopped();
+        let mut sink = ExceptionSink::accepting(&posts);
+
+        assert_eq!(
+            scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove),
+            ScanEnd::Done
+        );
+
+        {
+            let posts = posts.lock().expect("posts");
+            assert_eq!(posts.len(), 1);
+            assert_eq!(posts[0].0, ID, "the post carries the installation id");
+            let sent: sucrose_core::crash_report::CrashReport = serde_json::from_slice(&posts[0].1).expect("a report");
+            assert_eq!(sent, report);
+        }
+        assert!(!path.exists(), "deleted after the 200");
+        assert_eq!(
+            scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove),
+            ScanEnd::Done
+        );
+        assert_eq!(posted_exceptions(&posts), 1, "a second scan finds nothing to send");
+
+        // Through the module: one report, three scans, one post.
+        let again = saved(&scratch.0, &id_of(9), "again");
+        let module_posts = ExceptionPosts::default();
+        let mut module = TelemetryModule::start_scanning(
+            &reporting_settings(false),
+            Box::new(ExceptionSink::accepting(&module_posts)),
+            Box::new(FakeClock {
+                left: 2,
+                spans: Arc::default(),
+            }),
+            fake_device,
+            Schedule::draw(),
+            Some(scratch.0.clone()),
+        )
+        .expect("the thread starts");
+        module.take_thread().join().expect("the thread ends");
+        assert_eq!(posted_exceptions(&module_posts), 1);
+        assert!(!again.exists());
+    }
+
+    fn posted_exceptions(posts: &ExceptionPosts) -> usize {
+        posts.lock().expect("posts").len()
+    }
+
+    #[test]
+    fn a_report_whose_delete_failed_is_not_sent_twice_in_one_run() {
+        let scratch = Scratch::new("delete-failed");
+        let posts = ExceptionPosts::default();
+        let path = saved(&scratch.0, &id_of(1), "stays");
+        let (_keep, stop) = never_stopped();
+        let mut sink = ExceptionSink::accepting(&posts);
+
+        scan_reports(&scratch.0, ID, &mut sink, &stop, &|_| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!(posted_exceptions(&posts), 1);
+        assert!(path.exists(), "the delete failed");
+
+        scan_reports(&scratch.0, ID, &mut sink, &stop, &|_| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!(posted_exceptions(&posts), 1, "found again, not sent again");
+
+        scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove);
+        assert_eq!(posted_exceptions(&posts), 1, "only deleted");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_unreadable_or_refused_report_is_deleted_and_a_network_error_keeps_it() {
+        let _serial = serial();
+        let scratch = Scratch::new("rules");
+        let posts = ExceptionPosts::default();
+        let (_keep, stop) = never_stopped();
+        fs::write(scratch.0.join("broken.json"), b"{ not json").expect("write");
+        let refused = saved(&scratch.0, &id_of(1), "refused");
+        let invalid = {
+            let mut report = sample_report();
+            report.id = id_of(2);
+            report.app_name = String::new();
+            sucrose_core::crash_report::write_report(&scratch.0, &report).expect("written")
+        };
+        let flaky = saved(&scratch.0, &id_of(3), "flaky");
+        let later = saved(&scratch.0, &id_of(4), "later");
+        let mut flaky_answers: VecDeque<Result<u16, DownloadPostError>> = VecDeque::from([
+            Err(DownloadPostError::Http(HttpError::Status(503))),
+            Err(DownloadPostError::Http(HttpError::Unreachable("down".to_owned()))),
+        ]);
+        let mut sink = ExceptionSink::new(
+            &posts,
+            Box::new(move |message| match message {
+                "refused" => Err(DownloadPostError::Http(HttpError::Status(422))),
+                "flaky" => flaky_answers.pop_front().unwrap_or(Ok(200)),
+                _ => Ok(200),
+            }),
+        );
+
+        let (_, lines) = lines_during(|| scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove));
+
+        assert!(
+            !scratch.0.join("broken.json").exists(),
+            "a file that cannot be read is deleted"
+        );
+        assert!(!refused.exists(), "a 4xx deletes the report");
+        assert!(!invalid.exists(), "a report the rules refuse is deleted, never sent");
+        assert!(
+            flaky.exists() && later.exists(),
+            "a 5xx keeps the report and ends the scan"
+        );
+        assert_eq!(
+            posted_exceptions(&posts),
+            2,
+            "the refused one and the first try of the flaky one"
+        );
+        for reason in ["unreadable", "refused", "invalid"] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("crash report deleted") && line.contains(&format!("reason={reason}"))),
+                "{reason}: {lines:?}"
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("exception post") && line.contains("status=422"))
+        );
+
+        scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove);
+        assert!(flaky.exists() && later.exists(), "a network error keeps it too");
+        assert_eq!(posted_exceptions(&posts), 3);
+
+        scan_reports(&scratch.0, ID, &mut sink, &stop, &really_remove);
+        assert!(!flaky.exists() && !later.exists(), "the next scan sends both");
+        assert_eq!(posted_exceptions(&posts), 5);
+    }
+
+    #[test]
+    fn reports_wait_while_reporting_is_off_or_unanswered() {
+        let scratch = Scratch::new("waits");
+        let waiting = saved(&scratch.0, &id_of(1), "waiting");
+        let corrupt = scratch.0.join("broken.json");
+        fs::write(&corrupt, b"{ not json").expect("write");
+        let mut off = settings(true, true);
+        off.general.exception_data = false;
+        let mut unanswered = settings(false, true);
+        unanswered.general.exception_data = true;
+        for (what, settings) in [("switch off", off), ("unanswered", unanswered)] {
+            let posts = ExceptionPosts::default();
+            let mut module = TelemetryModule::start_scanning(
+                &settings,
+                Box::new(ExceptionSink::accepting(&posts)),
+                Box::new(FakeClock {
+                    left: 3,
+                    spans: Arc::default(),
+                }),
+                fake_device,
+                Schedule::draw(),
+                Some(scratch.0.clone()),
+            )
+            .expect("the thread starts");
+            module.take_thread().join().expect("the thread ends");
+            assert_eq!(posted_exceptions(&posts), 0, "{what}: nothing is sent");
+            assert!(waiting.exists() && corrupt.exists(), "{what}: nothing is deleted");
+        }
+    }
+
+    #[test]
+    fn reports_are_scanned_at_the_start_and_every_60_seconds() {
+        let scratch = Scratch::new("cadence");
+        let waiting = saved(&scratch.0, &id_of(1), "waiting");
+        let posts = ExceptionPosts::default();
+        let spans = Arc::default();
+        let mut module = TelemetryModule::start_scanning(
+            &reporting_settings(false),
+            // The network is down, so the report stays and every scan sends it again.
+            Box::new(ExceptionSink::new(
+                &posts,
+                Box::new(|_| Err(DownloadPostError::Http(HttpError::Unreachable("down".to_owned())))),
+            )),
+            Box::new(FakeClock {
+                left: 3,
+                spans: Arc::clone(&spans),
+            }),
+            fake_device,
+            Schedule::draw(),
+            Some(scratch.0.clone()),
+        )
+        .expect("the thread starts");
+        module.take_thread().join().expect("the thread ends");
+
+        assert_eq!(
+            posted_exceptions(&posts),
+            4,
+            "one scan at the start and one per 60 s tick"
+        );
+        assert!(waiting.exists());
+        let spans = spans.lock().expect("spans");
+        assert!(spans.iter().all(|span| *span == Duration::from_secs(60)), "{spans:?}");
+        assert_eq!(spans.len(), 4);
+
+        // With statistics on too the waits never pass 60 s, and the Online post keeps its own interval.
+        let online = Posts::default();
+        let spans = Arc::default();
+        let mut module = TelemetryModule::start_scanning(
+            &reporting_settings(true),
+            Box::new(FakeSink::new(&online)),
+            Box::new(FakeClock {
+                left: 6,
+                spans: Arc::clone(&spans),
+            }),
+            fake_device,
+            Schedule::draw(),
+            Some(scratch.0.clone()),
+        )
+        .expect("the thread starts");
+        module.take_thread().join().expect("the thread ends");
+        assert!(
+            spans
+                .lock()
+                .expect("spans")
+                .iter()
+                .all(|span| *span <= Duration::from_secs(60))
+        );
+        assert!(posted(&online) >= 1, "the Online post still goes out");
+    }
+
+    #[test]
+    fn the_module_exists_while_statistics_or_crash_reports_are_allowed() {
+        let _serial = serial();
+        let only_reports = reporting_settings(false);
+        let (mut host, _) = lines_during(|| TelemetryHost::start_with(&only_reports, quiet_parts));
+        assert!(host.is_running(), "crash reports alone keep the module");
+
+        let mut neither = only_reports.clone();
+        neither.general.exception_data = false;
+        host.follow(&neither);
+        assert!(!host.is_running());
+
+        let mut unanswered = only_reports;
+        unanswered.general.consent_answered = false;
+        let (host, _) = lines_during(|| TelemetryHost::start_with(&unanswered, quiet_parts));
+        assert!(!host.is_running(), "nothing before the answer");
     }
 }

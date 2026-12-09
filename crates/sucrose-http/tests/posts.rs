@@ -21,13 +21,15 @@ use std::{
 use fake_server::{FakeServer, Recorded, Route};
 use md5::{Digest, Md5};
 use serde_json::Value;
+use sucrose_core::crash_report::{AppKind, CrashReport, exception_object};
 use sucrose_http::{
     Client, ErrorKind, HttpError,
     analytic::{AnalyticTelemetry, PLACEHOLDER, post_analytic},
     is_valid_user_agent,
     soferity::{
         DownloadPostError, DownloadTelemetry, OnlineTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES,
-        ZERO_GUID, check_report, check_upload, post_download, post_online, post_report, post_search, post_upload,
+        ZERO_GUID, check_report, check_upload, post_download, post_exception, post_online, post_report, post_search,
+        post_upload,
     },
 };
 
@@ -154,6 +156,17 @@ fn md5_guid_equals_the_dotnet_guid_of_the_md5_of_the_text() {
         "d4b26119-41fe-0343-20d5-b82a6388aaea",
         "the text is hashed as UTF-8"
     );
+}
+
+#[test]
+fn the_app_ids_are_the_legacy_md5_guids_of_the_app_names() {
+    // `Unique.Generate(AppName)` of the legacy Watchdog; the app keeps the three results as constants and runs no MD5.
+    for kind in [AppKind::Portal, AppKind::Service, AppKind::Renderer] {
+        assert_eq!(kind.app_id(), md5_guid(kind.app_name()), "{kind:?}");
+    }
+    assert_eq!(AppKind::Portal.app_name(), "Sucrose.Portal");
+    assert_eq!(AppKind::Service.app_name(), "Sucrose.Service");
+    assert_eq!(AppKind::Renderer.app_name(), "Sucrose.Renderer");
 }
 
 #[test]
@@ -1778,4 +1791,114 @@ fn post_file_part_names_a_non_ascii_title_with_filename_star() {
     let text = String::from_utf8_lossy(&hostile.body).into_owned();
     assert_eq!(text.matches("Content-Disposition").count(), 1);
     assert!(!text.contains("\r\nX-Evil"), "no injected header line");
+}
+
+/// A report as the service writes it, serialised the way the module posts it.
+fn crash_report() -> CrashReport {
+    CrashReport {
+        id: "9d1f8c8e-7a38-4f43-9e55-0c1a3f6b2d10".to_owned(),
+        sid: GUID.to_owned(),
+        app_id: AppKind::Service.app_id().to_owned(),
+        is_server: false,
+        app_name: AppKind::Service.app_name().to_owned(),
+        user_name: PLACEHOLDER.to_owned(),
+        app_version: "26.11.22.1".to_owned(),
+        exception: exception_object("it broke", "src/a.rs:1:2", "0: a\n1: b"),
+        culture_code: "EN".to_owned(),
+        culture_name: "en-US".to_owned(),
+        device_model: "Model A".to_owned(),
+        is_workstation: true,
+        app_framework: "Rust".to_owned(),
+        culture_display: "English".to_owned(),
+        app_architecture: "x64".to_owned(),
+        operating_system: "Windows11".to_owned(),
+        manufacturer_brand: "Maker A".to_owned(),
+        process_architecture: "X64".to_owned(),
+        operating_system_build: "10.0.26100".to_owned(),
+        processor_architecture: "AMD64".to_owned(),
+        operating_system_architecture: "X64".to_owned(),
+    }
+}
+
+#[test]
+fn exception_post_reaches_the_fake_server_with_the_installation_id() {
+    let server = FakeServer::start_handler(fake_server::exception_rules);
+    let client = client_for(&server);
+    let report = crash_report();
+    assert_eq!(report.validate(), Ok(()));
+    let bytes = serde_json::to_vec(&report).expect("json");
+
+    let status = post_exception(&client, &server.url(), GUID, &bytes).expect("the server accepts it");
+
+    assert_eq!(status, 200);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "one post, no retry");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, format!("/v8/Exception/Throw/{GUID}"));
+    assert!(is_valid_user_agent(&request.headers["user-agent"]));
+    let value: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(value["AppName"], "Sucrose.Service");
+    assert_eq!(value["UserName"], "-");
+    assert_eq!(value["Sid"], GUID);
+    assert_eq!(value["AppFramework"], "Rust");
+    assert_eq!(value["Exception"]["Message"], "it broke");
+
+    // Nothing leaves for the zero identity, a text that is not a GUID or an empty report.
+    assert_eq!(
+        post_exception(&client, &server.url(), ZERO_GUID, &bytes),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_exception(&client, &server.url(), "../../x", &bytes),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_exception(&client, &server.url(), GUID, b""),
+        Err(DownloadPostError::NotSent("payload"))
+    );
+    assert_eq!(server.requests().len(), 1, "nothing else was sent");
+}
+
+#[test]
+fn the_fake_server_refuses_an_exception_post_like_the_controller() {
+    let server = FakeServer::start_handler(fake_server::exception_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Exception/Throw/{guid}"));
+    let good = serde_json::to_value(crash_report()).expect("json");
+    let send = |guid: &str, value: &Value| client.post_json_with_status(&url(guid), value.to_string().as_bytes(), 1024);
+    let with = |name: &str, replacement: Value| {
+        let mut value = good.clone();
+        value[name] = replacement;
+        value
+    };
+
+    assert_eq!(send(GUID, &good).expect("ok").0, 200);
+    let refused: Vec<(&str, Value)> = vec![
+        ("empty AppName", with("AppName", Value::from(""))),
+        ("long AppName", with("AppName", Value::from("a".repeat(101)))),
+        ("long AppVersion", with("AppVersion", Value::from("1".repeat(16)))),
+        ("long CultureCode", with("CultureCode", Value::from("EEN"))),
+        ("null Exception", with("Exception", Value::Null)),
+        ("string Exception", with("Exception", Value::from("text"))),
+        ("bad Id", with("Id", Value::from("x"))),
+        ("number IsServer", with("IsServer", Value::from(1))),
+        (
+            "huge Exception",
+            with("Exception", serde_json::json!({ "Message": "m".repeat(50_000) })),
+        ),
+    ];
+    for (what, value) in &refused {
+        assert_eq!(send(GUID, value).expect_err(what), HttpError::Status(422), "{what}");
+    }
+    let mut missing = good.clone();
+    missing.as_object_mut().expect("an object").remove("DeviceModel");
+    assert_eq!(send(GUID, &missing).expect_err("missing"), HttpError::Status(422));
+    assert_eq!(send(ZERO_GUID, &good).expect_err("zero guid"), HttpError::Status(422));
+    assert_eq!(
+        client
+            .post_json_with_status(&url(GUID), b"not json", 1024)
+            .expect_err("not json"),
+        HttpError::Status(422)
+    );
 }
