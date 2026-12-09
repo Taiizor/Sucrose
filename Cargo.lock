@@ -3085,7 +3085,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=9778a594d2e9bb7aab7ee7272125401a0d688d99#9778a594d2e9bb7aab7ee7272125401a0d688d99"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=6043e558bf40a26a649dec0adf37d0b49cb55186#6043e558bf40a26a649dec0adf37d0b49cb55186"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3555,8 +3555,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04e1ede9f667cf0963cd268c308f547e66a23b66f756ef55bf638c097b516504"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=6043e558bf40a26a649dec0adf37d0b49cb55186#6043e558bf40a26a649dec0adf37d0b49cb55186"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",

@@ -335,6 +335,89 @@ mod tests {
         assert_eq!(read_shortcut(&big), None);
     }
 
+    /// What `the_gpui_pre_windows_text_drop_patch_is_in_use` checks, on the texts of a `Cargo.lock` and a root `Cargo.toml`: the
+    /// `gpui-pre-windows` patch line names a git source and a rev, `gpui-pre-windows` in the lock comes from exactly that source
+    /// and rev (so not from the registry) and from the same source and rev as `gpui-pre` (one repository, D-061).
+    fn text_drop_patch_problem(lock: &str, manifest: &str) -> Option<String> {
+        let Some((url, rev)) = patch_line(manifest, "gpui-pre-windows") else {
+            return Some("the root Cargo.toml has no [patch.crates-io] line for gpui-pre-windows".to_owned());
+        };
+        let wanted = format!("git+{url}?rev={rev}#{rev}");
+        let windows = lock_source(lock, "gpui-pre-windows");
+        if windows.as_deref() != Some(wanted.as_str()) {
+            return Some(format!(
+                "Cargo.lock has gpui-pre-windows from {windows:?}, the patch line names {wanted}"
+            ));
+        }
+        let base = lock_source(lock, "gpui-pre");
+        if base != windows {
+            return Some(format!(
+                "Cargo.lock has gpui-pre from {base:?} and gpui-pre-windows from {windows:?}: one repository and rev are expected"
+            ));
+        }
+        None
+    }
+
+    /// The git URL and rev of the `[patch.crates-io]` line of `name` in a manifest text.
+    fn patch_line(manifest: &str, name: &str) -> Option<(String, String)> {
+        // The header is a line of its own: comments elsewhere quote it.
+        let line = manifest
+            .lines()
+            .skip_while(|line| *line != "[patch.crates-io]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .find(|line| line.starts_with(&format!("{name} = {{")))?;
+        let quoted = |key: &str| -> Option<String> {
+            let rest = line.split(&format!("{key} = \"")).nth(1)?;
+            Some(rest.split('"').next()?.to_owned())
+        };
+        Some((quoted("git")?, quoted("rev")?))
+    }
+
+    /// The `source` of the package `name` in a `Cargo.lock` text.
+    fn lock_source(lock: &str, name: &str) -> Option<String> {
+        let header = format!("name = \"{name}\"");
+        lock.split("[[package]]")
+            .find(|package| package.lines().any(|line| line == header))?
+            .lines()
+            .find_map(|line| line.strip_prefix("source = \"")?.strip_suffix('"'))
+            .map(str::to_owned)
+    }
+
+    /// The workspace patches gpui-pre-windows to the git source its patch line names, in the repository of gpui-pre: without it a
+    /// link dragged from a browser is refused by the published crate and the library never sees it (D-061).
+    #[test]
+    fn the_gpui_pre_windows_text_drop_patch_is_in_use() {
+        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+        let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
+        assert_eq!(text_drop_patch_problem(lock, manifest), None);
+    }
+
+    /// The check itself: it fails on a lock that takes gpui-pre-windows from the registry, on one whose two crates come from
+    /// different revs, and on a manifest without the patch line.
+    #[test]
+    fn the_text_drop_patch_check_fails_on_an_unpatched_or_split_lock() {
+        let url = "https://github.com/Taiizor/gpui-pre";
+        let rev = "6043e558bf40a26a649dec0adf37d0b49cb55186";
+        let other = "9778a594d2e9bb7aab7ee7272125401a0d688d99";
+        let manifest = format!(
+            "[patch.crates-io]\ncef = {{ git = \"https://example.com/cef\", rev = \"1\" }}\n# note\ngpui-pre-windows = {{ git = \"{url}\", rev = \"{rev}\" }}\n"
+        );
+        let git = |rev: &str| format!("git+{url}?rev={rev}#{rev}");
+        let lock = |base: &str, windows: &str| {
+            format!(
+                "[[package]]\nname = \"gpui-pre\"\nversion = \"0.3.16\"\nsource = \"{base}\"\n\n[[package]]\nname = \"gpui-pre-windows\"\nversion = \"0.3.16\"\nsource = \"{windows}\"\nchecksum = \"x\"\n"
+            )
+        };
+        assert_eq!(text_drop_patch_problem(&lock(&git(rev), &git(rev)), &manifest), None);
+        let registry = "registry+https://github.com/rust-lang/crates.io-index";
+        assert!(text_drop_patch_problem(&lock(&git(rev), registry), &manifest).is_some());
+        assert!(text_drop_patch_problem(&lock(&git(other), &git(rev)), &manifest).is_some());
+        assert!(text_drop_patch_problem(&lock(&git(other), &git(other)), &manifest).is_some());
+        assert!(text_drop_patch_problem(&lock(&git(rev), &git(rev)), "[patch.crates-io]\n").is_some());
+        assert!(text_drop_patch_problem(&lock(&git(rev), &git(rev)), "").is_some());
+    }
+
     /// An address is checked before any extension rule: it is never read as a file whatever its ending is.
     #[test]
     fn drop_address_entry_is_never_read_as_a_file() {
