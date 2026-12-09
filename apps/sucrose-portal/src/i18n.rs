@@ -1045,6 +1045,14 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Crash.Help",
     "Portal.Crash.Fallback",
     "Portal.Crash.Empty",
+    // Round D (05-62): the notice banners (SVC-05, D-31).
+    "Portal.Crash.ServiceNotice",
+    "Portal.Crash.ServiceReport",
+    "Portal.Crash.RendererNotice",
+    "Portal.Crash.RendererMore",
+    "Portal.Crash.Dismiss",
+    "Portal.Crash.StartAgain",
+    "Portal.Crash.LogBundle",
 ];
 
 #[cfg(test)]

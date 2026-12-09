@@ -1,12 +1,16 @@
 //! The connection banner (UI-SPEC E6): between the header row and the content, full width, 8 x 16 padding. Its text wraps
 //! onto more lines instead of being cut.
 
-use gpui_kit::component::{alert::Alert, button::Button};
+use gpui_kit::component::{
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use sucrose_core::settings::RuleCondition;
-use sucrose_ipc::portal::{RuleState, RuntimeState};
+use sucrose_ipc::portal::{NoticeKindView, NoticesView, PortalRequest, RuleState, RuntimeState};
+use sucrose_platform::LocalStamp;
 
 use crate::{
     i18n::{tr, tr_with},
@@ -83,12 +87,278 @@ pub fn rule_banner(runtime: Option<&RuntimeState>) -> Option<AnyElement> {
     )
 }
 
+/// A notice banner (SVC-05, D-31) under the connection banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeBanner {
+    /// The service stopped unexpectedly and was started again; `report_saved` adds the sentence that a report was saved.
+    Service { report_saved: bool },
+    /// The renderer of one or more monitors used up its restart budget: the first monitor, and how many there are.
+    Renderer { first: String, count: usize },
+}
+
+/// What a notice banner offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeButton {
+    /// Create Log Bundle: the save dialog, then `CreateLogBundle`.
+    CreateLogBundle,
+    /// Dismiss Notice.
+    Dismiss(NoticeKindView),
+    /// Start Wallpaper Again (the primary button of the renderer notice).
+    StartAgain,
+}
+
+impl NoticeButton {
+    /// The localized label.
+    pub fn label(self) -> SharedString {
+        tr(match self {
+            Self::CreateLogBundle => "Portal.Crash.LogBundle",
+            Self::Dismiss(_) => "Portal.Crash.Dismiss",
+            Self::StartAgain => "Portal.Crash.StartAgain",
+        })
+    }
+
+    /// The request the button sends at once; Create Log Bundle sends none (it first asks where to save, see
+    /// [`bundle_request`]).
+    pub fn request(self) -> Option<PortalRequest> {
+        match self {
+            Self::CreateLogBundle => None,
+            Self::Dismiss(kind) => Some(PortalRequest::DismissNotice(kind)),
+            Self::StartAgain => Some(PortalRequest::StartWallpaperAgain),
+        }
+    }
+}
+
+impl NoticeBanner {
+    /// The kind a Dismiss Notice of this banner clears.
+    pub fn kind(&self) -> NoticeKindView {
+        match self {
+            Self::Service { .. } => NoticeKindView::Service,
+            Self::Renderer { .. } => NoticeKindView::Renderer,
+        }
+    }
+
+    /// The sentence: the service notice, with "A report was saved." only when a report was; the renderer notice naming the first
+    /// monitor, with "Monitors affected: {count}" (label plus number) when several gave up.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Service { report_saved } => {
+                let mut text = tr("Portal.Crash.ServiceNotice").to_string();
+                if *report_saved {
+                    text.push(' ');
+                    text.push_str(&tr("Portal.Crash.ServiceReport"));
+                }
+                text
+            }
+            Self::Renderer { first, count } => {
+                let mut text = tr_with("Portal.Crash.RendererNotice", &[("monitor", first)]).to_string();
+                if *count > 1 {
+                    text.push(' ');
+                    text.push_str(&tr_with("Portal.Crash.RendererMore", &[("count", &count.to_string())]));
+                }
+                text
+            }
+        }
+    }
+
+    /// The buttons, in the order they are drawn from the start edge: the primary one first for the renderer notice.
+    pub fn buttons(&self) -> Vec<NoticeButton> {
+        let dismiss = NoticeButton::Dismiss(self.kind());
+        match self {
+            Self::Service { .. } => vec![NoticeButton::CreateLogBundle, dismiss],
+            Self::Renderer { .. } => vec![NoticeButton::StartAgain, dismiss],
+        }
+    }
+}
+
+/// The notice banners the service's notices lead to: the service notice, then the renderer notice. At most two stack, so the
+/// connection banner above them and the page below keep their room (UI-SPEC).
+pub fn notice_banners(view: &NoticesView) -> Vec<NoticeBanner> {
+    let mut banners = Vec::new();
+    if let Some(service) = view.service {
+        banners.push(NoticeBanner::Service {
+            report_saved: service.report_saved,
+        });
+    }
+    if let Some(first) = view.monitors.first() {
+        banners.push(NoticeBanner::Renderer {
+            first: first.clone(),
+            count: view.monitors.len(),
+        });
+    }
+    banners
+}
+
+/// The name the save dialog offers for a log bundle made at `stamp`: the legacy `sucrose_log_yyyyMMdd_HHmmss.zip`.
+pub fn bundle_file_name(stamp: LocalStamp) -> String {
+    format!(
+        "sucrose_log_{:04}{:02}{:02}_{:02}{:02}{:02}.zip",
+        stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second
+    )
+}
+
+/// The request that writes the log bundle to `path`, the person's own choice in the save dialog.
+pub fn bundle_request(path: String) -> PortalRequest {
+    PortalRequest::CreateLogBundle { path }
+}
+
+/// One notice banner: Warning style like the connection banner (8 x 16 padding, the text, then the buttons at the end edge).
+/// `on_press` runs with the button that was pressed.
+pub fn notice_banner(
+    banner: &NoticeBanner,
+    index: usize,
+    on_press: impl Fn(NoticeButton, &mut Window, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let primary = matches!(banner, NoticeBanner::Renderer { .. });
+    let buttons = banner.buttons().into_iter().enumerate().map(|(position, button)| {
+        let on_press = on_press.clone();
+        let base = Button::new(("notice-button", index * 4 + position))
+            .label(button.label())
+            .on_click(move |_: &ClickEvent, window, cx| on_press(button, window, cx));
+        if button == NoticeButton::StartAgain && primary {
+            base.primary()
+        } else {
+            base.ghost()
+        }
+    });
+    theme::row()
+        .debug_selector(move || format!("notice-banner-{index}"))
+        .w_full()
+        .text_start()
+        .px_4()
+        .py_2()
+        .gap_3()
+        .items_center()
+        .child(Alert::warning(("notice-banner", index), banner.text()).flex_1())
+        .children(buttons)
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use sucrose_core::settings::RuleCondition;
-    use sucrose_ipc::portal::RuleState;
+    use sucrose_ipc::portal::{NoticeKindView, NoticesView, PortalRequest, RuleState, ServiceNoticeView};
+    use sucrose_platform::LocalStamp;
 
-    use super::rule_banner_text;
+    use super::{NoticeBanner, NoticeButton, bundle_file_name, bundle_request, notice_banners, rule_banner_text};
+
+    fn many() -> NoticesView {
+        NoticesView {
+            service: Some(ServiceNoticeView { report_saved: false }),
+            monitors: vec!["DISPLAY1".to_owned(), "DISPLAY2".to_owned(), "DISPLAY3".to_owned()],
+        }
+    }
+
+    #[test]
+    fn notice_banners_stack_under_the_connection_banner_two_at_most() {
+        let banners = notice_banners(&many());
+        assert_eq!(
+            banners.len(),
+            2,
+            "the service notice and one merged renderer notice, never more"
+        );
+        assert!(matches!(banners[0], NoticeBanner::Service { .. }));
+        assert!(matches!(banners[1], NoticeBanner::Renderer { .. }));
+        assert!(notice_banners(&NoticesView::default()).is_empty());
+        let only_monitors = NoticesView {
+            service: None,
+            monitors: vec!["DISPLAY2".to_owned()],
+        };
+        assert_eq!(notice_banners(&only_monitors).len(), 1);
+    }
+
+    #[test]
+    fn notice_service_banner_offers_create_log_bundle_and_dismiss() {
+        let plain = NoticeBanner::Service { report_saved: false };
+        assert_eq!(
+            plain.text(),
+            "Sucrose's background service stopped unexpectedly and was restarted. Your wallpapers were started again."
+        );
+        let saved = NoticeBanner::Service { report_saved: true };
+        assert_eq!(
+            saved.text(),
+            "Sucrose's background service stopped unexpectedly and was restarted. Your wallpapers were started again. A report was saved."
+        );
+        for banner in [plain, saved] {
+            assert_eq!(
+                banner.buttons(),
+                [
+                    NoticeButton::CreateLogBundle,
+                    NoticeButton::Dismiss(NoticeKindView::Service)
+                ]
+            );
+        }
+        assert_eq!(NoticeButton::CreateLogBundle.label().as_ref(), "Create Log Bundle");
+        assert_eq!(
+            NoticeButton::Dismiss(NoticeKindView::Service).label().as_ref(),
+            "Dismiss Notice"
+        );
+        assert_eq!(
+            NoticeButton::CreateLogBundle.request(),
+            None,
+            "the save dialog comes first"
+        );
+        assert_eq!(
+            bundle_file_name(LocalStamp {
+                year: 2026,
+                month: 12,
+                day: 9,
+                hour: 7,
+                minute: 5,
+                second: 3
+            }),
+            "sucrose_log_20261209_070503.zip"
+        );
+        assert_eq!(
+            bundle_request("C:\\a.zip".to_owned()),
+            PortalRequest::CreateLogBundle {
+                path: "C:\\a.zip".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn notice_renderer_banner_names_the_first_monitor_and_the_count() {
+        let one = NoticeBanner::Renderer {
+            first: "DISPLAY1".to_owned(),
+            count: 1,
+        };
+        assert_eq!(
+            one.text(),
+            "The wallpaper on DISPLAY1 stopped after it crashed three times in a minute."
+        );
+        let banners = notice_banners(&many());
+        assert_eq!(
+            banners[1].text(),
+            "The wallpaper on DISPLAY1 stopped after it crashed three times in a minute. Monitors affected: 3"
+        );
+        assert_eq!(
+            banners[1].buttons(),
+            [
+                NoticeButton::StartAgain,
+                NoticeButton::Dismiss(NoticeKindView::Renderer)
+            ]
+        );
+        assert_eq!(NoticeButton::StartAgain.label().as_ref(), "Start Wallpaper Again");
+    }
+
+    #[test]
+    fn notice_dismiss_and_start_again_send_their_requests() {
+        let banners = notice_banners(&many());
+        for (banner, kind) in [
+            (&banners[0], NoticeKindView::Service),
+            (&banners[1], NoticeKindView::Renderer),
+        ] {
+            assert_eq!(banner.kind(), kind);
+            assert_eq!(
+                NoticeButton::Dismiss(banner.kind()).request(),
+                Some(PortalRequest::DismissNotice(kind))
+            );
+        }
+        assert_eq!(
+            NoticeButton::StartAgain.request(),
+            Some(PortalRequest::StartWallpaperAgain)
+        );
+    }
 
     #[test]
     fn banner_names_the_action_and_the_condition_and_promises_recovery() {

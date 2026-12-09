@@ -8,7 +8,9 @@ use gpui_kit::component::{ActiveTheme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{Backdrop, EngineType, ThemeMode};
-use sucrose_ipc::portal::{EngineReportView, PortalEvent, PortalRequest, PortalSettings, RuntimeState, SettingChange};
+use sucrose_ipc::portal::{
+    EngineReportView, NoticesView, PortalEvent, PortalRequest, PortalSettings, RuntimeState, SettingChange,
+};
 
 use sucrose_ipc::portal::UseOutcome;
 
@@ -22,6 +24,7 @@ use crate::{
         edit, import,
         install::{self, open_install_dialog},
         report,
+        review::export_start_folder,
         tray_hint::{self, TrayHint, should_hint},
     },
     header::{Header, HeaderEvent, HeaderPage},
@@ -130,6 +133,10 @@ pub struct PortalApp {
     pub background: Entity<BackgroundImage>,
     /// The tray hint was shown during this window's life; closing again closes at once.
     tray_hint_shown: bool,
+    /// The notices the service keeps (SVC-05, D-31): the banners under the connection banner draw them.
+    notices: NoticesView,
+    /// The save dialog of Create Log Bundle is open: one at a time.
+    bundle_dialog_open: bool,
     /// Close of the tray hint was pressed: the window closes when the service answers, or after [`HINT_WRITE_WAIT`].
     closing_after_hint: bool,
     /// Closes the window when the service does not answer; dropped with the app.
@@ -351,6 +358,8 @@ impl PortalApp {
             applied_appearance: None,
             background,
             tray_hint_shown: false,
+            notices: NoticesView::default(),
+            bundle_dialog_open: false,
             closing_after_hint: false,
             _hint_timer: None,
             _customize_events: customize_events,
@@ -1039,13 +1048,15 @@ impl PortalApp {
                 PortalEvent::System(result) => {
                     tracing::debug!(action = ?result.action, outcome = ?result.outcome, "the service sent a system result");
                 }
-                // The notices the service keeps (SVC-05, D-31); the banners that show them come with the next task.
+                // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {
                     tracing::debug!(
                         service = notices.service.is_some(),
                         monitors = notices.monitors.len(),
                         "the service sent the notices"
                     );
+                    self.notices = notices;
+                    cx.notify();
                 }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {
@@ -1127,6 +1138,63 @@ fn dwm_result_text(result: Option<&Result<(), sucrose_platform::PlatformError>>)
     }
 }
 
+impl PortalApp {
+    /// The notice banners of the notices the service keeps, each pressing a button into [`PortalApp::on_notice_button`].
+    fn notice_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        banner::notice_banners(&self.notices)
+            .iter()
+            .enumerate()
+            .map(|(index, notice)| {
+                let this = cx.weak_entity();
+                banner::notice_banner(notice, index, move |button, window, cx| {
+                    this.update(cx, |app, cx| app.on_notice_button(button, window, cx)).ok();
+                })
+            })
+            .collect()
+    }
+
+    /// A button of a notice banner was pressed: Dismiss Notice and Start Wallpaper Again send their request at once; Create Log
+    /// Bundle asks the OS where to save the zip (off the UI thread, one dialog at a time) and sends the path it gets.
+    fn on_notice_button(&mut self, button: banner::NoticeButton, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = button.request() {
+            self.link.send(request);
+            return;
+        }
+        if self.bundle_dialog_open {
+            return;
+        }
+        self.bundle_dialog_open = true;
+        let name = sucrose_platform::local_stamp(std::time::SystemTime::now())
+            .map_or_else(|| "sucrose_log.zip".to_owned(), banner::bundle_file_name);
+        let link = self.link.clone();
+        let this = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let picked = cx
+                    .update(|_, cx| {
+                        let start = export_start_folder(&sucrose_platform::current().known_folders());
+                        cx.prompt_for_new_path(&start, Some(&name))
+                    })
+                    .ok();
+                let chosen = match picked {
+                    Some(picked) => picked.await.ok().and_then(Result::ok).flatten(),
+                    None => None,
+                };
+                cx.update(|_, cx| {
+                    this.update(cx, |app, _| app.bundle_dialog_open = false).ok();
+                })
+                .ok();
+                // The path is the person's own choice and is never logged.
+                match chosen.map(|path| path.into_os_string().into_string()) {
+                    Some(Ok(text)) => link.send(banner::bundle_request(text)),
+                    Some(Err(_)) => tracing::info!("the chosen log bundle path is not text, nothing was saved"),
+                    None => {}
+                }
+            })
+            .detach();
+    }
+}
+
 impl Render for PortalApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The page tint is translucent while a backdrop shows through it (UI-SPEC Color).
@@ -1147,6 +1215,8 @@ impl Render for PortalApp {
                     banner::connection_banner(self.state, cx.listener(|this, _: &ClickEvent, _, _| this.link.retry())),
                     |column, banner| column.child(banner),
                 )
+                // The notice banners stack under the connection banner, two at most (SVC-05, D-31).
+                .children(self.notice_banners(cx))
                 // The rule banner belongs to the Performance tab only (D-27).
                 .when_some(
                     matches!(self.mode, Mode::Settings(SettingsTab::Performance))
@@ -1515,6 +1585,62 @@ mod tests {
     /// The toasts the window shows.
     fn toasts(window: &mut VisualTestContext) -> usize {
         window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    /// The notices the service sends draw as banners under the header, two at most, and their buttons send their requests: Dismiss
+    /// Notice and Start Wallpaper Again at once, Create Log Bundle only after a save dialog (SVC-05, D-31).
+    #[gpui_kit::test]
+    fn the_notices_of_the_service_draw_as_banners_and_their_buttons_send_their_requests(cx: &mut TestAppContext) {
+        use crate::banner::NoticeButton;
+        use sucrose_ipc::portal::{NoticeKindView, NoticesView, ServiceNoticeView};
+
+        let (app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        assert!(window.debug_bounds("notice-banner-0").is_none(), "no notice, no banner");
+        let _ = requests.try_iter().count();
+
+        events
+            .try_send(LinkEvent::Event(PortalEvent::Notices(NoticesView {
+                service: Some(ServiceNoticeView { report_saved: true }),
+                monitors: vec!["DISPLAY1".to_owned(), "DISPLAY2".to_owned(), "DISPLAY3".to_owned()],
+            })))
+            .expect("the app takes the event");
+        draw(window);
+        let first = bounds_of("notice-banner-0", window);
+        let second = bounds_of("notice-banner-1", window);
+        assert!(
+            first.bottom() <= second.top(),
+            "the service notice is above the renderer notice"
+        );
+        assert!(window.debug_bounds("notice-banner-2").is_none(), "two banners at most");
+
+        let mut calls = Vec::new();
+        for button in [
+            NoticeButton::Dismiss(NoticeKindView::Service),
+            NoticeButton::StartAgain,
+            NoticeButton::Dismiss(NoticeKindView::Renderer),
+        ] {
+            app.update_in(window, |app, window, cx| app.on_notice_button(button, window, cx));
+            calls.extend(requests.try_iter());
+        }
+        assert_eq!(
+            calls,
+            [
+                PortalRequest::DismissNotice(NoticeKindView::Service),
+                PortalRequest::StartWallpaperAgain,
+                PortalRequest::DismissNotice(NoticeKindView::Renderer),
+            ]
+        );
+
+        events
+            .try_send(LinkEvent::Event(PortalEvent::Notices(NoticesView::default())))
+            .expect("the app takes the event");
+        draw(window);
+        assert!(
+            window.debug_bounds("notice-banner-0").is_none(),
+            "the service cleared the notices"
+        );
     }
 
     /// The folders the Portal asked the service to open the properties of.

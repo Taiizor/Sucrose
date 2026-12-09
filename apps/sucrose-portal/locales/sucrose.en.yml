@@ -381,3 +381,11 @@
 "Portal.Crash.Help": "Get Help"
 "Portal.Crash.Fallback": "Sucrose ran into an unexpected problem and had to close. If this keeps happening, install the latest Microsoft Visual C++ Redistributable and WebView2 Runtime, then open Sucrose again."
 "Portal.Crash.Empty": "Unfortunately, error details could not be captured."
+# Round D (05-62): the notice banners of the Portal (SVC-05, D-31). The tray lines of the notices are in the service's locale files.
+"Portal.Crash.ServiceNotice": "Sucrose's background service stopped unexpectedly and was restarted. Your wallpapers were started again."
+"Portal.Crash.ServiceReport": "A report was saved."
+"Portal.Crash.RendererNotice": "The wallpaper on %{monitor} stopped after it crashed three times in a minute."
+"Portal.Crash.RendererMore": "Monitors affected: %{count}"
+"Portal.Crash.Dismiss": "Dismiss Notice"
+"Portal.Crash.StartAgain": "Start Wallpaper Again"
+"Portal.Crash.LogBundle": "Create Log Bundle"
