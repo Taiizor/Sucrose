@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-65-PLAN.md
-last_updated: "2026-12-09T22:00:54.585Z"
+stopped_at: Completed 05-66-PLAN.md
+last_updated: "2026-12-09T22:31:54.699Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: 6ff1a5f798475fc1d9a6229abed39d50b8689631
+state_head: 0982915e99d0af12c8e7df4a18224cbaf2a53d27
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 235
+  completed_plans: 236
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 66 of 75
+Plan: 67 of 75
 Status: Ready to execute
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -291,6 +291,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P63 | 18 min | 2 tasks | 7 files |
 | Phase 05 P64 | 19 min | 2 tasks | 10 files |
 | Phase 05 P65 | 22 min | 2 tasks | 37 files |
+| Phase 05 P66 | 22 min | 2 tasks | 40 files |
 
 ## Accumulated Context
 
@@ -657,6 +658,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-64: the cycling clock is held while Fleet::rule_state is Paused or Closed and continues with the time left; a step that meets a fresh interval (under 1 s old) does nothing, so a tray Change Wallpaper and the timer change once
 - [Phase 05]: 05-64: CyclingView lives in sucrose-ipc; the Welcome's exclusion list is bounded (200 names of at most 100 bytes), the file keeps all names
 - [Phase 05]: 05-65: the Header owns the CyclingDialog and the app feeds it through Header::cycling(); the screens row follows the broadcast placement mode; the status line puts a held clock before too few themes before the countdown
+- [Phase 05]: 05-66: each Discord pipe is owned by a helper thread (one request, one reply, bounded wait); a Windows synchronous pipe handle cannot read and write at once
+- [Phase 05]: 05-66: with Connection Refresh off the Discord module asks PING every 30 s so a closed Discord is noticed; no loop timer (the thread keeps its own clock)
 
 ### Pending Todos
 
@@ -752,6 +755,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T22:00:37.509Z
-Stopped at: Completed 05-65-PLAN.md
+Last session: 2026-12-09T22:30:53.618Z
+Stopped at: Completed 05-66-PLAN.md
 Resume file: None
