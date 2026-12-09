@@ -4,10 +4,10 @@ current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-54-PLAN.md
-last_updated: "2026-12-09T13:19:45.937Z"
+last_updated: "2026-12-09T13:55:30.113Z"
 last_activity: 2026-12-09
-last_activity_desc: Round C (05-38..05-54) executed; next is Round D planning
-state_head: 6eb95516e4a030fc240889e4e057d7664681f372
+last_activity_desc: Round C UAT passed, THEM-05 Complete (quick 261209-n5s); next is Round D planning
+state_head: 3dd5745a9dd6bae044001c87ee4fd5298a4d8260
 progress:
   total_phases: 8
   completed_phases: 4
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 05 (M4 — Product features) — IN PROGRESS (Rounds A–C executed; Rounds D–F not planned yet)
 Plan: 54 of 54 planned plans executed
-Status: Round C (themes, 05-38..05-54) executed on 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete (05-54); THEM-05 open under case 2 (G7: two real uploads, both HTTP 200, the first by the maintainer's own Publish click during C3; flagged for /gsd-verify-work); LIB-05 completes in Round D, UI-04 in Round E. Rounds A, B, the gap round 05-34..05-37 and Round C are done; phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-09 — `/gsd-execute-phase 5` ran Round C: 17 plans, the maintainer approved nix 0.32.0 (05-40) and the gpui-pre-windows push (05-51, Taiizor/gpui-pre 9778a594 → 6043e558, D-061), ran the 05-54 checkpoint; orchestrator fixes 345455b4 (05-47 keeps unknown Localization entries), 34e80fee (test Portal skips Memory reports), a57fc1e9 (CI makes the tone fixture; Windows CI legs were red since 05-45); every workspace gate green (last: 3651 passed, 0 failed)
-Next step: `/gsd-plan-phase 5` plans Round D (cycling; LIB-05 completes there). Before that, optionally `/gsd-verify-work 5` for THEM-05 (two real uploads, the maintainer deletes both on the server) and the Round C open observations in 05-54-SUMMARY. The maintainer pushes develop-rust (CI fix a57fc1e9 turns the Windows legs green). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Status: Round C (themes, 05-38..05-54) executed on 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete (05-54); THEM-05 Complete after the Round C UAT (05-UAT.md test 5, 2026-12-09: the maintainer accepted the two HTTP 200 publishes as the proof of the publish path; G7 stays a measured FAIL; 05-54 addendum, quick 261209-n5s); LIB-05 completes in Round D, UI-04 in Round E. Rounds A, B, the gap round 05-34..05-37 and Round C are done; phase verification waits for Round F (05-CONTEXT D-01)
+Last activity: 2026-12-09 - Completed quick task 261209-n5s: Mark THEM-05 Complete from the Round C UAT (05-54 addendum), after `/gsd-verify-work 5` (05-UAT.md test 5 passed, fc8df4dd)
+Next step: `/gsd-plan-phase 5` plans Round D (cycling; LIB-05 completes there). `/gsd-verify-work 5` ran on 2026-12-09 (05-UAT.md test 5): the maintainer accepted the two HTTP 200 publishes of 05-54 as the proof of the publish path, so THEM-05 is Complete (05-54 addendum, quick 261209-n5s); the maintainer deletes both uploaded files and records on the server (their action, not the agent's). The Round C open observations stay recorded in 05-54-SUMMARY and docs/FEATURES.md. The maintainer pushes develop-rust (CI fix a57fc1e9 turns the Windows legs green). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
@@ -629,7 +629,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-50: only an http or https address (legacy IsUrl) is taken from a dropped .url file; the first URL= line decides
 - [Phase 05]: D-061: gpui-pre-windows 0.3.16 as a second crate in the Taiizor/gpui-pre repository at one rev with gpui-pre (6043e558), so a link dragged from a browser reaches Create Theme
 - [Phase 05]: 05-53: Round C Portal strings machine translated into KO, MS, NB, NL, PL, PT, RO, RU, SV, TR, UK and ZH; awaited-translation filter removed from the locale test
-- [Phase 05]: 05-54: THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete; THEM-05 is left out (case 2): proof G7 failed because the maintainer's own click made a first real upload besides the approved one (two HTTP 200, no 422), flagged for /gsd-verify-work
+- [Phase 05]: 05-54: THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete; THEM-05 is left out (case 2): proof G7 failed because the maintainer's own click made a first real upload besides the approved one (two HTTP 200, no 422), flagged for /gsd-verify-work. Addendum (2026-12-09): the maintainer accepted the two HTTP 200 publishes at /gsd-verify-work (05-UAT.md test 5), so THEM-05 is Complete (05-54 addendum, quick 261209-n5s); G7 stays a measured FAIL
 - [Phase 05]: 05-54: the measurement drivers rest 10 s before and 40 s after the theme worker stopped (commit 1a8173d4) so a measurement beside them can read the level after the worker; M1 passed by 0.11 MB (+9.89 MB against 10 MB)
 - [Phase 05]: 05-54: Windows CI is red on themes_create_a_video_theme_through_the_service (the tone fixture is not generated in CI); the orchestrator fixes it after the SUMMARY
 
@@ -715,6 +715,7 @@ Recent decisions affecting current work:
 | 261208-jwh | Embed the missing icons/flag.svg asset of the store card's Report Theme item | 2026-12-08 | d6fbc26b | [261208-jwh-register-the-missing-icons-flag-svg-asse](./quick/261208-jwh-register-the-missing-icons-flag-svg-asse/) |
 | 261208-jwm | Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19 | 2026-12-08 | 42444b6a | [261208-jwm-clear-the-cargo-deny-failures-advisories](./quick/261208-jwm-clear-the-cargo-deny-failures-advisories/) |
 | 261208-prc | STOR-01, STOR-02 and STOR-03 Complete after the Round B UAT re-ran 05-33's B1, M1 and M4 (05-33 SUMMARY addendum, REQUIREMENTS, FEATURES, MEASUREMENTS) | 2026-12-08 | 6bba212b | [261208-prc-mark-stor-01-stor-02-and-stor-03-complet](./quick/261208-prc-mark-stor-01-stor-02-and-stor-03-complet/) |
+| 261209-n5s | Mark THEM-05 Complete from the Round C UAT (05-54 addendum) | 2026-12-09 | 3dd5745a | [261209-n5s-mark-them-05-complete-from-the-round-c-u](./quick/261209-n5s-mark-them-05-complete-from-the-round-c-u/) |
 
 ## Deferred Items
 
