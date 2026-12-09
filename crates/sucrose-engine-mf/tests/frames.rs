@@ -37,7 +37,10 @@ fn grab_frames_reads_three_seconds_at_ten_frames_per_second() {
         assert_eq!(frame.width, 320, "320 px wide");
         assert_eq!(frame.height, 180, "the shape of 480 x 270");
         assert_eq!(frame.rgba.len(), 320 * 180 * 4);
-        assert!(frame.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255), "opaque");
+        assert!(
+            frame.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
+            "opaque"
+        );
     }
     assert!(
         frames[0].at_ms >= 1_000,

@@ -1,5 +1,6 @@
 //! Theme operations through a running service (Round C, THEM-01, THEM-03, THEM-04, D-27): the delete of a theme from the library,
-//! the import of `.zip` themes and the creation of Url, YouTube, Gif and Video themes.
+//! the import of `.zip` themes and the creation of Url, YouTube, Gif and Video themes. Two ignored drivers (`themes_measure_*`)
+//! feed the measurements of 05-54.
 //!
 //! Every test starts the real `sucrose` binary on a scratch data folder under the target directory and ends it when the test ends
 //! (the service is killed when its handle drops). The recycle bin is not faked in a running service, so only the one ignored
@@ -134,9 +135,14 @@ fn make_archive(service: &TestService, name: &str) -> String {
 
 /// Sends an import of `paths` and returns the rows and the summary it ends with, skipping the other events.
 fn import(portal: &mut PortalClient, paths: &[String]) -> Vec<PortalEvent> {
+    import_within(portal, paths, ANSWER_WAIT)
+}
+
+/// [`import`] with its own time to wait for the end.
+fn import_within(portal: &mut PortalClient, paths: &[String], wait: Duration) -> Vec<PortalEvent> {
     portal.request(&PortalRequest::ImportThemes { paths: paths.to_vec() });
     let mut seen = Vec::new();
-    let deadline = Instant::now() + ANSWER_WAIT;
+    let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         match portal.next_event_any() {
             Some(event @ PortalEvent::ImportDone { .. }) => {
@@ -147,7 +153,7 @@ fn import(portal: &mut PortalClient, paths: &[String]) -> Vec<PortalEvent> {
             _ => {}
         }
     }
-    panic!("no ImportDone within {ANSWER_WAIT:?}: {seen:?}");
+    panic!("no ImportDone within {wait:?}: {seen:?}");
 }
 
 #[test]
@@ -587,4 +593,143 @@ fn themes_delete_live_moves_a_scratch_theme_to_the_bin() {
     let log = wait_for_service_log(&service, &format!("theme deleted folder={folder}"), 10);
     assert!(log.contains("theme worker started"), "{log}");
     eprintln!("{NAME}: the folder {folder} is in the recycle bin now; the maintainer may empty it");
+}
+
+/// The folder the measurement drivers keep their data under: `target/measure-drivers/<name>`, emptied by the driver that owns it.
+fn driver_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/measure-drivers")
+        .join(name)
+}
+
+/// A service for a measurement driver: its own data folder, telemetry off and nothing started by itself (Library Start off).
+fn driver_service(name: &str) -> TestService {
+    TestService::start_at(
+        driver_dir(name),
+        &json!({ "General": { "TelemetryData": false }, "Engine": { "Gif": "XavierLive", "LibraryStart": false } }),
+    )
+}
+
+/// Says that a driver finished and waits for the theme worker to end after its idle time, so a measurement that runs beside it
+/// sees the service go back to rest (05-54 reads `theme worker stopped` after `measure driver done`).
+#[allow(clippy::print_stderr)]
+fn driver_done(service: &TestService, what: &str) {
+    eprintln!("measure driver done {what}");
+    wait_for_service_log(service, "theme worker stopped", 60);
+    eprintln!("measure driver rested");
+}
+
+/// A Video create with the generated preview from the tone fixture, for the measurements of 05-54 (M1): ignored, so no CI run
+/// and no `cargo xtask ci` runs it. Needs the fixture `cargo xtask synth-library --media-fixtures` makes (or `SUCROSE_TEST_VIDEO`).
+#[test]
+#[ignore = "a measurement driver for 05-54, not a check"]
+fn themes_measure_create_video() {
+    const NAME: &str = "themes_measure_create_video";
+    if !service_runs(NAME) {
+        return;
+    }
+    let tone = tone_video();
+    let service = driver_service("create-video");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let source = service.dir.join("Tone Clip.avi");
+    fs::copy(&tone, &source).expect("the video source");
+
+    let started = Instant::now();
+    let stages = create(
+        &mut portal,
+        create_view(WallpaperType::Video, &source.to_string_lossy()),
+    );
+
+    let Some(CreateStageView::Done { folder }) = stages.last() else {
+        panic!("the create ends Done: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+    assert!(theme.join("Preview.gif").is_file());
+    driver_done(
+        &service,
+        &format!("create-video folder={folder} ms={}", started.elapsed().as_millis()),
+    );
+}
+
+/// The size of the archive `themes_measure_import_large` imports: about 300 MB of bytes that do not compress.
+const LARGE_ARCHIVE_BYTES: u64 = 300 * 1024 * 1024;
+
+/// Writes `bytes` pseudo-random bytes to `path` with a xorshift, a megabyte at a time (nothing a deflate encoder can shrink).
+fn write_random(path: &Path, bytes: u64) {
+    use std::io::Write as _;
+
+    let mut file = fs::File::create(path).expect("the large file can be created");
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut block = vec![0_u8; 1024 * 1024];
+    let mut left = bytes;
+    while left > 0 {
+        for word in block.as_chunks_mut::<8>().0 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *word = state.to_le_bytes();
+        }
+        let take = usize::try_from(left.min(block.len() as u64)).expect("a block fits usize");
+        file.write_all(&block[..take]).expect("the large file can be written");
+        left -= take as u64;
+    }
+}
+
+/// An import of a generated archive of about 300 MB that compresses poorly, for the measurements of 05-54 (M2): ignored, so no CI
+/// run and no `cargo xtask ci` runs it. The archive is built once into `target/measure-drivers/large.zip`.
+#[test]
+#[ignore = "a measurement driver for 05-54, not a check"]
+fn themes_measure_import_large() {
+    const NAME: &str = "themes_measure_import_large";
+    if !service_runs(NAME) {
+        return;
+    }
+    let archive = driver_dir("").join("large.zip");
+    if !archive.is_file() {
+        let source = driver_dir("large-source");
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&source).expect("the source folder can be created");
+        let info = json!({
+            "AppVersion": "1.0.0.0",
+            "Version": "1.0.0.0",
+            "Title": "Large import fixture",
+            "Thumbnail": "thumbnail.png",
+            "Preview": "preview.gif",
+            "Description": "A theme of about 300 MB made to measure an import.",
+            "Author": "Sucrose",
+            "License": null,
+            "Contact": "https://example.com/import",
+            "Type": 0,
+            "Source": "animation.gif",
+            "Tags": ["fixture"],
+            "Arguments": null,
+        });
+        fs::write(
+            source.join("SucroseInfo.json"),
+            serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+        )
+        .expect("the theme info can be written");
+        for file in ["thumbnail.png", "preview.gif"] {
+            fs::write(source.join(file), file.as_bytes()).expect("a theme file can be written");
+        }
+        write_random(&source.join("animation.gif"), LARGE_ARCHIVE_BYTES);
+        compress_theme(&source, &archive).expect("the large theme is compressed");
+        fs::remove_dir_all(&source).expect("the large source is removed");
+    }
+    let service = driver_service("import-large");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+
+    let started = Instant::now();
+    let events = import_within(
+        &mut portal,
+        &[archive.to_string_lossy().into_owned()],
+        Duration::from_secs(300),
+    );
+
+    assert_eq!(
+        events.last(),
+        Some(&PortalEvent::ImportDone { imported: 1, total: 1 }),
+        "{events:?}"
+    );
+    driver_done(&service, &format!("import-large ms={}", started.elapsed().as_millis()));
 }

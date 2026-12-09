@@ -77,8 +77,18 @@ impl TestService {
         Self::start_filtered(name, overrides, Some(filter.to_owned()))
     }
 
+    /// [`TestService::start`] on the data folder `dir` instead of one under the target tmp folder (the measurement drivers of
+    /// Round C keep theirs under `target/measure-drivers`).
+    pub fn start_at(dir: PathBuf, overrides: &Value) -> Self {
+        Self::start_in(dir, overrides, None)
+    }
+
     fn start_filtered(name: &str, overrides: &Value, log_filter: Option<String>) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
+        Self::start_in(dir, overrides, log_filter)
+    }
+
+    fn start_in(dir: PathBuf, overrides: &Value, log_filter: Option<String>) -> Self {
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }
