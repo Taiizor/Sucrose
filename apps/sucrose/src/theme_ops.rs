@@ -29,14 +29,18 @@ use std::{
 
 use sucrose_core::{
     archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
-    author::{COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, validate_fields},
+    author::{
+        COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, increment_version,
+        validate_fields, validate_localization, validate_texts,
+    },
     guard::{GuardError, GuardLimits, GuardOutcome, KnownFolders, scan_folder},
     library::{check_theme, is_staging, scan},
-    theme::{INFO_FILE, SucroseInfo, WallpaperType, write_info},
+    theme::{INFO_FILE, SucroseInfo, ThemeError, WallpaperType, read_info, write_info},
     version::{LegacyVersion, app_version},
 };
 use sucrose_ipc::portal::{
     CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, MAX_PATH_TEXT, PortalEvent,
+    SaveOutcome, ThemeEditView,
 };
 use sucrose_platform::Thumbnail;
 use sucrose_store::install::install_key;
@@ -120,6 +124,12 @@ enum ThemeJob {
         library: PathBuf,
         /// Set by [`ThemeWorker::cancel_create`]: Stop Creating.
         cancel: Arc<AtomicBool>,
+    },
+    /// Save the edited texts of the theme `folder` of `library`.
+    Save {
+        folder: String,
+        edit: Box<ThemeEditView>,
+        library: PathBuf,
     },
 }
 
@@ -253,6 +263,24 @@ impl ThemeWorker {
             (self.report)(PortalEvent::CreateProgress(CreateStageView::Failed(
                 CreateFailure::Library,
             )));
+        }
+    }
+
+    /// Queues the save of the edited texts of the theme `folder` of `library`; the answer is a [`PortalEvent::ThemeSaved`]. The
+    /// caller has checked the name; [`save`] checks it again. A full queue or a thread that cannot start answers
+    /// [`SaveOutcome::Failed`] at once; a worker that is closing answers nothing.
+    pub fn save(&self, folder: String, edit: ThemeEditView, library: PathBuf) {
+        let job = ThemeJob::Save {
+            folder: folder.clone(),
+            edit: Box::new(edit),
+            library,
+        };
+        if self.queue(job) == Queued::Refused {
+            tracing::warn!(%folder, "theme save failed, the theme worker cannot take it");
+            (self.report)(PortalEvent::ThemeSaved {
+                folder,
+                outcome: SaveOutcome::Failed,
+            });
         }
     }
 
@@ -391,6 +419,14 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Durat
                 });
                 report(PortalEvent::ThemeDeleted { folder, outcome });
             }
+            ThemeJob::Save { folder, edit, library } => {
+                // A panic in one save answers failed and does not end the worker or leave the dialog waiting.
+                let outcome = catch_unwind(AssertUnwindSafe(|| save(&folder, &edit, &library))).unwrap_or_else(|_| {
+                    tracing::error!(%folder, "theme save failed, the save panicked");
+                    SaveOutcome::Failed
+                });
+                report(PortalEvent::ThemeSaved { folder, outcome });
+            }
             ThemeJob::Import { paths, library } => {
                 let stopping = || lock(shared).stopping;
                 import_files(&paths, &library, report, &stopping, &ExtractCaps::DEFAULT);
@@ -460,6 +496,99 @@ pub fn delete(folder: &str, dirs: &ThemeDirs, trash: &dyn Trash) -> DeleteOutcom
     delete_property_files(folder, dirs);
     tracing::info!(%folder, "theme deleted");
     DeleteOutcome::Deleted
+}
+
+/// The suffix of the file a save writes before it renames it over `SucroseInfo.json`.
+const SAVE_SUFFIX: &str = ".part";
+
+/// Saves what the Edit Theme dialog holds into the theme `folder` of `library` (THEM-02): the title, description, author,
+/// contact, tags (empty is `null`, as the legacy edit writes it), the arguments of an Application (empty is `null`) and the
+/// localization (`null` when no language is left) replace the file's own, `Version` goes up by the legacy step, and every
+/// other field, unknown ones included, stays as it was. The file is written next to the original and renamed over it, so a
+/// crash leaves the old file or the new one, never half of one. A name that is not one library folder, a link, a folder that is
+/// gone or without a description touch nothing and answer [`SaveOutcome::Missing`]; a field the legacy rules refuse answers
+/// [`SaveOutcome::Invalid`] before anything is read from the disk but the folder's state. The caller decides nothing else: a
+/// theme that plays is saved too, and nothing restarts it.
+pub fn save(folder: &str, edit: &ThemeEditView, library: &Path) -> SaveOutcome {
+    if !is_library_folder(folder) {
+        tracing::info!(%folder, reason = "not a library folder", "theme save refused");
+        return SaveOutcome::Missing;
+    }
+    let dir = library.join(folder);
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => {
+            tracing::info!(%folder, reason = "not a plain folder", "theme save refused");
+            return SaveOutcome::Missing;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::info!(%folder, reason = "gone", "theme save refused");
+            return SaveOutcome::Missing;
+        }
+        Err(error) => {
+            tracing::warn!(%folder, %error, "theme save failed, the folder cannot be read");
+            return SaveOutcome::Failed;
+        }
+    }
+    let mut info = match read_info(&dir) {
+        Ok(info) => info,
+        Err(ThemeError::Missing(_)) => {
+            tracing::info!(%folder, reason = "no description", "theme save refused");
+            return SaveOutcome::Missing;
+        }
+        Err(error) => {
+            tracing::warn!(%folder, %error, "theme save failed, the description cannot be read");
+            return SaveOutcome::Failed;
+        }
+    };
+    let tags = edit.tags.clone().unwrap_or_default();
+    let fields = ThemeFields {
+        title: edit.title.clone(),
+        description: edit.description.clone(),
+        author: edit.author.clone(),
+        contact: edit.contact.clone(),
+        tags: tags.clone(),
+        arguments: edit.arguments.clone(),
+        source: String::new(),
+    };
+    if let Err(field) = validate_texts(&fields, info.kind) {
+        tracing::info!(%folder, ?field, "theme save refused, a field is not valid");
+        return SaveOutcome::Invalid(field);
+    }
+    // The legacy edit refused arguments of blanks only (it focused the wrong field, but it refused).
+    let arguments = edit.arguments.clone().filter(|text| !text.is_empty());
+    if info.kind == WallpaperType::Application && arguments.as_deref().is_some_and(|text| text.trim().is_empty()) {
+        tracing::info!(%folder, field = ?FieldError::Arguments, "theme save refused, a field is not valid");
+        return SaveOutcome::Invalid(FieldError::Arguments);
+    }
+    let localization = edit.localization.clone().filter(|entries| !entries.is_empty());
+    if let Some(entries) = &localization
+        && let Err(field) = validate_localization(entries)
+    {
+        tracing::info!(%folder, ?field, "theme save refused, a language entry is not valid");
+        return SaveOutcome::Invalid(field);
+    }
+    info.title.clone_from(&edit.title);
+    info.description.clone_from(&edit.description);
+    info.author.clone_from(&edit.author);
+    info.contact.clone_from(&edit.contact);
+    info.tags = (!tags.is_empty()).then_some(tags);
+    if info.kind == WallpaperType::Application {
+        info.arguments = arguments;
+    }
+    info.localization = localization;
+    info.version = increment_version(info.version);
+    let part = dir.join(format!("{INFO_FILE}{SAVE_SUFFIX}"));
+    let written = write_info(&part, &info).and_then(|()| fs::rename(&part, dir.join(INFO_FILE)));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&part);
+        tracing::warn!(%folder, %error, "theme save failed, the file could not be written");
+        return SaveOutcome::Failed;
+    }
+    tracing::info!(%folder, version = %info.version, "theme saved");
+    SaveOutcome::Saved {
+        version: info.version.to_string(),
+    }
 }
 
 /// Deletes the property files of the theme `folder` for good: its cache file and every working copy (what the C# app
@@ -2802,6 +2931,243 @@ mod tests {
                 .contains(&PortalEvent::CreateProgress(CreateStageView::Cancelled))
         );
         assert_eq!(folders(&library).len(), 1, "the created theme stays");
+        worker.stop();
+    }
+    /// A theme folder of `kind` (the legacy number) whose description has every field the edit may touch, an unknown field and
+    /// the fields it must leave alone. Returns the folder.
+    fn theme_to_edit(library: &Path, name: &str, kind: u8) -> PathBuf {
+        let dir = library.join(name);
+        fs::create_dir_all(&dir).expect("the theme folder");
+        let text = format!(
+            "{{\r\n  \"AppVersion\": \"1.0.0.0\",\r\n  \"Version\": \"1.0.0.9\",\r\n  \"Title\": \"Old title\",\r\n  \"Thumbnail\": \"t.png\",\r\n  \"Preview\": \"p.gif\",\r\n  \"Description\": \"Old description\",\r\n  \"Author\": \"Old author\",\r\n  \"License\": \"MIT\",\r\n  \"Contact\": \"https://example.com/old\",\r\n  \"Type\": {kind},\r\n  \"Source\": \"index.html\",\r\n  \"Tags\": [\r\n    \"old\"\r\n  ],\r\n  \"Arguments\": \"--old\",\r\n  \"Localization\": null,\r\n  \"Unknown\": {{\"kept\": [1, 2]}}\r\n}}"
+        );
+        fs::write(dir.join(INFO_FILE), text).expect("the description");
+        dir
+    }
+
+    fn edit_view() -> ThemeEditView {
+        ThemeEditView {
+            title: "New title".to_owned(),
+            description: "New description".to_owned(),
+            author: "New author".to_owned(),
+            contact: "someone@example.com".to_owned(),
+            tags: Some(vec!["one".to_owned(), "two".to_owned()]),
+            arguments: Some("--new".to_owned()),
+            localization: Some(std::collections::BTreeMap::from([(
+                "TR".to_owned(),
+                sucrose_core::theme::LocalizedText {
+                    title: "Ba\u{15f}l\u{131}k".to_owned(),
+                    description: "A\u{e7}\u{131}klama".to_owned(),
+                },
+            )])),
+        }
+    }
+
+    #[test]
+    fn theme_ops_save_replaces_the_texts_and_raises_the_version() {
+        let scratch = Scratch::new("save-texts");
+        let library = scratch.path("Library");
+        let dir = theme_to_edit(&library, "SaveMe", 5);
+
+        let outcome = save("SaveMe", &edit_view(), &library);
+        assert_eq!(
+            outcome,
+            SaveOutcome::Saved {
+                version: "1.0.1.0".to_owned()
+            },
+            "1.0.0.9 carries into the build"
+        );
+        let info = read_info(&dir).expect("the saved description reads");
+        assert_eq!(info.title, "New title");
+        assert_eq!(info.description, "New description");
+        assert_eq!(info.author, "New author");
+        assert_eq!(info.contact, "someone@example.com");
+        assert_eq!(info.tags, Some(vec!["one".to_owned(), "two".to_owned()]));
+        assert_eq!(info.arguments.as_deref(), Some("--new"));
+        let turkish = info
+            .localization
+            .as_ref()
+            .and_then(|map| map.get("TR"))
+            .expect("a Turkish entry");
+        assert_eq!(turkish.title, "Ba\u{15f}l\u{131}k");
+        assert_eq!(info.version, LegacyVersion::new(1, 0, 1, 0));
+        assert!(
+            !dir.join("SucroseInfo.json.part").exists(),
+            "the temporary file is renamed away"
+        );
+
+        // Saving twice raises the version twice (legacy), and empty tags, arguments and languages are null again.
+        let mut again = edit_view();
+        again.tags = None;
+        again.arguments = None;
+        again.localization = Some(std::collections::BTreeMap::new());
+        assert_eq!(
+            save("SaveMe", &again, &library),
+            SaveOutcome::Saved {
+                version: "1.0.1.1".to_owned()
+            }
+        );
+        let info = read_info(&dir).expect("the second save reads");
+        assert_eq!((info.tags, info.arguments, info.localization), (None, None, None));
+        let text = fs::read_to_string(dir.join(INFO_FILE)).expect("the file");
+        assert!(
+            text.contains("\"Tags\": null") && text.contains("\"Localization\": null"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\r\n") && !text.ends_with('\n'),
+            "the legacy writer's line endings, no final newline"
+        );
+    }
+
+    #[test]
+    fn theme_ops_save_keeps_every_other_field() {
+        let scratch = Scratch::new("save-keeps");
+        let library = scratch.path("Library");
+        let dir = theme_to_edit(&library, "KeepMe", 5);
+        let before = read_info(&dir).expect("the description");
+
+        assert!(matches!(
+            save("KeepMe", &edit_view(), &library),
+            SaveOutcome::Saved { .. }
+        ));
+        let after = read_info(&dir).expect("the saved description");
+        assert_eq!(after.app_version, before.app_version);
+        assert_eq!(after.kind, before.kind);
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.thumbnail, before.thumbnail);
+        assert_eq!(after.preview, before.preview);
+        assert_eq!(after.license, before.license);
+        assert_eq!(after.extra, before.extra, "a field this build does not know stays");
+        assert!(after.extra.contains_key("Unknown"));
+
+        // The arguments belong to an Application theme: a Web theme keeps its own, whatever the request says.
+        let web = theme_to_edit(&library, "WebTheme", 2);
+        assert!(matches!(
+            save("WebTheme", &edit_view(), &library),
+            SaveOutcome::Saved { .. }
+        ));
+        assert_eq!(
+            read_info(&web).expect("the web theme").arguments.as_deref(),
+            Some("--old")
+        );
+
+        // A field the rules refuse writes nothing and does not raise the version.
+        let text = fs::read(dir.join(INFO_FILE)).expect("the file");
+        for (change, expected) in [
+            (
+                Box::new(|e: &mut ThemeEditView| e.title.clear()) as Box<dyn Fn(&mut ThemeEditView)>,
+                FieldError::Title,
+            ),
+            (Box::new(|e| e.description = "d".repeat(501)), FieldError::Description),
+            (Box::new(|e| e.author.clear()), FieldError::Author),
+            (Box::new(|e| e.contact = "nobody".to_owned()), FieldError::Contact),
+            (Box::new(|e| e.tags = Some(vec!["a".to_owned(); 6])), FieldError::Tags),
+            (Box::new(|e| e.arguments = Some("a".repeat(251))), FieldError::Arguments),
+            (
+                Box::new(|e| e.arguments = Some("   ".to_owned())),
+                FieldError::Arguments,
+            ),
+            (
+                Box::new(|e| {
+                    e.localization = Some(std::collections::BTreeMap::from([(
+                        "TR".to_owned(),
+                        sucrose_core::theme::LocalizedText {
+                            title: "only a title".to_owned(),
+                            description: String::new(),
+                        },
+                    )]));
+                }),
+                FieldError::Description,
+            ),
+            (
+                Box::new(|e| {
+                    e.localization = Some(std::collections::BTreeMap::from([(
+                        "xx".to_owned(),
+                        sucrose_core::theme::LocalizedText {
+                            title: "t".to_owned(),
+                            description: "d".to_owned(),
+                        },
+                    )]));
+                }),
+                FieldError::Title,
+            ),
+        ] {
+            let mut view = edit_view();
+            change(&mut view);
+            assert_eq!(save("KeepMe", &view, &library), SaveOutcome::Invalid(expected));
+            assert_eq!(
+                fs::read(dir.join(INFO_FILE)).expect("the file"),
+                text,
+                "{expected:?} writes nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_ops_save_of_a_missing_theme_is_missing() {
+        let scratch = Scratch::new("save-missing");
+        let library = scratch.path("Library");
+        fs::create_dir_all(library.join("Empty")).expect("a folder without a description");
+        fs::create_dir_all(library.join("Broken")).expect("a folder with a broken description");
+        fs::write(library.join("Broken").join(INFO_FILE), b"not json").expect("a broken description");
+        fs::create_dir_all(library.join("Staging.tmp")).expect("a staging folder");
+
+        assert_eq!(save("Gone", &edit_view(), &library), SaveOutcome::Missing, "no folder");
+        assert_eq!(
+            save("Empty", &edit_view(), &library),
+            SaveOutcome::Missing,
+            "no description"
+        );
+        assert_eq!(
+            save("Broken", &edit_view(), &library),
+            SaveOutcome::Failed,
+            "a description that cannot be read"
+        );
+        for name in ["../Library", "a/b", "a\\b", "", ".", "..", "Staging.tmp", "C:", "Gone."] {
+            assert_eq!(save(name, &edit_view(), &library), SaveOutcome::Missing, "{name:?}");
+        }
+        assert_eq!(
+            fs::read(library.join("Broken").join(INFO_FILE)).expect("the file"),
+            b"not json",
+            "a file that cannot be read is left alone"
+        );
+        // A link to a theme is not a theme folder of the library: nothing is followed.
+        let real = theme_to_edit(&scratch.path("Outside"), "Real", 5);
+        if make_link(&real, &library.join("Link")) {
+            assert_eq!(save("Link", &edit_view(), &library), SaveOutcome::Missing);
+            assert_eq!(read_info(&real).expect("the real theme").title, "Old title");
+        }
+    }
+
+    #[test]
+    fn theme_ops_save_runs_on_the_worker_in_order_with_the_other_jobs() {
+        let (worker, seen, scratch) = collecting_worker();
+        let library = scratch.path("Library");
+        theme_to_edit(&library, "Queued", 5);
+
+        worker.save("Queued".to_owned(), edit_view(), library.clone());
+        worker.save("Queued".to_owned(), edit_view(), library.clone());
+        worker.save("Gone".to_owned(), edit_view(), library);
+        wait_until("three answers", || seen.lock().expect("readable").len() == 3);
+        let answers = seen.lock().expect("readable").clone();
+        let saved = |version: &str| PortalEvent::ThemeSaved {
+            folder: "Queued".to_owned(),
+            outcome: SaveOutcome::Saved {
+                version: version.to_owned(),
+            },
+        };
+        assert_eq!(
+            answers,
+            [
+                saved("1.0.1.0"),
+                saved("1.0.1.1"),
+                PortalEvent::ThemeSaved {
+                    folder: "Gone".to_owned(),
+                    outcome: SaveOutcome::Missing
+                }
+            ]
+        );
         worker.stop();
     }
 }

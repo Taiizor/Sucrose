@@ -8,6 +8,8 @@
 //!
 //! [`ToService::PortalHello`]: crate::protocol::ToService::PortalHello
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
     archive::CompatibilityType,
@@ -17,7 +19,7 @@ use sucrose_core::{
         Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
         PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
     },
-    theme::WallpaperType,
+    theme::{LocalizedText, WallpaperType},
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
@@ -296,6 +298,38 @@ pub enum PortalRequest {
     /// inside a copy or the preview encoding, removes the staging folder and answers [`CreateStageView::Cancelled`]. A create that
     /// already finished is not affected and nothing is answered. Appended after [`PortalRequest::CreateTheme`].
     CancelCreate,
+    /// Save the edited texts of a theme of the library (Round C, THEM-02): the service's theme worker checks the folder name and the
+    /// fields again with the legacy rules ([`sucrose_core::author::validate_fields`] and
+    /// [`sucrose_core::author::validate_localization`]), replaces those fields of the theme's `SucroseInfo.json`, raises its
+    /// `Version` with the legacy step and writes the file through a temporary file and a rename. Nothing else of the file changes
+    /// and a theme that plays is not restarted. The answer is [`PortalEvent::ThemeSaved`]. The texts are the person's own words:
+    /// log `kind()` only. Appended after [`PortalRequest::CancelCreate`].
+    SaveTheme {
+        /// The theme's folder name in the library (never a path).
+        folder: String,
+        /// What the Edit Theme dialog holds.
+        edit: ThemeEditView,
+    },
+}
+
+/// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
+/// as it is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ThemeEditView {
+    /// The title of the Default language.
+    pub title: String,
+    /// The description of the Default language.
+    pub description: String,
+    /// The author.
+    pub author: String,
+    /// The contact, an address or a mail.
+    pub contact: String,
+    /// The tags, in the order typed; none when the field is empty (the legacy edit writes `null` then).
+    pub tags: Option<Vec<String>>,
+    /// The arguments (Application themes); none when the field is empty.
+    pub arguments: Option<String>,
+    /// The texts of the other languages, by the upper case code; none when no language has texts.
+    pub localization: Option<BTreeMap<String, LocalizedText>>,
 }
 
 /// The fields of a theme to create, as the Portal's create dialog collected them.
@@ -449,6 +483,7 @@ impl PortalRequest {
             Self::ImportThemes { .. } => "ImportThemes",
             Self::CreateTheme(..) => "CreateTheme",
             Self::CancelCreate => "CancelCreate",
+            Self::SaveTheme { .. } => "SaveTheme",
         }
     }
 }
@@ -664,6 +699,31 @@ pub enum PortalEvent {
     /// Where a [`PortalRequest::CreateTheme`] is (Round C, THEM-01): the stages in order, then how it ended. Appended after
     /// [`PortalEvent::ImportDone`].
     CreateProgress(CreateStageView),
+    /// The answer to a [`PortalRequest::SaveTheme`] (Round C, THEM-02): how the save ended. Appended after
+    /// [`PortalEvent::CreateProgress`].
+    ThemeSaved {
+        /// The theme's folder name, as the request named it.
+        folder: String,
+        /// How the save ended.
+        outcome: SaveOutcome,
+    },
+}
+
+/// How a [`PortalRequest::SaveTheme`] ended.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// `SucroseInfo.json` is written; the theme's version is the one given.
+    Saved {
+        /// The version the save wrote, in its legacy text form (`1.0.0.1`). Text, because `LegacyVersion` reads itself through
+        /// `deserialize_any`, which the postcard wire format cannot do.
+        version: String,
+    },
+    /// The service refused a field and wrote nothing.
+    Invalid(FieldError),
+    /// The folder is not a theme of the library (it is gone, or the name is not a library folder): nothing was touched.
+    Missing,
+    /// The file could not be read or written: the theme keeps its old file.
+    Failed,
 }
 
 /// Where a theme that is being created is.
@@ -1812,6 +1872,8 @@ impl StartupMode {
 
 #[cfg(test)]
 mod tests {
+    use sucrose_core::version::LegacyVersion;
+
     use super::*;
     use crate::frame::MAX_FRAME;
 
@@ -2300,6 +2362,10 @@ mod tests {
             PortalRequest::ImportThemes { paths: Vec::new() },
             PortalRequest::CreateTheme(create_view()),
             PortalRequest::CancelCreate,
+            PortalRequest::SaveTheme {
+                folder: String::new(),
+                edit: edit_view(),
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2431,6 +2497,10 @@ mod tests {
             },
             PortalEvent::ImportDone { imported: 0, total: 0 },
             PortalEvent::CreateProgress(CreateStageView::Copying),
+            PortalEvent::ThemeSaved {
+                folder: String::new(),
+                outcome: SaveOutcome::Missing,
+            },
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -3394,6 +3464,86 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    fn edit_view() -> ThemeEditView {
+        ThemeEditView {
+            title: "Title \u{fc}".to_owned(),
+            description: "Description".to_owned(),
+            author: "Author".to_owned(),
+            contact: "someone@example.com".to_owned(),
+            tags: Some(vec!["one".to_owned()]),
+            arguments: None,
+            localization: Some(BTreeMap::from([(
+                "TR".to_owned(),
+                LocalizedText {
+                    title: "Ba\u{15f}l\u{131}k".to_owned(),
+                    description: "A\u{e7}\u{131}klama".to_owned(),
+                },
+            )])),
+        }
+    }
+
+    #[test]
+    fn save_messages_round_trip_and_keep_their_kinds() {
+        let request = PortalRequest::SaveTheme {
+            folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+            edit: edit_view(),
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "SaveTheme");
+        for outcome in [
+            SaveOutcome::Saved {
+                version: LegacyVersion::new(1, 0, 0, 1).to_string(),
+            },
+            SaveOutcome::Invalid(FieldError::Tags),
+            SaveOutcome::Missing,
+            SaveOutcome::Failed,
+        ] {
+            let event = PortalEvent::ThemeSaved {
+                folder: "AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(),
+                outcome,
+            };
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn the_largest_edit_request_fits_a_frame() {
+        // Every language with the longest title and description of three-byte characters, and every other field full.
+        let text = |units: usize| "\u{4e2d}".repeat(units);
+        let localization = sucrose_core::language::ALL
+            .iter()
+            .map(|language| {
+                (
+                    language.code().to_owned(),
+                    LocalizedText {
+                        title: text(sucrose_core::author::TITLE_MAX),
+                        description: text(sucrose_core::author::DESCRIPTION_MAX),
+                    },
+                )
+            })
+            .collect();
+        let request = PortalRequest::SaveTheme {
+            folder: "A".repeat(255),
+            edit: ThemeEditView {
+                title: text(sucrose_core::author::TITLE_MAX),
+                description: text(sucrose_core::author::DESCRIPTION_MAX),
+                author: text(sucrose_core::author::AUTHOR_MAX),
+                contact: text(sucrose_core::author::CONTACT_MAX),
+                tags: Some(vec![
+                    text(sucrose_core::author::TAG_MAX);
+                    sucrose_core::author::TAGS_MAX
+                ]),
+                arguments: Some(text(sucrose_core::author::ARGUMENTS_MAX)),
+                localization: Some(localization),
+            },
+        };
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert!(bytes.len() < MAX_FRAME as usize, "{} bytes", bytes.len());
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
     }
 
     #[test]

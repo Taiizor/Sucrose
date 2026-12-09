@@ -43,7 +43,11 @@ use menu::{ActionHandler, MenuActions};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
-use crate::dialogs::review::{self, ReviewData, ReviewView};
+use crate::dialogs::{
+    create,
+    edit::EditData,
+    review::{self, ReviewData, ReviewView},
+};
 use crate::i18n::{applied_locale, tr, tr_with};
 use crate::ipc::ServiceLink;
 use crate::toast;
@@ -457,6 +461,16 @@ impl LibraryView {
         // The cover the card shows, when the cache still holds it.
         let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
         review::open_review(data, thumbnail, window, cx);
+    }
+
+    /// Edit Theme was chosen on the card of `folder`: opens the Edit Theme dialog with what the scan read of that theme. Saving is the
+    /// service's job (the Portal writes no file of a theme); the dialog hears the answer through the app, which scans the library again.
+    fn edit_theme(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.iter().find(|theme| theme.folder == folder) else {
+            return;
+        };
+        let data = EditData::from_theme(theme, &applied_locale());
+        create::open_edit(data, self.link.clone(), self.connected, window, cx);
     }
 
     /// Delete Theme was chosen on the card of `folder`: opens the confirmation. Moving the folder is asked of the service only when
@@ -1053,6 +1067,12 @@ impl LibraryView {
             });
             let (opener, theme_dir) = (Rc::clone(&self.opener), theme.dir.clone());
             let on_folder: ActionHandler = Rc::new(move |_, cx| opener(&theme_dir, cx));
+            let (edit_view, edit_folder) = (this.clone(), theme.folder.clone());
+            let on_edit: ActionHandler = Rc::new(move |window, cx| {
+                edit_view
+                    .update(cx, |view, cx| view.edit_theme(&edit_folder, window, cx))
+                    .ok();
+            });
             let (delete_view, delete_folder) = (this.clone(), theme.folder.clone());
             let on_delete: ActionHandler = Rc::new(move |window, cx| {
                 delete_view
@@ -1111,6 +1131,7 @@ impl LibraryView {
                 menu: Some(MenuActions {
                     on_review,
                     on_folder,
+                    on_edit,
                     on_delete,
                     playing: self.is_playing(&theme.folder),
                 }),

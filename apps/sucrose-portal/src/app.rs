@@ -19,7 +19,7 @@ use crate::{
     dialogs::{
         create,
         display::DisplayPreferences,
-        import,
+        edit, import,
         install::{self, open_install_dialog},
         report,
         tray_hint::{self, TrayHint, should_hint},
@@ -657,6 +657,8 @@ impl PortalApp {
     pub fn on_link_event(&mut self, event: LinkEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.state = next_state(self.state, &event);
         let connected = self.state == ConnectionState::Connected;
+        // An open Edit Theme dialog needs the service to save, and a save in flight ends with the link.
+        edit::set_connected(connected, cx);
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
         self.header.update(cx, |header, cx| header.set_connected(connected, cx));
@@ -984,6 +986,12 @@ impl PortalApp {
                 } => import::on_row(index, file, outcome, window, cx),
                 PortalEvent::ImportDone { imported, .. } => {
                     if import::on_done(imported, window, cx) {
+                        self.library.update(cx, |library, cx| library.reload(cx));
+                    }
+                }
+                // The answer of a save goes to the Edit Theme dialog; a saved theme shows its new texts after the scan.
+                PortalEvent::ThemeSaved { folder, outcome } => {
+                    if edit::on_saved(&folder, outcome, window, cx) {
                         self.library.update(cx, |library, cx| library.reload(cx));
                     }
                 }

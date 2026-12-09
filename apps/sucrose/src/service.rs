@@ -36,8 +36,8 @@ use sucrose_ipc::{
         CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, Launch, LaunchReply,
         MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal, PortalEvent,
         PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome, ReportStateView, RuleState,
-        RuntimeState, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView, UseOutcome,
-        UseRefusal,
+        RuntimeState, SaveOutcome, SettingChange, StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView,
+        UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -153,7 +153,8 @@ enum Event {
     /// The store worker answered a store request of the Portal (STOR-01, STOR-02): a [`PortalEvent::StoreIndex`] or a
     /// [`PortalEvent::StoreCard`], sent to the Portal as it is.
     Store(PortalEvent),
-    /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], sent to the Portal as it is.
+    /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], an import row, a create stage or a
+    /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is.
     Theme(PortalEvent),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
@@ -3229,6 +3230,29 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         )));
                                     }
                                 },
+                                PortalRequest::SaveTheme { folder, edit } => {
+                                    // Only the kind of the request is logged: the texts are the person's own words.
+                                    let refusal = if !theme_ops::is_library_folder(&folder) {
+                                        Some((SaveOutcome::Missing, "not a library folder"))
+                                    } else if fleet.library_move.is_some() {
+                                        Some((SaveOutcome::Failed, "the library is being moved"))
+                                    } else if legacy_root.is_none() {
+                                        Some((SaveOutcome::Failed, "no library"))
+                                    } else {
+                                        None
+                                    };
+                                    match (refusal, legacy_root.as_deref()) {
+                                        (Some((outcome, reason)), _) => {
+                                            tracing::info!(%folder, reason, "theme save refused");
+                                            portals.send(PortalEvent::ThemeSaved { folder, outcome });
+                                        }
+                                        // A theme that plays is saved too: only SucroseInfo.json changes, nothing restarts.
+                                        (None, Some(root)) => {
+                                            themes.save(folder, edit, host.settings().library_location(root));
+                                        }
+                                        (None, None) => {}
+                                    }
+                                }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();

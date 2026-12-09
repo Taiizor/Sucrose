@@ -1,9 +1,9 @@
 //! The library card menu (LIB-05, UI-SPEC "Library card menu"): it opens on a right click at the pointer, from the More button
 //! of the card and with Shift+F10 or the Menu key while the card has the focus.
 //!
-//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, a separator,
-//! Delete Theme (Round C, D-27: last, in the destructive color, unavailable while the theme plays). The items of the later
-//! Round C plans (Share Theme, Edit Theme; they go before the last separator), of Round D (Add to Cycle, Remove from Cycle) and
+//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, Edit Theme (Round C,
+//! THEM-02), a separator, Delete Theme (Round C, D-27: last, in the destructive color, unavailable while the theme plays). The item of
+//! the next Round C plan (Share Theme; it goes between Show in Folder and Edit Theme), of Round D (Add to Cycle, Remove from Cycle) and
 //! of Round F (Lock Screen) join when the plan that backs them lands; no disabled placeholder stands for them.
 //!
 //! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
@@ -37,6 +37,8 @@ pub struct MenuActions {
     pub on_review: ActionHandler,
     /// Show in Folder: opens the theme's folder in the OS file manager.
     pub on_folder: ActionHandler,
+    /// Edit Theme: opens the Edit Theme dialog of the card's theme.
+    pub on_edit: ActionHandler,
     /// Delete Theme: opens the Delete Theme confirmation of the card's theme.
     pub on_delete: ActionHandler,
     /// Whether the theme plays now (it is selected and running, or a monitor plays it): Delete Theme is unavailable and says why.
@@ -109,6 +111,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
     let index = spec.index;
     let on_review = Rc::clone(&spec.actions.on_review);
     let on_folder = Rc::clone(&spec.actions.on_folder);
+    let on_edit = Rc::clone(&spec.actions.on_edit);
     let on_delete = Rc::clone(&spec.actions.on_delete);
     let destructive = cx.theme().danger;
     let delete_tip = spec.actions.playing.then(|| tr("Portal.LibraryCard.DeletePlaying"));
@@ -166,6 +169,16 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
             None,
             true,
             move |window, cx| on_folder(window, cx),
+        ))
+        .item(item(
+            "library-menu-edit",
+            index,
+            tr("Portal.LibraryCard.MenuEdit"),
+            None,
+            IconName::Pencil,
+            None,
+            true,
+            move |window, cx| on_edit(window, cx),
         ))
         .separator()
         .item(item(
@@ -500,7 +513,7 @@ mod tests {
         // A separator stands after Review Theme and after Customize: the gaps there are larger than between Use and Customize.
         assert!(use_ - review > customize - use_, "a separator after Review Theme");
         assert!(folder - customize > customize - use_, "a separator after Customize");
-        for later in ["share", "edit", "cycle-add", "cycle-remove", "lock"] {
+        for later in ["share", "cycle-add", "cycle-remove", "lock"] {
             assert!(
                 !has(window, &format!("library-menu-{later}-{card}")),
                 "no placeholder for {later}"
@@ -652,6 +665,54 @@ mod tests {
     fn toasts(window: &mut VisualTestContext) -> usize {
         use gpui_kit::component::WindowExt as _;
         window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_edit_sits_before_delete(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "edit-menu", true, None);
+        let card = card_of(&rig, window, WEB);
+        right_click_on(window, &format!("library-card-{card}"));
+        let top =
+            |window: &mut VisualTestContext, name: &str| bounds(window, &format!("library-menu-{name}-{card}")).top();
+        let (customize, use_, folder, edit, delete) = (
+            top(window, "customize"),
+            top(window, "use"),
+            top(window, "folder"),
+            top(window, "edit"),
+            top(window, "delete"),
+        );
+        let step = customize - use_;
+        assert!(
+            folder < edit && edit < delete,
+            "Edit Theme is between Show in Folder and Delete Theme"
+        );
+        assert!(
+            edit - folder <= step + px(1.),
+            "no separator stands between Show in Folder and Edit Theme"
+        );
+        assert!(delete - edit > step + px(1.), "a separator stands before Delete Theme");
+
+        // The item opens the Edit Theme dialog on the theme of the card; choosing it sends nothing.
+        let _ = rig.requests.try_iter().count();
+        click_on(window, &format!("library-menu-edit-{card}"));
+        assert!(dialog_open(window), "the Edit Theme dialog opened");
+        assert!(has(window, "edit-form"));
+        let form = window
+            .update(|_, cx| crate::dialogs::edit::open_form(cx))
+            .expect("the Edit dialog is open");
+        let (folder_name, title) = window.update(|_, cx| {
+            let form = form.read(cx);
+            (form.data_folder().to_owned(), form.values(cx).title)
+        });
+        assert_eq!(folder_name, WEB);
+        assert_eq!(title, "Rain at Night");
+        assert!(
+            rig.requests.try_iter().next().is_none(),
+            "choosing the item sends nothing"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!dialog_open(window), "nothing was changed, so Escape closes it");
     }
 
     #[gpui_kit::test]
@@ -885,6 +946,7 @@ mod tests {
                 menu: Some(super::MenuActions {
                     on_review: Rc::new(|_, _| {}),
                     on_folder: Rc::new(|_, _| {}),
+                    on_edit: Rc::new(|_, _| {}),
                     on_delete: Rc::new(|_, _| {}),
                     playing: false,
                 }),

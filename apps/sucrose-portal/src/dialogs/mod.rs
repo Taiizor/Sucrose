@@ -9,6 +9,7 @@
 pub mod about;
 pub mod create;
 pub mod display;
+pub mod edit;
 pub mod help;
 pub mod import;
 pub mod install;

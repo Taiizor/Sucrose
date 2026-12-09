@@ -28,7 +28,7 @@ use sucrose_core::{
 };
 use sucrose_ipc::portal::{
     CreateFailure, CreateStageView, CreateThemeView, DeleteOutcome, ImportOutcome, PortalEvent, PortalRequest,
-    UseOutcome,
+    SaveOutcome, ThemeEditView, UseOutcome,
 };
 
 /// How long the service gets to answer a delete.
@@ -96,6 +96,102 @@ fn delete(portal: &mut PortalClient, folder: &str) -> DeleteOutcome {
         }
     }
     panic!("no ThemeDeleted for {folder:?} within {ANSWER_WAIT:?}");
+}
+
+/// Sends a save of `folder` and returns how it ended, skipping the other events.
+fn save(portal: &mut PortalClient, folder: &str, edit: ThemeEditView) -> SaveOutcome {
+    portal.request(&PortalRequest::SaveTheme {
+        folder: folder.to_owned(),
+        edit,
+    });
+    let deadline = Instant::now() + ANSWER_WAIT;
+    while Instant::now() < deadline {
+        if let Some(PortalEvent::ThemeSaved {
+            folder: answered,
+            outcome,
+        }) = portal.next_event_any()
+        {
+            assert_eq!(answered, folder, "the answer names the folder it is for");
+            return outcome;
+        }
+    }
+    panic!("no ThemeSaved for {folder:?} within {ANSWER_WAIT:?}");
+}
+
+#[test]
+fn themes_save_a_turkish_title_through_the_service() {
+    const NAME: &str = "themes_save_a_turkish_title_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-save-turkish");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let stages = create(&mut portal, create_view(WallpaperType::Url, "http://127.0.0.1/page"));
+    let Some(CreateStageView::Done { folder }) = stages.last() else {
+        panic!("the theme is created first: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+    let before = read_info(&theme).expect("the created theme parses");
+
+    let mut edit = ThemeEditView {
+        title: before.title.clone(),
+        description: before.description.clone(),
+        author: "Sucrose".to_owned(),
+        contact: before.contact.clone(),
+        tags: before.tags.clone(),
+        arguments: None,
+        localization: Some(std::collections::BTreeMap::from([(
+            "TR".to_owned(),
+            sucrose_core::theme::LocalizedText {
+                title: "Bir tema".to_owned(),
+                description: "Servis ile kaydedildi.".to_owned(),
+            },
+        )])),
+    };
+    let outcome = save(&mut portal, folder, edit.clone());
+    let SaveOutcome::Saved { version } = outcome else {
+        panic!("the save is accepted: {outcome:?}");
+    };
+    let after = read_info(&theme).expect("the saved theme parses");
+    let turkish = after
+        .localization
+        .as_ref()
+        .and_then(|map| map.get("TR"))
+        .expect("a Turkish entry");
+    assert_eq!(turkish.title, "Bir tema");
+    assert_eq!(after.version.to_string(), version);
+    assert_ne!(after.version, before.version, "the version was raised");
+    assert_eq!(after.app_version, before.app_version, "AppVersion is not touched");
+    assert_eq!(
+        (after.kind, after.source.as_str()),
+        (before.kind, before.source.as_str())
+    );
+    wait_for_service_log(&service, &format!("theme saved folder={folder} version={version}"), 10);
+
+    // A refused field answers Invalid and writes nothing; a folder that is not there answers Missing.
+    edit.title.clear();
+    assert_eq!(
+        save(&mut portal, folder, edit.clone()),
+        SaveOutcome::Invalid(FieldError::Title)
+    );
+    assert_eq!(read_info(&theme).expect("still parses").version, after.version);
+    assert_eq!(save(&mut portal, "NoSuchTheme", edit), SaveOutcome::Missing);
+    assert_eq!(
+        save(
+            &mut portal,
+            "..",
+            ThemeEditView {
+                title: "t".to_owned(),
+                description: "d".to_owned(),
+                author: "a".to_owned(),
+                contact: "someone@example.com".to_owned(),
+                tags: None,
+                arguments: None,
+                localization: None,
+            }
+        ),
+        SaveOutcome::Missing
+    );
 }
 
 /// Makes a valid Gif theme folder `<service>/Source/<name>` (every file its info names) and packs it as `<service>/Archives/<name>.zip`

@@ -6,12 +6,16 @@
 //! anything, because a request from the Portal is not trusted (T-05-92). Lengths count UTF-16 code units, as .NET's
 //! `string.Length` and a WPF `MaxLength` do, so a text the C# dialog accepted is accepted here and the other way round.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     archive::{is_mail, is_youtube_all},
+    language::{self, Language},
     library::is_url,
-    theme::WallpaperType,
+    theme::{LocalizedText, WallpaperType},
+    version::LegacyVersion,
 };
 
 /// The longest title, in UTF-16 code units.
@@ -155,6 +159,17 @@ pub fn validate_fields(fields: &ThemeFields, kind: WallpaperType) -> Result<(), 
             }
         }
     }
+    validate_texts(fields, kind)
+}
+
+/// [`validate_fields`] without the source: the title, description, author, contact, tags and, for an Application, the arguments.
+/// The Edit dialog changes none of the source, so a save checks only these (a theme whose stored source is odd can still have
+/// its texts edited).
+///
+/// # Errors
+///
+/// The [`FieldError`] of the first field a rule refuses.
+pub fn validate_texts(fields: &ThemeFields, kind: WallpaperType) -> Result<(), FieldError> {
     if !within(&fields.title, TITLE_MAX) {
         return Err(FieldError::Title);
     }
@@ -180,6 +195,74 @@ pub fn validate_fields(fields: &ThemeFields, kind: WallpaperType) -> Result<(), 
         return Err(FieldError::Arguments);
     }
     Ok(())
+}
+
+/// Checks the per-language texts of a theme the way the Edit dialog saves them: every key is the upper case code of one of the
+/// 25 languages, and each entry has a title of 1 to [`TITLE_MAX`] and a description of 1 to [`DESCRIPTION_MAX`] characters (a
+/// language with only one of the two is not saved, the dialog asks for both or for none). An empty map is fine: the theme then
+/// has no localization.
+///
+/// # Errors
+///
+/// [`FieldError::Title`] for a code that is not one of the 25 (such an entry is refused as a whole, and the Portal only offers
+/// the 25) or a title out of range, [`FieldError::Description`] for a description out of range.
+pub fn validate_localization(entries: &BTreeMap<String, LocalizedText>) -> Result<(), FieldError> {
+    for (code, text) in entries {
+        if !language::ALL.iter().any(|known| known.code() == code) {
+            return Err(FieldError::Title);
+        }
+        if !within(&text.title, TITLE_MAX) {
+            return Err(FieldError::Title);
+        }
+        if !within(&text.description, DESCRIPTION_MAX) {
+            return Err(FieldError::Description);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `code` is the stored form (upper case) of one of the 25 languages.
+#[must_use]
+pub fn is_language_code(code: &str) -> bool {
+    Language::from_code(code).is_some_and(|known| known.code() == code)
+}
+
+/// The next version of a theme after a save, as the C# `Versionly.Increment` computes it: the revision goes up by one, and a
+/// component above 9 becomes 0 and carries into the one before it (1.0.0.9 becomes 1.0.1.0, 1.9.9.9 becomes 2.0.0.0). A
+/// version without a build or a revision cannot be written as four components, which made the legacy `new Version(...)` throw
+/// and its `catch` return 0.0.0.0, so it is 0.0.0.0 here too; so is a component that would overflow.
+#[must_use]
+pub fn increment_version(version: LegacyVersion) -> LegacyVersion {
+    const ZERO: LegacyVersion = LegacyVersion::new(0, 0, 0, 0);
+    if version.build < 0 {
+        return ZERO;
+    }
+    let (mut major, mut minor, mut build) = (version.major, version.minor, version.build);
+    let Some(mut revision) = version.revision.max(-1).checked_add(1) else {
+        return ZERO;
+    };
+    if revision > 9 {
+        revision = 0;
+        let Some(next) = build.checked_add(1) else {
+            return ZERO;
+        };
+        build = next;
+    }
+    if build > 9 {
+        build = 0;
+        let Some(next) = minor.checked_add(1) else {
+            return ZERO;
+        };
+        minor = next;
+    }
+    if minor > 9 {
+        minor = 0;
+        let Some(next) = major.checked_add(1) else {
+            return ZERO;
+        };
+        major = next;
+    }
+    LegacyVersion::new(major, minor, build, revision)
 }
 
 /// Whether `path` has one of `allowed` as its extension, in any letter case.
@@ -357,6 +440,97 @@ mod tests {
         assert_eq!(youtube("https://example.com/watch?v=abc"), Err(FieldError::YouTube));
         assert_eq!(youtube("https://www.youtube.com/channel/abc"), Err(FieldError::YouTube));
         assert_eq!(youtube(""), Err(FieldError::YouTube));
+    }
+
+    #[test]
+    fn author_increment_version_follows_versionly() {
+        let next = |a, b, c, d| increment_version(LegacyVersion::new(a, b, c, d));
+        assert_eq!(next(1, 0, 0, 0), LegacyVersion::new(1, 0, 0, 1));
+        assert_eq!(next(1, 0, 0, 8), LegacyVersion::new(1, 0, 0, 9));
+        assert_eq!(
+            next(1, 0, 0, 9),
+            LegacyVersion::new(1, 0, 1, 0),
+            "the revision carries into the build"
+        );
+        assert_eq!(
+            next(1, 0, 9, 9),
+            LegacyVersion::new(1, 1, 0, 0),
+            "the build carries into the minor"
+        );
+        assert_eq!(
+            next(1, 9, 9, 9),
+            LegacyVersion::new(2, 0, 0, 0),
+            "and the minor into the major"
+        );
+        assert_eq!(
+            next(1, 0, 12, 3),
+            LegacyVersion::new(1, 1, 0, 4),
+            "a build above 9 carries even without a revision carry"
+        );
+        // 1.0 has no build and no revision: the legacy constructor threw and the catch returned 0.0.0.0.
+        assert_eq!(next(1, 0, -1, -1), LegacyVersion::new(0, 0, 0, 0));
+        // 1.0.0 has a build and no revision: the revision is -1 + 1.
+        assert_eq!(next(1, 0, 0, -1), LegacyVersion::new(1, 0, 0, 0));
+        assert_eq!(
+            next(1, 0, 0, i32::MAX),
+            LegacyVersion::new(0, 0, 0, 0),
+            "int.MaxValue + 1 wraps negative in C#, the constructor throws, the catch returns 0.0.0.0"
+        );
+        assert_eq!(
+            next(i32::MAX, 9, 9, 9),
+            LegacyVersion::new(0, 0, 0, 0),
+            "an overflow is the legacy catch too"
+        );
+    }
+
+    #[test]
+    fn author_localization_needs_both_texts_and_known_codes() {
+        let entry = |title: &str, description: &str| LocalizedText {
+            title: title.to_owned(),
+            description: description.to_owned(),
+        };
+        let one = |code: &str, text: LocalizedText| BTreeMap::from([(code.to_owned(), text)]);
+        assert_eq!(
+            validate_localization(&BTreeMap::new()),
+            Ok(()),
+            "no localization is fine"
+        );
+        assert_eq!(validate_localization(&one("TR", entry("Başlık", "Açıklama"))), Ok(()));
+        assert_eq!(
+            validate_localization(&one("TR", entry("", "Açıklama"))),
+            Err(FieldError::Title)
+        );
+        assert_eq!(
+            validate_localization(&one("TR", entry("Başlık", ""))),
+            Err(FieldError::Description)
+        );
+        assert_eq!(
+            validate_localization(&one("TR", entry(&"t".repeat(TITLE_MAX + 1), "d"))),
+            Err(FieldError::Title)
+        );
+        assert_eq!(
+            validate_localization(&one("TR", entry("t", &"d".repeat(DESCRIPTION_MAX + 1)))),
+            Err(FieldError::Description)
+        );
+        assert_eq!(
+            validate_localization(&one("TR", entry(&"t".repeat(TITLE_MAX), &"d".repeat(DESCRIPTION_MAX)))),
+            Ok(())
+        );
+        // Only the 25 codes, upper case: the file the legacy app writes uses the stored form.
+        assert_eq!(
+            validate_localization(&one("tr", entry("t", "d"))),
+            Err(FieldError::Title)
+        );
+        assert_eq!(
+            validate_localization(&one("XX", entry("t", "d"))),
+            Err(FieldError::Title)
+        );
+        assert_eq!(validate_localization(&one("", entry("t", "d"))), Err(FieldError::Title));
+        for code in language::ALL.map(|known| known.code()) {
+            assert!(is_language_code(code));
+            assert_eq!(validate_localization(&one(code, entry("t", "d"))), Ok(()), "{code}");
+        }
+        assert!(!is_language_code("tr") && !is_language_code("XX"));
     }
 
     #[test]

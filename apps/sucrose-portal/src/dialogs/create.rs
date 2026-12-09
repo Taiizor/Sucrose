@@ -56,11 +56,11 @@ pub const CREATE_WIDTH: f32 = 640.0;
 /// A type tile (UI-SPEC).
 const TILE_SIZE: (f32, f32) = (184.0, 96.0);
 /// A column of the two-column rows (the pickers, Author and Contact).
-const COLUMN_WIDTH: f32 = 288.0;
+pub(super) const COLUMN_WIDTH: f32 = 288.0;
 /// The tile that shows the chosen cover or preview.
 const PICK_TILE: (f32, f32) = (96.0, 60.0);
 /// The height of the description field.
-const DESCRIPTION_HEIGHT: f32 = 96.0;
+pub(super) const DESCRIPTION_HEIGHT: f32 = 96.0;
 
 /// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
 /// icons, so the tile shows `SquarePlay`.
@@ -173,7 +173,7 @@ impl Field {
     ];
 
     /// The name of the field in test selectors.
-    fn slug(self) -> &'static str {
+    pub(super) fn slug(self) -> &'static str {
         match self {
             Self::Source => "source",
             Self::Thumbnail => "thumbnail",
@@ -188,7 +188,7 @@ impl Field {
     }
 
     /// The field a refusal of the rules belongs to.
-    fn of_error(error: FieldError) -> Option<Self> {
+    pub(super) fn of_error(error: FieldError) -> Option<Self> {
         match error {
             FieldError::Url | FieldError::YouTube | FieldError::Source => Some(Self::Source),
             FieldError::Title => Some(Self::Title),
@@ -351,7 +351,7 @@ fn progress_key(stage: &CreateStageView) -> Option<&'static str> {
 }
 
 /// The key of the error line of a refusal.
-fn error_key(error: FieldError) -> &'static str {
+pub(super) fn error_key(error: FieldError) -> &'static str {
     match error {
         FieldError::Title => "Portal.ThemeCreate.Error.Title",
         FieldError::Description => "Portal.ThemeCreate.Error.Description",
@@ -1170,6 +1170,12 @@ pub fn prefill(kind: WallpaperType, source: String, link: ServiceLink, window: &
     open(Some((kind, source)), link, window, cx);
 }
 
+/// Opens the Edit Theme dialog of `data` (THEM-02) beside the Create dialog: it shares this file's field block, limits and checks and lives in
+/// [`super::edit`]. `connected` is whether the Portal is registered with the service. With an Edit dialog open already nothing happens.
+pub fn open_edit(data: super::edit::EditData, link: ServiceLink, connected: bool, window: &mut Window, cx: &mut App) {
+    super::edit::open(data, link, connected, window, cx);
+}
+
 /// Opens the dialog, or moves the open one to `start`.
 fn open(start: Option<(WallpaperType, String)>, link: ServiceLink, window: &mut Window, cx: &mut App) {
     if let Some(form) = open_form(cx) {
@@ -1229,8 +1235,67 @@ pub fn on_disconnected(cx: &mut App) {
     }
 }
 
+/// One field of a theme dialog: the label with its counter (`count` of `max`) at the end edge, the input (a 1 px destructive border while
+/// `error` holds a text) and the error line under it. The marks are `<prefix>-label-<field>`, `<prefix>-counter-<field>`,
+/// `<prefix>-<field>` and `<prefix>-error-<field>`: the Create and Edit Theme dialogs share this block.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one flat call per field reads better than a spec struct for the eight values of a field"
+)]
+pub(super) fn field_block(
+    prefix: &'static str,
+    field: Field,
+    label: &'static str,
+    max: usize,
+    count: usize,
+    error: Option<SharedString>,
+    input: AnyElement,
+    cx: &App,
+) -> Div {
+    let colors = cx.theme();
+    let (muted, danger) = (colors.muted_foreground, colors.danger);
+    let slug = field.slug();
+    let invalid = error.is_some();
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(
+            theme::row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .debug_selector(move || format!("{prefix}-label-{slug}"))
+                        .min_w_0()
+                        .text_sm()
+                        .child(tr(label)),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("{prefix}-counter-{slug}"))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if count > max { danger } else { muted })
+                        .child(format!("{count}/{max}")),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("{prefix}-{slug}"))
+                .w_full()
+                .rounded_md()
+                .border_1()
+                .border_color(if invalid { danger } else { hsla(0., 0., 0., 0.) })
+                .child(input),
+        )
+        .when_some(error, |column, text| {
+            column.child(error_line(text, format!("{prefix}-error-{slug}"), cx))
+        })
+}
+
 /// An error line: the icon, then the text.
-fn error_line(text: SharedString, selector: String, cx: &App) -> Div {
+pub(super) fn error_line(text: SharedString, selector: String, cx: &App) -> Div {
     let danger = cx.theme().danger;
     theme::row()
         .debug_selector(move || selector)
@@ -1267,12 +1332,8 @@ impl CreateDialog {
         }
     }
 
-    /// One field: the label with its counter at the end edge, the input (a 1 px destructive border while in error) and the error line.
+    /// One field of the create form: [`field_block`] with the error of this dialog.
     fn block(&self, field: Field, label: &'static str, max: usize, input: AnyElement, cx: &App) -> Div {
-        let colors = cx.theme();
-        let (muted, danger) = (colors.muted_foreground, colors.danger);
-        let slug = field.slug();
-        let invalid = self.errors.contains(&field);
         let values = self.values(cx);
         let count = author::length(match field {
             Field::Source => &values.source,
@@ -1284,42 +1345,8 @@ impl CreateDialog {
             Field::Arguments => &values.arguments,
             Field::Thumbnail | Field::Preview => "",
         });
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                theme::row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .debug_selector(move || format!("create-label-{slug}"))
-                            .min_w_0()
-                            .text_sm()
-                            .child(tr(label)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("create-counter-{slug}"))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(if count > max { danger } else { muted })
-                            .child(format!("{count}/{max}")),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("create-{slug}"))
-                    .w_full()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if invalid { danger } else { hsla(0., 0., 0., 0.) })
-                    .child(input),
-            )
-            .when(invalid, |column| {
-                column.child(error_line(self.error_text(field), format!("create-error-{slug}"), cx))
-            })
+        let error = self.errors.contains(&field).then(|| self.error_text(field));
+        field_block("create", field, label, max, count, error, input, cx)
     }
 
     /// The input of a one-line field.

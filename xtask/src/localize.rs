@@ -65,6 +65,8 @@ const PREFIXES: &[&str] = &[
     "Portal.ThemeImport.",
     // The Create Theme dialog (Round C, THEM-01).
     "Portal.ThemeCreate.",
+    // The Edit Theme dialog (Round C, THEM-02).
+    "Portal.ThemeEdit.",
     "Portal.Category.",
     "Portal.TrayIcon.",
     "Portal.OtherHelp.",
@@ -131,6 +133,9 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.ThemeCreate.Lock.Close",
     "Portal.ThemeCreate.Access.Close",
     "Portal.ThemeCreate.Access.Message",
+    // The card menu's Edit becomes Edit Theme, and the Edit dialog's Save names what it does (UI-SPEC forced-generic rule).
+    "Portal.LibraryCard.MenuEdit",
+    "Portal.ThemeEdit.Save",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1436,6 +1441,8 @@ mod tests {
         "Portal.Enum.CompatibilityType.Access",
         "Portal.Enum.CompatibilityType.UnforeseenConsequences",
         "Portal.ThemeCreate.",
+        "Portal.LibraryCard.MenuEdit",
+        "Portal.ThemeEdit.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that is [`AWAITING_TRANSLATION`].

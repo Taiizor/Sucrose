@@ -255,6 +255,7 @@
 "Portal.LibraryCard.CustomizeNone": "This wallpaper doesn't offer any settings."
 # Round C (05-39): Delete Theme (D-27). The legacy Delete becomes Delete Theme and Move to the bin (REPLACED_KEYS); the rest is new.
 "Portal.LibraryCard.MenuDelete": "Delete Theme"
+"Portal.LibraryCard.MenuEdit": "Edit Theme"
 "Portal.LibraryCard.DeletePlaying": "This wallpaper is playing. Choose another wallpaper before deleting it."
 "Portal.ThemeDelete.Delete": "Move to %{bin}"
 "Portal.ThemeDelete.Keep": "Keep Theme"
@@ -319,3 +320,12 @@
 "Portal.ThemeCreate.Guard.Reason.Windows": "it is the Windows folder"
 "Portal.ThemeCreate.Guard.Reason.TooLarge": "it is larger than %{limit} (%{size})"
 "Portal.ThemeCreate.Guard.Reason.TooMany": "it holds more than %{limit} files (%{count})"
+# The Edit Theme dialog (Round C, THEM-02): Save names what it does, and the discard question, the incomplete language and the version note are new.
+"Portal.ThemeEdit.Save": "Save Theme"
+"Portal.ThemeEdit.Discard.Title": "Discard your changes?"
+"Portal.ThemeEdit.Discard.Body": "The changes to %{title} haven't been saved."
+"Portal.ThemeEdit.Discard.Confirm": "Discard Changes"
+"Portal.ThemeEdit.Discard.Keep": "Keep Editing"
+"Portal.ThemeEdit.Incomplete": "Add both a title and a description for %{language}, or clear both."
+"Portal.ThemeEdit.VersionNote": "Saving raises the theme version to %{version}."
+"Portal.ThemeEdit.Failed": "The theme couldn't be saved. Your changes are still here. Try again."
