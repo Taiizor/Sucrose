@@ -5,8 +5,9 @@
 //! GPUI reports a file drag to the whole window ([`gpui_kit::FileDropEvent`]): it starts an active drag whose payload is
 //! [`ExternalPaths`], moves it with the pointer and ends it with Exited, or with Submit for a drop. The library view follows the
 //! moves of that drag ([`DropOverlay::moved`]), draws the layer while the drag is active ([`DropOverlay::showing`]) and takes the
-//! drop. Dropped text and addresses from a browser are not files: GPUI 0.3.16 on Windows accepts only `CF_HDROP` and the Portal shows
-//! nothing for them (05-51).
+//! drop. A link dragged from a browser is not a file: the patched gpui-pre-windows (D-061) delivers it as the one entry of
+//! [`ExternalPaths`] whose text is an http or https address. A path on Windows cannot start with `http://` (`:` is not allowed after
+//! the drive), so [`classify`] tells the two apart without doubt and an address is never read, copied or imported as a file (05-51).
 //!
 //! The Portal never opens, runs or copies a dropped file. It reads at most [`SHORTCUT_READ_LIMIT`] bytes of one `.url` file, on a
 //! background thread, and otherwise only hands paths to Create Theme or to the service, which checks them again.
@@ -23,6 +24,7 @@ use gpui_kit::*;
 use sucrose_core::{
     archive::is_youtube_all,
     author::{self},
+    library::is_url,
     theme::WallpaperType,
 };
 
@@ -46,6 +48,15 @@ pub enum DropPlan {
     },
     /// One `.url` file: its address opens Create Theme, or the file goes to Import when it holds no usable address.
     ReadShortcut(PathBuf),
+    /// One address dragged from a browser (legacy `DataFormats.Text`): Create Theme opens at step 2 for `kind` with `address`.
+    CreateAddress {
+        /// YouTube when the legacy `IsYouTubeAll` accepts the address, else Url.
+        kind: WallpaperType,
+        /// The address, accepted by the legacy `IsUrl`.
+        address: String,
+    },
+    /// An address among other entries, or one the legacy `IsUrl` refuses: nothing happens (an address is never a file to import).
+    Ignore,
     /// Everything else goes to the service as ImportThemes, in the order dropped.
     Import(Vec<PathBuf>),
 }
@@ -55,6 +66,19 @@ pub enum DropPlan {
 /// the names only: nothing is opened.
 #[must_use]
 pub fn classify(paths: &[PathBuf]) -> DropPlan {
+    // An address entry (see the module comment) is checked before any extension rule: `https://example.com/a.url` is an address.
+    if paths.iter().any(|path| is_address_entry(path)) {
+        return match paths {
+            [path] => path
+                .to_str()
+                .filter(|text| is_url(text))
+                .map_or(DropPlan::Ignore, |address| DropPlan::CreateAddress {
+                    kind: address_kind(address),
+                    address: address.to_owned(),
+                }),
+            _ => DropPlan::Ignore,
+        };
+    }
     if let [path] = paths
         && !has_extension(path, &["zip"])
     {
@@ -76,6 +100,16 @@ pub fn classify(paths: &[PathBuf]) -> DropPlan {
         }
     }
     DropPlan::Import(paths.to_vec())
+}
+
+/// Whether a dropped entry is an address and not a file: its text starts with `http://` or `https://` in any letter case.
+fn is_address_entry(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        ["http://", "https://"].iter().any(|scheme| {
+            text.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        })
+    })
 }
 
 /// Whether `path` has one of `allowed` as its extension, in any letter case.
@@ -299,6 +333,46 @@ mod tests {
         big.extend_from_slice(b"\r\nURL=https://example.com/late\r\n");
         let big = scratch.file("big.url", &big);
         assert_eq!(read_shortcut(&big), None);
+    }
+
+    /// An address is checked before any extension rule: it is never read as a file whatever its ending is.
+    #[test]
+    fn drop_address_entry_is_never_read_as_a_file() {
+        for (address, kind) in [
+            ("https://x.example/a.url", WallpaperType::Url),
+            ("https://x.example/clip.mp4", WallpaperType::Url),
+            ("https://x.example/theme.zip", WallpaperType::Url),
+            ("HTTPS://X.example/a.gif", WallpaperType::Url),
+            ("https://www.youtube.com/watch?v=aaaaaaaaaaa", WallpaperType::YouTube),
+        ] {
+            assert_eq!(
+                classify(&paths(&[address])),
+                DropPlan::CreateAddress {
+                    kind,
+                    address: address.to_owned()
+                },
+                "{address}"
+            );
+        }
+        // A real path is still a path.
+        assert!(matches!(
+            classify(&paths(&["C:/Drop/http.gif"])),
+            DropPlan::CreateFile { .. }
+        ));
+    }
+
+    #[test]
+    fn drop_address_among_files_is_ignored() {
+        for names in [
+            &["https://example.com/a", "C:/Drop/a.gif"][..],
+            &["C:/Drop/a.zip", "https://example.com/a"][..],
+            &["https://example.com/a", "https://example.com/b"][..],
+            // The legacy IsUrl needs a host with two labels: this one is no address, and it is never a file either.
+            &["http://localhost/a"][..],
+            &["https://example.com/a b"][..],
+        ] {
+            assert_eq!(classify(&paths(names)), DropPlan::Ignore, "{names:?}");
+        }
     }
 
     #[test]

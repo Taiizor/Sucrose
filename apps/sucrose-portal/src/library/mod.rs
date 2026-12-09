@@ -734,6 +734,11 @@ impl LibraryView {
                     .ok();
                 }));
             }
+            drop::DropPlan::CreateAddress { kind, address } => {
+                create::prefill(kind, address, self.link.clone(), window, cx)
+            }
+            // An address among other entries (or one the legacy check refuses) is no file: nothing opens.
+            drop::DropPlan::Ignore => {}
             drop::DropPlan::Import(paths) => import::open_import(paths, self.link.clone(), window, cx),
         }
     }

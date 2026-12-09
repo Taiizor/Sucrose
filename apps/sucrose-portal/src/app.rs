@@ -2659,6 +2659,110 @@ mod tests {
         );
     }
 
+    /// An address dragged from a browser (the one entry of `ExternalPaths` the patched gpui-pre-windows delivers) opens Create Theme at
+    /// step 2: YouTube when the legacy check says so, else Url. It is never sent to the import.
+    #[gpui_kit::test]
+    fn drop_address_opens_create_with_a_url_or_youtube_address(cx: &mut TestAppContext) {
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+
+        for (address, kind) in [
+            ("https://www.youtube.com/watch?v=aaaaaaaaaaa", WallpaperType::YouTube),
+            ("https://example.com/page?a=1", WallpaperType::Url),
+            ("HTTP://Example.com/a.url", WallpaperType::Url),
+        ] {
+            drop_files(window, &[PathBuf::from(address)], over_the_library());
+            let form = create_form(window).expect("Create Theme is open");
+            assert_eq!(
+                form.read_with(window, |form, _| form.step()),
+                crate::dialogs::create::CreateStep::Form(kind),
+                "{address}"
+            );
+            assert_eq!(window.update(|_, cx| form.read(cx).values(cx)).source, address);
+            window.update(|window, cx| window.close_dialog(cx));
+            draw(window);
+        }
+        assert!(import_requests(&requests).is_empty(), "an address is never imported");
+    }
+
+    /// The event sequence the patched `DragEnter` and `Drop` produce: Entered with one address entry (the drag is active, the layer
+    /// shows, nothing opens), then Submit (Create Theme opens).
+    #[gpui_kit::test]
+    fn drop_address_entered_then_submit_opens_create(cx: &mut TestAppContext) {
+        let (_app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let address = "https://example.com/video";
+        drag_enters(window, &[PathBuf::from(address)], over_the_library());
+        assert!(
+            window.debug_bounds("drop-overlay").is_some(),
+            "the layer shows while the drag is over"
+        );
+        assert!(create_form(window).is_none(), "nothing opens before the drop");
+
+        window.simulate_event(gpui_kit::FileDropEvent::Submit {
+            position: over_the_library(),
+        });
+        window.simulate_event(gpui_kit::FileDropEvent::Exited);
+        window.simulate_event(gpui_kit::FileDropEvent::Ended);
+        draw(window);
+        let form = create_form(window).expect("Create Theme is open");
+        assert_eq!(
+            form.read_with(window, |form, _| form.step()),
+            crate::dialogs::create::CreateStep::Form(WallpaperType::Url)
+        );
+        assert_eq!(window.update(|_, cx| form.read(cx).values(cx)).source, address);
+    }
+
+    /// An address among files or other addresses, or one the legacy check refuses, opens nothing and is not imported; neither does an
+    /// address while the service is not connected or a modal dialog is open (as a file drop).
+    #[gpui_kit::test]
+    fn drop_address_over_a_dialog_or_disconnected_or_among_files_does_nothing(cx: &mut TestAppContext) {
+        let files = DropFiles::new("address");
+        let gif = files.file("a.gif", b"gif");
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+        for entries in [
+            vec![PathBuf::from("https://example.com/a"), gif.clone()],
+            vec![
+                PathBuf::from("https://example.com/a"),
+                PathBuf::from("https://example.com/b"),
+            ],
+            vec![PathBuf::from("http://localhost/a")],
+        ] {
+            drop_files(window, &entries, over_the_library());
+            assert!(create_form(window).is_none(), "{entries:?}");
+            assert!(import_requests(&requests).is_empty(), "{entries:?}");
+        }
+
+        // A modal dialog hides the page: a drop of an address while Theme Import is open does not open Create Theme.
+        let zip = files.file("a.zip", b"zip");
+        drop_files(window, std::slice::from_ref(&zip), over_the_library());
+        let _ = import_requests(&requests);
+        assert!(
+            window.debug_bounds("import-summary").is_some(),
+            "the Theme Import dialog is open"
+        );
+        drop_files(window, &[PathBuf::from("https://example.com/a")], over_the_library());
+        assert!(create_form(window).is_none(), "no Create Theme over a dialog");
+        assert!(import_requests(&requests).is_empty());
+    }
+
+    /// While the service is not connected an address drop does nothing.
+    #[gpui_kit::test]
+    fn drop_address_while_disconnected_does_nothing(cx: &mut TestAppContext) {
+        let (_app, window, _events, requests) = portal_started_with(vec![welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+        drop_files(window, &[PathBuf::from("https://example.com/a")], over_the_library());
+        assert!(create_form(window).is_none(), "no Create Theme dialog opened");
+        assert!(import_requests(&requests).is_empty());
+    }
+
     /// The overlay's texts are centred in the outline in every direction, and the layout direction is the language's.
     #[gpui_kit::test]
     fn rtl_drop_overlay_centres_its_text_and_reads_right_to_left(cx: &mut TestAppContext) {
