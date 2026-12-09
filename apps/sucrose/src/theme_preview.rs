@@ -5,6 +5,10 @@
 //! scaled to at most [`PREVIEW_MAX_WIDTH`] pixels wide (never up) with their delays, and encoded looping forever. A GIF that is
 //! small enough is copied as it is. Anything that cannot be made within the limits ends as the embedded default preview, so a
 //! create never fails for its preview. The cover from the shell's thumbnail is JPEG-encoded by [`cover_jpeg`].
+//!
+//! A Video theme's preview is a short GIF of the video itself ([`video_preview`]): about 3 s of frames from 20 % into the
+//! video, read by the Media Foundation source reader of `sucrose-engine-mf` (no external program), 320 px wide at 10 frames per
+//! second, and the same default preview whenever the video cannot be read or the result stays too large.
 
 use std::{
     fs,
@@ -22,6 +26,7 @@ use image::{
     },
 };
 use sucrose_engine_gif::decode::{Animation, DecodeError, DecodedFrame, Format};
+use sucrose_engine_mf::frames::{Frame as VideoFrame, FrameError, FrameGrab, grab_frames};
 use sucrose_platform::Thumbnail;
 
 use crate::theme_ops::{self, CopyError};
@@ -43,6 +48,16 @@ const SIDE_BOUND: u32 = 16_384;
 
 /// The JPEG quality of a cover made from the shell's picture.
 const COVER_QUALITY: u8 = 90;
+
+/// The frame rates a video preview is tried at, each with the encoder's speed (1 best quality to 30 fastest): the first three
+/// keep the quality of a GIF preview, the last trades quality for size.
+const VIDEO_ATTEMPTS: [(u32, i32); 4] = [(10, 10), (8, 10), (5, 10), (5, 30)];
+
+/// The frame rate the grabbed frames are spaced at.
+const VIDEO_GRAB_FPS: u32 = 10;
+
+/// The delay of a preview frame at the grab rate, in milliseconds (a video that is slower than the grab rate gets its own).
+const VIDEO_FRAME_DELAY_MS: u32 = 100;
 
 /// The limits a preview is made under; the tests give smaller ones.
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +86,10 @@ pub enum Fallback {
     TooBig,
     /// The work took longer than [`PREVIEW_TIME_LIMIT`].
     TimedOut,
+    /// The file is no video Media Foundation can read, or it has no picture it can give at the size wanted.
+    NotVideo,
+    /// This system cannot read video frames (not Windows).
+    Unsupported,
 }
 
 /// What [`gif_preview`] wrote.
@@ -91,6 +110,15 @@ pub enum PreviewOutcome {
         frames: usize,
         /// How many times every second frame was dropped (their delays doubled).
         halvings: u32,
+    },
+    /// A GIF was made of the frames of a video.
+    Video {
+        /// Its size in bytes.
+        bytes: u64,
+        /// How many frames it has.
+        frames: usize,
+        /// The frame rate it was made at (10, 8 or 5).
+        fps: u32,
     },
     /// The embedded default preview was written.
     Default(Fallback),
@@ -309,6 +337,148 @@ fn encode(
                 index += 1;
             }
             flush(&mut pending)
+        };
+        run()
+    };
+    // A cancel or a timeout wins over a size problem that only the stop caused.
+    match result {
+        Err(stop @ (Stop::Cancelled | Stop::Write(_))) => Err(stop),
+        Err(Stop::Fallback(Fallback::TooBig)) if sink.over => Ok(None),
+        Err(stop) => Err(stop),
+        Ok(()) if sink.over => Ok(None),
+        Ok(()) => Ok(Some((sink.bytes, kept))),
+    }
+}
+
+/// Writes the preview of the video \`source\` to \`out\` (D-26): a looping GIF of about 3 s of frames from 20 % into the video, 320 px
+/// wide with 100 ms frames; above [`PREVIEW_MAX_BYTES`] it is made again at 8 and then 5 frames per second, then with the
+/// encoder's faster, lower-quality setting; then, and whenever the video cannot be read (a codec Windows lacks, a file that is
+/// no video, a system without Media Foundation) or the work takes longer than [`PREVIEW_TIME_LIMIT`], the embedded default
+/// preview. `cancel` is read before every frame that is read or encoded.
+///
+/// # Errors
+/// [`PreviewError::Cancelled`] when `cancel` was set (nothing is written); [`PreviewError::Write`] when `out` cannot be written.
+pub fn video_preview(source: &Path, out: &Path, cancel: &AtomicBool) -> Result<PreviewOutcome, PreviewError> {
+    video_preview_with(source, out, cancel, &Limits::DEFAULT)
+}
+
+fn video_preview_with(
+    source: &Path,
+    out: &Path,
+    cancel: &AtomicBool,
+    limits: &Limits,
+) -> Result<PreviewOutcome, PreviewError> {
+    let started = Instant::now();
+    let made = grab(source, cancel, limits, started).and_then(|frames| video_gif(&frames, cancel, limits, started));
+    match made {
+        Ok((bytes, frames, fps)) => {
+            let size = bytes.len() as u64;
+            fs::write(out, &bytes).map_err(PreviewError::Write)?;
+            Ok(PreviewOutcome::Video {
+                bytes: size,
+                frames,
+                fps,
+            })
+        }
+        Err(Stop::Cancelled) => Err(PreviewError::Cancelled),
+        Err(Stop::Write(error)) => Err(PreviewError::Write(error)),
+        Err(Stop::Fallback(reason)) => {
+            fs::write(out, theme_ops::DEFAULT_PREVIEW).map_err(PreviewError::Write)?;
+            Ok(PreviewOutcome::Default(reason))
+        }
+    }
+}
+
+/// The frames of the video at the grab's numbers, within what is left of the time limit.
+fn grab(source: &Path, cancel: &AtomicBool, limits: &Limits, started: Instant) -> Result<Vec<VideoFrame>, Stop> {
+    check(cancel, started, limits)?;
+    let wanted = FrameGrab {
+        width: limits.width,
+        fps: VIDEO_GRAB_FPS,
+        limit: limits.time.saturating_sub(started.elapsed()),
+        ..FrameGrab::PREVIEW
+    };
+    grab_frames(source, &wanted, cancel).map_err(|error| {
+        tracing::info!(%error, "the frames of a video could not be grabbed for a preview");
+        match error {
+            FrameError::Cancelled => Stop::Cancelled,
+            FrameError::TimedOut => Stop::Fallback(Fallback::TimedOut),
+            FrameError::Unsupported => Stop::Fallback(Fallback::Unsupported),
+            FrameError::Decode { .. } => Stop::Fallback(Fallback::Damaged),
+            FrameError::Open { .. } | FrameError::NoVideo => Stop::Fallback(Fallback::NotVideo),
+        }
+    })
+}
+
+/// The delay of a frame at the grab rate: 100 ms, or the video's own spacing when it has fewer frames per second than that.
+fn grab_delay_ms(frames: &[VideoFrame]) -> u32 {
+    let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+        return VIDEO_FRAME_DELAY_MS;
+    };
+    let spacing = (last.at_ms.saturating_sub(first.at_ms)) / (frames.len() as u64 - 1).max(1);
+    // Within a half again of the grab rate the spacing is only the jitter of a video that has more frames than that.
+    if frames.len() > 1 && spacing > u64::from(VIDEO_FRAME_DELAY_MS) * 3 / 2 {
+        u32::try_from(spacing).unwrap_or(VIDEO_FRAME_DELAY_MS).min(1_000)
+    } else {
+        VIDEO_FRAME_DELAY_MS
+    }
+}
+
+/// Encodes `frames` as the looping GIF the attempts of [`VIDEO_ATTEMPTS`] allow: the bytes, how many frames, the frame rate.
+fn video_gif(
+    frames: &[VideoFrame],
+    cancel: &AtomicBool,
+    limits: &Limits,
+    started: Instant,
+) -> Result<(Vec<u8>, usize, u32), Stop> {
+    if frames.is_empty() {
+        return Err(Stop::Fallback(Fallback::NotVideo));
+    }
+    let delay = grab_delay_ms(frames);
+    for (fps, speed) in VIDEO_ATTEMPTS {
+        if let Some((bytes, kept)) = encode_video(frames, fps, speed, delay, cancel, limits, started)? {
+            return Ok((bytes, kept, fps));
+        }
+    }
+    Err(Stop::Fallback(Fallback::TooBig))
+}
+
+/// Encodes every frame of `frames` that a `fps` frames-per-second preview keeps (the grab is at [`VIDEO_GRAB_FPS`]), each shown for
+/// `delay` ms scaled to the rate. `None` when the result is above the size limit.
+fn encode_video(
+    frames: &[VideoFrame],
+    fps: u32,
+    speed: i32,
+    delay: u32,
+    cancel: &AtomicBool,
+    limits: &Limits,
+    started: Instant,
+) -> Result<Option<(Vec<u8>, usize)>, Stop> {
+    let mut sink = Capped {
+        bytes: Vec::new(),
+        cap: limits.bytes,
+        over: false,
+    };
+    let mut kept = 0;
+    let shown = delay * VIDEO_GRAB_FPS / fps.max(1);
+    let result = {
+        let mut encoder = GifEncoder::new_with_speed(&mut sink, speed);
+        let mut run = || -> Result<(), Stop> {
+            encoder
+                .set_repeat(Repeat::Infinite)
+                .map_err(|_| Stop::Fallback(Fallback::TooBig))?;
+            let mut index = 0_usize;
+            while let Some(frame) = frames.get(index) {
+                check(cancel, started, limits)?;
+                let image = RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+                    .ok_or(Stop::Fallback(Fallback::Damaged))?;
+                encoder
+                    .encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(shown, 1)))
+                    .map_err(|_| Stop::Fallback(Fallback::TooBig))?;
+                kept += 1;
+                index = (kept * VIDEO_GRAB_FPS as usize) / fps.max(1) as usize;
+            }
+            Ok(())
         };
         run()
     };
@@ -599,5 +769,129 @@ mod tests {
             rgba: vec![0; 7],
         };
         assert!(cover_jpeg(&wrong).is_none());
+    }
+
+    /// `count` opaque frames of 320 by 180, each of its own pseudo-random pixels (they compress poorly) or its own flat colour,
+    /// `spacing_ms` apart.
+    fn video_frames(count: usize, spacing_ms: u64, noise: bool) -> Vec<VideoFrame> {
+        let mut seed = 0x0bad_cafe_u32;
+        (0..count)
+            .map(|index| {
+                let mut rgba = Vec::with_capacity(320 * 180 * 4);
+                for _ in 0..320 * 180 {
+                    if noise {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        rgba.extend_from_slice(&[(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255]);
+                    } else {
+                        rgba.extend_from_slice(&[u8::try_from(index * 7 % 256).unwrap_or(0), 90, 200, 255]);
+                    }
+                }
+                VideoFrame {
+                    width: 320,
+                    height: 180,
+                    at_ms: index as u64 * spacing_ms,
+                    rgba,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn video_preview_stays_under_the_cap_or_falls_back() {
+        let scratch = Scratch::new("video-cap");
+        let out = scratch.path("Preview.gif");
+        let flag = AtomicBool::new(false);
+        let frames = video_frames(30, 100, true);
+        let wide = Limits {
+            bytes: u64::MAX,
+            ..Limits::DEFAULT
+        };
+        let started = Instant::now();
+
+        // With room, all 30 frames are kept at 10 frames per second, 100 ms each, 320 px wide, looping.
+        let (whole, kept, fps) = video_gif(&frames, &flag, &wide, started).unwrap_or_else(|_| panic!("a preview"));
+        assert_eq!((kept, fps), (30, 10));
+        fs::write(&out, &whole).expect("the preview");
+        let (canvas, delays) = read(&out);
+        assert_eq!(canvas, (320, 180));
+        assert_eq!(delays, [100; 30]);
+
+        // A cap a little under that makes it again at a lower rate: fewer frames, each shown longer, and under the cap.
+        let capped = Limits {
+            bytes: whole.len() as u64 * 3 / 4,
+            ..Limits::DEFAULT
+        };
+        let (smaller, kept, fps) = video_gif(&frames, &flag, &capped, started).unwrap_or_else(|_| panic!("a preview"));
+        assert!(
+            fps < 10 && smaller.len() as u64 <= capped.bytes,
+            "{fps} fps, {} bytes",
+            smaller.len()
+        );
+        assert_eq!(kept, 3 * fps as usize, "3 s of frames at the lower rate");
+        fs::write(&out, &smaller).expect("the preview");
+        let (_, delays) = read(&out);
+        assert_eq!(delays.len(), kept);
+        assert!(delays.iter().all(|delay| *delay == 1000 / fps), "{delays:?}");
+
+        // A cap nothing fits under is the default preview.
+        let none = Limits {
+            bytes: 10,
+            ..Limits::DEFAULT
+        };
+        assert!(matches!(
+            video_gif(&frames, &flag, &none, started),
+            Err(Stop::Fallback(Fallback::TooBig))
+        ));
+        // Nothing to encode is no video.
+        assert!(matches!(
+            video_gif(&[], &flag, &wide, started),
+            Err(Stop::Fallback(Fallback::NotVideo))
+        ));
+    }
+
+    #[test]
+    fn video_preview_keeps_the_spacing_of_a_slow_video() {
+        assert_eq!(grab_delay_ms(&video_frames(10, 100, false)), 100);
+        assert_eq!(
+            grab_delay_ms(&video_frames(10, 67, false)),
+            100,
+            "a faster video is shown at the grab rate"
+        );
+        assert_eq!(
+            grab_delay_ms(&video_frames(10, 200, false)),
+            200,
+            "a slower video keeps its own spacing"
+        );
+        assert_eq!(grab_delay_ms(&video_frames(1, 100, false)), 100);
+    }
+
+    #[test]
+    fn video_preview_of_a_broken_file_falls_back_to_the_default() {
+        let scratch = Scratch::new("video-broken");
+        let out = scratch.path("Preview.gif");
+        let flag = AtomicBool::new(false);
+
+        // A file named like a video that is no video, and a missing file: the same default, never an error.
+        let text = scratch.path("text.mp4");
+        fs::write(&text, b"this is not a video").expect("the source");
+        for source in [text, scratch.path("missing.mp4")] {
+            let outcome = video_preview(&source, &out, &flag).expect("a preview");
+            assert!(matches!(outcome, PreviewOutcome::Default(_)), "{outcome:?}");
+            assert_eq!(fs::read(&out).expect("the default"), theme_ops::DEFAULT_PREVIEW);
+            fs::remove_file(&out).expect("the default is removed");
+        }
+    }
+
+    #[test]
+    fn video_preview_stops_when_cancelled() {
+        let scratch = Scratch::new("video-cancel");
+        let source = scratch.path("clip.mp4");
+        fs::write(&source, b"x").expect("the source");
+        let out = scratch.path("Preview.gif");
+
+        let result = video_preview(&source, &out, &AtomicBool::new(true));
+
+        assert!(matches!(result, Err(PreviewError::Cancelled)), "{result:?}");
+        assert!(!out.exists(), "nothing is written for a cancelled preview");
     }
 }

@@ -1,6 +1,6 @@
 //! The Create Theme dialog (THEM-01, UI-SPEC "Theme dialogs (Round C)" Create Theme, E7): the header's Create Wallpaper opens step 1, the
-//! type tiles; a tile opens step 2, the form of that type (Gif, Url and YouTube so far; Video, Web and Application join with
-//! 05-45 and 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
+//! type tiles; a tile opens step 2, the form of that type (Gif, Url, Video and YouTube so far; Web and Application join with
+//! 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
 //! for one file) where Url and YouTube have an address field. The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
 //! description, author, contact and tags, each with its legacy label, hint and counter. Author and Contact are prefilled as the legacy
 //! dialog did (the OS user name and a made-up example.com address).
@@ -56,12 +56,13 @@ const PICK_TILE: (f32, f32) = (96.0, 60.0);
 /// The height of the description field.
 const DESCRIPTION_HEIGHT: f32 = 96.0;
 
-/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Web, Video and
-/// Application join with 05-45 and 05-46. UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
+/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Web and Application
+/// join with 05-46 (Web goes between Url and Video). UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
 /// icons, so the tile shows `SquarePlay`.
-const TILES: [(WallpaperType, IconName); 3] = [
+const TILES: [(WallpaperType, IconName); 4] = [
     (WallpaperType::Gif, IconName::Image),
     (WallpaperType::Url, IconName::Link),
+    (WallpaperType::Video, IconName::Video),
     (WallpaperType::YouTube, IconName::SquarePlay),
 ];
 
@@ -71,15 +72,17 @@ const DROP_ZONE: (f32, f32) = (592.0, 96.0);
 /// The extensions of a theme's source file, for the types whose source is a file (the legacy picker filter of the type).
 const GIF_EXTENSIONS: [&str; 1] = ["gif"];
 
+/// The extensions of a Video theme's source file (the legacy picker filter of the type).
+const VIDEO_EXTENSIONS: [&str; 13] = [
+    "mp4", "avi", "mov", "mkv", "ogv", "flv", "wmv", "hevc", "webm", "mpeg", "mpeg1", "mpeg2", "mpeg4",
+];
+
 /// The extensions the source file of a theme of `kind` has, or none when its source is typed (an address).
 fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
     match kind {
         WallpaperType::Gif => Some(&GIF_EXTENSIONS),
-        WallpaperType::Url
-        | WallpaperType::YouTube
-        | WallpaperType::Web
-        | WallpaperType::Video
-        | WallpaperType::Application => None,
+        WallpaperType::Video => Some(&VIDEO_EXTENSIONS),
+        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Web | WallpaperType::Application => None,
     }
 }
 
@@ -351,7 +354,7 @@ pub struct CreateDialog {
     tags: Entity<InputState>,
     thumbnail: Option<String>,
     preview: Option<String>,
-    /// The file chosen as the source of a theme whose source is a file (a Gif theme).
+    /// The file chosen as the source of a theme whose source is a file (a Gif or Video theme).
     source_file: Option<String>,
     /// The size of that file, once it was read on the background executor.
     source_size: Option<u64>,
@@ -1136,9 +1139,11 @@ impl CreateDialog {
                 Field::Preview,
                 "Portal.ThemeCreate.ThemePreview",
                 "Portal.ThemeCreate.ThemePreview.Title",
-                // A Gif theme without a picked preview gets a smaller copy of its GIF (D-26).
+                // A Gif theme without a picked preview gets a smaller copy of its GIF, a Video theme a short one made from the
+                // video (D-26).
                 match self.step {
                     CreateStep::Form(WallpaperType::Gif) => "Portal.ThemeCreate.PreviewNote.Gif",
+                    CreateStep::Form(WallpaperType::Video) => "Portal.ThemeCreate.PreviewNote.Video",
                     _ => "Portal.ThemeCreate.PreviewNote.Default",
                 },
                 self.preview.clone(),
@@ -1878,26 +1883,38 @@ mod tests {
         assert_eq!(form(window).read_with(window, |form, _| form.step()), CreateStep::Types);
         assert_eq!(
             TILES.map(|(kind, _)| kind),
-            [WallpaperType::Gif, WallpaperType::Url, WallpaperType::YouTube],
+            [
+                WallpaperType::Gif,
+                WallpaperType::Url,
+                WallpaperType::Video,
+                WallpaperType::YouTube
+            ],
             "only the types with a create path have a tile"
         );
         let gif = bounds(window, "create-tile-Gif");
         let url = bounds(window, "create-tile-Url");
+        let video = bounds(window, "create-tile-Video");
         let youtube = bounds(window, "create-tile-YouTube");
-        for tile in [gif, url, youtube] {
+        for tile in [gif, url, video, youtube] {
             assert!((f32::from(tile.size.width) - 184.).abs() < 0.5, "{tile:?} is 184 wide");
             assert!((f32::from(tile.size.height) - 96.).abs() < 0.5, "{tile:?} is 96 high");
         }
+        // Three tiles fit a row of the dialog: Gif, Url and Video, then YouTube starts the next row.
         assert!(
-            gif.right() <= url.left() && url.right() <= youtube.left(),
-            "Gif first, then Url, then YouTube: {gif:?} {url:?} {youtube:?}"
+            gif.right() <= url.left() && url.right() <= video.left(),
+            "Gif first, then Url, then Video: {gif:?} {url:?} {video:?}"
         );
-        for missing in ["create-tile-Web", "create-tile-Video", "create-tile-Application"] {
+        assert!(
+            video.bottom() <= youtube.top() && (youtube.left() - gif.left()).abs() < px(0.5),
+            "YouTube wraps to the start of the next row: {gif:?} {video:?} {youtube:?}"
+        );
+        for missing in ["create-tile-Web", "create-tile-Application"] {
             assert!(!has(window, missing), "{missing}: no tile, not even a disabled one");
         }
         let position = |key: &str| log.iter().position(|(name, _)| name == key);
         assert!(position("Portal.ThemeCreate.Gif") < position("Portal.ThemeCreate.Url"));
-        assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.YouTube"));
+        assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.Video"));
+        assert!(position("Portal.ThemeCreate.Video") < position("Portal.ThemeCreate.YouTube"));
         assert_eq!(drawn(&log, "Portal.ThemeCreate.Url").as_deref(), Some("Url Theme"));
         assert_eq!(
             drawn(&log, "Portal.ThemeCreate.YouTube.Description").as_deref(),
@@ -2517,6 +2534,79 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn create_video_tile_follows_gif_and_url_and_reads_its_note(cx: &mut TestAppContext) {
+        use gpui_kit::{ExternalPaths, FileDropEvent};
+
+        let (window, link, requests) = window("EN", cx);
+        test_log::start();
+        open(window, &link);
+        let (gif, url, video, youtube) = (
+            bounds(window, "create-tile-Gif"),
+            bounds(window, "create-tile-Url"),
+            bounds(window, "create-tile-Video"),
+            bounds(window, "create-tile-YouTube"),
+        );
+        assert!(
+            gif.right() <= url.left() && url.right() <= video.left(),
+            "the Video tile follows Gif and Url on the first row: {gif:?} {url:?} {video:?}"
+        );
+        assert!(
+            video.bottom() <= youtube.top(),
+            "YouTube, the last tile, wraps below: {video:?} {youtube:?}"
+        );
+
+        click(window, "create-tile-Video");
+        let log = test_log::take();
+        assert_eq!(
+            form(window).read_with(window, |form, _| form.step()),
+            CreateStep::Form(WallpaperType::Video)
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.DragDrop.Video").as_deref(),
+            Some("Drag and drop your video file here")
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.PreviewNote.Video").as_deref(),
+            Some("Sucrose will make a short preview from the video.")
+        );
+        assert!(has(window, "create-drop"), "a Video theme has the drop zone");
+        assert!(!has(window, "create-source"), "a Video theme has no address field");
+
+        // A Gif is refused as a video source, a video file with any letter case is kept, and Create sends it.
+        let folder = std::env::temp_dir().join(format!("sucrose-portal-create-video-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let (clip, picture) = (folder.join("Holiday Clip.MP4"), folder.join("picture.gif"));
+        std::fs::write(&clip, vec![7_u8; 4096]).expect("a video-named file");
+        std::fs::write(&picture, b"gif").expect("a gif-named file");
+        let drop_paths = |window: &mut VisualTestContext, path: &Path| {
+            let at = bounds(window, "create-drop").center();
+            window.simulate_event(FileDropEvent::Entered {
+                position: at,
+                paths: ExternalPaths([path.to_path_buf()].into_iter().collect()),
+            });
+            window.simulate_event(FileDropEvent::Submit { position: at });
+            window.simulate_event(FileDropEvent::Exited);
+            draw(window);
+        };
+        drop_paths(window, &picture);
+        assert!(has(window, "create-error-source"), "a Gif is no video");
+        assert!(values(window).source.is_empty());
+        drop_paths(window, &clip);
+        assert_eq!(values(window).source, clip.to_string_lossy());
+        set(window, Field::Title, "My Video");
+        set(window, Field::Description, "A description");
+        set(window, Field::Tags, "one");
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("one CreateTheme: {sent:?}");
+        };
+        assert_eq!(view.kind, WallpaperType::Video);
+        assert_eq!(view.source, clip.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui_kit::test]
     fn create_stop_creating_sends_cancel_and_returns_to_the_form(cx: &mut TestAppContext) {
         let (window, link, requests) = window("EN", cx);
         open_form_of(window, &link, "create-tile-Url");
@@ -2557,11 +2647,12 @@ mod tests {
         let (window, link, _requests) = window(code, cx);
         open(window, &link);
         let url = bounds(window, "create-tile-Url");
-        let youtube = bounds(window, "create-tile-YouTube");
+        // The tiles wrap after three: Url and Video share the first row.
+        let video = bounds(window, "create-tile-Video");
         click(window, "create-tile-Url");
         let parts = [
             url,
-            youtube,
+            video,
             bounds(window, "create-back"),
             bounds(window, "create-heading"),
             bounds(window, "create-label-title"),
@@ -2576,8 +2667,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn rtl_create_mirrors_tiles_back_counters_and_footer(cx: &mut TestAppContext) {
-        let [url, youtube, back, heading, label, counter, close, submit] = parts("EN", cx);
-        assert!(url.right() <= youtube.left(), "English: Url, then YouTube");
+        let [url, video, back, heading, label, counter, close, submit] = parts("EN", cx);
+        assert!(url.right() <= video.left(), "English: Url, then Video");
         assert!(back.right() <= heading.left(), "English: Back before the heading");
         assert!(
             label.right() <= counter.left(),
@@ -2586,8 +2677,8 @@ mod tests {
         assert!(close.right() <= submit.left(), "English: Close, then Create Theme");
 
         for code in ["AR", "HE"] {
-            let [url, youtube, back, heading, label, counter, close, submit] = parts(code, cx);
-            assert!(youtube.right() <= url.left(), "{code}: the tiles flow right to left");
+            let [url, video, back, heading, label, counter, close, submit] = parts(code, cx);
+            assert!(video.right() <= url.left(), "{code}: the tiles flow right to left");
             assert!(
                 heading.right() <= back.left(),
                 "{code}: Back at the start (right) edge of the title row"

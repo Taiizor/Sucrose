@@ -49,6 +49,11 @@ use crate::{
 /// The extension a Gif theme's source file has (any letter case).
 const GIF_EXTENSIONS: [&str; 1] = ["gif"];
 
+/// The extensions a Video theme's source file has (any letter case): the legacy picker filter of the create dialog.
+const VIDEO_EXTENSIONS: [&str; 13] = [
+    "mp4", "avi", "mov", "mkv", "ogv", "flv", "wmv", "hevc", "webm", "mpeg", "mpeg1", "mpeg2", "mpeg4",
+];
+
 /// How long the worker waits with an empty queue before it ends.
 pub const IDLE_END: Duration = Duration::from_secs(30);
 
@@ -768,11 +773,19 @@ fn write_default(staging: &Path, name: &str, bytes: &[u8]) -> Result<(), CreateF
     })
 }
 
-/// Makes `Preview.gif` of the staged GIF `name` (D-26): a smaller copy, the same file when it is small, or the default preview.
-fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(), CreateEnd> {
-    match theme_preview::gif_preview(&staging.join(name), &staging.join(DEFAULT_PREVIEW_NAME), cancel) {
+/// Makes `Preview.gif` of the staged source `name` of a Gif or Video theme (D-26): of a GIF a smaller copy (the same file when
+/// it is small), of a video a short GIF of its frames, or the default preview.
+fn generated_preview_of(kind: WallpaperType, staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(), CreateEnd> {
+    let (source, out) = (staging.join(name), staging.join(DEFAULT_PREVIEW_NAME));
+    let made = if kind == WallpaperType::Video {
+        theme_preview::video_preview(&source, &out, cancel)
+    } else {
+        theme_preview::gif_preview(&source, &out, cancel)
+    };
+    let label = if kind == WallpaperType::Video { "video" } else { "gif" };
+    match made {
         Ok(PreviewOutcome::Copied { bytes, frames }) => {
-            tracing::info!(kind = %"gif", bytes, frames, "theme preview");
+            tracing::info!(kind = %label, bytes, frames, "theme preview");
             Ok(())
         }
         Ok(PreviewOutcome::Encoded {
@@ -780,11 +793,15 @@ fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(),
             frames,
             halvings,
         }) => {
-            tracing::info!(kind = %"gif", bytes, frames, halvings, "theme preview");
+            tracing::info!(kind = %label, bytes, frames, halvings, "theme preview");
+            Ok(())
+        }
+        Ok(PreviewOutcome::Video { bytes, frames, fps }) => {
+            tracing::info!(kind = %label, bytes, frames, fps, "theme preview");
             Ok(())
         }
         Ok(PreviewOutcome::Default(reason)) => {
-            tracing::info!(kind = %"gif", ?reason, "theme preview is the default");
+            tracing::info!(kind = %label, ?reason, "theme preview is the default");
             Ok(())
         }
         Err(PreviewError::Cancelled) => Err(CreateEnd::Cancelled),
@@ -795,7 +812,7 @@ fn gif_preview_of(staging: &Path, name: &str, cancel: &AtomicBool) -> Result<(),
     }
 }
 
-/// Writes `Thumbnail.jpg` of a Gif theme: the shell's thumbnail of `source` as a JPEG, or the default picture when the shell
+/// Writes `Thumbnail.jpg` of a Gif or Video theme: the shell's thumbnail of `source` as a JPEG, or the default picture when the shell
 /// has none.
 fn shell_cover(staging: &Path, source: &Path, shell: &Shell) -> Result<(), CreateFailure> {
     let made = shell(source).and_then(|picture| theme_preview::cover_jpeg(&picture));
@@ -814,8 +831,9 @@ fn shell_cover(staging: &Path, source: &Path, shell: &Shell) -> Result<(), Creat
 /// Creates one theme in `library`: the fields are checked again, the theme is built in `<key>.tmp` (the picked cover and
 /// preview copied as `t_<name>` and `p_<name>`, or the legacy defaults), `SucroseInfo.json` is written as the C# dialog writes
 /// it, the library's own check runs on the staged folder and the folder gets its final name. Every failure removes the staging
-/// folder. Url, YouTube and Gif themes; the other three types arrive with the plans that need a file for them. A Gif theme's
-/// source is copied as `s_<name>`, its cover is the shell's thumbnail of it and its preview a smaller copy of the GIF (D-26).
+/// folder. Url, YouTube, Gif and Video themes; the other two types arrive with the plans that need a file for them. A Gif or
+/// Video theme's source is copied as `s_<name>`, its cover is the shell's thumbnail of it and its preview a smaller copy of the
+/// GIF or a short GIF of the video (D-26).
 /// Returns the theme's folder name.
 fn create_theme(
     view: &CreateThemeView,
@@ -828,7 +846,7 @@ fn create_theme(
 ) -> Result<String, CreateEnd> {
     if !matches!(
         view.kind,
-        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif
+        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif | WallpaperType::Video
     ) {
         return Err(CreateFailure::Invalid(FieldError::Source).into());
     }
@@ -847,9 +865,14 @@ fn create_theme(
         source: view.source.clone(),
     };
     validate_fields(&fields, view.kind).map_err(CreateFailure::Invalid)?;
-    // A Gif theme's source is a file: a regular file with the GIF extension (the legacy dialog's rule), copied as `s_<name>`.
-    let gif = (view.kind == WallpaperType::Gif)
-        .then(|| check_pick(&view.source, "s_", &GIF_EXTENSIONS).map(|name| (view.source.as_str(), name)))
+    // A Gif or Video theme's source is a file: a regular file with the extension of its type (the legacy dialog's rule),
+    // copied as `s_<name>`.
+    let extensions: &[&str] = match view.kind {
+        WallpaperType::Gif => &GIF_EXTENSIONS,
+        _ => &VIDEO_EXTENSIONS,
+    };
+    let gif = matches!(view.kind, WallpaperType::Gif | WallpaperType::Video)
+        .then(|| check_pick(&view.source, "s_", extensions).map(|name| (view.source.as_str(), name)))
         .transpose()?;
     let cover = view
         .thumbnail
@@ -901,8 +924,9 @@ fn create_theme(
         }
         None => {
             match &gif {
-                // D-26: the preview of a Gif theme is a smaller copy of its GIF (the staged copy, which this worker owns).
-                Some((_, name)) => gif_preview_of(&staging.path, name, cancel)?,
+                // D-26: the preview of a Gif theme is a smaller copy of its GIF, of a Video theme a short GIF of the video
+                // (the staged copy, which this worker owns).
+                Some((_, name)) => generated_preview_of(view.kind, &staging.path, name, cancel)?,
                 None => write_default(&staging.path, DEFAULT_PREVIEW_NAME, DEFAULT_PREVIEW)?,
             }
             DEFAULT_PREVIEW_NAME.to_owned()
@@ -1833,7 +1857,7 @@ mod tests {
                 },
                 FieldError::YouTube,
             ),
-            (|v| v.kind = WallpaperType::Video, FieldError::Source),
+            (|v| v.kind = WallpaperType::Web, FieldError::Source),
         ];
         for (change, field) in cases {
             let mut view = url_view();
@@ -2177,6 +2201,107 @@ mod tests {
             [CreateStageView::Failed(CreateFailure::Access)]
         );
         assert_eq!(folders(&library), before, "nothing was written");
+    }
+
+    /// A valid Video theme request for the file at `source`.
+    fn video_view(source: &Path) -> CreateThemeView {
+        let mut view = url_view();
+        view.kind = WallpaperType::Video;
+        view.source = source.to_string_lossy().into_owned();
+        view
+    }
+
+    #[test]
+    fn theme_ops_create_video_copies_the_source_and_falls_back_for_a_file_that_is_no_video() {
+        let scratch = Scratch::new("create-video");
+        let library = scratch.path("Library");
+        // Any case of any of the thirteen extensions is a Video source; these bytes are no video, so the preview is the default.
+        let source = scratch.path("My Clip.MPEG4");
+        fs::write(&source, b"not a video").expect("a clip");
+        let expected = source.clone();
+        let shell = move |path: &Path| {
+            assert_eq!(path, expected, "the shell is asked about the picked file");
+            Some(Thumbnail {
+                width: 8,
+                height: 4,
+                rgba: [200_u8, 20, 20, 255].repeat(32),
+            })
+        };
+
+        let stages = run_create_with(&video_view(&source), &library, &|| false, &shell);
+
+        let folder = created_folder(&stages);
+        let theme = library.join(&folder);
+        assert_eq!(
+            fs::read(theme.join("s_My Clip.MPEG4")).expect("the source copy"),
+            b"not a video"
+        );
+        let cover = fs::read(theme.join("Thumbnail.jpg")).expect("the cover");
+        assert_eq!(&cover[..3], &[0xFF, 0xD8, 0xFF], "the shell's picture as a JPEG");
+        assert_ne!(cover, DEFAULT_SHELL_COVER);
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            DEFAULT_PREVIEW,
+            "a file that is no video gets the default preview and is still a theme"
+        );
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(info.kind, WallpaperType::Video);
+        assert_eq!(info.source, "s_My Clip.MPEG4");
+        assert!(check_theme(&theme, &app_version()).is_ok(), "the library accepts it");
+        assert_eq!(folders(&library), [folder], "no .tmp is left");
+
+        // Without a shell thumbnail the cover is the default picture; a picked preview wins over the generated one.
+        let picked = scratch.path("moving.gif");
+        fs::write(&picked, b"preview bytes").expect("a preview");
+        let mut view = video_view(&source);
+        view.preview = Some(picked.to_string_lossy().into_owned());
+        let theme = library.join(created_folder(&run_create(&view, &library)));
+        assert_eq!(
+            fs::read(theme.join("Thumbnail.jpg")).expect("the cover"),
+            DEFAULT_SHELL_COVER
+        );
+        assert_eq!(
+            fs::read(theme.join("p_moving.gif")).expect("the preview"),
+            b"preview bytes"
+        );
+
+        // The source rule: the video extensions only, an existing regular file, and nothing is written for a refusal.
+        let before = folders(&library);
+        let gif = scratch.path("picture.gif");
+        fs::write(&gif, b"gif").expect("a gif");
+        for refused in [gif, scratch.path("missing.mp4"), scratch.0.clone()] {
+            assert_eq!(
+                run_create(&video_view(&refused), &library),
+                [CreateStageView::Failed(CreateFailure::Access)],
+                "{refused:?}"
+            );
+        }
+        assert_eq!(folders(&library), before, "nothing was written");
+    }
+
+    #[test]
+    fn theme_ops_create_video_stopped_before_it_begins_makes_nothing() {
+        let scratch = Scratch::new("create-video-cancel");
+        let library = scratch.path("Library");
+        let source = scratch.path("clip.mp4");
+        fs::write(&source, b"x").expect("a clip");
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("writable").push(event);
+
+        create_files(
+            &video_view(&source),
+            &library,
+            &report,
+            &|| false,
+            &|_| None,
+            &AtomicBool::new(true),
+        );
+
+        assert_eq!(
+            events.into_inner().expect("readable"),
+            [PortalEvent::CreateProgress(CreateStageView::Cancelled)]
+        );
+        assert!(!library.exists(), "not even the library folder is made");
     }
 
     /// A worker whose answers are collected; `shell` gives the OS thumbnail.

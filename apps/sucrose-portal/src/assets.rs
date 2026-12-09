@@ -113,6 +113,7 @@ gpui_kit::assets::icon_assets!(
         User,
         Users,
         Utensils,
+        Video,
         Volume,
         Volume1,
         Volume2,

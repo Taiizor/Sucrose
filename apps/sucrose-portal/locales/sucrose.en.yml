@@ -295,6 +295,7 @@
 "Portal.ThemeCreate.Error.Source": "Choose a file first."
 "Portal.ThemeCreate.PreviewNote.Default": "Sucrose will use its default preview."
 "Portal.ThemeCreate.PreviewNote.Gif": "Sucrose will make a smaller copy of the GIF."
+"Portal.ThemeCreate.PreviewNote.Video": "Sucrose will make a short preview from the video."
 "Portal.ThemeCreate.CoverNote": "No cover chosen: Sucrose will use a picture from the file, or its default cover."
 "Portal.ThemeCreate.Created": "%{title} was added to your library."
 "Portal.ThemeCreate.CreatedStarted": "%{title} was added to your library and is now your wallpaper."

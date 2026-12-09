@@ -13,6 +13,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod engine;
+pub mod frames;
 pub mod output;
 pub mod player;
 pub mod vblank;

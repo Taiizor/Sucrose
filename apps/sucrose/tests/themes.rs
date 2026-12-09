@@ -1,5 +1,5 @@
 //! Theme operations through a running service (Round C, THEM-01, THEM-03, THEM-04, D-27): the delete of a theme from the library,
-//! the import of `.zip` themes and the creation of Url, YouTube and Gif themes.
+//! the import of `.zip` themes and the creation of Url, YouTube, Gif and Video themes.
 //!
 //! Every test starts the real `sucrose` binary on a scratch data folder under the target directory and ends it when the test ends
 //! (the service is killed when its handle drops). The recycle bin is not faked in a running service, so only the one ignored
@@ -10,6 +10,7 @@ mod common;
 
 use std::{
     fs,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -254,6 +255,77 @@ fn themes_create_a_gif_theme_through_the_service() {
     let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Gif"), 10);
     assert!(log.contains("theme preview kind=gif"), "{log}");
     assert!(log.contains("theme cover source="), "{log}");
+}
+
+/// The tone video of `cargo xtask synth-library --media-fixtures`: `SUCROSE_TEST_VIDEO`, else the folder under `target/` the verify of
+/// 05-45 makes. Panics when neither exists, so a missing fixture is a failure and not a skipped proof.
+fn tone_video() -> PathBuf {
+    if let Some(path) = std::env::var_os("SUCROSE_TEST_VIDEO") {
+        return PathBuf::from(path);
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/preview-fixtures/Library/tone-video/tone.avi");
+    assert!(
+        path.is_file(),
+        "the tone fixture is missing: run `cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force` or set SUCROSE_TEST_VIDEO"
+    );
+    path
+}
+
+#[test]
+fn themes_create_a_video_theme_through_the_service() {
+    const NAME: &str = "themes_create_a_video_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let tone = tone_video();
+    let service = service("themes-create-video");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    // The fixture copied into the service's own scratch folder: the theme is made from that copy.
+    let source = service.dir.join("Tone Clip.avi");
+    fs::copy(&tone, &source).expect("the video source");
+
+    let stages = create(
+        &mut portal,
+        create_view(WallpaperType::Video, &source.to_string_lossy()),
+    );
+
+    let [
+        CreateStageView::Copying,
+        CreateStageView::Preview,
+        CreateStageView::Cover,
+        CreateStageView::Writing,
+        CreateStageView::Done { folder },
+    ] = stages.as_slice()
+    else {
+        panic!("the four stages in order, then Done: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+    let info = read_info(&theme).expect("the created theme parses");
+    assert_eq!(info.kind, WallpaperType::Video);
+    assert_eq!(info.source, "s_Tone Clip.avi");
+    assert_eq!(
+        fs::read(theme.join(&info.source)).expect("the copy"),
+        fs::read(&source).expect("the source")
+    );
+    let cover = fs::read(theme.join("Thumbnail.jpg")).expect("the cover");
+    assert_eq!(
+        &cover[..3],
+        &[0xFF, 0xD8, 0xFF],
+        "a JPEG, from the shell or the default"
+    );
+    let preview = fs::read(theme.join("Preview.gif")).expect("the preview");
+    assert_eq!(&preview[..3], b"GIF");
+    let default =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/theme/Preview.gif")).expect("the default");
+    if cfg!(windows) {
+        assert_ne!(preview, default, "the preview is made from the video, not the default");
+        assert!(preview.len() as u64 <= 1_572_864, "{} bytes", preview.len());
+    }
+    let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Video"), 10);
+    if cfg!(windows) {
+        assert!(log.contains("theme preview kind=video"), "{log}");
+        assert!(!log.contains("theme preview is the default"), "{log}");
+    }
 }
 
 #[test]
