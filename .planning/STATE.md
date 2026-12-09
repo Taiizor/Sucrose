@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-50-PLAN.md
-last_updated: "2026-12-09T03:36:21.622Z"
+stopped_at: Completed 05-51-PLAN.md
+last_updated: "2026-12-09T11:08:27.519Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 05 execution started
-state_head: ec7115eec48c2ecf7fa4e1ed6c654aff417e66fd
+state_head: 417aa385e66042ec31f240dcdbf7ec29a20097ce
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 224
-  completed_plans: 220
+  completed_plans: 221
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 51 of 54
+Plan: 52 of 54
 Status: Executing Round C (themes, 05-38..05-54) one plan at a time on the main tree; Rounds A, B and the gap round 05-34..05-37 are done; phase verification waits for Round F (05-CONTEXT D-01)
 Last activity: 2026-12-08 — `/gsd-execute-phase 5` started Round C (05-38 first)
 Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -276,6 +276,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P48 | 22 min | 2 tasks | 40 files |
 | Phase 05 P49 | 28 min | 2 tasks | 43 files |
 | Phase 05 P50 | 22 min | 2 tasks | 10 files |
+| Phase 05 P51 | 41 min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -623,6 +624,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-49: the Share dialog's StoreRefresh answer goes to the dialog first and to the store page only when it is on screen
 - [Phase 05]: 05-50: the library page takes no file drop while a dialog is open (modal); the Theme Import dialog takes drops on its own box while it runs
 - [Phase 05]: 05-50: only an http or https address (legacy IsUrl) is taken from a dropped .url file; the first URL= line decides
+- [Phase 05]: D-061: gpui-pre-windows 0.3.16 as a second crate in the Taiizor/gpui-pre repository at one rev with gpui-pre (6043e558), so a link dragged from a browser reaches Create Theme
 
 ### Pending Todos
 
@@ -717,6 +719,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T03:36:07.460Z
-Stopped at: Completed 05-50-PLAN.md
+Last session: 2026-12-09T11:08:12.977Z
+Stopped at: Completed 05-51-PLAN.md
 Resume file: None
