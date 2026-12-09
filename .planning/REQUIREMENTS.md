@@ -106,7 +106,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **LIB-04**: The library is paginated with an adaptive layout (margin, max per row)
 - [ ] **LIB-05**: A theme card offers use, review, customize, add/remove from cycling, find, share, delete (with confirmation) and edit
 - [x] **LIB-06**: Theme cards show hover previews, optionally hiding details while previewing
-- [ ] **LIB-07**: User can drag and drop files, `.url` files, archives and URLs onto the library
+- [x] **LIB-07**: User can drag and drop files, `.url` files, archives and URLs onto the library
 - [x] **LIB-08**: Themes made for an incompatible version are handled as in the legacy app
 - [x] **LIB-09**: User can change the library location and move the existing themes
 
@@ -120,10 +120,10 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Themes (`portal.md` §5)
 
-- [ ] **THEM-01**: User can create themes of all six types with thumbnail, preview, metadata, tags and arguments (shell thumbnail on Windows, ffmpeg-free elsewhere) without a whole parent folder being copied by accident
-- [ ] **THEM-02**: User can edit a theme, including per-language title and description
-- [ ] **THEM-03**: User can review and delete a theme
-- [ ] **THEM-04**: User can import a `.zip` theme, validated with the `CompatibilityType` codes
+- [x] **THEM-01**: User can create themes of all six types with thumbnail, preview, metadata, tags and arguments (shell thumbnail on Windows, ffmpeg-free elsewhere) without a whole parent folder being copied by accident
+- [x] **THEM-02**: User can edit a theme, including per-language title and description
+- [x] **THEM-03**: User can review and delete a theme
+- [x] **THEM-04**: User can import a `.zip` theme, validated with the `CompatibilityType` codes
 - [ ] **THEM-05**: User can export a theme and publish it to the store within the legacy limits
 
 ### Portal UI (`portal.md` §1, §4, §6)
@@ -160,7 +160,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **FMT-01**: Legacy `Setting/*.json` files (14 files, `Properties` wrapper, enums by name) migrate to the new settings format on first run, `Donate.json` (D-023) and the documented exclusions excluded, proven with fixtures
 - [x] **FMT-02**: `SucroseInfo.json` is read and written compatibly, proven with fixtures from real themes
 - [x] **FMT-03**: `SucroseProperties.json` and `SucroseCompatible.json` are read and written compatibly, proven with fixtures
-- [ ] **FMT-04**: Theme archives are validated with the legacy rules (`formats.md` §3)
+- [x] **FMT-04**: Theme archives are validated with the legacy rules (`formats.md` §3)
 - [x] **FMT-05**: The store protocol and cache layout stay compatible (D-022, `formats.md` §4)
 - [x] **FMT-06**: The data folder layout (`Setting`, `Log`, `Cache`, `Library`, `Showcase`) and 25-character theme folder names stay the same (`formats.md` §2)
 - [x] **FMT-07**: The web wallpaper JavaScript API stays compatible (`engines.md` §6), proven with fixture pages
@@ -294,7 +294,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | LIB-04 | Phase 3 | Complete |
 | LIB-05 | Phase 5 | Pending |
 | LIB-06 | Phase 3 | Complete |
-| LIB-07 | Phase 5 | Pending |
+| LIB-07 | Phase 5 | Complete |
 | LIB-08 | Phase 3 | Complete |
 | LIB-09 | Phase 3 | Complete |
 | STOR-01 | Phase 5 | Complete |
@@ -302,10 +302,10 @@ Which phases cover which requirements. Filled during roadmap creation.
 | STOR-03 | Phase 5 | Complete |
 | STOR-04 | Phase 5 | Complete |
 | STOR-05 | Phase 5 | Complete |
-| THEM-01 | Phase 5 | Pending |
-| THEM-02 | Phase 5 | Pending |
-| THEM-03 | Phase 5 | Pending |
-| THEM-04 | Phase 5 | Pending |
+| THEM-01 | Phase 5 | Complete |
+| THEM-02 | Phase 5 | Complete |
+| THEM-03 | Phase 5 | Complete |
+| THEM-04 | Phase 5 | Complete |
 | THEM-05 | Phase 5 | Pending |
 | UI-01 | Phase 3 | Complete |
 | UI-02 | Phase 3 | Complete |
@@ -330,7 +330,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | FMT-01 | Phase 3 | Complete |
 | FMT-02 | Phase 2 | Complete |
 | FMT-03 | Phase 4 | Complete |
-| FMT-04 | Phase 5 | Pending |
+| FMT-04 | Phase 5 | Complete |
 | FMT-05 | Phase 5 | Complete |
 | FMT-06 | Phase 3 | Complete |
 | FMT-07 | Phase 4 | Complete |
