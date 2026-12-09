@@ -916,13 +916,29 @@ fn driver_service(name: &str) -> TestService {
     )
 }
 
-/// Says that a driver finished and waits for the theme worker to end after its idle time, so a measurement that runs beside it
-/// sees the service go back to rest (05-54 reads `theme worker stopped` after `measure driver done`).
+/// Seconds a driver lets the service rest before its work: the measurement beside it reads the service's level before the work.
+const REST_BEFORE_SECS: u64 = 10;
+
+/// Seconds a driver keeps the service alive after `theme worker stopped`: the service is killed when the test ends, so without
+/// this window a measurement beside the driver could never read the level after the worker is gone.
+const REST_AFTER_SECS: u64 = 40;
+
+/// Says what the driver is waiting for and sleeps `seconds`, so a measurement that runs beside it samples the service at rest.
+#[allow(clippy::print_stderr)]
+fn driver_rest(when: &str, seconds: u64) {
+    eprintln!("measure driver resting {when} {seconds}s");
+    std::thread::sleep(Duration::from_secs(seconds));
+}
+
+/// Says that a driver finished, waits for the theme worker to end after its idle time and then keeps the service alive for
+/// `REST_AFTER_SECS`, so a measurement that runs beside it sees the service go back to rest (05-54 reads `theme worker stopped`
+/// after `measure driver done`, and the samples after it).
 #[allow(clippy::print_stderr)]
 fn driver_done(service: &TestService, what: &str) {
     eprintln!("measure driver done {what}");
     wait_for_service_log(service, "theme worker stopped", 60);
     eprintln!("measure driver rested");
+    driver_rest("after the worker stopped", REST_AFTER_SECS);
 }
 
 /// A Video create with the generated preview from the tone fixture, for the measurements of 05-54 (M1): ignored, so no CI run
@@ -937,6 +953,7 @@ fn themes_measure_create_video() {
     let tone = tone_video();
     let service = driver_service("create-video");
     let (mut portal, _) = PortalClient::hello(&service, None);
+    driver_rest("before the create", REST_BEFORE_SECS);
     let source = service.dir.join("Tone Clip.avi");
     fs::copy(&tone, &source).expect("the video source");
 
@@ -1024,6 +1041,7 @@ fn themes_measure_import_large() {
     }
     let service = driver_service("import-large");
     let (mut portal, _) = PortalClient::hello(&service, None);
+    driver_rest("before the import", REST_BEFORE_SECS);
 
     let started = Instant::now();
     let events = import_within(
