@@ -224,6 +224,11 @@ jobs:
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         shell: bash
         run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+      # The video tests (apps/sucrose/tests/themes.rs, crates/sucrose-engine-mf/tests/frames.rs) read the tone video that
+      # synth-library writes and fail when it is missing, so the Windows legs make it before the tests (05-45).
+      - name: Make the tone video fixture
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.test-build.outcome == 'success' }}
+        run: cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         run: cargo test --workspace ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
