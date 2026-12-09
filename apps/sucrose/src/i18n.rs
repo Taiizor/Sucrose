@@ -143,6 +143,8 @@ mod tests {
         "Service.Tooltip.Fallback",
         "Service.Tooltip.Rule",
         "Service.Tooltip.OpenFailed",
+        "Portal.TrayIcon.ServiceNotice",
+        "Portal.TrayIcon.RendererNotice",
         "Service.Reason.NoMonitor",
         "Service.Reason.NothingPlaced",
         "Service.Reason.WallpaperRemoved",

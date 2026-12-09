@@ -196,6 +196,9 @@ pub enum LoopEvent {
     Session(SessionEvent),
     /// The OS reported that the PC goes to sleep or woke up, see [`LoopSignals::watch_power`].
     Power(PowerEvent),
+    /// The OS ends the session (shutdown, restart or log off) and the process is ended right after this event is handled: the
+    /// last chance to remove what only a running process should leave behind. A cancelled end is no event.
+    EndSession,
 }
 
 /// A change of the user's session, as the OS announces it.

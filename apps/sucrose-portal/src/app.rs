@@ -1039,6 +1039,14 @@ impl PortalApp {
                 PortalEvent::System(result) => {
                     tracing::debug!(action = ?result.action, outcome = ?result.outcome, "the service sent a system result");
                 }
+                // The notices the service keeps (SVC-05, D-31); the banners that show them come with the next task.
+                PortalEvent::Notices(notices) => {
+                    tracing::debug!(
+                        service = notices.service.is_some(),
+                        monitors = notices.monitors.len(),
+                        "the service sent the notices"
+                    );
+                }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {
                     tracing::debug!(?stage, "the service sent a publish stage");

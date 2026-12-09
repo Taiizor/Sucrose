@@ -22,6 +22,7 @@ mod library_ops;
 mod lifecycle;
 mod logs;
 mod modules;
+mod notices;
 mod os_wallpaper;
 mod placement;
 mod portal_link;

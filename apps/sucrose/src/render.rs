@@ -524,9 +524,12 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         }
         // The service watches the monitors and the shell; a renderer learns about both through its own surface.
         // The service owns the session and power rules; a renderer never registers for them.
-        LoopEvent::DisplayChanged | LoopEvent::ShellRestarted | LoopEvent::Session(_) | LoopEvent::Power(_) => {
-            Flow::Continue
-        }
+        // The OS ends the session: the service leaves nothing to clean up for a renderer, which ends with it.
+        LoopEvent::DisplayChanged
+        | LoopEvent::ShellRestarted
+        | LoopEvent::Session(_)
+        | LoopEvent::Power(_)
+        | LoopEvent::EndSession => Flow::Continue,
     });
     let surface_lost = surface.destroyed_externally();
     // Read before the engine is dropped: why a running engine can no longer show its wallpaper, when it knows.

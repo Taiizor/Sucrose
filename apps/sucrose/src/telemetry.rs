@@ -71,9 +71,18 @@ const ANALYTIC_REJECTIONS: u32 = 3;
 const MIN_INTERVAL_SECONDS: u32 = 120;
 const MAX_INTERVAL_SECONDS: u32 = 149;
 
-/// The address every write of the module goes to. One place, so a later plan can point a crash-test build somewhere else (05-62).
+/// The address every write of the module goes to. One place: the default build writes to Soferity; the `crash-test` feature
+/// (verification only, built into `target/crash-test`) points the writes at the closed local address `https://127.0.0.1:9`, so
+/// every send attempt fails locally and nothing reaches a server (SVC-05, D-31, 05-62).
 pub const fn writes_base() -> &'static str {
-    sucrose_store::SOFERITY
+    #[cfg(feature = "crash-test")]
+    {
+        "https://127.0.0.1:9"
+    }
+    #[cfg(not(feature = "crash-test"))]
+    {
+        sucrose_store::SOFERITY
+    }
 }
 
 /// The writes the module makes; the seam the tests fake.
@@ -800,6 +809,18 @@ mod tests {
         settings.general.telemetry_data = statistics;
         settings.general.installation_id = ID.to_owned();
         settings
+    }
+
+    #[test]
+    #[cfg(not(feature = "crash-test"))]
+    fn the_default_build_writes_to_soferity() {
+        assert_eq!(writes_base(), sucrose_store::SOFERITY);
+    }
+
+    #[test]
+    #[cfg(feature = "crash-test")]
+    fn the_crash_test_build_writes_to_the_closed_local_address() {
+        assert_eq!(writes_base(), "https://127.0.0.1:9");
     }
 
     #[test]

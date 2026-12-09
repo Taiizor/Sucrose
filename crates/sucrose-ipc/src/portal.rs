@@ -355,6 +355,39 @@ pub enum PortalRequest {
     /// Delete the log files of the `Log` folder except those the running Sucrose processes write now (Round D, SVC-07): the answer
     /// is a [`PortalEvent::System`] with the bytes freed. Appended after [`PortalRequest::CreateLogBundle`].
     ClearLogs,
+    /// Dismiss Notice (Round D, SVC-05, D-31): the notice of this kind is cleared and the tray tooltip loses its line; the service answers
+    /// with [`PortalEvent::Notices`]. Dismissing the renderer notice dismisses every monitor of it. Appended after
+    /// [`PortalRequest::ClearLogs`].
+    DismissNotice(NoticeKindView),
+    /// Start Wallpaper Again (Round D, SVC-05, D-31): the wallpaper of every monitor of the renderer notice is started with a fresh
+    /// restart budget and the renderer notice is cleared; the service answers with [`PortalEvent::Notices`]. Appended after
+    /// [`PortalRequest::DismissNotice`].
+    StartWallpaperAgain,
+}
+
+/// Which notice a [`PortalRequest::DismissNotice`] clears.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKindView {
+    /// The service stopped unexpectedly and was started again.
+    Service,
+    /// A renderer used up its restart budget.
+    Renderer,
+}
+
+/// The service crash notice (D-31): the service did not end cleanly last time.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceNoticeView {
+    /// Whether a crash report of the service was saved after the last run began (it exists only with error reporting on).
+    pub report_saved: bool,
+}
+
+/// The notices the service keeps until the user dismisses them (Round D, SVC-05, D-31).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct NoticesView {
+    /// The service crash notice, while one is pending.
+    pub service: Option<ServiceNoticeView>,
+    /// The monitors whose renderer used up its restart budget (3 crashes in 60 s), in the order they gave up; empty when none did.
+    pub monitors: Vec<String>,
 }
 
 /// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
@@ -535,6 +568,8 @@ impl PortalRequest {
             Self::NewInstallationId => "NewInstallationId",
             Self::CreateLogBundle { .. } => "CreateLogBundle",
             Self::ClearLogs => "ClearLogs",
+            Self::DismissNotice(..) => "DismissNotice",
+            Self::StartWallpaperAgain => "StartWallpaperAgain",
         }
     }
 }
@@ -776,6 +811,9 @@ pub enum PortalEvent {
     /// How a job of the service's system worker ended (Round D, SVC-07): the log bundle and Clear Logs, the System page actions of
     /// the later plans. Appended after [`PortalEvent::Settings`].
     System(SystemResultView),
+    /// The notices the service keeps (Round D, SVC-05, D-31): sent after the Welcome and whenever they change (a notice is added,
+    /// dismissed or answered by Start Wallpaper Again). Appended after [`PortalEvent::System`].
+    Notices(NoticesView),
 }
 
 /// What a [`PortalEvent::System`] answers.
@@ -4018,6 +4056,40 @@ mod tests {
             PortalEvent::System(SystemResultView {
                 action: SystemActionView::LogBundle,
                 outcome: SystemOutcomeView::Failed(SystemFailureView::Other),
+            }),
+        ];
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn round_d_notice_messages_round_trip() {
+        let requests = [
+            PortalRequest::DismissNotice(NoticeKindView::Service),
+            PortalRequest::DismissNotice(NoticeKindView::Renderer),
+            PortalRequest::StartWallpaperAgain,
+        ];
+        for request in requests {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        assert_eq!(
+            PortalRequest::DismissNotice(NoticeKindView::Service).kind(),
+            "DismissNotice"
+        );
+        assert_eq!(PortalRequest::StartWallpaperAgain.kind(), "StartWallpaperAgain");
+
+        let events = [
+            PortalEvent::Notices(NoticesView::default()),
+            PortalEvent::Notices(NoticesView {
+                service: Some(ServiceNoticeView { report_saved: true }),
+                monitors: vec!["DISPLAY1".to_owned(), "DISPLAY2".to_owned()],
+            }),
+            PortalEvent::Notices(NoticesView {
+                service: Some(ServiceNoticeView { report_saved: false }),
+                monitors: Vec::new(),
             }),
         ];
         for event in events {

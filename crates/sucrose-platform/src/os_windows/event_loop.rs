@@ -27,9 +27,10 @@ use windows::{
             KillTimer, MSG, MSGFLT_ALLOW, MsgWaitForMultipleObjects, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
             PBT_APMSUSPEND, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW,
             RegisterWindowMessageW, SPI_SETWORKAREA, SetTimer, TranslateMessage, WM_APP, WM_DISPLAYCHANGE,
-            WM_DPICHANGED, WM_INPUT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
-            WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
-            WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK,
+            WM_DPICHANGED, WM_ENDSESSION, WM_INPUT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
+            WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON,
+            WTS_SESSION_UNLOCK,
         },
     },
     core::{HRESULT, PCWSTR, w},
@@ -147,6 +148,9 @@ unsafe extern "system" fn loop_proc(hwnd: HWND, message: u32, wparam: WPARAM, lp
         WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => Some((LoopEvent::DisplayChanged, true)),
         WM_TIMER => Some((LoopEvent::Timer(wparam.0 as u32), false)),
         WM_WTSSESSION_CHANGE => session_event(wparam.0 as u32).map(|event| (LoopEvent::Session(event), true)),
+        // `wParam` is nonzero when the session really ends (zero: a shutdown that was cancelled). The queue is drained after this
+        // sent message, so the handler runs before the OS ends the process.
+        WM_ENDSESSION if wparam.0 != 0 => Some((LoopEvent::EndSession, true)),
         _ if taskbar_created != 0 && message == taskbar_created => Some((LoopEvent::ShellRestarted, true)),
         _ => None,
     };
@@ -653,6 +657,38 @@ mod tests {
                 SessionEvent::Unlocked,
             ]
         );
+    }
+
+    #[test]
+    fn a_posted_end_of_session_arrives_as_the_end_session_event_and_a_cancelled_one_does_not() {
+        let seen = Cell::new(0_usize);
+        let (_, events) = run_after_send(
+            |event| {
+                if matches!(event, LoopEvent::EndSession) {
+                    seen.set(seen.get() + 1);
+                }
+                seen.get() == 1
+            },
+            |hwnd| {
+                for ending in [0_usize, 1] {
+                    // SAFETY: a plain handle and integers; PostMessageW validates the handle. The message goes to the hidden loop
+                    // window of this test only: no session ends.
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(hwnd as *mut c_void)),
+                            WM_ENDSESSION,
+                            WPARAM(ending),
+                            LPARAM(0),
+                        )
+                    };
+                }
+            },
+        );
+        let ends = events
+            .iter()
+            .filter(|(_, event)| matches!(event, LoopEvent::EndSession))
+            .count();
+        assert_eq!(ends, 1, "only the end that was not cancelled is an event");
     }
 
     #[test]

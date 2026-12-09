@@ -33,5 +33,11 @@ sysinfo = { workspace = true }
 tracing = { workspace = true }
 zip = { workspace = true }
 
+# Verification only (SVC-05, D-31): the writes of the telemetry module (Online, Analytic, Exception) go to the closed local address
+# https://127.0.0.1:9 instead of Soferity, so a crash-test build with reporting on writes its report and every send fails locally.
+# Off by default; no CI job and no release build turns it on, the one run of plan 05-75 builds it into target/crash-test.
+[features]
+crash-test = []
+
 [lints]
 workspace = true

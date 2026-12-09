@@ -36,7 +36,7 @@ use sucrose_ipc::{
     portal::{
         CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, ExportOutcome, Launch,
         LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
-        PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
+        NoticesView, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
         PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode,
         StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, UseOutcome, UseRefusal,
     },
@@ -74,6 +74,7 @@ use crate::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
         tray_action,
     },
+    notices::{self, Marker, Notices},
     os_wallpaper::{self, Driver as OsPicture, Hold, PlanTarget, Wanted as OsPictureWanted},
     placement::{self, Placement, PlacementAction, SPAN_TARGET, Target},
     portal_link::{
@@ -1445,11 +1446,13 @@ fn rule_tooltip(action: PerformanceType, condition: RuleCondition) -> String {
 }
 
 /// The tooltip the tray shows: the rule that holds the wallpaper, else the status.
+/// While a notice waits (SVC-05, D-31) its line follows after " · ", unless both would not fit: the rule line is never cut for it.
 fn tray_tooltip(status: &Status, rule: ActiveRule) -> String {
-    match rule {
+    let base = match rule {
         Some((condition, action)) => rule_tooltip(action, condition),
         None => status.tooltip(),
-    }
+    };
+    notices::tooltip_with_notice(&base, notices::shown_line().as_deref())
 }
 
 /// The icon the tray shows: grey while a rule holds the wallpaper.
@@ -2317,6 +2320,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         dpi = ?awareness,
         "service started"
     );
+    // The start marker (SVC-05, D-31): written here, once this process is the one service (a second `sucrose` returned above), and
+    // removed at a clean exit and when the OS ends the session. One that is still there says the last run did not end cleanly.
+    let (mut marker, service_notice) = match sucrose_core::paths::data_dir() {
+        Some(dir) => {
+            let (marker, notice) = Marker::begin(&dir, sucrose_core::crash_report::report_dir().as_deref());
+            (Some(marker), notice)
+        }
+        None => (None, None),
+    };
+    // What waits for the user; the tray tooltip reads its line from here on (`notices::shown_line`).
+    let mut notices = Notices::new(service_notice);
+    // The notice line the tray shows now, and the notices the Portal was told, so that only a change is shown or sent.
+    let mut tray_notice_line = notices::shown_line();
+    let mut last_notices = NoticesView::default();
     // D-20: the C# property caches are copied once before the first wallpaper starts, so that a renderer finds the
     // customizations the user made in the C# app (the property worker would race the first assignment). Later runs find
     // the folder and do nothing.
@@ -2799,6 +2816,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             .slots
                             .monitor_of(exited.slot)
                             .map_or_else(|| format!("slot {}", exited.slot), str::to_owned);
+                        let monitor_for_notice = monitor.clone();
                         let next = status_after_exit(
                             &status,
                             decision,
@@ -2808,6 +2826,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         );
                         if let (Some(next), Decision::GiveUp(_)) = (&next, decision) {
                             tracing::warn!(status = %next.text(), "no wallpaper, the service waits in the tray");
+                        }
+                        // A renderer that crashed three times in a minute gives its monitor a notice that waits for the user (D-31);
+                        // one that lost its surface too often, and a renderer inside its budget, stay silent.
+                        if matches!(decision, Decision::GiveUp(Exhausted::Crashes)) {
+                            notices.add_renderer(exited.slot, &monitor_for_notice);
                         }
                         if let Some(next) = next {
                             status = next;
@@ -2843,8 +2866,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             PortalAdmission::Register => {
                                 // The Welcome carries this state, so it is what the Portal knows.
                                 last_runtime = Some(runtime);
-                                // The engine report follows the Welcome (announced at the end of this pass).
+                                // The engine report follows the Welcome (announced at the end of this pass), and so do the notices.
                                 last_engines = None;
+                                last_notices = NoticesView::default();
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
                                 // What a tray click asked of the Portal that was started for it follows the Welcome.
@@ -3372,6 +3396,17 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     if let Some(answer) = system.submit(job, SystemActionView::LogBundle) {
                                         portals.send(answer);
                                     }
+                                }
+                                // Dismiss Notice (SVC-05, D-31): the notice and its tooltip line go; the end of this pass tells the Portal.
+                                PortalRequest::DismissNotice(kind) => {
+                                    notices.dismiss(kind);
+                                }
+                                // Start Wallpaper Again (SVC-05, D-31): every monitor of the renderer notice gets its renderer back with a
+                                // fresh budget, and the notice is gone.
+                                PortalRequest::StartWallpaperAgain => {
+                                    let slots = notices.take_renderer_slots();
+                                    let started = fleet.restart_stopped(&slots, &supervisor);
+                                    tracing::info!(monitors = slots.len(), started, "Start Wallpaper Again");
                                 }
                                 // Clear Logs (SVC-07): the files of the processes that run now stay.
                                 PortalRequest::ClearLogs => {
@@ -4101,6 +4136,25 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             // Whatever the events changed (a Use, an exit, a first frame, a setting) reaches the Portal once.
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             publish_engines(&mut portals, &mut last_engines, fleet.engine_view(&host.settings().warehouse));
+            // A renderer that plays again (a Use, a new theme, a monitor change) no longer holds its notice; the tray and the Portal
+            // follow what the notices are now (SVC-05, D-31).
+            notices.retain_slots(|slot| fleet.stopped.contains(&slot));
+            let line = notices::shown_line();
+            if line != tray_notice_line {
+                tray_notice_line = line;
+                if let Some(tray) = &tray {
+                    show_tray(tray, &status, fleet.rule());
+                }
+            }
+            publish_notices(&mut portals, &mut last_notices, notices.view());
+            Flow::Continue
+        }
+        LoopEvent::EndSession => {
+            // A shutdown or log off is a session end, not a crash: the next start must not find the marker (SVC-05, D-31).
+            if let Some(marker) = &mut marker {
+                marker.end();
+            }
+            tracing::info!("the OS ends the session");
             Flow::Continue
         }
         LoopEvent::Quit => {
@@ -7696,6 +7750,17 @@ fn publish_engines(portals: &mut PortalRegistry, last: &mut Option<EngineReportV
     true
 }
 
+/// Tells the Portal the notices when they differ from what it was told last (SVC-05, D-31); `true` when they were sent. A Portal that
+/// registers starts from no notices, so the ones that wait reach it right after its Welcome.
+fn publish_notices(portals: &mut PortalRegistry, last: &mut NoticesView, view: NoticesView) -> bool {
+    if *last == view {
+        return false;
+    }
+    portals.send(PortalEvent::Notices(view.clone()));
+    *last = view;
+    true
+}
+
 /// Offers the Portal the current runtime state when it changed since the last offer.
 fn announce_runtime(
     portals: &mut PortalRegistry,
@@ -7981,6 +8046,35 @@ impl Fleet {
 
     /// Starts the renderers that had given up (budget spent, or ended for good) for the theme just selected: an
     /// explicit Use is a new start for them too.
+    /// Start Wallpaper Again (SVC-05, D-31): the renderers of `slots` that gave up are started with a fresh restart budget. Returns how
+    /// many were started; a slot whose monitor is gone, whose renderer runs, or that a rule holds closed is left as it is.
+    fn restart_stopped(&mut self, slots: &[u8], supervisor: &Arc<Supervisor>) -> usize {
+        if self.library_move.is_some() {
+            return 0;
+        }
+        let running = supervisor.slots();
+        let mut started = 0;
+        for &slot in slots {
+            if running.contains(&slot) || self.slots.monitor_of(slot).is_none() || self.rule_closed.is_closed(slot) {
+                continue;
+            }
+            self.budgets.remove(&slot);
+            self.stopped.remove(&slot);
+            self.refresh_working_copies();
+            match supervisor.spawn(slot) {
+                Ok(()) => {
+                    started += 1;
+                    tracing::info!(slot, "a renderer that had given up starts again");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, slot, "cannot start a renderer that had given up");
+                    self.stopped.insert(slot);
+                }
+            }
+        }
+        started
+    }
+
     fn revive_stopped(&mut self, supervisor: &Arc<Supervisor>) {
         let running = supervisor.slots();
         let mut slots: Vec<u8> = self.stopped.iter().copied().collect();

@@ -1456,6 +1456,9 @@ mod tests {
         "Portal.OtherSettingPage.InstallationId",
         // 05-61: the crash dialog (the Watchdog texts are legacy and come translated).
         "Portal.Crash.",
+        // 05-62: the two tray notice lines of the service (the keys of the Portal's banners are under Portal.Crash.).
+        "Portal.TrayIcon.ServiceNotice",
+        "Portal.TrayIcon.RendererNotice",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).
