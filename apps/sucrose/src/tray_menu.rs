@@ -76,6 +76,8 @@ pub enum TrayCommand {
     Customize(Option<String>),
     /// Open this address in the default browser (always an https address built into the binary).
     OpenUrl(&'static str),
+    /// Create Log File: the native save dialog, then the log bundle where the person chose (SVC-07).
+    CreateLogFile,
     /// The exit item.
     Exit,
 }
@@ -141,7 +143,7 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
         tr("Launcher.SettingText"),
         !state.portal_running,
     ));
-    entries.push(item(TrayAction::ReportIssue, tr("Launcher.ReportText"), true));
+    entries.push(report_issue_entry());
     entries.push(TrayEntry::Separator);
     entries.push(item(
         TrayAction::Exit,
@@ -149,6 +151,19 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
         true,
     ));
     entries
+}
+
+/// Report Issue: a submenu (UI-SPEC "Tray menu" item 10) with Create Log File (`Launcher.CreateLogText`, the native save dialog and the
+/// log bundle) and Report an Issue (`Launcher.OpenReportText`, the issue page), enabled always.
+fn report_issue_entry() -> TrayEntry {
+    TrayEntry::Submenu {
+        text: tr("Launcher.ReportText"),
+        enabled: true,
+        items: vec![
+            item(TrayAction::CreateLogFile, tr("Launcher.CreateLogText"), true),
+            item(TrayAction::ReportIssue, tr("Launcher.OpenReportText"), true),
+        ],
+    }
 }
 
 /// How many characters of a theme title the Customize submenu shows, the ellipsis included.
@@ -264,6 +279,7 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
         TrayAction::OpenWallpaper => TrayCommand::OpenWallpaper,
         TrayAction::Customize(slot) => TrayCommand::Customize(customize_target(state, slot)),
         TrayAction::ReportIssue => TrayCommand::OpenUrl(REPORT_ISSUE_URL),
+        TrayAction::CreateLogFile => TrayCommand::CreateLogFile,
         TrayAction::Exit => TrayCommand::Exit,
     }
 }
@@ -313,8 +329,9 @@ mod tests {
                 TrayEntry::Item {
                     action: TrayAction::Customize(_),
                     ..
-                } | TrayEntry::Submenu { .. }
-            )
+                }
+            ) || matches!(entry, TrayEntry::Submenu { items, .. }
+                if items.iter().any(|inner| matches!(inner, TrayEntry::Item { action: TrayAction::Customize(_), .. })))
         })
     }
 
@@ -352,11 +369,16 @@ mod tests {
     }
 
     fn enabled(entries: &[TrayEntry], wanted: TrayAction) -> bool {
-        shape(entries)
-            .into_iter()
-            .flatten()
-            .find(|(action, ..)| *action == wanted)
-            .map(|(_, _, enabled)| enabled)
+        entries
+            .iter()
+            .find_map(|entry| match entry {
+                TrayEntry::Item { action, enabled, .. } if *action == wanted => Some(*enabled),
+                TrayEntry::Submenu { items, .. } => items.iter().find_map(|inner| match inner {
+                    TrayEntry::Item { action, enabled, .. } if *action == wanted => Some(*enabled),
+                    _ => None,
+                }),
+                _ => None,
+            })
             .expect("the item is in the menu")
     }
 
@@ -385,7 +407,7 @@ mod tests {
                 Some((TrayAction::ReloadWallpapers, "Reload Wallpaper".to_owned(), true)),
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
-                Some((TrayAction::ReportIssue, "Report Issue".to_owned(), true)),
+                None, // the Report Issue submenu
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -425,6 +447,7 @@ mod tests {
                 TrayAction::Open,
                 TrayAction::OpenWallpaper,
                 TrayAction::Settings,
+                TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
                 TrayAction::Exit
             ]
@@ -443,7 +466,7 @@ mod tests {
                 Some((TrayAction::Open, "Open Sucrose".to_owned(), true)),
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
-                Some((TrayAction::ReportIssue, "Report Issue".to_owned(), true)),
+                None, // the Report Issue submenu
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -588,6 +611,53 @@ mod tests {
     }
 
     #[test]
+    fn report_issue_is_a_submenu_with_create_log_file_and_report_an_issue() {
+        for portal_running in [false, true] {
+            let menu = build(&TrayState {
+                portal_running,
+                ..state()
+            });
+
+            let entry = menu
+                .iter()
+                .find(|entry| matches!(entry, TrayEntry::Submenu { text, .. } if text == "Report Issue"))
+                .expect("Report Issue is a submenu of the menu");
+            assert!(
+                matches!(entry, TrayEntry::Submenu { enabled: true, .. }),
+                "enabled always"
+            );
+            assert_eq!(
+                submenu_rows(entry),
+                vec![
+                    (TrayAction::CreateLogFile, "Create Log File".to_owned(), true),
+                    (TrayAction::ReportIssue, "Report an Issue".to_owned(), true),
+                ],
+                "two items in that order"
+            );
+        }
+    }
+
+    #[test]
+    fn create_log_file_names_the_bundle_like_the_legacy_tray() {
+        let command = route(TrayAction::CreateLogFile, &state());
+        let stamp = sucrose_platform::LocalStamp {
+            year: 2026,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        };
+
+        assert_eq!(command, TrayCommand::CreateLogFile);
+        assert_eq!(
+            crate::logs::default_bundle_name(stamp),
+            "sucrose_log_20260102_030405.zip",
+            "sucrose_log_yyyyMMdd_HHmmss.zip"
+        );
+    }
+
+    #[test]
     fn report_issue_opens_the_fixed_https_issue_address() {
         let command = route(TrayAction::ReportIssue, &state());
 
@@ -657,7 +727,7 @@ mod tests {
                 Some((TrayAction::Customize(0), "Customize Wallpaper".to_owned(), true)),
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
-                Some((TrayAction::ReportIssue, "Report Issue".to_owned(), true)),
+                None, // the Report Issue submenu
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -708,6 +778,7 @@ mod tests {
                 TrayAction::Customize(0),
                 TrayAction::Customize(1),
                 TrayAction::Settings,
+                TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
                 TrayAction::Exit
             ],

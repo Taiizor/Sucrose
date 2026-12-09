@@ -73,8 +73,11 @@ pub enum TrayAction {
     OpenWallpaper,
     /// Settings: the Portal at the General page.
     Settings,
-    /// Report Issue: the issue page in the default browser.
+    /// Report Issue: the issue page in the default browser (the item of the Report Issue submenu named Report an Issue).
     ReportIssue,
+    /// Create Log File, the other item of the Report Issue submenu: the service opens the native save dialog
+    /// ([`pick_save_path`]) and bundles the logs where the person chooses (SVC-07).
+    CreateLogFile,
     /// The exit item: Close Applications or Exit, by what its label says.
     Exit,
 }
@@ -119,6 +122,16 @@ impl TrayEntry {
                 _ => false,
             })
     }
+}
+
+/// Shows the native save dialog and returns the path the person chose, or `None` when they cancel or the dialog cannot be shown
+/// ([`Capabilities::save_dialog`] is false). `filter` is in the legacy form `Text|*.ext|Text|*.ext` (the Launcher's
+/// `SaveDialogFilter`); the dialog starts in the Desktop folder with `default_name` in the name field, as the legacy dialog did. It
+/// enters a COM apartment of its own and blocks until the person answers, so the caller is a thread made for it, never the service
+/// loop or a UI thread.
+#[must_use]
+pub fn pick_save_path(title: &str, filter: &str, default_name: &str) -> Option<std::path::PathBuf> {
+    imp::pick_save_path(title, filter, default_name)
 }
 
 /// Whether `url` is an address `Platform::open_url` may open: `https://` with a host, and no whitespace or control
@@ -316,6 +329,9 @@ pub struct Capabilities {
     /// Downloads, Program Files and Windows folders. Windows only until Phases 6 and 7 add their own lists; where this is `false`
     /// only a filesystem root and the size and count limits refuse a Web or Application theme's folder (D-002, D-25).
     pub known_folders: bool,
+    /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows only until Phases 6 and 7
+    /// add their own; where this is `false` the item does nothing and says so in the log, never faked (D-002).
+    pub save_dialog: bool,
 }
 
 /// A picture the OS shell made of a file ([`Platform::shell_thumbnail`]): straight (not premultiplied) RGBA, `width * height * 4`

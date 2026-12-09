@@ -18,7 +18,7 @@ use windows::{
 };
 
 /// The path the OS names for the known folder `id`, or none.
-fn folder_path(id: &GUID) -> Option<PathBuf> {
+pub(super) fn folder_path(id: &GUID) -> Option<PathBuf> {
     // SAFETY: `id` is a valid GUID that outlives the call; no access token is passed (the current user's folder); on success the
     // call returns a NUL-terminated wide string that the caller owns and frees once with `CoTaskMemFree` on every path below.
     let text = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;

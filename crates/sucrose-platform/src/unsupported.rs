@@ -113,6 +113,11 @@ impl EventLoop {
     }
 }
 
+/// The native save dialog. Not available on this OS: the person is never asked ([`crate::Capabilities::save_dialog`] is false).
+pub(crate) fn pick_save_path(_title: &str, _filter: &str, _default_name: &str) -> Option<PathBuf> {
+    None
+}
+
 /// The cursor position. Not available on this OS.
 pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     None

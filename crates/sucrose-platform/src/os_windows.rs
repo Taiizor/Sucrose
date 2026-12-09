@@ -21,6 +21,7 @@ mod prereq;
 mod press;
 mod raw_input;
 mod refresh;
+mod save_dialog;
 mod scheduler;
 mod session;
 mod surface;
@@ -84,6 +85,7 @@ pub(crate) use memory::memory_detail;
 pub(crate) use press::{press_lands_on_desktop, primary_button};
 pub(crate) use raw_input::cursor_position;
 pub(crate) use refresh::refresh_desktop;
+pub(crate) use save_dialog::pick_save_path;
 pub use surface::DesktopSurface;
 pub use tray::Tray;
 pub(crate) use userinit::{run_verb, userinit_value};
@@ -115,6 +117,7 @@ impl Platform for Current {
             os_wallpaper: true,
             shell_thumbnail: true,
             known_folders: true,
+            save_dialog: true,
         }
     }
 

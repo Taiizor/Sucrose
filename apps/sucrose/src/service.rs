@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -69,6 +69,7 @@ use crate::{
     keep_awake::{self, KeepAwake},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
     lifecycle::{Closing, should_exit, start_actions},
+    logs,
     modules::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
         tray_action,
@@ -163,6 +164,8 @@ enum Event {
     Theme(PortalEvent),
     /// The system worker answered a job (Round D, SVC-07): a [`PortalEvent::System`], sent to the Portal as it is.
     System(PortalEvent),
+    /// The person chose where the tray's Create Log File writes the bundle in the native save dialog.
+    LogFile(PathBuf),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
@@ -1144,6 +1147,52 @@ impl Notifier {
         }
         self.proxy.wake();
         true
+    }
+}
+
+/// Opens the native save dialog of the tray's Create Log File on a thread of its own, so the service loop never waits for the person,
+/// and tells the loop the path they chose; a cancelled dialog sends nothing. `available` is `Capabilities::save_dialog`: an OS
+/// without the dialog does nothing and says so once per click (D-002). Only one dialog is open at a time: a second click while it is
+/// open is ignored.
+fn open_log_file_dialog(available: bool, notifier: &Notifier, open: &Arc<AtomicBool>) {
+    if !available {
+        tracing::info!("Create Log File chosen, this OS has no save dialog yet");
+        return;
+    }
+    if open.swap(true, Ordering::AcqRel) {
+        tracing::debug!("Create Log File chosen while its dialog is open, ignored");
+        return;
+    }
+    /// Frees the one-dialog flag when the dialog thread ends, even by a panic.
+    struct Release(Arc<AtomicBool>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let release = Release(Arc::clone(open));
+    let notifier = notifier.clone();
+    let spawned = thread::Builder::new()
+        .name("log-file-dialog".to_owned())
+        .spawn(move || {
+            let _release = release;
+            let Some(stamp) = sucrose_platform::local_stamp(SystemTime::now()) else {
+                tracing::warn!("Create Log File: the OS cannot tell the time, no dialog is shown");
+                return;
+            };
+            let chosen = logs::choose_destination(
+                |request| sucrose_platform::pick_save_path(&request.title, &request.filter, &request.default_name),
+                stamp,
+            );
+            if let Some(path) = chosen {
+                notifier.send(Event::LogFile(path));
+            } else {
+                tracing::info!("Create Log File: the save dialog was cancelled");
+            }
+        });
+    if let Err(error) = spawned {
+        // The closure (and the flag guard inside it) is dropped with the failed spawn, so the flag is free again.
+        tracing::warn!(%error, "cannot start the save dialog thread");
     }
 }
 
@@ -2458,6 +2507,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             reporter.send(Event::System(event));
         }))
     };
+    // Whether the native save dialog of Create Log File is open: one at a time.
+    let log_dialog = Arc::new(AtomicBool::new(false));
     // The legacy Launcher rule (D-12): what the service itself starts besides the wallpaper that the plan already
     // started above.
     let start = start_actions(plan.selected_exists, plan.app_visible, portal_wanted);
@@ -3561,6 +3612,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
                         portals.send(event);
                     }
+                    Event::LogFile(path) => {
+                        // The path is the person's own choice in the native dialog and is never logged.
+                        let job = system_ops::bundle_job(&path.to_string_lossy());
+                        if let Some(answer) = system.submit(job, SystemActionView::LogBundle) {
+                            portals.send(answer);
+                        }
+                    }
                     Event::Theme(event) => {
                         // A deleted theme can be the one the tray's Open Wallpaper would start: it asks about the files again.
                         tray_memo.invalidate();
@@ -3942,6 +4000,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             }
                                         }
                                     }
+                                }
+                                // Create Log File (SVC-07, TRAY-02): the native save dialog on a thread of its own, one at a time.
+                                TrayCommand::CreateLogFile => {
+                                    open_log_file_dialog(platform.capabilities().save_dialog, &notifier, &log_dialog);
                                 }
                                 // Open and the exit item are handled by their own arms above.
                                 TrayCommand::Open | TrayCommand::Exit => {}
@@ -11735,6 +11797,7 @@ mod tests {
                 TrayAction::Open,
                 TrayAction::OpenWallpaper,
                 TrayAction::Settings,
+                TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
                 TrayAction::Exit
             ]
