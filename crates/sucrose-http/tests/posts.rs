@@ -24,8 +24,8 @@ use serde_json::Value;
 use sucrose_http::{
     Client, ErrorKind, HttpError, is_valid_user_agent,
     soferity::{
-        DownloadPostError, DownloadTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES, ZERO_GUID,
-        check_report, check_upload, post_download, post_report, post_search, post_upload,
+        DownloadPostError, DownloadTelemetry, OnlineTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES,
+        ZERO_GUID, check_report, check_upload, post_download, post_online, post_report, post_search, post_upload,
     },
 };
 
@@ -484,6 +484,114 @@ fn a_search_post_answered_with_an_error_is_made_once() {
 
     assert_eq!(error, DownloadPostError::Http(HttpError::Status(500)));
     assert_eq!(server.requests().len(), 1, "a write is never tried again");
+}
+
+fn online(time: u32) -> OnlineTelemetry {
+    OnlineTelemetry {
+        app_version: "26.11.22.1".to_owned(),
+        time,
+    }
+}
+
+#[test]
+fn online_post_reaches_the_fake_server_with_the_installation_id() {
+    let server = FakeServer::start_handler(fake_server::online_rules);
+    let client = client_for(&server);
+
+    let status = post_online(&client, &server.url(), GUID, &online(1)).expect("the server accepts it");
+
+    assert_eq!(status, 200);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "one post, no retry");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, format!("/v8/Telemetry/Online/{GUID}"));
+    assert!(is_valid_user_agent(&request.headers["user-agent"]));
+    let text = String::from_utf8(request.body.clone()).expect("the body is text");
+    assert!(
+        text.find("\"AppVersion\":").expect("AppVersion") < text.find("\"Time\":").expect("Time"),
+        "the fields are in the legacy order: {text}"
+    );
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["AppVersion"], "26.11.22.1");
+    assert_eq!(value["Time"], 1);
+}
+
+#[test]
+fn online_time_outside_1_to_150_is_not_sent() {
+    let server = FakeServer::start_handler(fake_server::online_rules);
+    let client = client_for(&server);
+
+    for time in [0, 151, 1000] {
+        assert_eq!(online(time).validate(), Err("Time"));
+        assert_eq!(
+            post_online(&client, &server.url(), GUID, &online(time)),
+            Err(DownloadPostError::NotSent("Time"))
+        );
+    }
+    for time in [1, 120, 149, 150] {
+        assert_eq!(online(time).validate(), Ok(()));
+    }
+    let long = OnlineTelemetry {
+        app_version: "x".repeat(16),
+        time: 1,
+    };
+    assert_eq!(
+        post_online(&client, &server.url(), GUID, &long),
+        Err(DownloadPostError::NotSent("AppVersion"))
+    );
+    let fifteen = OnlineTelemetry {
+        app_version: "x".repeat(15),
+        time: 1,
+    };
+    assert_eq!(fifteen.validate(), Ok(()));
+    assert_eq!(
+        post_online(&client, &server.url(), ZERO_GUID, &online(1)),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_online(&client, &server.url(), "../../x", &online(1)),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn the_fake_server_refuses_an_online_post_like_the_controller() {
+    let server = FakeServer::start_handler(fake_server::online_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Telemetry/Online/{guid}"));
+    let body = |text: &str| text.as_bytes().to_vec();
+
+    assert_eq!(
+        client
+            .post_json_with_status(&url(GUID), &body("{\"AppVersion\":\"1.0\",\"Time\":150}"), 1024)
+            .expect("ok")
+            .0,
+        200
+    );
+    for refused in [
+        "{\"AppVersion\":\"1.0\",\"Time\":0}",
+        "{\"AppVersion\":\"1.0\",\"Time\":151}",
+        "{\"AppVersion\":\"1234567890123456\",\"Time\":5}",
+        "{\"AppVersion\":\"1.0\"}",
+        "{\"Time\":5}",
+        "not json",
+    ] {
+        assert_eq!(
+            client
+                .post_json_with_status(&url(GUID), &body(refused), 1024)
+                .expect_err(refused),
+            HttpError::Status(422),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        client
+            .post_json_with_status(&url(ZERO_GUID), &body("{\"AppVersion\":\"1.0\",\"Time\":5}"), 1024)
+            .expect_err("zero guid"),
+        HttpError::Status(422)
+    );
 }
 
 #[test]

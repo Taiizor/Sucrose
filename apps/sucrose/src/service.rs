@@ -88,6 +88,7 @@ use crate::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
     },
+    telemetry::TelemetryHost,
     theme_ops::{self, ThemeDirs, ThemeWorker},
     topology::{
         Debounce, SlotMap, TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, TimerCommand, primary, web_profile_owner, with_area,
@@ -2475,6 +2476,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The keep-awake thread exists only while Stay Awake is on and the OS can keep the system awake (D-008, D-002):
     // otherwise nothing is created, and the module says so once.
     let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
+    // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
+    // otherwise nothing is created, and the module says so once.
+    let mut telemetry = TelemetryHost::start(host.settings());
     // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
     // is active; an OS without the capability is never asked.
     let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
@@ -4294,6 +4298,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
         refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
+        // The telemetry module follows the consent answer and Share Usage Statistics after every event: it is created or
+        // dropped at once, and a post is never sent after the change.
+        telemetry.follow(host.settings());
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
         follow_os_picture(&mut os_picture, &mut host, &fleet, legacy_root.as_deref(), &notifier, quitting);
@@ -4304,6 +4311,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         flow
     });
     drop(tray);
+    drop(telemetry);
     // What the editor changed last is saved before the service ends.
     log_property_writes(props.close_all());
     if loop_end == LoopEnd::Failed {

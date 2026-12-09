@@ -15,6 +15,42 @@ use std::{
     time::Duration,
 };
 
+/// What the server's `OnlineTelemetryController` answers to `POST /v8/Telemetry/Online/<guid>`: 415 without a JSON body, 422 for the
+/// zero GUID, an invalid User-Agent, a missing field, a `Time` outside 1..=150 and an `AppVersion` of more than 15 UTF-16 code
+/// units, else 200. A test passes it to [`FakeServer::start_handler`].
+pub fn online_rules(request: &Recorded) -> Route {
+    let Some(guid) = request.path.strip_prefix("/v8/Telemetry/Online/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| sucrose_http::is_valid_user_agent(agent));
+    if guid == sucrose_http::soferity::ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        return Route::status(422);
+    };
+    let (Some(time), Some(version)) = (value["Time"].as_i64(), value["AppVersion"].as_str()) else {
+        return Route::status(422);
+    };
+    if !(1..=150).contains(&time) || version.encode_utf16().count() > 15 {
+        return Route::status(422);
+    }
+    Route::ok("{\"Success\":true}")
+}
+
 /// What a path answers.
 #[derive(Clone)]
 pub struct Route {

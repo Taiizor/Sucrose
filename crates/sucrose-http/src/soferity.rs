@@ -1,5 +1,6 @@
-//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, STOR-05, D-32, D-43): the Download post of a store
-//! install, the Search post of a settled search and the check and the post of a theme report. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
+//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, STOR-05, D-32, D-43): the Online heartbeat of the
+//! telemetry module, the Download post of a store install, the Search post of a settled search and the check and the post of a
+//! theme report. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
 //!
 //! The identity every call carries is the random installation ID of the settings (`General.InstallationId`, D-43): a GUID in the "D"
 //! form that nothing on the computer is derived into. The server refuses the all-zero GUID and a text that is not a GUID, and so
@@ -128,6 +129,53 @@ fn send_to<T: Serialize>(
     let url = format!("{}/v8/{path}/{guid}", base.trim_end_matches('/'));
     let (status, _) = client.post_json_with_status(&url, &body, ANSWER_CAP)?;
     Ok(status)
+}
+
+/// The payload of the Online post (legacy `OnlineTelemetryData`); the JSON names and their order are the legacy ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct OnlineTelemetry {
+    /// The version of this app, as the C# app writes it (at most 15 characters).
+    pub app_version: String,
+    /// Seconds: 1 for the first post of a run, then the interval between the posts (1 to 150).
+    pub time: u32,
+}
+
+impl OnlineTelemetry {
+    /// Checks what the server's `OnlineTelemetryController` checks: `Time` from 1 to 150 and an `AppVersion` of at most 15
+    /// characters (UTF-16 code units, as C# counts).
+    ///
+    /// # Errors
+    ///
+    /// The JSON name of the first field the server would refuse.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=150).contains(&self.time) {
+            return Err("Time");
+        }
+        if self.app_version.encode_utf16().count() > 15 {
+            return Err("AppVersion");
+        }
+        Ok(())
+    }
+}
+
+/// Sends the Online post of the telemetry module to `<base>/v8/Telemetry/Online/<guid>` and returns the status the server
+/// answered. The post is validated first and never tried again; the all-zero GUID, which the server refuses, is never sent.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
+pub fn post_online(
+    client: &Client,
+    base: &str,
+    guid: &str,
+    payload: &OnlineTelemetry,
+) -> Result<u16, DownloadPostError> {
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    payload.validate().map_err(DownloadPostError::NotSent)?;
+    send(client, base, "Online", guid, payload)
 }
 
 /// The payload of the Search post (legacy `SearchTelemetryData`); the JSON names and their order are the legacy ones.

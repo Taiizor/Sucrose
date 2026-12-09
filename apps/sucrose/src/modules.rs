@@ -55,14 +55,19 @@ pub enum ModuleAction {
     Keep,
 }
 
-/// What to do with the tray when the Portal switches Notification Area Icon: `current` is whether the tray exists,
-/// `wanted` what AppVisible says now.
-pub fn tray_action(current: bool, wanted: bool) -> ModuleAction {
+/// What to do with a module that can come and go: `current` is whether it exists, `wanted` what its setting says now.
+pub fn wanted_action(current: bool, wanted: bool) -> ModuleAction {
     match (current, wanted) {
         (false, true) => ModuleAction::Create,
         (true, false) => ModuleAction::Drop,
         _ => ModuleAction::Keep,
     }
+}
+
+/// What to do with the tray when the Portal switches Notification Area Icon: `current` is whether the tray exists,
+/// `wanted` what AppVisible says now.
+pub fn tray_action(current: bool, wanted: bool) -> ModuleAction {
+    wanted_action(current, wanted)
 }
 
 /// What became of the attempt to end the Portal that did not close in time.

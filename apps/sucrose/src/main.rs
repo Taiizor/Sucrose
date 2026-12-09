@@ -31,6 +31,7 @@ mod sound;
 mod startup;
 mod store_ops;
 mod supervisor;
+mod telemetry;
 mod theme_ops;
 mod theme_preview;
 mod topology;
