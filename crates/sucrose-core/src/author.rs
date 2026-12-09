@@ -302,9 +302,93 @@ pub fn has_extension(path: &str, allowed: &[&str]) -> bool {
         .is_some_and(|extension| allowed.iter().any(|one| extension.eq_ignore_ascii_case(one)))
 }
 
+/// The address inside the text of an Internet Shortcut (`.url`) file, as the legacy `ParseUrlShortcut` reads it: the first
+/// line that starts with `URL=` in any letter case gives the address, trimmed. Unlike the legacy, which passed any text on, only
+/// an http or https address the theme check accepts ([`is_url`]) is returned, so a `file:`, `javascript:` or other scheme, an
+/// address that is not one and a file without a `URL=` line give `None`.
+#[must_use]
+pub fn shortcut_address(text: &str) -> Option<String> {
+    let line = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .find(|line| line.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("URL=")))?;
+    let address = line[4..].trim();
+    is_url(address).then(|| address.to_owned())
+}
+
+/// The title a dropped file prefills Create Theme with (the legacy `GetTitle`): the file name without its extension.
+#[must_use]
+pub fn prefill_title(name: &str) -> String {
+    name.to_owned()
+}
+
+/// The description a dropped file prefills Create Theme with (the legacy `GetDescription`): `<name> - <Type> Wallpaper`, the
+/// type written as its legacy enum name (`Gif`, `Url`, `Web`, `Video`, `YouTube`, `Application`).
+#[must_use]
+pub fn prefill_description(name: &str, kind: WallpaperType) -> String {
+    let kind = match kind {
+        WallpaperType::Gif => "Gif",
+        WallpaperType::Url => "Url",
+        WallpaperType::Web => "Web",
+        WallpaperType::Video => "Video",
+        WallpaperType::YouTube => "YouTube",
+        WallpaperType::Application => "Application",
+    };
+    format!("{name} - {kind} Wallpaper")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn author_shortcut_address_reads_the_first_url_line() {
+        let text = "[InternetShortcut]\r\nURL=https://x.example/a\r\nIconIndex=0\r\n";
+        assert_eq!(shortcut_address(text).as_deref(), Some("https://x.example/a"));
+        // Any letter case of the key, spaces around the address, and a byte order mark before the first line.
+        assert_eq!(
+            shortcut_address("\u{feff}[InternetShortcut]\nurl=  http://x.example/b \n").as_deref(),
+            Some("http://x.example/b")
+        );
+        assert_eq!(
+            shortcut_address("[InternetShortcut]\nUrl=https://www.youtube.com/watch?v=aaaaaaaaaaa").as_deref(),
+            Some("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+        );
+        // Only the first URL= line counts, as in the legacy reader, even when a later one is usable.
+        assert_eq!(shortcut_address("URL=nonsense\nURL=https://x.example/c"), None);
+        // Another scheme, no host and no URL line give nothing.
+        assert_eq!(
+            shortcut_address("[InternetShortcut]\nURL=file:///C:/Windows/notepad.exe"),
+            None
+        );
+        assert_eq!(shortcut_address("URL=javascript:alert(1)"), None);
+        assert_eq!(shortcut_address("URL=ftp://x.example/file"), None);
+        assert_eq!(shortcut_address("URL=https://localhost/"), None);
+        assert_eq!(shortcut_address("[InternetShortcut]\nIconIndex=0\n"), None);
+        assert_eq!(shortcut_address(""), None);
+        // A line that merely contains the key does not count, and a short or multi-byte line does not panic.
+        assert_eq!(shortcut_address("X URL=https://x.example/"), None);
+        assert_eq!(shortcut_address("UR\n\u{e9}\u{e9}\u{e9}\u{e9}=1"), None);
+    }
+
+    #[test]
+    fn author_prefills_follow_the_legacy_texts() {
+        assert_eq!(prefill_title("Holiday Clip"), "Holiday Clip");
+        assert_eq!(
+            prefill_description("Holiday Clip", WallpaperType::Video),
+            "Holiday Clip - Video Wallpaper"
+        );
+        for (kind, name) in [
+            (WallpaperType::Gif, "Gif"),
+            (WallpaperType::Url, "Url"),
+            (WallpaperType::Web, "Web"),
+            (WallpaperType::Video, "Video"),
+            (WallpaperType::YouTube, "YouTube"),
+            (WallpaperType::Application, "Application"),
+        ] {
+            assert_eq!(prefill_description("n", kind), format!("n - {name} Wallpaper"));
+        }
+    }
 
     #[test]
     fn author_file_name_for_cleans_like_the_legacy_helper() {

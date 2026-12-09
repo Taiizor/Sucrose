@@ -303,11 +303,16 @@ pub fn open_import(paths: Vec<PathBuf>, link: ServiceLink, window: &mut Window, 
         window.refresh();
     } else {
         cx.set_global(Open(Some(Rc::clone(&state))));
-        show(&state, window, cx);
+        show(&state, link.clone(), window, cx);
     }
     for paths in requests {
         link.send(PortalRequest::ImportThemes { paths });
     }
+}
+
+/// Whether a Theme Import dialog waits for the service: a drop while it does joins that dialog (05-50).
+pub fn is_running(cx: &App) -> bool {
+    open_dialog_state(cx).is_some_and(|state| state.borrow().running())
 }
 
 /// The service reported where a file of the open request is. With no dialog open the report is ignored.
@@ -493,7 +498,9 @@ fn content(state: &Rc<RefCell<ImportDialog>>, window: &Window, cx: &App) -> impl
 }
 
 /// Opens the dialog on `state`.
-fn show(state: &Rc<RefCell<ImportDialog>>, window: &mut Window, cx: &mut App) {
+/// A drop on the dialog while it waits for the service joins it (LIB-07): the service queues the files behind the running import. The
+/// dialog is modal, so the library page under it cannot take the drop.
+fn show(state: &Rc<RefCell<ImportDialog>>, link: ServiceLink, window: &mut Window, cx: &mut App) {
     let state = Rc::clone(state);
     window.open_dialog(cx, move |dialog, window, cx| {
         let running = state.borrow().running();
@@ -504,7 +511,18 @@ fn show(state: &Rc<RefCell<ImportDialog>>, window: &mut Window, cx: &mut App) {
             .keyboard(!running)
             .overlay_closable(!running)
             .close_button(!running)
-            .child(content(&state, window, cx))
+            .child(
+                div()
+                    .on_drop({
+                        let link = link.clone();
+                        move |paths: &ExternalPaths, window, cx| {
+                            if is_running(cx) {
+                                open_import(paths.paths().to_vec(), link.clone(), window, cx);
+                            }
+                        }
+                    })
+                    .child(content(&state, window, cx)),
+            )
             .footer(
                 footer().child(
                     div().debug_selector(|| "import-close".to_string()).child(

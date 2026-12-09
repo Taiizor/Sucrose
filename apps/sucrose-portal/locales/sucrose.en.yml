@@ -266,6 +266,8 @@
 # Round C (05-41): Import Theme (THEM-04). The legacy Access and UnforeseenConsequences texts are reworded (REPLACED_KEYS); the rest is new.
 "Portal.MainWindow.MenuImport": "Import Theme"
 "Portal.LibraryDrop.Disconnected": "Sucrose can't add themes until it is connected."
+"Portal.LibraryDrop.Title": "Drop files to add them."
+"Portal.LibraryDrop.Body": "Themes (.zip), GIFs, videos, web pages, applications and links (.url) are accepted."
 "Portal.ThemeImport.Summary": "%{ok} of %{total} themes imported."
 "Portal.ThemeImport.SummaryRunning": "Importing %{n} of %{total}…"
 "Portal.ThemeImport.Imported": "Imported"

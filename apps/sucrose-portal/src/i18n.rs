@@ -837,6 +837,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     // Import Theme (Round C, 05-41).
     "Portal.MainWindow.MenuImport",
     "Portal.LibraryDrop.Disconnected",
+    "Portal.LibraryDrop.Title",
+    "Portal.LibraryDrop.Body",
     "Portal.ThemeImport.Title",
     "Portal.ThemeImport.Close",
     "Portal.ThemeImport.Type",

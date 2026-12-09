@@ -3,6 +3,7 @@
 //! cache; what the cache pushes out is dropped from GPUI's image atlas.
 
 pub(crate) mod card;
+pub(crate) mod drop;
 pub(crate) mod grid;
 pub mod layout;
 pub(crate) mod menu;
@@ -21,6 +22,7 @@ use std::{
 };
 
 use gpui_kit::component::{
+    WindowExt as _,
     input::{InputEvent, InputState},
     v_flex,
 };
@@ -47,6 +49,7 @@ use crate::atlas;
 use crate::dialogs::{
     create,
     edit::EditData,
+    import,
     review::{self, ReviewData, ReviewView, ShareView},
 };
 use crate::i18n::{applied_locale, tr, tr_with};
@@ -289,6 +292,10 @@ pub struct LibraryView {
     share_dialog: Option<(String, WeakEntity<ShareView>)>,
     /// The exports the service has not answered yet, with the title each theme had when it was asked.
     exporting: Vec<(String, String)>,
+    /// The file drag over the window and the overlay it shows (LIB-07).
+    drop: drop::DropOverlay,
+    /// The read of a dropped `.url` file that has not finished.
+    _shortcut_task: Option<Task<()>>,
     /// The jump field of the pagination bar.
     jump: Entity<InputState>,
     /// The page count the jump field limits its digits by.
@@ -352,6 +359,8 @@ impl LibraryView {
             deleting: Vec::new(),
             share_dialog: None,
             exporting: Vec::new(),
+            drop: drop::DropOverlay::default(),
+            _shortcut_task: None,
             jump,
             jump_total,
             jump_synced: 0,
@@ -678,6 +687,55 @@ impl LibraryView {
     /// scan ends and while the scan that follows a failed one runs; a [`ScanFinished`] follows then.
     pub fn scanned(&self) -> bool {
         matches!(self.phase, Phase::Ready | Phase::Failed)
+    }
+
+    /// Whether a drop is refused for a dialog: they are modal, so while one is open nothing is dropped on the library (a Theme Import
+    /// dialog that waits for the service takes drops on its own box, see `dialogs::import`).
+    fn drops_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
+        window.has_active_dialog(cx)
+    }
+
+    /// Files were dropped on the library page (LIB-07): the drop follows the legacy `GridLibrary_Drop`. It does nothing while the
+    /// service is not connected (the overlay said so) or a modal dialog is open. Nothing dropped is opened or run.
+    fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop.end();
+        cx.notify();
+        if !self.connected || self.drops_blocked(window, cx) {
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.paths().to_vec();
+        if paths.is_empty() {
+            return;
+        }
+        match drop::classify(&paths) {
+            drop::DropPlan::CreateFile { kind, path } => {
+                create::prefill_file(kind, &path, self.link.clone(), window, cx);
+            }
+            drop::DropPlan::ReadShortcut(path) => {
+                // The file is read on a background thread; no address in it sends the file to the import like any other file.
+                let read = cx.background_executor().spawn({
+                    let path = path.clone();
+                    async move { drop::read_shortcut(&path) }
+                });
+                self._shortcut_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    let address = read.await;
+                    this.update_in(cx, |this, window, cx| {
+                        // The link or the dialogs may have changed while the file was read.
+                        if !this.connected || this.drops_blocked(window, cx) {
+                            return;
+                        }
+                        match address {
+                            Some(address) => {
+                                create::prefill(drop::address_kind(&address), address, this.link.clone(), window, cx);
+                            }
+                            None => import::open_import(vec![path], this.link.clone(), window, cx),
+                        }
+                    })
+                    .ok();
+                }));
+            }
+            drop::DropPlan::Import(paths) => import::open_import(paths, self.link.clone(), window, cx),
+        }
     }
 
     /// The title the card of `folder` shows, when the library has that theme.
@@ -1367,11 +1425,25 @@ impl Render for LibraryView {
             });
             pagination::bar(self.page, pages, &self.jump, on_page, on_jump)
         });
+        let blocked = self.drops_blocked(window, cx);
+        let layer = self
+            .drop
+            .showing(blocked, cx)
+            .then(|| self.drop.element(self.connected, cx));
         v_flex()
+            .relative()
             .size_full()
+            // A drag with files moves over the window: the layer shows while it does (UI-SPEC "Drop overlay"), and a drop ends it.
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if this.drop.moved(event.bounds.contains(&event.event.position)) {
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .when(preparing, |column| column.child(grid::preparing(cx)))
             .when_some(bar, |column, bar| column.child(bar))
+            .when_some(layer, |column, layer| column.child(layer))
             .into_any_element()
     }
 }

@@ -91,7 +91,7 @@ const WEB_EXTENSIONS: [&str; 5] = ["htm", "xml", "html", "shtml", "xhtml"];
 const APPLICATION_EXTENSIONS: [&str; 2] = ["exe", "msi"];
 
 /// The extensions the source file of a theme of `kind` has, or none when its source is typed (an address).
-fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
+pub(crate) fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
     match kind {
         WallpaperType::Gif => Some(&GIF_EXTENSIONS),
         WallpaperType::Video => Some(&VIDEO_EXTENSIONS),
@@ -751,6 +751,16 @@ impl CreateDialog {
         }
     }
 
+    /// [`Self::enter`] with the title and the description a dropped file prefills.
+    fn enter_with(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        let Start { kind, source, texts } = start;
+        self.enter(kind, Some(source), window, cx);
+        if let (Some((title, description)), true) = (texts, self.creating.is_none()) {
+            self.set_text(Field::Title, &title, window, cx);
+            self.set_text(Field::Description, &description, window, cx);
+        }
+    }
+
     /// Back to the tiles; nothing typed is kept.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating.is_some() || self.step == CreateStep::Types {
@@ -1161,13 +1171,44 @@ pub fn open_create(link: ServiceLink, window: &mut Window, cx: &mut App) {
 }
 
 /// Opens the dialog on the form of `kind` with `source` in the address field, skipping the tiles (a dropped file or address, 05-50).
-/// An open dialog that does not create changes to that form.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "05-50's drop overlay calls it; the tests of this plan do")
-)]
+/// An open dialog that does not create changes to that form. A dropped `.url` file's address opens it this way (legacy
+/// `ProcessInitialUrl`: the address only).
 pub fn prefill(kind: WallpaperType, source: String, link: ServiceLink, window: &mut Window, cx: &mut App) {
-    open(Some((kind, source)), link, window, cx);
+    open(
+        Some(Start {
+            kind,
+            source,
+            texts: None,
+        }),
+        link,
+        window,
+        cx,
+    );
+}
+
+/// Opens the dialog on the form of `kind` with the file `path` chosen as its source and, as the legacy
+/// `ProcessInitialFileAsync` did, the title and the description prefilled from the file's name (a dropped file, 05-50).
+pub fn prefill_file(kind: WallpaperType, path: &std::path::Path, link: ServiceLink, window: &mut Window, cx: &mut App) {
+    let Some(source) = path.to_str().map(str::to_owned) else {
+        tracing::info!("a dropped file with a name that is not text was left out of the create form");
+        return;
+    };
+    let name = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let texts = (author::prefill_title(&name), author::prefill_description(&name, kind));
+    open(
+        Some(Start {
+            kind,
+            source,
+            texts: Some(texts),
+        }),
+        link,
+        window,
+        cx,
+    );
 }
 
 /// Opens the Edit Theme dialog of `data` (THEM-02) beside the Create dialog: it shares this file's field block, limits and checks and lives in
@@ -1176,11 +1217,18 @@ pub fn open_edit(data: super::edit::EditData, link: ServiceLink, connected: bool
     super::edit::open(data, link, connected, window, cx);
 }
 
+/// Where a prefilled dialog starts: the type, its source and, for a dropped file, the title and the description.
+struct Start {
+    kind: WallpaperType,
+    source: String,
+    texts: Option<(String, String)>,
+}
+
 /// Opens the dialog, or moves the open one to `start`.
-fn open(start: Option<(WallpaperType, String)>, link: ServiceLink, window: &mut Window, cx: &mut App) {
+fn open(start: Option<Start>, link: ServiceLink, window: &mut Window, cx: &mut App) {
     if let Some(form) = open_form(cx) {
-        if let Some((kind, source)) = start {
-            form.update(cx, |form, cx| form.enter(kind, Some(source), window, cx));
+        if let Some(start) = start {
+            form.update(cx, |form, cx| form.enter_with(start, window, cx));
         }
         return;
     }
@@ -1188,8 +1236,8 @@ fn open(start: Option<(WallpaperType, String)>, link: ServiceLink, window: &mut 
     let heading = cx.new(|cx| CreateTitle::new(form.clone(), cx));
     let actions = cx.new(|cx| CreateFooter::new(form.clone(), cx));
     cx.set_global(Open(Some(form.downgrade())));
-    if let Some((kind, source)) = start {
-        form.update(cx, |form, cx| form.enter(kind, Some(source), window, cx));
+    if let Some(start) = start {
+        form.update(cx, |form, cx| form.enter_with(start, window, cx));
     }
     let shown = form.clone();
     let id = window.open_dialog(cx, move |dialog, _window, _cx| {

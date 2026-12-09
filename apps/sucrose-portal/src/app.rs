@@ -2311,4 +2311,351 @@ mod tests {
             PlatformError::Unsupported("window backdrop").to_string()
         );
     }
+
+    /// A per-process scratch folder for the files a drop test drops; it is removed when it goes out of scope.
+    struct DropFiles {
+        root: PathBuf,
+    }
+
+    impl DropFiles {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("sucrose-portal-drop-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("a scratch folder");
+            Self { root }
+        }
+
+        fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.root.join(name);
+            std::fs::write(&path, bytes).expect("a scratch file");
+            path
+        }
+    }
+
+    impl Drop for DropFiles {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    /// A point over the content area of the library page.
+    fn over_the_library() -> gpui_kit::Point<Pixels> {
+        gpui_kit::point(px(400.), px(400.))
+    }
+
+    /// A drag with `paths` enters the window at `at` (GPUI's in-process test platform events; nothing reaches the OS).
+    fn drag_enters(window: &mut VisualTestContext, paths: &[PathBuf], at: gpui_kit::Point<Pixels>) {
+        window.simulate_event(gpui_kit::FileDropEvent::Entered {
+            position: at,
+            paths: gpui_kit::ExternalPaths(paths.iter().cloned().collect()),
+        });
+        draw(window);
+    }
+
+    /// The drag leaves the window and the session ends.
+    fn drag_leaves(window: &mut VisualTestContext) {
+        window.simulate_event(gpui_kit::FileDropEvent::Exited);
+        window.simulate_event(gpui_kit::FileDropEvent::Ended);
+        draw(window);
+    }
+
+    /// `paths` are dropped at `at`: enter, submit, leave.
+    fn drop_files(window: &mut VisualTestContext, paths: &[PathBuf], at: gpui_kit::Point<Pixels>) {
+        window.simulate_event(gpui_kit::FileDropEvent::Entered {
+            position: at,
+            paths: gpui_kit::ExternalPaths(paths.iter().cloned().collect()),
+        });
+        window.simulate_event(gpui_kit::FileDropEvent::Submit { position: at });
+        window.simulate_event(gpui_kit::FileDropEvent::Exited);
+        window.simulate_event(gpui_kit::FileDropEvent::Ended);
+        draw(window);
+    }
+
+    fn create_form(window: &mut VisualTestContext) -> Option<gpui_kit::Entity<crate::dialogs::create::CreateDialog>> {
+        window.update(|_, cx| crate::dialogs::create::open_form(cx))
+    }
+
+    fn import_requests(requests: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<Vec<String>> {
+        requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::ImportThemes { paths } => Some(paths),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The overlay covers the content area while a drag with files is over the window on the Library page, and not the header; it is
+    /// gone when the drag leaves, absent on the Store page and while a modal dialog is open.
+    #[gpui_kit::test]
+    fn drop_overlay_shows_on_the_library_page_only_and_hides_on_leave(cx: &mut TestAppContext) {
+        let files = DropFiles::new("overlay");
+        let gif = files.file("a.gif", b"gif");
+        let (_app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        assert!(window.debug_bounds("drop-overlay").is_none(), "no drag, no overlay");
+
+        drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+        let overlay = bounds_of("drop-overlay", window);
+        let header = bounds_of("header-library-tab", window);
+        assert!(
+            overlay.top() >= header.bottom(),
+            "the layer covers the content area and not the header: {overlay:?} {header:?}"
+        );
+        let outline = bounds_of("drop-outline", window);
+        assert!(
+            (f32::from(outline.left() - overlay.left()) - 8.0).abs() < 0.5
+                && (f32::from(overlay.right() - outline.right()) - 8.0).abs() < 0.5
+                && (f32::from(outline.top() - overlay.top()) - 8.0).abs() < 0.5
+                && (f32::from(overlay.bottom() - outline.bottom()) - 8.0).abs() < 0.5,
+            "the outline is inset 8 px: {outline:?} in {overlay:?}"
+        );
+        assert!(window.debug_bounds("drop-title").is_some() && window.debug_bounds("drop-body").is_some());
+        assert!(window.debug_bounds("drop-disconnected").is_none());
+        let (title, body) = (bounds_of("drop-title", window), bounds_of("drop-body", window));
+        assert!(
+            outline.left() <= title.left() && title.right() <= outline.right() && body.right() <= outline.right(),
+            "the texts wrap inside the outline: {outline:?} {title:?} {body:?}"
+        );
+        // The pointer over the header is still a drag over the window: the layer stays.
+        drag_enters(window, std::slice::from_ref(&gif), gpui_kit::point(px(400.), px(20.)));
+        assert!(window.debug_bounds("drop-overlay").is_some());
+
+        drag_leaves(window);
+        assert!(
+            window.debug_bounds("drop-overlay").is_none(),
+            "the drag left: no overlay"
+        );
+
+        // A modal dialog is open: the layer does not show.
+        let (link, _queue) = ServiceLink::recording();
+        window.update(|window, cx| crate::dialogs::create::open_create(link, window, cx));
+        draw(window);
+        drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+        assert!(
+            window.debug_bounds("drop-overlay").is_none(),
+            "a dialog is modal: no overlay over it"
+        );
+        drag_leaves(window);
+        window.update(|window, cx| window.close_dialog(cx));
+        draw(window);
+
+        // The Store page has no overlay.
+        let tab = bounds_of("header-store-tab", window);
+        window.simulate_click(tab.center(), Modifiers::none());
+        draw(window);
+        drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+        assert!(
+            window.debug_bounds("drop-overlay").is_none(),
+            "the Store page has no overlay"
+        );
+        drag_leaves(window);
+        let tab = bounds_of("header-library-tab", window);
+        window.simulate_click(tab.center(), Modifiers::none());
+        draw(window);
+        drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+        assert!(
+            window.debug_bounds("drop-overlay").is_some(),
+            "back on the Library page the overlay shows"
+        );
+        drag_leaves(window);
+    }
+
+    /// Without the service the overlay says so and the drop does nothing.
+    #[gpui_kit::test]
+    fn drop_while_disconnected_shows_the_line_and_does_nothing(cx: &mut TestAppContext) {
+        let files = DropFiles::new("disconnected");
+        let gif = files.file("a.gif", b"gif");
+        let zip = files.file("a.zip", b"zip");
+        let (_app, window, _events, requests) = portal_started_with(vec![welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+        drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+        assert!(window.debug_bounds("drop-overlay").is_some());
+        assert!(
+            window.debug_bounds("drop-disconnected").is_some(),
+            "the disconnected line shows"
+        );
+        assert!(window.debug_bounds("drop-title").is_none() && window.debug_bounds("drop-body").is_none());
+        drag_leaves(window);
+
+        for paths in [vec![gif], vec![zip.clone(), zip]] {
+            drop_files(window, &paths, over_the_library());
+            assert!(create_form(window).is_none(), "no Create Theme dialog opened");
+            assert!(
+                !window.update(|window, cx| window.has_active_dialog(cx)),
+                "no dialog opened"
+            );
+            assert!(import_requests(&requests).is_empty(), "nothing was sent to the service");
+        }
+        assert!(window.debug_bounds("drop-overlay").is_none());
+    }
+
+    /// One GIF opens Create Theme at step 2 with the file chosen and the legacy title and description.
+    #[gpui_kit::test]
+    fn drop_of_one_gif_opens_create_at_step_two_with_the_file_and_the_prefills(cx: &mut TestAppContext) {
+        let files = DropFiles::new("gif");
+        let gif = files.file("Moving Picture.gif", &[7_u8; 512]);
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+
+        drop_files(window, std::slice::from_ref(&gif), over_the_library());
+        let form = create_form(window).expect("Create Theme is open");
+        assert_eq!(
+            form.read_with(window, |form, _| form.step()),
+            crate::dialogs::create::CreateStep::Form(WallpaperType::Gif)
+        );
+        let values = window.update(|_, cx| form.read(cx).values(cx));
+        assert_eq!(values.source, gif.to_string_lossy());
+        assert_eq!(values.title, "Moving Picture");
+        assert_eq!(values.description, "Moving Picture - Gif Wallpaper");
+        assert!(import_requests(&requests).is_empty(), "nothing is imported");
+        assert!(
+            window.debug_bounds("drop-overlay").is_none(),
+            "the drop ended the overlay"
+        );
+
+        // A drop while Create Theme is open is refused: the dialog is modal and keeps what it has.
+        let page = files.file("index.html", b"<html></html>");
+        drop_files(window, &[page], over_the_library());
+        let values = window.update(|_, cx| form.read(cx).values(cx));
+        assert_eq!(
+            values.source,
+            gif.to_string_lossy(),
+            "the open dialog is left as it was"
+        );
+        window.update(|window, cx| window.close_dialog(cx));
+        draw(window);
+
+        // A video, a page and a program open their own form with the legacy texts.
+        for (name, kind, description) in [
+            (
+                "Holiday Clip.MP4",
+                WallpaperType::Video,
+                "Holiday Clip - Video Wallpaper",
+            ),
+            ("Home.html", WallpaperType::Web, "Home - Web Wallpaper"),
+            ("Tool.exe", WallpaperType::Application, "Tool - Application Wallpaper"),
+        ] {
+            let path = files.file(name, b"x");
+            drop_files(window, std::slice::from_ref(&path), over_the_library());
+            let form = create_form(window).unwrap_or_else(|| panic!("Create Theme opens for {name}"));
+            assert_eq!(
+                form.read_with(window, |form, _| form.step()),
+                crate::dialogs::create::CreateStep::Form(kind)
+            );
+            let values = window.update(|_, cx| form.read(cx).values(cx));
+            assert_eq!(values.source, path.to_string_lossy());
+            assert_eq!(values.description, description);
+            window.update(|window, cx| window.close_dialog(cx));
+            draw(window);
+        }
+    }
+
+    /// Two archives are sent to the service in the order dropped and the Theme Import dialog opens.
+    #[gpui_kit::test]
+    fn drop_of_two_archives_sends_import_themes_in_order(cx: &mut TestAppContext) {
+        let files = DropFiles::new("zips");
+        let (first, second) = (files.file("b.zip", b"zip"), files.file("a.ZIP", b"zip"));
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+
+        drop_files(window, &[first.clone(), second.clone()], over_the_library());
+        assert_eq!(
+            import_requests(&requests),
+            vec![vec![
+                first.to_string_lossy().into_owned(),
+                second.to_string_lossy().into_owned()
+            ]],
+            "one request with both files in the order dropped"
+        );
+        assert!(
+            window.debug_bounds("import-summary").is_some(),
+            "the Theme Import dialog is open"
+        );
+        assert!(create_form(window).is_none());
+
+        // A drop on the dialog while the import runs joins it: the service queues the file behind the first. (The library page
+        // under the modal dialog takes no drop, and its overlay does not show.)
+        let third = files.file("c.zip", b"zip");
+        let on_dialog = bounds_of("import-summary", window).center();
+        drag_enters(window, std::slice::from_ref(&third), on_dialog);
+        assert!(
+            window.debug_bounds("drop-overlay").is_none(),
+            "no overlay over a dialog"
+        );
+        drag_leaves(window);
+        drop_files(window, std::slice::from_ref(&third), over_the_library());
+        assert!(
+            import_requests(&requests).is_empty(),
+            "the page under the dialog takes no drop"
+        );
+        drop_files(window, std::slice::from_ref(&third), on_dialog);
+        assert_eq!(
+            import_requests(&requests),
+            vec![vec![third.to_string_lossy().into_owned()]],
+            "a drop while an import runs is sent as its own request"
+        );
+    }
+
+    /// A `.url` file opens Create Theme with its address, as YouTube when the legacy check says so; one without a usable address
+    /// is imported like any other file.
+    #[gpui_kit::test]
+    fn drop_of_a_url_file_opens_create_with_its_youtube_address_as_youtube(cx: &mut TestAppContext) {
+        let files = DropFiles::new("url");
+        let youtube = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let _ = requests.try_iter().count();
+
+        let shortcut = files.file(
+            "Video.url",
+            format!("[InternetShortcut]\r\nURL={youtube}\r\n").as_bytes(),
+        );
+        drop_files(window, &[shortcut], over_the_library());
+        let form = create_form(window).expect("Create Theme is open");
+        assert_eq!(
+            form.read_with(window, |form, _| form.step()),
+            crate::dialogs::create::CreateStep::Form(WallpaperType::YouTube)
+        );
+        assert_eq!(window.update(|_, cx| form.read(cx).values(cx)).source, youtube);
+        window.update(|window, cx| window.close_dialog(cx));
+        draw(window);
+
+        let page = files.file("Page.URL", b"[InternetShortcut]\nurl=https://example.com/page\n");
+        drop_files(window, &[page], over_the_library());
+        let form = create_form(window).expect("Create Theme is open");
+        assert_eq!(
+            form.read_with(window, |form, _| form.step()),
+            crate::dialogs::create::CreateStep::Form(WallpaperType::Url)
+        );
+        assert_eq!(
+            window.update(|_, cx| form.read(cx).values(cx)).source,
+            "https://example.com/page"
+        );
+        window.update(|window, cx| window.close_dialog(cx));
+        draw(window);
+
+        // Only http and https are taken: a file address goes to the import with the file.
+        let local = files.file(
+            "Local.url",
+            b"[InternetShortcut]\r\nURL=file:///C:/Windows/notepad.exe\r\n",
+        );
+        drop_files(window, std::slice::from_ref(&local), over_the_library());
+        assert!(
+            window.debug_bounds("create-heading").is_none(),
+            "no Create Theme for a local address"
+        );
+        assert_eq!(
+            import_requests(&requests),
+            vec![vec![local.to_string_lossy().into_owned()]],
+            "the file goes to the import"
+        );
+    }
 }
