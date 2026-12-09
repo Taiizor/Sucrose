@@ -31,6 +31,7 @@ sucrose-store = { workspace = true }
 sucrose-sysinfo = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }
+zip = { workspace = true }
 
 [lints]
 workspace = true

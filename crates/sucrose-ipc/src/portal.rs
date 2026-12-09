@@ -343,6 +343,18 @@ pub enum PortalRequest {
     /// with [`PortalEvent::Settings`]; the old ID is gone and the next request carries the new one. Appended
     /// after [`PortalRequest::CancelPublish`].
     NewInstallationId,
+    /// Bundle the logs and the settings into one zip at `path` (Round D, SVC-07): the service's system worker writes the `Log` and
+    /// `Setting` folders of the data folder under those two names, without any `Objectionable.json`, through `<path>.tmp` and a
+    /// rename, and answers [`PortalEvent::System`]. A `path` that is not absolute or exceeds [`MAX_PATH_TEXT`] bytes is refused
+    /// (`Failed(Other)`) before anything is written. The path is the person's own choice in a save dialog and is never logged.
+    /// Appended after [`PortalRequest::NewInstallationId`].
+    CreateLogBundle {
+        /// The absolute path of the zip, at most [`MAX_PATH_TEXT`] bytes.
+        path: String,
+    },
+    /// Delete the log files of the `Log` folder except those the running Sucrose processes write now (Round D, SVC-07): the answer
+    /// is a [`PortalEvent::System`] with the bytes freed. Appended after [`PortalRequest::CreateLogBundle`].
+    ClearLogs,
 }
 
 /// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
@@ -521,6 +533,8 @@ impl PortalRequest {
             Self::PublishTheme { .. } => "PublishTheme",
             Self::CancelPublish => "CancelPublish",
             Self::NewInstallationId => "NewInstallationId",
+            Self::CreateLogBundle { .. } => "CreateLogBundle",
+            Self::ClearLogs => "ClearLogs",
         }
     }
 }
@@ -759,6 +773,53 @@ pub enum PortalEvent {
     /// ([`PortalRequest::NewInstallationId`], D-43) is the first. The Portal replaces the view it shows. Appended after
     /// [`PortalEvent::Publish`].
     Settings(PortalSettings),
+    /// How a job of the service's system worker ended (Round D, SVC-07): the log bundle and Clear Logs, the System page actions of
+    /// the later plans. Appended after [`PortalEvent::Settings`].
+    System(SystemResultView),
+}
+
+/// What a [`PortalEvent::System`] answers.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemActionView {
+    /// A [`PortalRequest::CreateLogBundle`] (or the tray's Create Log File).
+    LogBundle,
+    /// A [`PortalRequest::ClearLogs`].
+    ClearLogs,
+}
+
+/// How a system job ended.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum SystemOutcomeView {
+    /// The job is done: `bytes` is the size of the zip written, or the size of the files deleted; `path` is where the zip is (none
+    /// for a job that writes no file).
+    Done {
+        /// The size in bytes.
+        bytes: u64,
+        /// The zip's path, when the job wrote one.
+        path: Option<String>,
+    },
+    /// The job did not complete; nothing is left half done.
+    Failed(SystemFailureView),
+}
+
+/// Why a system job failed.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemFailureView {
+    /// The destination (or a file to delete) cannot be written: no permission, a locked folder, a full disk.
+    Access,
+    /// Another operation holds what the job needs.
+    Busy,
+    /// Anything else, a refused path included.
+    Other,
+}
+
+/// The answer of a system job: which one and how it ended.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SystemResultView {
+    /// The job.
+    pub action: SystemActionView,
+    /// How it ended.
+    pub outcome: SystemOutcomeView,
 }
 
 /// How a [`PortalRequest::ExportTheme`] ended.
@@ -3915,5 +3976,53 @@ mod tests {
         let bytes = postcard::to_stdvec(&request).expect("encode");
 
         assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+    }
+    #[test]
+    fn round_d_log_messages_round_trip() {
+        let requests = [
+            PortalRequest::CreateLogBundle {
+                path: "C:\\Users\\x\\Desktop\\sucrose_log_20261209_120000.zip".to_owned(),
+            },
+            PortalRequest::ClearLogs,
+        ];
+        for request in requests {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        assert_eq!(
+            PortalRequest::CreateLogBundle { path: String::new() }.kind(),
+            "CreateLogBundle"
+        );
+        assert_eq!(PortalRequest::ClearLogs.kind(), "ClearLogs");
+
+        let events = [
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::LogBundle,
+                outcome: SystemOutcomeView::Done {
+                    bytes: 1234,
+                    path: Some("C:\\a.zip".to_owned()),
+                },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::ClearLogs,
+                outcome: SystemOutcomeView::Done { bytes: 0, path: None },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::LogBundle,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Access),
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::ClearLogs,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Busy),
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::LogBundle,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Other),
+            }),
+        ];
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
     }
 }

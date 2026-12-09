@@ -24,7 +24,8 @@ use sucrose_ipc::{
     portal::{
         EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
         MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, UseOutcome, UseRefusal,
+        RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView, SystemFailureView,
+        SystemOutcomeView, SystemResultView, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -5970,4 +5971,136 @@ fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
         return;
     }
     cef_tone("killed-level-cef-100", 100, "audio level applied sessions=1 level=1.00");
+}
+
+/// Sends `request` and returns the System answer the service sends, skipping the other events.
+fn system_answer(portal: &mut PortalClient, request: &PortalRequest) -> SystemResultView {
+    portal.request(request);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(PortalEvent::System(result)) = portal.next_event_any() {
+            return result;
+        }
+    }
+    panic!("no System answer to {} within 10 s", request.kind());
+}
+
+#[test]
+fn system_log_bundle_reaches_the_chosen_path() {
+    const NAME: &str = "system_log_bundle_reaches_the_chosen_path";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({}));
+    // The settings file the person marked objectionable never goes into the bundle.
+    std::fs::write(service.dir.join("Setting").join("Objectionable.json"), b"{}").expect("the scratch file is written");
+    // The Service log of today holds the line the first log message wrote.
+    common::wait_for_service_log(&service, "the service is starting", 10);
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+    let dest = service.dir.join("chosen.zip");
+
+    let answer = system_answer(
+        &mut portal,
+        &PortalRequest::CreateLogBundle {
+            path: dest.to_string_lossy().into_owned(),
+        },
+    );
+
+    let SystemOutcomeView::Done { bytes, path } = answer.outcome else {
+        panic!("the bundle did not complete: {answer:?}");
+    };
+    assert_eq!(answer.action, SystemActionView::LogBundle);
+    assert_eq!(path.as_deref(), Some(dest.to_string_lossy().as_ref()));
+    assert_eq!(
+        bytes,
+        std::fs::metadata(&dest).expect("the zip is at the chosen path").len()
+    );
+    let archive = zip::ZipArchive::new(std::fs::File::open(&dest).expect("the zip opens")).expect("a zip");
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with("Log/Service.") && name.ends_with(".log")),
+        "the Service log is in the bundle: {names:?}"
+    );
+    assert!(names.iter().any(|name| name == "Setting/Sucrose.json"), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|name| !name.to_ascii_lowercase().contains("objectionable")),
+        "Objectionable.json stays out: {names:?}"
+    );
+    assert!(!service.dir.join("chosen.zip.tmp").exists());
+    common::wait_for_service_log(&service, "log bundle written", 10);
+}
+
+#[test]
+fn system_log_bundle_refuses_a_relative_destination_and_writes_nothing() {
+    const NAME: &str = "system_log_bundle_refuses_a_relative_destination_and_writes_nothing";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({}));
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+
+    let answer = system_answer(
+        &mut portal,
+        &PortalRequest::CreateLogBundle {
+            path: "relative.zip".to_owned(),
+        },
+    );
+
+    assert_eq!(
+        answer,
+        SystemResultView {
+            action: SystemActionView::LogBundle,
+            outcome: SystemOutcomeView::Failed(SystemFailureView::Other),
+        }
+    );
+}
+
+#[test]
+fn system_clear_logs_keeps_the_log_of_the_running_service() {
+    const NAME: &str = "system_clear_logs_keeps_the_log_of_the_running_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({}));
+    common::wait_for_service_log(&service, "the service is starting", 10);
+    let old = service.dir.join("Log").join("Service.2020-01-01.log");
+    std::fs::write(&old, b"an old log line\n").expect("the old log is written");
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+
+    let answer = system_answer(&mut portal, &PortalRequest::ClearLogs);
+
+    assert_eq!(
+        answer,
+        SystemResultView {
+            action: SystemActionView::ClearLogs,
+            outcome: SystemOutcomeView::Done { bytes: 16, path: None },
+        }
+    );
+    assert!(!old.exists(), "the old log is gone");
+    assert!(
+        service_log_files(&service)
+            .iter()
+            .any(|name| name.starts_with("Service.") && name != "Service.2020-01-01.log"),
+        "the log of the running service stays"
+    );
+}
+
+/// The file names in the Log folder of the service's data folder.
+fn service_log_files(service: &TestService) -> Vec<String> {
+    std::fs::read_dir(service.dir.join("Log"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
 }

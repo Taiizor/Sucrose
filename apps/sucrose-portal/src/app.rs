@@ -1032,6 +1032,10 @@ impl PortalApp {
                         .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
                     self.settings = Some(settings);
                 }
+                // How a System job ended (the log bundle, Clear Logs): the System page of 05-70 shows it; until then it is only logged.
+                PortalEvent::System(result) => {
+                    tracing::debug!(action = ?result.action, outcome = ?result.outcome, "the service sent a system result");
+                }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {
                     tracing::debug!(?stage, "the service sent a publish stage");

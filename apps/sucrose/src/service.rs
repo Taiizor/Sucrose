@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) mod properties;
@@ -38,7 +38,7 @@ use sucrose_ipc::{
         LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
         PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
         PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode,
-        StoreCardRef, StoreInstallFailure, StoreInstallView, UseOutcome, UseRefusal,
+        StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -89,6 +89,7 @@ use crate::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
     },
+    system_ops::{self, SystemWorker},
     telemetry::TelemetryHost,
     theme_ops::{self, ThemeDirs, ThemeWorker},
     topology::{
@@ -160,6 +161,8 @@ enum Event {
     /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], an import row, a create stage or a
     /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is.
     Theme(PortalEvent),
+    /// The system worker answered a job (Round D, SVC-07): a [`PortalEvent::System`], sent to the Portal as it is.
+    System(PortalEvent),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
@@ -2448,6 +2451,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }),
         )
     };
+    // The system worker (SVC-07): a thread that exists only while a System job is queued and ends after the last one (D-008).
+    let system = {
+        let reporter = notifier.clone();
+        SystemWorker::new(Arc::new(move |event| {
+            reporter.send(Event::System(event));
+        }))
+    };
     // The legacy Launcher rule (D-12): what the service itself starts besides the wallpaper that the plan already
     // started above.
     let start = start_actions(plan.selected_exists, plan.app_visible, portal_wanted);
@@ -3305,6 +3315,24 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     }
                                     Err(reason) => tracing::warn!(reason, "the installation ID was not replaced"),
                                 },
+                                // The log bundle (SVC-07): the destination is the person's own choice and is never logged.
+                                PortalRequest::CreateLogBundle { path } => {
+                                    let job = system_ops::bundle_job(&path);
+                                    if let Some(answer) = system.submit(job, SystemActionView::LogBundle) {
+                                        portals.send(answer);
+                                    }
+                                }
+                                // Clear Logs (SVC-07): the files of the processes that run now stay.
+                                PortalRequest::ClearLogs => {
+                                    let job = system_ops::clear_job(
+                                        SystemTime::now(),
+                                        portals.registered_pid().is_some(),
+                                        &supervisor.slots(),
+                                    );
+                                    if let Some(answer) = system.submit(job, SystemActionView::ClearLogs) {
+                                        portals.send(answer);
+                                    }
+                                }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();
@@ -3529,6 +3557,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                         portals.send(event);
                     }
+                    Event::System(event) => {
+                        // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
+                        portals.send(event);
+                    }
                     Event::Theme(event) => {
                         // A deleted theme can be the one the tray's Open Wallpaper would start: it asks about the files again.
                         tray_memo.invalidate();
@@ -3745,6 +3777,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                             store.stop();
                             themes.stop();
+                            system.stop();
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
                             for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
                                 timers.kill(id);
@@ -4016,6 +4049,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
                 store.stop();
                 themes.stop();
+                system.stop();
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
                 for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
