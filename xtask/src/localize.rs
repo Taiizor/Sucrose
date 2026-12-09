@@ -178,15 +178,20 @@ const PORTAL: Target = Target {
     review: "apps/sucrose-portal/translation-review.yml",
 };
 
-/// The service: the tray menu and tooltip texts of the legacy Launcher (D-24). The service has its own small locale set and
-/// never embeds the Portal's strings. The neutral `Launcher.xaml` holds only icon file names, so it is not read.
+/// The service: the tray menu and tooltip texts of the legacy Launcher (D-24) and the Discord presence texts of the legacy
+/// Discord resources (05-66). The service has its own small locale set and never embeds the Portal's strings. The neutral
+/// `Launcher.xaml` holds only icon file names, so it is not read; the neutral `Discord.xaml` holds the image keys the presence
+/// sends (`LargestImage`, `SmallestImage0..36`), so it is.
 const SERVICE: Target = Target {
     name: "service",
-    roots: &["src/Library/Sucrose.Resources/Locales/Launcher"],
-    neutral: &[],
+    roots: &[
+        "src/Library/Sucrose.Resources/Locales/Launcher",
+        "src/Library/Sucrose.Resources/Locales/Discord",
+    ],
+    neutral: &["Discord.xaml"],
     generated: "launcher",
     out_dir: "apps/sucrose/locales",
-    prefixes: &["Launcher."],
+    prefixes: &["Launcher.", "Discord."],
     exact: &[],
     replaced: &[],
     rust_only: "service",
@@ -1461,6 +1466,8 @@ mod tests {
         "Portal.TrayIcon.RendererNotice",
         // 05-65: the Wallpaper Cycling dialog (its legacy keys come translated; the Rust-only ones and the reworded Reset do not).
         "Portal.WallpaperCycling.",
+        // 05-66: the hint under the Discord rows of the Other page (its row titles are legacy keys and come translated).
+        "Portal.OtherSettingPage.DiscordHook.Hint",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).

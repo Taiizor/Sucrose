@@ -100,6 +100,9 @@ impl TestService {
                 "Library": { "Location": library.to_string_lossy(), "Selected": "" },
                 "General": { "AppVisible": false },
                 "Engine": { "DisplayScreenType": "SameDuplicate" },
+                // Hook::default() has Discord on, and the maintainer's own Discord runs on the machines that run these
+                // tests: no scratch service may look for a Discord pipe (SVC-02). An override may turn it on, only on purpose.
+                "Hook": { "DiscordConnect": false },
             }),
             overrides,
         );

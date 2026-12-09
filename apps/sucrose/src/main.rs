@@ -13,6 +13,7 @@ mod analytic;
 mod crash;
 mod cycling;
 mod data_hub;
+mod discord;
 mod engines;
 mod fullscreen;
 mod governor;

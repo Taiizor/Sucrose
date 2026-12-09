@@ -6104,3 +6104,21 @@ fn service_log_files(service: &TestService) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+/// Every scratch service the harness starts has Discord off (`Hook::default()` has it on), so no test service ever looks for
+/// a Discord pipe or sets a presence on a real Discord (SVC-02, D-03).
+#[test]
+fn the_test_harness_turns_discord_off() {
+    if !service_runs("the_test_harness_turns_discord_off") {
+        return;
+    }
+    let service = TestService::start("harness-discord-off", &json!({}));
+
+    assert_eq!(
+        service.settings_file()["Hook"]["DiscordConnect"],
+        json!(false),
+        "the scratch settings file the service started on has Discord off"
+    );
+    let log = common::wait_for_service_log(&service, "module off name=\"discord\"", 20);
+    assert!(!log.contains("discord connected"), "no Discord pipe was used: {log}");
+}

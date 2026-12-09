@@ -63,6 +63,7 @@ use crate::{
     crash,
     cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
+    discord::{DiscordModule, unix_now},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
     governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
@@ -2571,6 +2572,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
     // otherwise nothing is created, and the module says so once.
     let mut telemetry = TelemetryHost::start(host.settings());
+    // The Discord module exists only while Hook.DiscordConnect is on (D-008, SVC-02): otherwise no thread is created and the
+    // module says so once. The presence shows the time the service started.
+    let mut discord = DiscordModule::new(unix_now());
+    discord.follow(&host.settings().hook, false);
     // The panic hook learns the consent answer and the installation ID from the same settings (SVC-05): until here, and while the
     // answer is missing or error reporting is off, a panic writes no report.
     crash::follow(host.settings());
@@ -4577,6 +4582,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // The telemetry module follows the consent answer and Share Usage Statistics after every event: it is created or
         // dropped at once, and a post is never sent after the change.
         telemetry.follow(host.settings());
+        // Discord follows Hook.DiscordConnect and the refresh keys after every event, so a change, a restore and a reset all
+        // reach it; a service that closes clears the presence first.
+        discord.follow(&host.settings().hook, quitting);
         crash::follow(host.settings());
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
@@ -4589,6 +4597,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     });
     drop(tray);
     drop(telemetry);
+    drop(discord);
     // What the editor changed last is saved before the service ends.
     log_property_writes(props.close_all());
     if loop_end == LoopEnd::Failed {
