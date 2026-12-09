@@ -59,6 +59,11 @@ const VIDEO_EXTENSIONS: [&str; 13] = [
 /// XHTML). The theme copies the whole folder of the file.
 const WEB_EXTENSIONS: [&str; 5] = ["htm", "xml", "html", "shtml", "xhtml"];
 
+/// The extensions an Application theme's source file has (any letter case): the legacy picker took EXE; an MSI is accepted as the
+/// legacy dialog's code did, while the Use gate of Phase 4 starts only an EXE. The theme copies the whole folder of the file and
+/// never starts it.
+const APPLICATION_EXTENSIONS: [&str; 2] = ["exe", "msi"];
+
 /// How long the worker waits with an empty queue before it ends.
 pub const IDLE_END: Duration = Duration::from_secs(30);
 
@@ -902,11 +907,13 @@ fn guard_folder(source: &Path, known: &KnownFolders, cancel: &AtomicBool) -> Res
 /// Creates one theme in `library`: the fields are checked again, the theme is built in `<key>.tmp` (the picked cover and
 /// preview copied as `t_<name>` and `p_<name>`, or the legacy defaults), `SucroseInfo.json` is written as the C# dialog writes
 /// it, the library's own check runs on the staged folder and the folder gets its final name. Every failure removes the staging
-/// folder. Url, YouTube, Gif, Video and Web themes; Application themes arrive with 05-46's second task. A Gif or
+/// folder. Url, YouTube, Gif, Video, Web and Application themes. A Gif or
 /// Video theme's source is copied as `s_<name>`, its cover is the shell's thumbnail of it and its preview a smaller copy of the
-/// GIF or a short GIF of the video (D-26). A Web theme copies the whole folder of its picked file into the theme (its contents
-/// at the theme root, links skipped) after the folder guard (D-25, `known` is the OS's list of folders it refuses by name); its
-/// source is that file's name and its cover and preview are the picked ones or the legacy defaults.
+/// GIF or a short GIF of the video (D-26). A Web or Application theme copies the whole folder of its picked file into the theme
+/// (its contents at the theme root, links skipped) after the folder guard (D-25, `known` is the OS's list of folders it refuses
+/// by name); its source is that file's name, an Application theme also keeps its arguments, and the cover and preview are the
+/// picked ones or the legacy defaults (the legacy dialog made no shell cover and no generated preview for these two types). The
+/// program is copied and never started.
 /// Returns the theme's folder name.
 fn create_theme(
     view: &CreateThemeView,
@@ -920,7 +927,12 @@ fn create_theme(
     let (shell, known) = (host.shell, host.known);
     if !matches!(
         view.kind,
-        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif | WallpaperType::Video | WallpaperType::Web
+        WallpaperType::Url
+            | WallpaperType::YouTube
+            | WallpaperType::Gif
+            | WallpaperType::Video
+            | WallpaperType::Web
+            | WallpaperType::Application
     ) {
         return Err(CreateFailure::Invalid(FieldError::Source).into());
     }
@@ -948,10 +960,14 @@ fn create_theme(
     let gif = matches!(view.kind, WallpaperType::Gif | WallpaperType::Video)
         .then(|| check_pick(&view.source, "s_", extensions).map(|name| (view.source.as_str(), name)))
         .transpose()?;
-    // A Web theme's source is a page of a folder, which is copied whole: the page's own name, no prefix.
-    let folder = (view.kind == WallpaperType::Web)
-        .then(|| check_pick(&view.source, "", &WEB_EXTENSIONS).map(|name| (Path::new(view.source.as_str()), name)))
-        .transpose()?;
+    // A Web or Application theme's source is a file of a folder, which is copied whole: the file's own name, no prefix.
+    let folder = match view.kind {
+        WallpaperType::Web => Some(&WEB_EXTENSIONS[..]),
+        WallpaperType::Application => Some(&APPLICATION_EXTENSIONS[..]),
+        _ => None,
+    }
+    .map(|extensions| check_pick(&view.source, "", extensions).map(|name| (Path::new(view.source.as_str()), name)))
+    .transpose()?;
     let cover = view
         .thumbnail
         .as_deref()
@@ -1052,8 +1068,12 @@ fn create_theme(
             .or(folder.as_ref().map(|(_, name)| name))
             .map_or_else(|| view.source.clone(), Clone::clone),
         tags: Some(tags),
-        // Only an Application theme has arguments, and this create does not make one yet.
-        arguments: None,
+        // Only an Application theme has arguments; none typed is no arguments.
+        arguments: if view.kind == WallpaperType::Application {
+            view.arguments.clone().filter(|arguments| !arguments.trim().is_empty())
+        } else {
+            None
+        },
         localization: None,
         extra: serde_json::Map::new(),
     };
@@ -1957,7 +1977,13 @@ mod tests {
                 },
                 FieldError::YouTube,
             ),
-            (|v| v.kind = WallpaperType::Application, FieldError::Source),
+            (
+                |v| {
+                    v.kind = WallpaperType::Application;
+                    v.arguments = Some("a".repeat(251));
+                },
+                FieldError::Arguments,
+            ),
         ];
         for (change, field) in cases {
             let mut view = url_view();
@@ -2512,6 +2538,74 @@ mod tests {
         assert_eq!(folders(&library), before, "nothing was written");
     }
 
+    /// A valid Application theme request for the file at `source`.
+    fn application_view(source: &Path) -> CreateThemeView {
+        let mut view = url_view();
+        view.kind = WallpaperType::Application;
+        view.source = source.to_string_lossy().into_owned();
+        view
+    }
+
+    #[test]
+    fn theme_ops_create_application_copies_the_folder_and_keeps_the_arguments() {
+        let scratch = Scratch::new("create-application");
+        let library = scratch.path("Library");
+        let folder = scratch.path("My Tool");
+        fs::create_dir_all(folder.join("data")).expect("a program folder");
+        // Placeholder files with the extensions: the create copies them and never starts one.
+        fs::write(folder.join("Tool.EXE"), b"MZ placeholder").expect("a program");
+        fs::write(folder.join("setup.msi"), b"msi placeholder").expect("an installer");
+        fs::write(folder.join("data").join("config.ini"), b"[a]").expect("a data file");
+        let mut view = application_view(&folder.join("Tool.EXE"));
+        view.arguments = Some("--fullscreen --mute".to_owned());
+
+        let stages = run_create(&view, &library);
+
+        let theme = library.join(created_folder(&stages));
+        assert_eq!(
+            fs::read(theme.join("Tool.EXE")).expect("the program"),
+            b"MZ placeholder"
+        );
+        assert_eq!(
+            fs::read(theme.join("data").join("config.ini")).expect("the data"),
+            b"[a]"
+        );
+        assert_eq!(fs::read(theme.join("Thumbnail.jpg")).expect("the cover"), DEFAULT_COVER);
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            DEFAULT_PREVIEW
+        );
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(info.kind, WallpaperType::Application);
+        assert_eq!(info.source, "Tool.EXE", "the source is the picked file's name");
+        assert_eq!(info.arguments.as_deref(), Some("--fullscreen --mute"));
+        assert!(check_theme(&theme, &app_version()).is_ok(), "the library accepts it");
+
+        // Empty arguments are no arguments; an installer is accepted as a source; the arguments of another type are dropped.
+        for typed in [Some(String::new()), Some("   ".to_owned()), None] {
+            let mut view = application_view(&folder.join("setup.msi"));
+            view.arguments = typed;
+            let theme = library.join(created_folder(&run_create(&view, &library)));
+            let info = read_info(&theme).expect("the info");
+            assert_eq!(info.arguments, None);
+            assert_eq!(info.source, "setup.msi");
+        }
+        let mut web = web_view(&folder.join("data").join("page.html"));
+        fs::write(folder.join("data").join("page.html"), b"x").expect("a page");
+        web.arguments = Some("--not-for-a-page".to_owned());
+        let theme = library.join(created_folder(&run_create(&web, &library)));
+        assert_eq!(read_info(&theme).expect("the info").arguments, None);
+
+        // A file of another extension is no program.
+        let before = folders(&library);
+        fs::write(folder.join("notes.txt"), b"x").expect("a text file");
+        assert_eq!(
+            run_create(&application_view(&folder.join("notes.txt")), &library),
+            [CreateStageView::Failed(CreateFailure::Access)]
+        );
+        assert_eq!(folders(&library), before, "nothing was written");
+    }
+
     #[test]
     fn theme_ops_create_refuses_a_guarded_folder_and_writes_nothing() {
         let scratch = Scratch::new("create-guard");
@@ -2525,6 +2619,14 @@ mod tests {
         };
         assert_eq!(
             run_create_known(&web_view(&page), &library, &known),
+            [CreateStageView::Failed(CreateFailure::Guard(GuardRefusal::Desktop))]
+        );
+        assert!(!library.exists(), "nothing was written, not even the library folder");
+
+        // An Application theme goes through the same guard.
+        fs::write(site.join("Tool.exe"), b"x").expect("a program");
+        assert_eq!(
+            run_create_known(&application_view(&site.join("Tool.exe")), &library, &known),
             [CreateStageView::Failed(CreateFailure::Guard(GuardRefusal::Desktop))]
         );
         assert!(!library.exists(), "nothing was written, not even the library folder");

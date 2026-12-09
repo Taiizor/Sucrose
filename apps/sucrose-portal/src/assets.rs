@@ -9,6 +9,7 @@ use gpui_kit::{AssetSource, SharedString};
 gpui_kit::assets::icon_assets!(
     PageIcons,
     [
+        AppWindow,
         ArrowLeft,
         Baby,
         BatteryFull,

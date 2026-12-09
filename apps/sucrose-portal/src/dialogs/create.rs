@@ -1,6 +1,5 @@
 //! The Create Theme dialog (THEM-01, UI-SPEC "Theme dialogs (Round C)" Create Theme, E7): the header's Create Wallpaper opens step 1, the
-//! type tiles; a tile opens step 2, the form of that type (Gif, Url, Web, Video and YouTube so far; Application joins in the
-//! second task of 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
+//! type tiles; a tile opens step 2, the form of that type (all six). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
 //! for one file) where Url and YouTube have an address field. A Web theme's source is a page too, but the theme copies the whole
 //! folder of the page: the form shows a picker button with the chosen path and, under it, the folder guard's panel (D-25), which
 //! counts the folder on a background thread each time a page is picked. The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
@@ -36,8 +35,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::{
     author::{
-        self, AUTHOR_MAX, CONTACT_MAX, COVER_EXTENSIONS, DESCRIPTION_MAX, FieldError, PREVIEW_EXTENSIONS, SOURCE_MAX,
-        TAGS_TEXT_MAX, TITLE_MAX, ThemeFields,
+        self, ARGUMENTS_MAX, AUTHOR_MAX, CONTACT_MAX, COVER_EXTENSIONS, DESCRIPTION_MAX, FieldError,
+        PREVIEW_EXTENSIONS, SOURCE_MAX, TAGS_TEXT_MAX, TITLE_MAX, ThemeFields,
     },
     guard::{GuardError, GuardLimits, GuardOutcome, GuardRefusal, scan_folder},
     theme::WallpaperType,
@@ -63,15 +62,15 @@ const PICK_TILE: (f32, f32) = (96.0, 60.0);
 /// The height of the description field.
 const DESCRIPTION_HEIGHT: f32 = 96.0;
 
-/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Application joins with the
-/// second task of 05-46 (last). UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
+/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
 /// icons, so the tile shows `SquarePlay`.
-const TILES: [(WallpaperType, IconName); 5] = [
+const TILES: [(WallpaperType, IconName); 6] = [
     (WallpaperType::Gif, IconName::Image),
     (WallpaperType::Url, IconName::Link),
     (WallpaperType::Web, IconName::Globe),
     (WallpaperType::Video, IconName::Video),
     (WallpaperType::YouTube, IconName::SquarePlay),
+    (WallpaperType::Application, IconName::AppWindow),
 ];
 
 /// The size of the drop zone of a file source (UI-SPEC: 592 x 96).
@@ -88,13 +87,17 @@ const VIDEO_EXTENSIONS: [&str; 13] = [
 /// The extensions of a Web theme's source file (the legacy picker took HTML; the service takes these five, any letter case).
 const WEB_EXTENSIONS: [&str; 5] = ["htm", "xml", "html", "shtml", "xhtml"];
 
+/// The extensions of an Application theme's source file (the legacy picker took EXE; the service also takes an installer).
+const APPLICATION_EXTENSIONS: [&str; 2] = ["exe", "msi"];
+
 /// The extensions the source file of a theme of `kind` has, or none when its source is typed (an address).
 fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
     match kind {
         WallpaperType::Gif => Some(&GIF_EXTENSIONS),
         WallpaperType::Video => Some(&VIDEO_EXTENSIONS),
         WallpaperType::Web => Some(&WEB_EXTENSIONS),
-        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Application => None,
+        WallpaperType::Application => Some(&APPLICATION_EXTENSIONS),
+        WallpaperType::Url | WallpaperType::YouTube => None,
     }
 }
 
@@ -153,17 +156,20 @@ pub enum Field {
     Contact,
     /// The tags.
     Tags,
+    /// The arguments (Application only).
+    Arguments,
 }
 
 impl Field {
     /// The fields typed into, in the reading order of the form.
-    const TYPED: [Self; 6] = [
+    const TYPED: [Self; 7] = [
         Self::Source,
         Self::Title,
         Self::Description,
         Self::Author,
         Self::Contact,
         Self::Tags,
+        Self::Arguments,
     ];
 
     /// The name of the field in test selectors.
@@ -177,10 +183,11 @@ impl Field {
             Self::Author => "author",
             Self::Contact => "contact",
             Self::Tags => "tags",
+            Self::Arguments => "arguments",
         }
     }
 
-    /// The field a refusal of the rules belongs to; the arguments (an Application's) have no field in this plan.
+    /// The field a refusal of the rules belongs to.
     fn of_error(error: FieldError) -> Option<Self> {
         match error {
             FieldError::Url | FieldError::YouTube | FieldError::Source => Some(Self::Source),
@@ -189,7 +196,7 @@ impl Field {
             FieldError::Author => Some(Self::Author),
             FieldError::Contact => Some(Self::Contact),
             FieldError::Tags => Some(Self::Tags),
-            FieldError::Arguments => None,
+            FieldError::Arguments => Some(Self::Arguments),
         }
     }
 }
@@ -209,6 +216,8 @@ pub struct Values {
     pub contact: String,
     /// The tags text, as typed.
     pub tags: String,
+    /// The arguments text, as typed (Application only).
+    pub arguments: String,
 }
 
 /// A set of fields that pass every rule, for the probe of [field_invalid].
@@ -265,6 +274,10 @@ pub fn field_invalid(kind: WallpaperType, values: &Values, field: Field) -> bool
         Field::Contact => {
             fields.contact.clone_from(&values.contact);
             FieldError::Contact
+        }
+        Field::Arguments => {
+            fields.arguments = Some(values.arguments.clone());
+            FieldError::Arguments
         }
         Field::Tags => match author::parse_tags(&values.tags) {
             Ok(tags) => {
@@ -441,6 +454,7 @@ pub struct CreateDialog {
     author: Entity<InputState>,
     contact: Entity<InputState>,
     tags: Entity<InputState>,
+    arguments: Entity<InputState>,
     thumbnail: Option<String>,
     preview: Option<String>,
     /// The file chosen as the source of a theme whose source is a file (a Gif or Video theme).
@@ -486,6 +500,7 @@ impl CreateDialog {
         let author = line("Portal.ThemeCreate.ThemeAuthor.Hint", AUTHOR_MAX, window, cx);
         let contact = line("Portal.ThemeCreate.ThemeContact.Hint", CONTACT_MAX, window, cx);
         let tags = line("Portal.ThemeCreate.ThemeTags.Hint", TAGS_TEXT_MAX, window, cx);
+        let arguments = line("Portal.ThemeCreate.ThemeArguments.Hint", ARGUMENTS_MAX, window, cx);
         let description_hint = tr("Portal.ThemeCreate.ThemeDescription.Hint");
         let description = cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder(description_hint));
         let mut subscriptions = Vec::new();
@@ -495,6 +510,7 @@ impl CreateDialog {
             (Field::Author, &author),
             (Field::Contact, &contact),
             (Field::Tags, &tags),
+            (Field::Arguments, &arguments),
         ] {
             subscriptions.push(cx.subscribe(state, move |this, _, event: &InputEvent, cx| {
                 this.on_input(field, event, cx);
@@ -512,6 +528,7 @@ impl CreateDialog {
             author,
             contact,
             tags,
+            arguments,
             thumbnail: None,
             preview: None,
             source_file: None,
@@ -643,6 +660,7 @@ impl CreateDialog {
             author: self.author.read(cx).value().to_string(),
             contact: self.contact.read(cx).value().to_string(),
             tags: self.tags.read(cx).value().to_string(),
+            arguments: self.arguments.read(cx).value().to_string(),
         }
     }
 
@@ -658,6 +676,7 @@ impl CreateDialog {
             Field::Author => Some(self.author.focus_handle(cx)),
             Field::Contact => Some(self.contact.focus_handle(cx)),
             Field::Tags => Some(self.tags.focus_handle(cx)),
+            Field::Arguments => Some(self.arguments.focus_handle(cx)),
             Field::Thumbnail | Field::Preview => None,
         }
     }
@@ -690,6 +709,7 @@ impl CreateDialog {
             Field::Author => self.author.update(cx, |state, cx| state.set_value(text, window, cx)),
             Field::Contact => self.contact.update(cx, |state, cx| state.set_value(text, window, cx)),
             Field::Tags => self.tags.update(cx, |state, cx| state.set_value(text, window, cx)),
+            Field::Arguments => self.arguments.update(cx, |state, cx| state.set_value(text, window, cx)),
             Field::Thumbnail | Field::Preview => {}
         }
     }
@@ -814,7 +834,7 @@ impl CreateDialog {
             author: values.author,
             contact: values.contact,
             tags,
-            arguments: None,
+            arguments: (kind == WallpaperType::Application && !values.arguments.is_empty()).then_some(values.arguments),
         }));
         cx.notify();
     }
@@ -1243,6 +1263,7 @@ impl CreateDialog {
             Field::Author => tr(error_key(FieldError::Author)),
             Field::Contact => tr(error_key(FieldError::Contact)),
             Field::Tags => tr(error_key(FieldError::Tags)),
+            Field::Arguments => tr(error_key(FieldError::Arguments)),
         }
     }
 
@@ -1260,6 +1281,7 @@ impl CreateDialog {
             Field::Author => &values.author,
             Field::Contact => &values.contact,
             Field::Tags => &values.tags,
+            Field::Arguments => &values.arguments,
             Field::Thumbnail | Field::Preview => "",
         });
         v_flex()
@@ -1835,6 +1857,15 @@ impl CreateDialog {
                     self.line(Field::Tags, &self.tags),
                     cx,
                 ))
+                .when(kind == WallpaperType::Application, |form| {
+                    form.child(self.block(
+                        Field::Arguments,
+                        "Portal.ThemeCreate.ThemeArguments",
+                        ARGUMENTS_MAX,
+                        self.line(Field::Arguments, &self.arguments),
+                        cx,
+                    ))
+                })
                 .children(status)
                 .children(failed)
                 .into_any_element()],
@@ -2010,6 +2041,8 @@ mod tests {
 
     use sucrose_core::guard::{GuardOutcome, GuardRefusal};
 
+    use gpui_kit::assets::IconName;
+
     use super::{
         CreateStep, Field, GuardView, Pick, TILES, Values, field_invalid, invalid_fields, on_stage, open_create,
         open_form, prefill, prefill_contact, prefill_name,
@@ -2143,6 +2176,7 @@ mod tests {
             author: "Author".to_owned(),
             contact: "author@example.com".to_owned(),
             tags: "one, two".to_owned(),
+            arguments: String::new(),
         }
     }
 
@@ -2170,6 +2204,7 @@ mod tests {
                     Field::Author => values.author = bad.to_owned(),
                     Field::Contact => values.contact = bad.to_owned(),
                     Field::Tags => values.tags = bad.to_owned(),
+                    Field::Arguments => unreachable!("not in this list"),
                     Field::Thumbnail | Field::Preview => unreachable!("not typed"),
                 }
                 assert_eq!(
@@ -2207,6 +2242,246 @@ mod tests {
         assert!(super::cut("abcdef", 3) == "abc" && super::cut("\u{1F600}\u{1F600}", 3) == "\u{1F600}");
     }
 
+    #[test]
+    fn create_the_arguments_are_checked_for_an_application_only() {
+        let mut values = good();
+        values.source = "C:\\Tools\\tool.exe".to_owned();
+        values.arguments = "a".repeat(250);
+        assert!(
+            invalid_fields(WallpaperType::Application, &values).is_empty(),
+            "250 pass"
+        );
+        values.arguments = "a".repeat(251);
+        assert_eq!(
+            invalid_fields(WallpaperType::Application, &values),
+            [Field::Arguments].into_iter().collect(),
+            "251 do not"
+        );
+        for kind in [WallpaperType::Url, WallpaperType::Web, WallpaperType::Video] {
+            assert!(
+                !field_invalid(kind, &values, Field::Arguments),
+                "{kind:?} has no arguments"
+            );
+        }
+        assert_eq!(Field::of_error(FieldError::Arguments), Some(Field::Arguments));
+    }
+
+    #[gpui_kit::test]
+    fn create_tiles_are_the_six_in_the_legacy_order(cx: &mut TestAppContext) {
+        let (window, link, _requests) = window("EN", cx);
+        test_log::start();
+        open(window, &link);
+        let log = test_log::take();
+        let kinds = [
+            WallpaperType::Gif,
+            WallpaperType::Url,
+            WallpaperType::Web,
+            WallpaperType::Video,
+            WallpaperType::YouTube,
+            WallpaperType::Application,
+        ];
+        assert_eq!(TILES.map(|(kind, _)| kind), kinds);
+        assert_eq!(
+            TILES.map(|(_, icon)| icon),
+            [
+                IconName::Image,
+                IconName::Link,
+                IconName::Globe,
+                IconName::Video,
+                IconName::SquarePlay,
+                IconName::AppWindow,
+            ],
+            "the icons of the UI-SPEC (the pinned set has no brand icon for YouTube)"
+        );
+        let tiles = kinds.map(|kind| {
+            bounds(
+                window,
+                Box::leak(format!("create-tile-{}", super::type_key(kind)).into_boxed_str()),
+            )
+        });
+        for tile in tiles {
+            assert!((f32::from(tile.size.width) - 184.).abs() < 0.5, "{tile:?} is 184 wide");
+            assert!((f32::from(tile.size.height) - 96.).abs() < 0.5, "{tile:?} is 96 high");
+        }
+        // Three to a row: Gif, Url and Web, then Video, YouTube and Application, in the order of the legacy dialog.
+        for row in [&tiles[..3], &tiles[3..]] {
+            assert!(
+                row[0].right() <= row[1].left() && row[1].right() <= row[2].left(),
+                "left to right: {row:?}"
+            );
+            assert!((row[0].top() - row[2].top()).abs() < px(0.5), "one row: {row:?}");
+        }
+        assert!(tiles[0].bottom() <= tiles[3].top(), "the second row is below the first");
+        assert!((tiles[0].left() - tiles[3].left()).abs() < px(0.5));
+        let position = |key: &str| log.iter().position(|(name, _)| name == key);
+        for pair in kinds.windows(2) {
+            let (first, second) = (super::type_key(pair[0]), super::type_key(pair[1]));
+            assert!(
+                position(&format!("Portal.ThemeCreate.{first}")) < position(&format!("Portal.ThemeCreate.{second}")),
+                "{first} before {second}"
+            );
+        }
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.Web").as_deref(),
+            Some("Web Theme"),
+            "the legacy names of the two new tiles"
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.Application").as_deref(),
+            Some("Application Theme")
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.Application.Description").as_deref(),
+            Some("Create your own theme in Application format.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn create_application_has_arguments_with_its_counter_and_others_do_not(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("application");
+        let program = scratch.site("Tool Folder", "Tool.EXE");
+        let (window, link, requests) = window("EN", cx);
+        for tile in ["Url", "Web", "Gif", "Video", "YouTube"] {
+            open_form_of(window, &link, Box::leak(format!("create-tile-{tile}").into_boxed_str()));
+            assert!(
+                !has(window, "create-arguments") && !has(window, "create-counter-arguments"),
+                "{tile} has no arguments field"
+            );
+            click(window, "create-back");
+        }
+
+        test_log::start();
+        click(window, "create-tile-Application");
+        let log = test_log::take();
+        assert_eq!(
+            form(window).read_with(window, |form, _| form.step()),
+            CreateStep::Form(WallpaperType::Application)
+        );
+        assert!(has(window, "create-arguments"), "an Application theme has the field");
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.ThemeArguments").as_deref(),
+            Some("Arguments")
+        );
+        assert_eq!(
+            &*i18n::tr("Portal.ThemeCreate.ThemeArguments.Hint"),
+            "Please enter valid application arguments"
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.ApplicationSource.Title").as_deref(),
+            Some("Select Application File")
+        );
+        assert!(has(window, "create-source-pick") && !has(window, "create-drop"));
+        let counter = bounds(window, "create-counter-arguments");
+        let tags = bounds(window, "create-counter-tags");
+        assert!(
+            counter.top() > tags.top(),
+            "the field follows Tags: {counter:?} {tags:?}"
+        );
+
+        // Another extension is refused, a program (any case) and an installer are kept and their folder is counted.
+        choose(window, &scratch.0.join("readme.txt"));
+        draw(window);
+        assert!(has(window, "create-error-source") && guard_of(window).is_none());
+        choose(window, &program);
+        draw(window);
+        assert!(matches!(
+            guard_of(window),
+            Some(GuardView::Answer(GuardOutcome::Ready { files: 2, .. }))
+        ));
+        for (field, value) in [
+            (Field::Title, "My Tool"),
+            (Field::Description, "A description"),
+            (Field::Tags, "one"),
+            (Field::Arguments, "--window --quiet"),
+        ] {
+            set(window, field, value);
+        }
+        draw(window);
+        assert_eq!(values(window).arguments, "--window --quiet");
+        assert!(has(window, "create-counter-arguments"));
+
+        // The field refuses an edit past 250 characters, as the legacy text box did (the rule itself is tested above).
+        set(window, Field::Arguments, &"a".repeat(251));
+        assert_eq!(values(window).arguments, "--window --quiet");
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("one CreateTheme: {sent:?}");
+        };
+        assert_eq!(view.kind, WallpaperType::Application);
+        assert_eq!(view.source, program.to_string_lossy());
+        assert_eq!(view.arguments.as_deref(), Some("--window --quiet"));
+
+        // Empty arguments are sent as none.
+        stage(window, CreateStageView::Failed(CreateFailure::Library));
+        set(window, Field::Arguments, "");
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("one CreateTheme: {sent:?}");
+        };
+        assert_eq!(view.arguments, None);
+    }
+
+    #[gpui_kit::test]
+    fn create_guard_texts_resolve_for_every_reason(cx: &mut TestAppContext) {
+        cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        let refusals = [
+            GuardRefusal::Drive,
+            GuardRefusal::Profile,
+            GuardRefusal::Desktop,
+            GuardRefusal::Documents,
+            GuardRefusal::Downloads,
+            GuardRefusal::ProgramFiles,
+            GuardRefusal::Windows,
+            GuardRefusal::TooLarge { bytes: 2_147_483_649 },
+            GuardRefusal::TooMany { files: 20_001 },
+        ];
+        let mut reasons = std::collections::BTreeSet::new();
+        for refusal in refusals {
+            let key = super::guard_reason_key(refusal);
+            assert!(reasons.insert(key), "{key} belongs to one reason");
+            let sentence = super::guard_refused_text(refusal, "A Folder");
+            assert!(
+                sentence.starts_with("Sucrose won't copy A Folder because it ")
+                    && sentence.ends_with("Choose the file from a folder made for this wallpaper."),
+                "{refusal:?}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("%{") && !sentence.contains("Portal.ThemeCreate"),
+                "{refusal:?}: {sentence}"
+            );
+        }
+        assert!(
+            super::guard_refused_text(GuardRefusal::TooMany { files: 20_001 }, "F")
+                .contains("it holds more than 20000 files (20001)")
+        );
+        assert!(
+            super::guard_refused_text(GuardRefusal::TooLarge { bytes: 2_147_483_649 }, "F")
+                .contains("it is larger than 2.0 GB (2.0 GB)")
+        );
+        // The panel's other texts fill their placeholders.
+        for key in [
+            "Portal.ThemeCreate.Guard.Scanning",
+            "Portal.ThemeCreate.Guard.Ready",
+            "Portal.ThemeCreate.Guard.Large",
+            "Portal.ThemeCreate.Guard.Files",
+            "Portal.ThemeCreate.Guard.Size",
+        ] {
+            let text = i18n::tr_with(
+                key,
+                &[
+                    ("path", "A Folder"),
+                    ("details", &super::guard_details(3, 2048)),
+                    ("count", "3"),
+                    ("size", "2.0 KB"),
+                ],
+            );
+            assert!(!text.contains("%{") && text.as_ref() != key, "{key}: {text}");
+        }
+        assert_eq!(&*super::guard_details(3, 2048), "Files: 3. Size: 2.0 KB.");
+    }
+
     #[gpui_kit::test]
     fn create_step_one_lists_the_url_and_youtube_tiles_in_the_legacy_order(cx: &mut TestAppContext) {
         let (window, link, _requests) = window("EN", cx);
@@ -2223,9 +2498,10 @@ mod tests {
                 WallpaperType::Url,
                 WallpaperType::Web,
                 WallpaperType::Video,
-                WallpaperType::YouTube
+                WallpaperType::YouTube,
+                WallpaperType::Application
             ],
-            "only the types with a create path have a tile"
+            "every type has a tile"
         );
         let gif = bounds(window, "create-tile-Gif");
         let url = bounds(window, "create-tile-Url");
@@ -2247,10 +2523,7 @@ mod tests {
                 && video.right() <= youtube.left(),
             "Video wraps to the start of the next row, YouTube follows it: {gif:?} {web:?} {video:?} {youtube:?}"
         );
-        assert!(
-            !has(window, "create-tile-Application"),
-            "no tile, not even a disabled one"
-        );
+        assert!(has(window, "create-tile-Application"), "the last tile");
         let position = |key: &str| log.iter().position(|(name, _)| name == key);
         assert!(position("Portal.ThemeCreate.Gif") < position("Portal.ThemeCreate.Url"));
         assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.Web"));

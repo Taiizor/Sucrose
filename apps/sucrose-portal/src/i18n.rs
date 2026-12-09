@@ -934,6 +934,11 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeCreate.Web",
     "Portal.ThemeCreate.Web.Description",
     "Portal.ThemeCreate.WebSource.Title",
+    "Portal.ThemeCreate.Application",
+    "Portal.ThemeCreate.Application.Description",
+    "Portal.ThemeCreate.ApplicationSource.Title",
+    "Portal.ThemeCreate.ThemeArguments",
+    "Portal.ThemeCreate.ThemeArguments.Hint",
 ];
 
 #[cfg(test)]

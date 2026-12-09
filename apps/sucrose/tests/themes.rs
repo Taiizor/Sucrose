@@ -393,6 +393,53 @@ fn themes_create_a_web_theme_through_the_service() {
 }
 
 #[test]
+fn themes_create_an_application_theme_through_the_service() {
+    const NAME: &str = "themes_create_an_application_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-application");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    // A placeholder program in a folder of the service's own scratch folder: it is copied and never started (Auto Start is off).
+    let tool = service.dir.join("Tool Folder");
+    fs::create_dir_all(&tool).expect("the program folder");
+    fs::write(tool.join("tool.exe"), b"MZ placeholder").expect("the placeholder");
+    fs::write(tool.join("tool.ini"), b"[tool]").expect("a data file");
+
+    let mut view = create_view(WallpaperType::Application, &tool.join("tool.exe").to_string_lossy());
+    view.arguments = Some("--window --quiet".to_owned());
+    let stages = create(&mut portal, view);
+
+    let Some(CreateStageView::Done { folder }) = stages.last() else {
+        panic!("the create ends Done (Auto Start is off, nothing is started): {stages:?}");
+    };
+    assert_eq!(stages.len(), 5, "four stages, then Done: {stages:?}");
+    let theme = service.dir.join("Library").join(folder);
+    let info = read_info(&theme).expect("the created theme parses");
+    assert_eq!(info.kind, WallpaperType::Application);
+    assert_eq!(info.source, "tool.exe");
+    assert_eq!(info.arguments.as_deref(), Some("--window --quiet"));
+    assert_eq!(
+        fs::read(theme.join("tool.exe")).expect("the program"),
+        b"MZ placeholder"
+    );
+    assert_eq!(fs::read(theme.join("tool.ini")).expect("the data file"), b"[tool]");
+
+    // Empty arguments are stored as none.
+    let stages = create(
+        &mut portal,
+        create_view(WallpaperType::Application, &tool.join("tool.exe").to_string_lossy()),
+    );
+    let Some(CreateStageView::Done { folder }) = stages.last() else {
+        panic!("the second create ends Done: {stages:?}");
+    };
+    let info = read_info(&service.dir.join("Library").join(folder)).expect("the created theme parses");
+    assert_eq!(info.arguments, None);
+    let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Application"), 10);
+    assert!(log.contains("theme create guard: the folder is ready"), "{log}");
+}
+
+#[test]
 fn themes_create_a_youtube_theme_through_the_service() {
     const NAME: &str = "themes_create_a_youtube_theme_through_the_service";
     if !service_runs(NAME) {
