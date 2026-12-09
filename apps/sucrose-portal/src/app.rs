@@ -17,7 +17,7 @@ use crate::{
     banner,
     close::close_portal,
     dialogs::{
-        create,
+        consent, create,
         display::DisplayPreferences,
         edit, import,
         install::{self, open_install_dialog},
@@ -415,7 +415,18 @@ impl PortalApp {
         cx.remove_global::<UnseenWindow>();
         tracing::info!(reason, "the Portal window is shown");
         window.activate_window();
+        // A Portal the tray started hidden did not ask the data question; the user sees the window now.
+        cx.defer_in(window, |this, window, cx| this.ask_for_consent(window, cx));
         cx.notify();
+    }
+
+    /// Opens the consent window when the service reported no answer and this window is one the user sees (D-42). Nothing
+    /// is asked twice while the window is open; a window closed without an answer is asked again at the next start.
+    fn ask_for_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        if consent::should_ask(settings, self.hidden) {
+            consent::open_consent(self.link.clone(), window, cx);
+        }
     }
 
     /// Customize Wallpaper of the tray for the monitor `monitor`: the same editor the card and Display Preferences open.
@@ -729,8 +740,15 @@ impl PortalApp {
                     self.apply_theme(window, cx);
                     self.apply_backdrop(window, cx);
                     self.apply_background(window, cx);
+                    // The data question (D-42): asked once the Welcome showed the service has no answer. The window needs the
+                    // Root, which a Welcome applied inside the constructor does not have yet.
+                    cx.defer_in(window, |this, window, cx| this.ask_for_consent(window, cx));
                 }
                 PortalEvent::Changed(change) => {
+                    // The service stored the answer: a window that is still open has nothing left to ask.
+                    if matches!(change, SettingChange::DataConsent { .. }) {
+                        consent::close(window, cx);
+                    }
                     self.display.update(cx, |display, cx| display.on_setting(&change, cx));
                     if let Some(settings) = &mut self.settings {
                         settings.apply(&change);
@@ -1160,7 +1178,7 @@ mod tests {
     };
     use sucrose_ipc::portal::{
         DisplayView, EngineReportView, FallbackView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState,
-        RuntimeState,
+        RuntimeState, SettingChange,
     };
     use sucrose_platform::PlatformError;
 
@@ -1171,6 +1189,7 @@ mod tests {
     };
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
+        dialogs::consent,
         i18n,
         ipc::{LinkEvent, ServiceLink},
         library::Customize,
@@ -1410,6 +1429,8 @@ mod tests {
         let settings = PortalSettings {
             library_location: location.to_owned(),
             culture: Some("EN".to_owned()),
+            // The data question has its own tests; a Welcome of the others carries an answer, or its window would cover the page.
+            consent_answered: true,
             ..PortalSettings::default()
         };
         let runtime = RuntimeState {
@@ -2797,5 +2818,185 @@ mod tests {
             }
             drag_leaves(window);
         }
+    }
+
+    /// The Welcome of a service that has no answer to the data question yet (D-42).
+    fn welcome_unanswered() -> LinkEvent {
+        let LinkEvent::Event(PortalEvent::Welcome { mut settings, runtime }) = welcome("", Vec::new()) else {
+            unreachable!("welcome builds a Welcome");
+        };
+        settings.consent_answered = false;
+        LinkEvent::Event(PortalEvent::Welcome { settings, runtime })
+    }
+
+    /// The window has ended the entrance of its dialog and is drawn where it stays, so its parts can be pressed.
+    fn settle_dialog(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    /// Whether the consent window is open: the dialog layer shows one and the Portal knows it.
+    fn consent_open(window: &mut VisualTestContext) -> bool {
+        settle_dialog(window);
+        window.update(|window, cx| window.has_active_dialog(cx) && consent::is_open(cx))
+    }
+
+    /// Presses the element marked `name` in its middle; a press in the GPUI test window never reaches the OS.
+    fn press(window: &mut VisualTestContext, name: &'static str) {
+        let at = bounds_of(name, window).center();
+        window.simulate_click(at, Modifiers::none());
+        window.run_until_parked();
+        draw(window);
+    }
+
+    /// The answers to the data question the Portal sent.
+    fn consents(requests: &crossbeam_channel::Receiver<PortalRequest>) -> Vec<(bool, bool)> {
+        requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::Change(SettingChange::DataConsent { telemetry, exception }) => {
+                    Some((telemetry, exception))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn consent_window_opens_when_the_answer_is_missing(cx: &mut TestAppContext) {
+        let (_app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome_unanswered()], cx);
+
+        assert!(consent_open(window), "the Welcome without an answer opens the window");
+        let report = bounds_of("consent-report", window);
+        let statistics = bounds_of("consent-statistics", window);
+        let (later, save) = (bounds_of("consent-later", window), bounds_of("consent-save", window));
+        assert!(
+            report.bottom() <= statistics.top() && statistics.bottom() <= later.top(),
+            "the first switch first, then the second, then the footer: {report:?} {statistics:?} {later:?}"
+        );
+        assert!(
+            later.right() <= save.left(),
+            "Save My Choice is the last: {later:?} {save:?}"
+        );
+        assert!(consents(&requests).is_empty(), "opening the window sends nothing");
+        // Both switches start off: Save with nothing touched sends both off (see the save test); the window opened over
+        // the Library with nothing stored.
+        assert_eq!(consent::ConsentForm::default().values(), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn consent_save_sends_both_switches_as_shown_off_by_default(cx: &mut TestAppContext) {
+        let (_app, window, sender, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome_unanswered()], cx);
+        assert!(consent_open(window));
+
+        // Nothing touched: Save My Choice sends both off, once, and closes the window.
+        press(window, "consent-save");
+        assert_eq!(consents(&requests), [(false, false)]);
+        assert!(!consent_open(window), "Save My Choice closes the window");
+
+        // The answer has not been broadcast: the next Welcome asks again. Share Usage Statistics on, Save: telemetry true.
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        assert!(consent_open(window));
+        press(window, "consent-statistics");
+        press(window, "consent-save");
+        assert_eq!(consents(&requests), [(true, false)], "the switches as shown");
+
+        // Automatic Error Reporting on as well.
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        assert!(consent_open(window));
+        press(window, "consent-report");
+        press(window, "consent-statistics");
+        press(window, "consent-save");
+        assert_eq!(consents(&requests), [(true, true)]);
+    }
+
+    #[gpui_kit::test]
+    fn consent_ask_me_later_sends_nothing_and_the_window_returns_at_the_next_start(cx: &mut TestAppContext) {
+        let (app, window, sender, requests) = portal_started_with(vec![LinkEvent::Connected, welcome_unanswered()], cx);
+
+        // Ask Me Later, even with a switch turned on, sends nothing.
+        assert!(consent_open(window));
+        press(window, "consent-statistics");
+        press(window, "consent-later");
+        assert!(!consent_open(window));
+        assert!(consents(&requests).is_empty(), "Ask Me Later sends nothing");
+
+        // Escape sends nothing either.
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        assert!(consent_open(window), "the window returns while the answer is missing");
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(!consent_open(window), "Escape closes the window");
+        assert!(consents(&requests).is_empty(), "Escape sends nothing");
+
+        // A click beside the window is no answer.
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        assert!(consent_open(window));
+        let surface = window.debug_bounds("dialog-0").expect("the dialog is drawn");
+        window.simulate_click(
+            gpui_kit::point(surface.left() / 2., surface.center().y),
+            Modifiers::none(),
+        );
+        window.run_until_parked();
+        assert!(!consent_open(window), "a click outside closes the window");
+        assert!(consents(&requests).is_empty(), "a click outside sends nothing");
+
+        // The next start asks again, and a Welcome while the window is open does not open a second one.
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        assert!(consent_open(window));
+        sender.try_send(welcome_unanswered()).expect("the link event is taken");
+        settle_dialog(window);
+        assert!(window.debug_bounds("dialog-1").is_none(), "one window at a time");
+
+        // The service broadcast an answer meanwhile: the open window goes and a later Welcome does not bring it back.
+        app.update_in(window, |app, window, cx| {
+            app.on_link_event(
+                LinkEvent::Event(PortalEvent::Changed(SettingChange::DataConsent {
+                    telemetry: false,
+                    exception: false,
+                })),
+                window,
+                cx,
+            );
+        });
+        assert!(!consent_open(window), "the broadcast answer closes the window");
+        sender
+            .try_send(welcome("", Vec::new()))
+            .expect("the link event is taken");
+        assert!(!consent_open(window));
+        assert!(consents(&requests).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn consent_window_is_not_shown_once_answered_or_editor_only(cx: &mut TestAppContext) {
+        let unanswered = PortalSettings::default();
+        let answered = PortalSettings {
+            consent_answered: true,
+            ..PortalSettings::default()
+        };
+        assert!(consent::should_ask(&unanswered, false));
+        assert!(!consent::should_ask(&answered, false), "answered");
+        assert!(
+            !consent::should_ask(&unanswered, true),
+            "a Portal that is not shown does not ask"
+        );
+
+        // An answered Welcome opens nothing.
+        let (_app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        assert!(!consent_open(window));
+
+        // A Portal started hidden for the tray's Customize does not ask; it asks when the window is shown.
+        let (app, window, _events, requests) =
+            portal_started(vec![LinkEvent::Connected, welcome_unanswered()], true, cx);
+        assert!(!consent_open(window), "the hidden window does not ask");
+        app.update_in(window, |app, window, cx| app.show_main_window("test", window, cx));
+        assert!(consent_open(window), "the window the user sees asks");
+        assert!(consents(&requests).is_empty());
     }
 }

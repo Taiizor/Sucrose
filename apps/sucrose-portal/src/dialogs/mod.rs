@@ -7,6 +7,7 @@
 //! edge in both directions, which is the start edge of a right-to-left layout (UI-SPEC Dialogs), see [`footer`].
 
 pub mod about;
+pub mod consent;
 pub mod create;
 pub mod display;
 pub mod edit;

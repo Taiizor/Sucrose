@@ -320,6 +320,11 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.MainWindow.MenuOther",
     "Portal.Area.Developer",
     "Portal.Area.Priority",
+    "Portal.Area.Data",
+    "Portal.OtherSettingPage.ReportData",
+    "Portal.OtherSettingPage.ReportData.Description",
+    "Portal.OtherSettingPage.StatisticsData",
+    "Portal.OtherSettingPage.StatisticsData.Description",
     "Portal.OtherSettingPage.Agent",
     "Portal.OtherSettingPage.Agent.Description",
     "Portal.OtherSettingPage.Developer",
@@ -1005,6 +1010,16 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeShare.Stop",
     "Portal.ThemeShare.Offline",
     "Portal.ThemeShare.NextStep",
+    // Round D (05-56): the consent window and the hints of the Data rows.
+    "Portal.Consent.Title",
+    "Portal.Consent.Body",
+    "Portal.Consent.Note",
+    "Portal.Consent.SearchText",
+    "Portal.Consent.Policy",
+    "Portal.Consent.Later",
+    "Portal.Consent.Save",
+    "Portal.OtherSettingPage.ReportData.Hint",
+    "Portal.OtherSettingPage.StatisticsData.Hint",
 ];
 
 #[cfg(test)]

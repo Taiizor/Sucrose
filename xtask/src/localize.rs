@@ -1444,7 +1444,12 @@ mod tests {
     /// 05-74 removes this list again. Until then a Rust-only language file (Portal or service) that lacks one of these
     /// keys is expected (the app shows the English text), and `--check` still reports it. Each Round D plan that adds a
     /// Portal or service key appends it here (or a prefix that only its new keys share).
-    const AWAITING_TRANSLATION: &[&str] = &[];
+    const AWAITING_TRANSLATION: &[&str] = &[
+        // 05-56: the consent window and the hints of the two Data rows.
+        "Portal.Consent.",
+        "Portal.OtherSettingPage.ReportData.Hint",
+        "Portal.OtherSettingPage.StatisticsData.Hint",
+    ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).
     fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {

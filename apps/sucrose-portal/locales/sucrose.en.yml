@@ -349,3 +349,13 @@
 "Portal.ThemeShare.Stop": "Stop Upload"
 "Portal.ThemeShare.Offline": "Publishing needs an internet connection."
 "Portal.ThemeShare.NextStep": "Try again later, or export the theme and share the file yourself."
+# Round D (05-56): the consent window and the hints of the two Data rows (D-42, D-45; copy of planner proposal P4 and the UI-SPEC hints).
+"Portal.Consent.Title": "Choose what Sucrose may send"
+"Portal.Consent.Body": "Sucrose can send error reports and usage statistics to the Sucrose team, so problems get found and fixed. Nothing is sent until you choose here, and both start off."
+"Portal.Consent.Note": "Everything sent carries a random ID of this installation instead of your name, your Windows account or your files. You can change your choice later under Settings, Other."
+"Portal.Consent.SearchText": "A store search sends the text you typed."
+"Portal.Consent.Policy": "Read the Privacy Policy"
+"Portal.Consent.Later": "Ask Me Later"
+"Portal.Consent.Save": "Save My Choice"
+"Portal.OtherSettingPage.ReportData.Hint": "Reports hold the error details, the Sucrose version and your Windows version. They never include your files. While this is off, nothing is written or sent."
+"Portal.OtherSettingPage.StatisticsData.Hint": "Statistics never include your name, Windows account ID, device serial number or library folder."
