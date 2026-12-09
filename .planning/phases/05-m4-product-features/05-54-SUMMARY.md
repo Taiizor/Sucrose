@@ -8,7 +8,7 @@ requires:
     provides: "Round C plans 05-38..05-53 (card menu, Review, Delete, Import, Create for six types, Edit, Share and Publish, drop, gpui-pre-windows text drop, 24 machine translations)"
 provides:
   - "The Round C check: machine proofs U0..U4 on the release build of HEAD 1a8173d4, the measurements M1..M3, the maintainer's run (C1..C9 and TR), the log checks G1..G8"
-  - "Six requirements marked Complete by the Complete rule: THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07; THEM-05 is left out (case 2: the publish proof G7 failed, two real uploads)"
+  - "Six requirements marked Complete by the Complete rule: THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07; THEM-05 is left out (case 2: the publish proof G7 failed, two real uploads) (history; THEM-05 is Complete after the addendum of 2026-12-09 below)"
   - "Round C rows and a reading paragraph in docs/MEASUREMENTS.md; the FEATURES statuses of the Themes, card-actions, drag-and-drop and settings-pages rows; the real Edge drop result in docs/GPUI.md; the Turkish review marks of the Portal cleared (D-22)"
   - "Findings: Windows CI red (the tone fixture is not generated in CI), the Linux container needs USER, a 52-character title cannot be imported (legacy parity), the first real upload was an unplanned click"
 affects: [gsd-verify-work, gsd-debug, phase-5-verification, round-d-planning]
@@ -32,11 +32,12 @@ key-files:
     - docs/GPUI.md
     - apps/sucrose-portal/translation-review.yml
 key-decisions:
-  - "THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete (case 1); THEM-05 is case 2: its proof G7 (exactly one check and one upload, no publish line before the approved step) measured a FAIL because the maintainer's own click made a first real upload during C3; the publish path itself answered 200 twice and never 422, the maintainer may accept that at /gsd-verify-work"
+  - "THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete (case 1); THEM-05 is case 2: its proof G7 (exactly one check and one upload, no publish line before the approved step) measured a FAIL because the maintainer's own click made a first real upload during C3; the publish path itself answered 200 twice and never 422, the maintainer may accept that at /gsd-verify-work (history; THEM-05 is Complete after the addendum of 2026-12-09 below)"
   - "The measurement drivers rest 10 s before and 40 s after the worker stopped (commit 1a8173d4), because the service is killed when the test ends and a beside-measurement could not read the level after the worker"
   - "M1 passes by 0.11 MB (+9.89 MB against the 10 MB bound); recorded as a pass of this run, not a promise"
   - "The C4 first attempt (a C# export whose title has 52 characters, refused with the code Title) is legacy parity (Archive.cs refuses Title.Length > 50), not a defect; the retry with an 11-character title passed"
-requirements-completed: [THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07]
+  - "Addendum (2026-12-09, THEM-05): at /gsd-verify-work (05-UAT.md test 5) the maintainer accepted the two HTTP 200 publishes (12:45:33Z and 12:56:56Z, each check 200 and upload 200, stage Done, no 422) as the proof of the publish path within the legacy limits, so THEM-05 is Complete by that acceptance, not by case 1 of the Complete rule; the C7 check and G7 stay a measured FAIL"
+requirements-completed: [THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07, THEM-05]
 duration: about 85 min wall (11:52Z to 13:17Z; the maintainer's run T0 12:37:41Z to 13:10:55Z is part of it)
 completed: 2026-12-09
 status: complete
@@ -68,7 +69,7 @@ coverage:
 
 # Phase 05 Plan 54: Round C checkpoint Summary
 
-**Round C is proven on one release build: 3651 workspace tests and the Linux container (3474 passed, cargo deny ok) passed, the maintainer created all six theme types, edited, reviewed, deleted, exported, imported both ways with the installed C# app (the real library's folder names equal before and after), dropped files, a .url, archives and an Edge link, and saw Create and Edit mirrored in Arabic, so THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete; THEM-05 stays open because the real publish ran twice (the maintainer also clicked Publish during the delete step), which fails the plan's exactly-once proof G7.**
+**Round C is proven on one release build: 3651 workspace tests and the Linux container (3474 passed, cargo deny ok) passed, the maintainer created all six theme types, edited, reviewed, deleted, exported, imported both ways with the installed C# app (the real library's folder names equal before and after), dropped files, a .url, archives and an Edge link, and saw Create and Edit mirrored in Arabic, so THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete; THEM-05 stays open because the real publish ran twice (the maintainer also clicked Publish during the delete step), which fails the plan's exactly-once proof G7.** (history; THEM-05 is Complete after the addendum of 2026-12-09 below)
 
 ## Performance
 
@@ -159,7 +160,7 @@ Stop: taskkill without /F, 10 s, both processes still listed, then /F; tasklist 
 | THEM-03: delete, Properties copies, a playing theme refused | U1, C3, G4 | passed (a playing theme was not tried by hand; U1's `delete_*` tests cover it) |
 | THEM-04: import validated with the CompatibilityType codes | U1, C4, G6 | passed (C4 after one retry) |
 | THEM-05: export | U1, C5, G5 | passed |
-| THEM-05: publish within the legacy limits | U1, C7, G7 | **failed**: U1 passed, the approved upload answered 200 twice and never 422, G7 measured FAIL (two uploads) |
+| THEM-05: publish within the legacy limits | U1, C7, G7 | **failed**: U1 passed, the approved upload answered 200 twice and never 422, G7 measured FAIL (two uploads) (history; THEM-05 is Complete after the addendum of 2026-12-09 below) |
 | FMT-04: the legacy rules of formats.md section 3 | U1 | passed |
 | FMT-04: C# to Rust | U1, C6, C4 | passed |
 | FMT-04: Rust to C# | C5, C6 | passed (the C# import row and Delete, folder names equal) |
@@ -174,7 +175,7 @@ Stop: taskkill without /F, 10 s, both processes still listed, then /F; tasklist 
 The shared rule, verbatim: (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`.
 
 - Case 1, listed: THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07.
-- Case 2, left out: **THEM-05**. The run finished; its proof G7 measured `FAIL G7 one check 200, one upload 200, no 422, none before T : 2 / 2` (and `checks.py C7`: "no publish line before T"). Flagged for /gsd-verify-work: the maintainer may accept the two HTTP 200 uploads as proof of the publish path (the extra one is their own click, with the Publishing Warning confirmed) or repeat the proof with one upload; that is their decision and not rewritten here. The maintainer deletes both files and records on the server.
+- Case 2, left out: **THEM-05**. The run finished; its proof G7 measured `FAIL G7 one check 200, one upload 200, no 422, none before T : 2 / 2` (and `checks.py C7`: "no publish line before T"). Flagged for /gsd-verify-work: the maintainer may accept the two HTTP 200 uploads as proof of the publish path (the extra one is their own click, with the Publishing Warning confirmed) or repeat the proof with one upload; that is their decision and not rewritten here. The maintainer deletes both files and records on the server. (history; THEM-05 is Complete after the addendum of 2026-12-09 below)
 - LIB-05 and UI-04 are partial and are never listed here.
 
 ## Task Commits
@@ -257,7 +258,45 @@ None. The maintainer deletes the two uploaded files and records on the server.
 
 ## Next Phase Readiness
 
-Round C is closed except THEM-05 (for /gsd-verify-work). Windows CI needs the tone fixture generated before the Round C close. Round D is planned after this round (cycling, the SVC and the DESK-10 requirements).
+Round C is closed except THEM-05 (for /gsd-verify-work). Windows CI needs the tone fixture generated before the Round C close. Round D is planned after this round (cycling, the SVC and the DESK-10 requirements). (history; THEM-05 is Complete after the addendum of 2026-12-09 below)
+
+## Addendum 2026-12-09 — THEM-05 after the Round C UAT
+
+/gsd-verify-work 5 on 2026-12-09, the Round C session (05-UAT.md Notes; scope the maintainer's choice "Kısa UAT (Önerilen)" = "Short UAT (Recommended)": only THEM-05, no app run), asked test 5 "Publish to the store (THEM-05)": whether the two submissions published at 12:45:33Z and 12:56:56Z are on the Soferity server as unchecked submissions with their archive files, and whether the maintainer accepts the two HTTP 200 publishes as the proof of the publish path within the legacy limits. The maintainer answered "Geçti" = "Passed" at 2026-12-09T13:38Z; 05-UAT.md records `result: pass` (committed in fc8df4dd). This addendum records that acceptance; it is not a rerun of G7 or C7. No code changed, no app ran and the agent sent no request to the server. Times are UTC (local is UTC+3).
+
+### The two publishes
+
+Re-read from target/round-c-logs/Service.2026-12-09.log by quick task 261209-n5s: the first sequence runs from 12:45:33.903100Z (Preparing) to 12:45:34.367156Z (Done), with the check 200 at 12:45:34.157806Z and the upload 200 at 12:45:34.366850Z; the second runs from 12:56:56.170141Z to 12:56:56.589744Z, with the check 200 at 12:56:56.433712Z and the upload 200 at 12:56:56.589312Z. Each passed through Compressing, Measuring, Verifying and Uploading 0 to 100. The whole log holds 2 check lines, 2 upload lines, 2 Done lines and no 422. The first was the maintainer's own Publish click during C3 with the Publishing Warning confirmed ("Evet, ben bastım" = "Yes, I pressed it"); the second was the approved C7 upload. The maintainer saw both submissions on the server with their files (test 5).
+
+### Cells for THEM-05
+
+| Requirement | Cell | Part | Latest outcome | Source and build |
+|---|---|---|---|---|
+| THEM-05 | U1 | export; publish within the legacy limits | passed (05-54) | 05-54 Task 1 U1 on the release build of 1a8173d4 (`cargo xtask ci` 3651 passed, the export and publish unit tests that reach only the fake server, which hold the legacy limits: 90 MiB, the archive check, the daily limit answered 422) |
+| THEM-05 | C5 | export | passed (05-54) | a .zip of 4 entries with `theme exported` (05-54 C5) |
+| THEM-05 | C7 | publish within the legacy limits | FAIL (measured in 05-54), accepted by the maintainer (05-UAT.md test 5) | the step answered "tamam" = "ok" and the approved upload at 12:56:56Z answered 200 for check and upload, but the read-only check printed the FAIL lines "one check 200 and one upload 200 : 2 / 2" and "no publish line before T" because of the upload at 12:45:33Z |
+| THEM-05 | G5 | export | passed (05-54) | the `theme exported` log check (05-54) |
+| THEM-05 | G7 | publish within the legacy limits | FAIL (measured in 05-54), accepted by the maintainer (05-UAT.md test 5) | quoted verbatim as measured: `FAIL G7 one check 200, one upload 200, no 422, none before T : 2 / 2` |
+
+The cells are the THEM-05 row of the 05-54-PLAN.md step map, and the Part column follows the plan's parts rows (export: U1, C5, G5; publish within the legacy limits: U1, C7, G7).
+
+### How THEM-05 is Complete
+
+The Complete rule of 05-54-PLAN.md, cases (1) and (2), verbatim: "(1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work".
+
+Case 1 does not hold for THEM-05 and is not claimed; the C7 check and G7 measured FAIL and stay FAIL in this SUMMARY. Case 2 flagged THEM-05 for /gsd-verify-work, and the "Case 2, left out" bullet above named two routes (the maintainer accepts the two HTTP 200 uploads as proof of the publish path, or the proof is repeated with one upload). The maintainer took the first route on 2026-12-09 (05-UAT.md test 5, `result: pass`), so THEM-05 is Complete by the maintainer's acceptance and is listed in `requirements-completed` (now THEM-01, THEM-02, THEM-03, THEM-04, FMT-04, LIB-07, THEM-05).
+
+What the acceptance covers: the publish path as it ran twice against the real server (the daily-limit check answered 200, the archive was compressed, measured and verified, the upload answered 200, stage Done, never 422) and the server holding both submissions with their files; the limits themselves rest on U1 against the fake server. What it does not change: G7's exactly-once condition failed, the mitigation of threat T-05-112 held only for the approved step (Issues 2), and no repeat with one upload was run.
+
+### The server records
+
+The maintainer deletes (or has deleted) both uploaded files and their records on the server, as test 5 records. That is the maintainer's action, and the agent made no request to the server.
+
+### History
+
+Six lines of the first run each carry a history pointer to this addendum: the `provides` item "Six requirements marked Complete by the Complete rule", the key decision "THEM-01, THEM-02, THEM-03, THEM-04, FMT-04 and LIB-07 are Complete (case 1)", the bold summary line "Round C is proven on one release build", the parts-table row "THEM-05: publish within the legacy limits", the "Case 2, left out" bullet, and the Next Phase Readiness paragraph "Round C is closed except THEM-05". The Log checks G7 row, Issues 2, User Setup Required and the coverage entry D3 stay as written, because they are true records of the run.
+
+The three committed files of this change are LF (D-051), and docs/FEATURES.md keeps its missing final newline.
 
 ## Self-Check: PASSED
 
@@ -266,6 +305,8 @@ Round C is closed except THEM-05 (for /gsd-verify-work). Windows CI needs the to
 - Commits measured: 3 (git rev-list --count 0bcca0a2..HEAD)
 - fmt check exit 0; clippy --workspace --all-targets -D warnings finished; no Sucrose process running (tasklist 0)
 - Not run by me: the workspace tests after commit 1a8173d4 (the orchestrator's gate; the change is in ignored tests and was run as the drivers), macOS, a real video from the maintainer's library
+
+Addendum (2026-12-09, THEM-05) checked: 2 check-200, 2 upload-200 and 2 Done lines at 12:45:34.157806Z, 12:45:34.366850Z, 12:56:56.433712Z and 12:56:56.589312Z, and no 422, in the Round C Service log; 05-UAT.md test 5 `result: pass` in fc8df4dd (an ancestor of HEAD); the cells table equals the THEM-05 row of the 05-54 step map (U1, C5, C7, G5, G7); G7 is quoted as measured and stays a FAIL; quick 261209-n5s, docs only.
 
 ---
 *Phase: 05-m4-product-features*

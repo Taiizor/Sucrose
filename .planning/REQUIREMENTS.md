@@ -124,7 +124,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **THEM-02**: User can edit a theme, including per-language title and description
 - [x] **THEM-03**: User can review and delete a theme
 - [x] **THEM-04**: User can import a `.zip` theme, validated with the `CompatibilityType` codes
-- [ ] **THEM-05**: User can export a theme and publish it to the store within the legacy limits
+- [x] **THEM-05**: User can export a theme and publish it to the store within the legacy limits
 
 ### Portal UI (`portal.md` §1, §4, §6)
 
@@ -306,7 +306,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | THEM-02 | Phase 5 | Complete |
 | THEM-03 | Phase 5 | Complete |
 | THEM-04 | Phase 5 | Complete |
-| THEM-05 | Phase 5 | Pending |
+| THEM-05 | Phase 5 | Complete |
 | UI-01 | Phase 3 | Complete |
 | UI-02 | Phase 3 | Complete |
 | UI-03 | Phase 3 | Complete |
