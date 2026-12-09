@@ -1,9 +1,9 @@
 ---
 status: complete
 phase: 05-m4-product-features
-source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md]
+source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-08T17:45:30.411Z
+updated: 2026-12-09T13:38:21.000Z
 ---
 
 ## Current Test
@@ -37,6 +37,11 @@ reported: "her şey olması gerektiği gibi. sadece çince korece japonca gibi d
 severity: minor
 evidence: "language applied de 13:44:28Z, ru 13:45:13Z, zh 13:45:42Z, ko 13:45:57Z, ja 13:46:04Z, hi 13:46:11Z, tr 13:46:23Z; Store page captures cap-...T13-45-50-609Z.png (zh), cap-...T13-46-00-337Z.png (ko, a one-line tooltip with a long Korean description is shown), cap-...T13-46-05-196Z.png (ja)."
 
+### 5. Publish to the store (THEM-05)
+expected: On the Soferity server, the two theme submissions the Rust Portal published on 2026-12-09 at 12:45:33Z and 12:56:56Z (15:45 and 15:56 local; each 'publish check status=200' then 'publish upload status=200', stage Done, no 422) are present as unchecked submissions with their archive files; the maintainer accepts these two HTTP 200 publishes as the proof of the publish path within the legacy limits, and deletes both files and records on the server.
+result: pass
+evidence: "Answered 'Geçti' (= passed) at 2026-12-09T13:38Z through AskUserQuestion, whose option reads: both submissions were on the server with their files; the maintainer accepts the two 200 answers as the proof and deleted (or will delete) both. Service log target/round-c-logs/Service.2026-12-09.log: 12:45:33.903Z..12:45:34.367Z and 12:56:56.170Z..12:56:56.589Z, each 'publish check status=200', 'publish upload status=200', stage Done; no status=422 in the log. This is the maintainer's acceptance of the case-2 G7 FAIL named in 05-54-SUMMARY (two uploads instead of exactly one), not a rerun of G7."
+
 ## Notes
 
 - Maintainer answers to the gap planner's confirmations (2026-12-08): a word longer than a 260 px tooltip line is broken so the whole text stays visible ("Tamamı görünsün"; legacy WrapWithOverflow clipped it); a wrapped tooltip takes the direction of its own text, like the legacy card lines ("Metnin kendi yönü"; LibraryCard.xaml.cs:100-101, StoreCard.xaml.cs:505-506); the properties editor's control labels, which are drawn as plain theme text, go through own_direction in the same fix ("Ekle").
@@ -48,11 +53,13 @@ evidence: "language applied de 13:44:28Z, ru 13:45:13Z, zh 13:45:42Z, ko 13:45:5
 - Test 3 question answered in the report: in the Arabic UI an English description ends in '…' on the right. An English (fallback or store-data) text is drawn as its own left-to-right run (05-03 A2/B2), so it is cut at its own end, which is the right; an Arabic text is cut on the left. The maintainer asked whether this is right; it follows the 05-03 rule and is not recorded as a gap.
 - Run: Rust service and Portal on target/uat-05 from 13:21:51Z to the end of the session; the C# app was closed at the gate ("Başla"); TelemetryData off, so no Download, Search or report post was sent; no card was installed.
 - Reconcile (2026-12-08, `/gsd-verify-work 5` resumed after the gap round): G-05-3a and G-05-3b resolved by 05-34..05-37 (the maintainer's 05-37 hovers T1, T2, T3 answered "Tamam"; UI-06 Complete by case 1), G-05-4 resolved by 05-36 (kept as the legacy whole-character CharacterEllipsis, docs/GPUI.md note). The maintainer chose "Devam et (Önerilen)": no new on-screen test. The open observation from 05-34/05-37 (the Display Preferences row tooltip in Arabic and Hebrew keeps "resolution, title" as one left-to-right chunk with the monitor name at the right end) stays proven by its machine test only (rtl_the_windows_text_system_reads_the_display_row_tooltip_from_the_right); nobody looked at it on screen.
+- Round C session (2026-12-09, `/gsd-verify-work 5`): scope chosen by the maintainer, "Kısa UAT (Önerilen)": only THEM-05, left to case 2 by 05-54 (G7 FAIL: two real uploads, the first by the maintainer's own Publish click during C3); no app run. THEM-01..04, FMT-04 and LIB-07 were marked Complete by 05-54. The 05-54 open observations (05-38 disabled menu item and badge row clipping, 05-46 no real junction, 05-47 empty fields for a language without texts, 05-48 ExportBody copy) are recorded in docs/FEATURES.md and 05-54-SUMMARY and are not tests of this session.
+- Commit-claim reconciliation (Round C): 05-39..05-54 are consistent (plan_head_before..plan_head_after equals the claimed commits, after is an ancestor of HEAD). 05-38 records plan_head_after as 5be3f0435c9e0ca3... which is not an object; its first 8 characters are the real commit 5be3f043 (5be3f0432c7585f3...), and 4c61d9e1..5be3f043 counts 2 = the claimed 2 (752f7bf6, 5be3f043): a mistyped full hash, not a mismatch.
 
 ## Summary
 
-total: 4
-passed: 2
+total: 5
+passed: 3
 issues: 2
 pending: 0
 skipped: 0
