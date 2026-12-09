@@ -1,8 +1,46 @@
 # Privacy Policy
 
-Last updated: 28th June 2026
+Last updated: 9th December 2026
 
 Welcome, and thank you for choosing Sucrose (hereinafter referred to as the "App"). Sucrose is a free and open-source wallpaper engine for Windows that supports Gif, Url, Web, Video, YouTube, and Application wallpapers, together with audio-reactive and system-status features. We care about your privacy, and this Privacy Policy explains what information the App handles, how it is used, where it is stored, and the choices you have. Please read it carefully. By continuing to use the App, you agree to the practices described here.
+
+**Two apps, one policy.** Sections 1 to 16 describe the current Sucrose app for Windows (the "C# app"). The new Sucrose app for Windows, macOS and Linux (the "new app") works differently in the points set out in the section "The new app" below, which comes first; where the two differ, that section is the one that applies to the new app.
+
+## The new app (Windows, macOS and Linux)
+
+This section applies to the new Sucrose app. Everything else in this policy that says the same thing applies to it too; where this section says something different, this section wins.
+
+### Nothing is sent before you choose
+
+The first time the new app's window opens, it shows a window titled "Choose what Sucrose may send". It has two switches, **Automatic Error Reporting** and **Share Usage Statistics**, and **both start off**. Until you press **Save My Choice**, the app sends nothing to our servers and does not write any error report. Closing the window, pressing **Ask Me Later** or pressing Escape is not an answer: nothing is stored or sent, and the window comes back the next time the app starts. You can change both switches at any time under **Settings → Other → Data**. If you never open the app's window, you are asked nothing and nothing is sent. (The C# app is different: its two switches are on by default, see Section 3.)
+
+### What Share Usage Statistics sends
+
+Only when the switch is on and you have answered the window:
+
+- **Online heartbeat:** a periodic "still running" message with the app version and the session duration.
+- **Analytic report:** a summary of your settings and preferences (for example the wallpaper engine types in use, performance, cycling and Store options, culture/language) and a summary of your device (device model and manufacturer, processor name and core count, graphics and network adapter names, total memory, operating system name, version, build and architecture), with the app version.
+- **Wallpaper download event:** when you install a wallpaper from the Store, its key, version and source are sent with the app version.
+- **Store search text:** when you search in the **Store**, the text you typed is sent. Searching your own **Library** sends nothing.
+
+The user name, the Windows account ID (SID), the device serial number and your library folder are sent as "-"; the app does not send their real values, and it does not send the path of your background image.
+
+### What Automatic Error Reporting sends
+
+Only when the switch is on and you have answered the window: when the app has an error it could not recover from, it writes a report to a local file, sends it, and deletes it after it was sent. The report holds the error message and stack trace (which can contain file paths on your device), the app version and framework, your language setting, and the operating system name and build, device model and manufacturer. The user name is sent as "-".
+
+### The installation ID
+
+Every message the new app sends to our servers carries a **random installation ID**. The app makes it once, on your computer, when it first starts; it is not made from your name, your Windows account or your hardware, and it is not shared with anything else. It replaces the device-derived identifier of the C# app (Section 2.4): the new app does not use that identifier. You can see the ID under **Settings → Other → Data → Installation ID**, copy it with **Copy ID** (for example to name it in a request about your data, Section 12) and replace it with **Make New ID**, which asks first. Data sent earlier stays with the old ID and can no longer be linked to your installation. A new ID is not an opt-out: turn the two switches off to stop sending.
+
+### What is sent only when you press a button
+
+Reporting a Store wallpaper and publishing a wallpaper (Sections 1 and 5) are things you do on purpose, so they do not depend on the two switches; they carry the installation ID. Nothing else leaves your device.
+
+### Retention and deletion
+
+- Retention period: **[TO BE FILLED BY THE MAINTAINER: retention period]**
+- Deletion procedure: **[TO BE FILLED BY THE MAINTAINER: deletion procedure]**
 
 A guiding principle: **most of what Sucrose reads from your system never leaves your device.** The only information sent to our servers is diagnostic, usage, and error data — and that data is gated by settings you can turn off.
 
@@ -48,13 +86,13 @@ To render wallpapers and adapt to your system, the App reads additional informat
 
 > Note: some device attributes (such as device model, operating system, and adapter names) are also included in telemetry/error reports when those features are enabled, as described in Sections 2.1 and 2.2.
 
-### 2.4. Pseudonymous Device Identifier
+### 2.4. Pseudonymous Device Identifier (C# app)
 
-The App does **not** have user accounts, logins, or passwords. To distinguish installations for diagnostics, abuse prevention, and Store quotas, requests to our backend include a pseudonymous identifier derived from your device (a value generated from your Windows user name, computer model, and machine identifier). It is used as an internal reference only.
+The App does **not** have user accounts, logins, or passwords. To distinguish installations for diagnostics, abuse prevention, and Store quotas, in the C# app requests to our backend include a pseudonymous identifier derived from your device (a value generated from your Windows user name, computer model, and machine identifier). It is used as an internal reference only.
 
 ## 3. Defaults and How to Turn Collection Off
 
-**"Share Usage Statistics"** and **"Automatic Error Reporting"** are **enabled by default**. You can disable either of them at any time in the App under **Settings → Other**. When disabled, the corresponding data is not sent. No telemetry or error data is sent while the App is offline.
+In the C# app, **"Share Usage Statistics"** and **"Automatic Error Reporting"** are **enabled by default** (in the new app both start off and nothing is sent until you answer, see "The new app" above). You can disable either of them at any time in the App under **Settings → Other**. When disabled, the corresponding data is not sent. No telemetry or error data is sent while the App is offline.
 
 ## 4. Purposes of Use
 
