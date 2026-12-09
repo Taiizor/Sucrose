@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-48-PLAN.md
-last_updated: "2026-12-09T02:12:00.243Z"
+stopped_at: Completed 05-49-PLAN.md
+last_updated: "2026-12-09T02:45:53.193Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 05 execution started
-state_head: 7548e69f098bbf8f20fd934b2721271125f440d8
+state_head: 4086794d11a81a86c8f4eff236cff4155bf91ece
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 224
-  completed_plans: 218
+  completed_plans: 219
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 49 of 54
+Plan: 50 of 54
 Status: Executing Round C (themes, 05-38..05-54) one plan at a time on the main tree; Rounds A, B and the gap round 05-34..05-37 are done; phase verification waits for Round F (05-CONTEXT D-01)
 Last activity: 2026-12-08 — `/gsd-execute-phase 5` started Round C (05-38 first)
 Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -274,6 +274,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P46 | 31 min | 2 tasks | 15 files |
 | Phase 05 P47 | 27 min | 2 tasks | 42 files |
 | Phase 05 P48 | 22 min | 2 tasks | 40 files |
+| Phase 05 P49 | 28 min | 2 tasks | 43 files |
 
 ## Accumulated Context
 
@@ -618,6 +619,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-46: the folder guard checks the name of the picked file's folder twice (as given, then resolved) before any listing, and copy_tree_cancellable skips every folder that holds the destination
 - [Phase 05]: 05-47: SaveOutcome::Saved carries the version as text (LegacyVersion cannot be read by postcard); the Edit Theme dialog is dialogs/edit.rs with open_edit beside open_create
 - [Phase 05]: 05-48: the export runs on the service's theme worker and writes only through <destination>.part and a rename; a premium theme is refused by the Portal and again by the service
+- [Phase 05]: 05-49: the Share dialog's StoreRefresh answer goes to the dialog first and to the store page only when it is on screen
 
 ### Pending Todos
 
@@ -712,6 +714,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T02:11:48.685Z
-Stopped at: Completed 05-48-PLAN.md
+Last session: 2026-12-09T02:45:40.162Z
+Stopped at: Completed 05-49-PLAN.md
 Resume file: None
