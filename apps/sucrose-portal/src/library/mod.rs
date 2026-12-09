@@ -37,12 +37,12 @@ use sucrose_core::{
 };
 use sucrose_ipc::portal::{
     DeleteOutcome, EngineReportView, ExportOutcome, MaintainReport, PortalRequest, PortalSettings, PublishStageView,
-    RuntimeState, StoreIndexView, UseOutcome,
+    RuntimeState, SettingChange, StoreIndexView, UseOutcome,
 };
 
 use card::{CardData, Thumb};
 pub use card::{EngineChoices, customizable};
-use menu::{ActionHandler, MenuActions};
+use menu::{ActionHandler, CycleItem, MenuActions};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
@@ -86,6 +86,10 @@ struct LibrarySettings {
     engines: EngineChoices,
     /// Whether Delete Theme asks first (Deletion Confirmation, `Library.DeleteConfirm`).
     delete_confirm: bool,
+    /// Whether wallpaper cycling is on: the card menu offers Add to Cycle and Remove from Cycle only then.
+    cycling_active: bool,
+    /// The folders cycling skips, as the service broadcast them: the menu item of a card follows this list.
+    cycling_exclusion: Vec<String>,
 }
 
 /// What the OS calls the place deleted items wait in, in the language of the texts (UI-SPEC: "Recycle Bin" on Windows,
@@ -135,6 +139,8 @@ impl LibrarySettings {
             display_screen_type: settings.display_screen_type,
             engines: EngineChoices::from_portal(settings),
             delete_confirm: settings.delete_confirm,
+            cycling_active: settings.cycling_active,
+            cycling_exclusion: settings.cycling_exclusion.clone(),
         }
     }
 }
@@ -1277,6 +1283,21 @@ impl LibraryView {
                     .update(cx, |view, cx| view.delete_theme(&delete_folder, window, cx))
                     .ok();
             });
+            // Add to Cycle or Remove from Cycle: only while cycling is on; the label follows the list the service broadcast and the
+            // choice sends the opposite of it (no confirmation: it is reversible, UI-SPEC).
+            let cycle = settings.cycling_active.then(|| {
+                let skipped = settings.cycling_exclusion.contains(&theme.folder);
+                let (link, folder) = (self.link.clone(), theme.folder.clone());
+                CycleItem {
+                    skipped,
+                    on_toggle: Rc::new(move |_, _| {
+                        link.send(PortalRequest::Change(SettingChange::CyclingExclude {
+                            folder: folder.clone(),
+                            excluded: !skipped,
+                        }));
+                    }),
+                }
+            });
             let needs_newer_app = matches!(theme.compatibility, library::Compatibility::NeedsNewerApp { .. });
             // Customize follows the D-19 rule: the types and engines that have a property set (the service still decides
             // which set applies and answers a theme without one with the empty state).
@@ -1332,6 +1353,7 @@ impl LibraryView {
                     on_share,
                     on_edit,
                     on_delete,
+                    cycle,
                     playing: self.is_playing(&theme.folder),
                 }),
             });
@@ -1546,6 +1568,8 @@ mod tests {
                 youtube: EngineType::CefSharpLive,
             },
             delete_confirm: true,
+            cycling_active: false,
+            cycling_exclusion: Vec::new(),
         }
     }
 

@@ -1,10 +1,12 @@
 //! The library card menu (LIB-05, UI-SPEC "Library card menu"): it opens on a right click at the pointer, from the More button
 //! of the card and with Shift+F10 or the Menu key while the card has the focus.
 //!
-//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, a separator, Show in Folder, Share Theme (Round C,
+//! The items, in the order of the UI-SPEC: Review Theme, a separator, Use, Customize, Add to Cycle or Remove from Cycle (Round D, only while
+//! cycling is on), a separator, Show in Folder, Share Theme (Round C,
 //! THEM-05), Edit Theme (Round C, THEM-02), a separator, Delete Theme (Round C, D-27: last, in the destructive color, unavailable while
-//! the theme plays). The items of Round D (Add to Cycle, Remove from Cycle) and of Round F (Lock Screen) join when the plan that backs
-//! them lands; no disabled placeholder stands for them.
+//! the theme plays). The cycle item shows only while cycling is on and its label follows the skip list the service broadcast, a menu that was
+//! opened keeps the item of the list it was opened with. The item of Round F (Lock Screen) joins when the plan that backs it lands; no
+//! disabled placeholder stands for it.
 //!
 //! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
 //! Closed, Paused, Unavailable) and the reason as a tooltip, and a choice goes through the same handler as a click on the card.
@@ -43,8 +45,20 @@ pub struct MenuActions {
     pub on_edit: ActionHandler,
     /// Delete Theme: opens the Delete Theme confirmation of the card's theme.
     pub on_delete: ActionHandler,
+    /// Add to Cycle or Remove from Cycle; none while cycling is off.
+    pub cycle: Option<CycleItem>,
     /// Whether the theme plays now (it is selected and running, or a monitor plays it): Delete Theme is unavailable and says why.
     pub playing: bool,
+}
+
+/// The cycle item of a card (LIB-05, SVC-01): whether cycling skips the theme now, as the service broadcast it, and what the choice
+/// does (it sends the opposite). A menu keeps the item of the list it was opened with; the next opening follows the broadcast.
+#[derive(Clone)]
+pub struct CycleItem {
+    /// Whether the theme is in the skip list: the item reads Add to Cycle, else Remove from Cycle.
+    pub skipped: bool,
+    /// Sends the change.
+    pub on_toggle: ActionHandler,
 }
 
 /// Everything the menu of one card needs, shared by the right click menu and the More button.
@@ -125,6 +139,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
         CardUse::Disabled(reason) => Some(reason.tooltip()),
     };
     let customize_tip = customize.is_none().then(|| tr("Portal.LibraryCard.CustomizeNone"));
+    let cycle = spec.actions.cycle.clone();
     menu.min_w(px(200.))
         .max_w(px(280.))
         .item(item(
@@ -162,6 +177,24 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
                 }
             },
         ))
+        .when_some(cycle, |menu, cycle| {
+            let label = tr(if cycle.skipped {
+                "Portal.LibraryCard.MenuCyclingAdd"
+            } else {
+                "Portal.LibraryCard.MenuCyclingRemove"
+            });
+            let toggle = cycle.on_toggle;
+            menu.item(item(
+                "library-menu-cycle",
+                index,
+                label,
+                None,
+                IconName::Repeat,
+                None,
+                true,
+                move |window, cx| toggle(window, cx),
+            ))
+        })
         .separator()
         .item(item(
             "library-menu-folder",
@@ -253,6 +286,7 @@ mod tests {
     };
     use sucrose_ipc::portal::{
         DeleteOutcome, EngineReportView, ExportOutcome, PortalRequest, PortalSettings, RuleState, RuntimeState,
+        SettingChange,
     };
 
     use crate::{
@@ -974,6 +1008,145 @@ mod tests {
         );
     }
 
+    /// The requests that edit the skip list, as (folder, excluded).
+    fn asked_exclusions(rig: &Rig) -> Vec<(String, bool)> {
+        rig.requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::Change(SettingChange::CyclingExclude { folder, excluded }) => Some((folder, excluded)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Feeds the library the settings of a service with cycling on or off and `skipped` in its skip list.
+    fn broadcast_cycling(rig: &Rig, window: &mut VisualTestContext, active: bool, skipped: &[&str]) {
+        let settings = PortalSettings {
+            library_location: rig._scratch.0.to_string_lossy().into_owned(),
+            library_pagination: 30,
+            culture: Some("EN".to_owned()),
+            cycling_active: active,
+            cycling_exclusion: skipped.iter().map(|folder| (*folder).to_owned()).collect(),
+            ..PortalSettings::default()
+        };
+        rig.view.update(window, |view, cx| view.update_settings(&settings, cx));
+        draw(window);
+    }
+
+    /// The text the cycle item showed when the menu opened, from the texts the menu asked for.
+    fn cycle_label(log: &[(String, String)]) -> Option<String> {
+        log.iter()
+            .find(|(key, _)| {
+                key == "Portal.LibraryCard.MenuCyclingAdd" || key == "Portal.LibraryCard.MenuCyclingRemove"
+            })
+            .map(|(_, text)| text.clone())
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_cycle_item_shows_only_while_cycling_is_on(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "cycle-item", true, None);
+        let card = card_of(&rig, window, WEB);
+        let item = format!("library-menu-cycle-{card}");
+
+        // Cycling off: no item, and no placeholder.
+        right_click_on(window, &format!("library-card-{card}"));
+        assert!(!has(window, &item), "cycling is off: no cycle item");
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        // Cycling on: the item stands after Customize and before the separator that precedes Show in Folder.
+        broadcast_cycling(&rig, window, true, &[]);
+        test_log::start();
+        right_click_on(window, &format!("library-card-{card}"));
+        let log = test_log::take();
+        assert_eq!(
+            cycle_label(&log).as_deref(),
+            Some("Remove from Cycle"),
+            "a theme that cycles"
+        );
+        let top =
+            |window: &mut VisualTestContext, name: &str| bounds(window, &format!("library-menu-{name}-{card}")).top();
+        let (customize, cycle, folder) = (top(window, "customize"), top(window, "cycle"), top(window, "folder"));
+        assert!(
+            customize < cycle && cycle < folder,
+            "after Customize, before Show in Folder"
+        );
+        assert!(
+            folder - cycle > cycle - customize,
+            "the separator comes after the cycle item"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        // A theme in the skip list reads Add to Cycle.
+        test_log::start();
+        broadcast_cycling(&rig, window, true, &[WEB]);
+        right_click_on(window, &format!("library-card-{card}"));
+        assert_eq!(cycle_label(&test_log::take()).as_deref(), Some("Add to Cycle"));
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        // Cycling off again: the items are hidden.
+        broadcast_cycling(&rig, window, false, &[WEB]);
+        right_click_on(window, &format!("library-card-{card}"));
+        assert!(!has(window, &item), "hidden again while cycling is off");
+    }
+
+    #[gpui_kit::test]
+    fn library_menu_add_and_remove_send_the_exclusion_change(cx: &mut TestAppContext) {
+        let (rig, window) = library_window(cx, "cycle-send", true, None);
+        let card = card_of(&rig, window, WEB);
+        let item = format!("library-menu-cycle-{card}");
+        broadcast_cycling(&rig, window, true, &[]);
+        let _ = asked_exclusions(&rig);
+
+        // Remove from Cycle skips the theme, without a confirmation.
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &item);
+        assert_eq!(asked_exclusions(&rig), [(WEB.to_owned(), true)]);
+        assert!(!dialog_open(window), "no confirmation for a reversible choice");
+
+        // The label follows the broadcast, never a local guess: before the service answers the item is still Remove from Cycle,
+        // so a second choice sends the same change, which the service ignores (05-64).
+        test_log::start();
+        right_click_on(window, &format!("library-card-{card}"));
+        assert_eq!(cycle_label(&test_log::take()).as_deref(), Some("Remove from Cycle"));
+        click_on(window, &item);
+        assert_eq!(
+            asked_exclusions(&rig),
+            [(WEB.to_owned(), true)],
+            "one more of the same change"
+        );
+
+        // The broadcast flips the item, and Add to Cycle sends the opposite.
+        broadcast_cycling(&rig, window, true, &[WEB]);
+        test_log::start();
+        right_click_on(window, &format!("library-card-{card}"));
+        assert_eq!(cycle_label(&test_log::take()).as_deref(), Some("Add to Cycle"));
+        click_on(window, &item);
+        assert_eq!(asked_exclusions(&rig), [(WEB.to_owned(), false)]);
+
+        // A menu opened before a cycling change shows, and sends for, the list it was opened with; the next opening follows the
+        // broadcast.
+        test_log::start();
+        right_click_on(window, &format!("library-card-{card}"));
+        assert_eq!(cycle_label(&test_log::take()).as_deref(), Some("Add to Cycle"));
+        broadcast_cycling(&rig, window, true, &[]);
+        click_on(window, &item);
+        assert_eq!(
+            asked_exclusions(&rig),
+            [(WEB.to_owned(), false)],
+            "the open menu keeps the list it was opened with"
+        );
+        test_log::start();
+        right_click_on(window, &format!("library-card-{card}"));
+        assert_eq!(
+            cycle_label(&test_log::take()).as_deref(),
+            Some("Remove from Cycle"),
+            "the next opening follows"
+        );
+    }
+
     #[gpui_kit::test]
     fn library_menu_delete_without_confirmation_sends_at_once(cx: &mut TestAppContext) {
         let (rig, window) = library_window(cx, "delete-no-confirm", true, None);
@@ -1086,6 +1259,7 @@ mod tests {
                     on_share: Rc::new(|_, _| {}),
                     on_edit: Rc::new(|_, _| {}),
                     on_delete: Rc::new(|_, _| {}),
+                    cycle: None,
                     playing: false,
                 }),
             };
