@@ -8,7 +8,10 @@ use sucrose_ipc::portal::PortalPage;
 pub use sucrose_ipc::portal::RuleState;
 use sucrose_platform::{TrayAction, TrayEntry};
 
-use crate::i18n::{tr, tr_with};
+use crate::{
+    cycling::{self, CycleInput},
+    i18n::{tr, tr_with},
+};
 
 /// The address Report Issue opens: the legacy Report box's "Report an Issue" target, the same one the Portal's Help uses.
 pub const REPORT_ISSUE_URL: &str = "https://github.com/Taiizor/Sucrose/issues/new/choose";
@@ -45,6 +48,8 @@ pub struct TrayState {
     pub startable_selected: bool,
     /// General.AppExit: the exit item closes every Sucrose application instead of only the tray.
     pub app_exit: bool,
+    /// Whether Change Wallpaper is offered: cycling is on and a cycling step would change something now (see [`can_change`]).
+    pub can_change: bool,
 }
 
 /// What a state change does to the menu that is shown.
@@ -69,6 +74,8 @@ pub enum TrayCommand {
     Close(Vec<String>),
     /// Reload the wallpaper of every one of these monitors.
     Reload(Vec<String>),
+    /// Change the wallpaper at once by the cycling rules and the several-monitors choice (D-20), and start the interval again.
+    ChangeWallpaper,
     /// Open the wallpaper again: the stored placement after a tray Close, otherwise the selected theme.
     OpenWallpaper,
     /// Open the properties editor for the theme of this monitor; `None` when the item is not in the menu any more (a click
@@ -93,8 +100,8 @@ fn suffixed(text: &str, state_key: &str) -> String {
 
 /// The menu for `state`, in the order of the UI-SPEC table: Open Sucrose; Close and Reload while a wallpaper runs (every
 /// monitor, D-33) and Customize Wallpaper while a running theme has properties, or Open Wallpaper while none runs and a
-/// theme can start; Settings and Report Issue; the exit item. Change Wallpaper and Check for Updates come with their own
-/// rounds.
+/// theme can start; Settings and Report Issue; the exit item. Change Wallpaper follows Reload while cycling can change
+/// something (D-20); Check for Updates comes with its own round.
 pub fn build(state: &TrayState) -> Vec<TrayEntry> {
     let running = !state.running.is_empty();
     let mut entries = vec![item(TrayAction::Open, tr("Launcher.OpenText"), !state.portal_running)];
@@ -125,6 +132,16 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
         };
         entries.push(item(TrayAction::CloseWallpapers, close, !paused));
         entries.push(item(TrayAction::ReloadWallpapers, reload, !paused));
+        // Change Wallpaper never appears while cycling is off or has no other theme to change to (legacy `Cycyling.Check`).
+        if state.can_change {
+            let change = tr("Launcher.WallChangeText");
+            let change = if paused {
+                suffixed(&change, "Launcher.PausedText")
+            } else {
+                change
+            };
+            entries.push(item(TrayAction::ChangeWallpaper, change, !paused));
+        }
         entries.extend(customize_entry(&state.running, paused));
     } else if state.startable_selected {
         // A rule closed the wallpaper: the item says so and cannot be chosen until the rule lets go.
@@ -227,6 +244,13 @@ fn customize_entry(running: &[RunningWallpaper], paused: bool) -> Option<TrayEnt
     })
 }
 
+/// Whether Change Wallpaper is offered: cycling is on and `input` (the themes, the exclusion list and the monitors as the
+/// several-monitors choice `Cycling.MonitorType` sees them, D-20) has a theme to change to now. Choosing the item runs the
+/// same step the timer does, so the item and the step cannot disagree.
+pub fn can_change(cycling_on: bool, input: &CycleInput) -> bool {
+    cycling_on && cycling::can_cycle(input)
+}
+
 /// The monitor a Customize item of `slot` stands for in `state`: the one whose renderer has that slot, when its theme can
 /// be customized and no rule pauses the wallpaper (the item is disabled then). `None` for a slot the menu does not have.
 pub fn customize_target(state: &TrayState, slot: u32) -> Option<String> {
@@ -276,6 +300,7 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
         TrayAction::Settings => TrayCommand::OpenPortal(PortalPage::General),
         TrayAction::CloseWallpapers => TrayCommand::Close(monitors()),
         TrayAction::ReloadWallpapers => TrayCommand::Reload(monitors()),
+        TrayAction::ChangeWallpaper => TrayCommand::ChangeWallpaper,
         TrayAction::OpenWallpaper => TrayCommand::OpenWallpaper,
         TrayAction::Customize(slot) => TrayCommand::Customize(customize_target(state, slot)),
         TrayAction::ReportIssue => TrayCommand::OpenUrl(REPORT_ISSUE_URL),
@@ -286,7 +311,10 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
 
 #[cfg(test)]
 mod tests {
-    use sucrose_core::language::{ENGLISH, Language, Source};
+    use sucrose_core::{
+        language::{ENGLISH, Language, Source},
+        settings::{CycleMonitorType, DisplayScreenType, TransitionCycleType},
+    };
 
     use super::*;
     use crate::i18n;
@@ -350,6 +378,7 @@ mod tests {
             portal_running: false,
             startable_selected: false,
             app_exit: true,
+            can_change: false,
         }
     }
 
@@ -948,6 +977,88 @@ mod tests {
         };
         assert_eq!(old, "Customize Wallpaper");
         assert_ne!(old, new);
+    }
+
+    #[test]
+    fn change_wallpaper_appears_only_while_cycling_can_change_and_is_disabled_while_paused() {
+        let running = TrayState {
+            running: on(&["a"]),
+            ..state()
+        };
+        // Cycling off, or nothing to change to: no item at all.
+        assert!(!actions(&build(&running)).contains(&TrayAction::ChangeWallpaper));
+
+        let on = TrayState {
+            can_change: true,
+            ..running.clone()
+        };
+        let menu = build(&on);
+        // After Reload Wallpaper, before the rest.
+        let order = actions(&menu);
+        let reload = order.iter().position(|action| *action == TrayAction::ReloadWallpapers);
+        let change = order.iter().position(|action| *action == TrayAction::ChangeWallpaper);
+        assert_eq!(change, reload.map(|index| index + 1));
+        assert!(enabled(&menu, TrayAction::ChangeWallpaper));
+        assert!(texts(&menu).contains(&"Change Wallpaper".to_owned()));
+
+        // A pausing or closing rule: the legacy suffix and the item cannot be chosen.
+        let paused = build(&TrayState {
+            rule: RuleState::Paused,
+            ..on.clone()
+        });
+        assert!(!enabled(&paused, TrayAction::ChangeWallpaper));
+        assert!(texts(&paused).contains(&"Change Wallpaper (Paused)".to_owned()));
+        assert_eq!(changes(&menu, &paused), MenuChange::Relabel);
+
+        // No wallpaper runs (nothing to change, or a rule closed it): the item is not offered.
+        let idle = build(&TrayState {
+            can_change: true,
+            startable_selected: true,
+            ..state()
+        });
+        assert!(!actions(&idle).contains(&TrayAction::ChangeWallpaper));
+
+        assert_eq!(route(TrayAction::ChangeWallpaper, &on), TrayCommand::ChangeWallpaper);
+    }
+
+    #[test]
+    fn change_wallpaper_follows_the_monitor_type() {
+        let names = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+        // Per display, two monitors, the target (M2) shows c; M3 is not a monitor that plays.
+        let mut input = CycleInput {
+            themes: names(&["a", "b", "c"]),
+            exclusion: Vec::new(),
+            mode: TransitionCycleType::Sequential,
+            scope: CycleMonitorType::Own,
+            display_type: DisplayScreenType::PerDisplay,
+            selected: "c".to_owned(),
+            monitors: vec![("M1".to_owned(), "a".to_owned()), ("M2".to_owned(), "c".to_owned())],
+            target: "M2".to_owned(),
+        };
+        for scope in [CycleMonitorType::Own, CycleMonitorType::Same, CycleMonitorType::Target] {
+            input.scope = scope;
+            assert!(can_change(true, &input), "{scope:?}");
+            assert!(!can_change(false, &input), "cycling off, {scope:?}");
+        }
+        // The target monitor plays nothing: Target has nothing to change, Own and Same still do.
+        input.target = "M3".to_owned();
+        input.scope = CycleMonitorType::Target;
+        assert!(!can_change(true, &input));
+        input.scope = CycleMonitorType::Own;
+        assert!(can_change(true, &input));
+        input.scope = CycleMonitorType::Same;
+        assert!(
+            can_change(true, &input),
+            "the first monitor leads when the target plays nothing"
+        );
+        // Every other theme is excluded: no scope has a theme to change to.
+        input.exclusion = names(&["a", "b"]);
+        input.target = "M2".to_owned();
+        input.monitors = vec![("M2".to_owned(), "c".to_owned())];
+        for scope in [CycleMonitorType::Own, CycleMonitorType::Same, CycleMonitorType::Target] {
+            input.scope = scope;
+            assert!(!can_change(true, &input), "{scope:?}");
+        }
     }
 
     #[test]

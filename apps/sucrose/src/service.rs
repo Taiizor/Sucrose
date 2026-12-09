@@ -84,7 +84,7 @@ use crate::{
         runtime_state, spawn_pending,
     },
     privacy,
-    settings_host::{SettingsHost, arguments_answer, describe},
+    settings_host::{SettingsHost, arguments_answer, check_in_library, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
     startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
@@ -2005,6 +2005,8 @@ struct TrayMemo {
     shown: Vec<TrayEntry>,
     /// The last look at whether a theme Open Wallpaper would start can start.
     startable: Option<StartableCheck>,
+    /// The folders cycling may pick from, for Change Wallpaper and the Portal's cycling view.
+    cycle_themes: cycling::ThemeCache,
 }
 
 /// One answer of the gate for the themes Open Wallpaper would start. The menu state is built after every loop event and
@@ -2043,6 +2045,7 @@ impl TrayMemo {
     /// another way to change theme files (delete, import, edit) calls it there too.
     fn invalidate(&mut self) {
         self.startable = None;
+        self.cycle_themes.invalidate();
     }
 
     /// Whether the library holds a theme Open Wallpaper can start: it exists and its version is one the app can use
@@ -2179,12 +2182,18 @@ fn tray_state(
 ) -> TrayState {
     let running = running_wallpapers(fleet, &supervisor.slots());
     let startable_selected = running.is_empty() && memo.startable(host, fleet, legacy_root);
+    // Change Wallpaper: the library is looked at only while cycling is on and a wallpaper runs (D-008).
+    let can_change = !running.is_empty()
+        && host.settings().cycling.active
+        && cycle_input(host, fleet, legacy_root, &mut memo.cycle_themes)
+            .is_some_and(|input| tray_menu::can_change(true, &input));
     TrayState {
         running,
         rule: fleet.rule_state(),
         portal_running,
         startable_selected,
         app_exit: host.settings().general.app_exit,
+        can_change,
     }
 }
 
@@ -2336,6 +2345,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The notice line the tray shows now, and the notices the Portal was told, so that only a change is shown or sent.
     let mut tray_notice_line = notices::shown_line();
     let mut last_notices = NoticesView::default();
+    // What the Portal was last told about cycling (the clock's epoch and the parts of the view that are not the countdown).
+    let mut last_cycling: Option<cycling::ViewKey> = None;
     // D-20: the C# property caches are copied once before the first wallpaper starts, so that a renderer finds the
     // customizations the user made in the C# app (the property worker would race the first assignment). Later runs find
     // the folder and do nothing.
@@ -2886,6 +2897,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // The engine report follows the Welcome (announced at the end of this pass), and so do the notices.
                                 last_engines = None;
                                 last_notices = NoticesView::default();
+                                last_cycling = None;
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
                                 // What a tray click asked of the Portal that was started for it follows the Welcome.
@@ -2919,7 +2931,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::Change(change) => {
                                     // One request at a time on this thread: the last change wins, and the Portal
                                     // only shows what comes back as Changed.
-                                    match host.apply(change.clone()) {
+                                    // Add to Cycle takes only a theme folder of the library (T-05-135).
+                                    let in_library = legacy_root.as_deref().map_or(Ok(()), |root| {
+                                        check_in_library(&host.settings().library_location(root), &change)
+                                    });
+                                    match in_library.and_then(|()| host.apply(change.clone())) {
                                         Ok(stored) => {
                                             tracing::info!(setting = %describe(&stored), "setting changed");
                                             // Notification Area Icon: the tray appears or goes at once. Changes are
@@ -3989,6 +4005,31 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         Err(reason) => tracing::warn!(%reason, "the wallpapers could not be reloaded"),
                                     }
                                 }
+                                // Change Wallpaper (TRAY-02, D-20, D-33): the cycling step by the monitor choice, at once, and the
+                                // interval starts again. A click that was on its way when cycling went off or a rule paused it does
+                                // nothing.
+                                TrayCommand::ChangeWallpaper => {
+                                    if cycling.exists() {
+                                        tracing::info!("Change Wallpaper chosen from the tray");
+                                        change_wallpaper_now(
+                                            &mut cycling,
+                                            &timers,
+                                            &mut host,
+                                            &mut fleet,
+                                            legacy_root.as_deref(),
+                                            platform.as_ref(),
+                                            &Ctx {
+                                                supervisor: &supervisor,
+                                                renderers: &renderers,
+                                            },
+                                            &mut status,
+                                            tray.as_ref(),
+                                        );
+                                        tray_memo.invalidate();
+                                    } else {
+                                        tracing::debug!("Change Wallpaper chosen while cycling is off, ignored");
+                                    }
+                                }
                                 TrayCommand::OpenWallpaper => {
                                     let ctx = Ctx {
                                         supervisor: &supervisor,
@@ -4324,8 +4365,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             if quitting || !cycling.exists() {
                 timers.kill(CYCLING_TIMER);
             } else {
-                run_timers(&timers, cycling.restart(Instant::now()).into_iter().collect());
-                let next = cycle_wallpaper(
+                change_wallpaper_now(
+                    &mut cycling,
+                    &timers,
                     &mut host,
                     &mut fleet,
                     legacy_root.as_deref(),
@@ -4334,14 +4376,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         supervisor: &supervisor,
                         renderers: &renderers,
                     },
+                    &mut status,
+                    tray.as_ref(),
                 );
-                if let Some(next) = next {
-                    status = next;
-                    tracing::info!(status = %status.text(), "wallpaper status");
-                    if let Some(tray) = &tray {
-                        show_tray(tray, &status, fleet.rule());
-                    }
-                }
                 // The change looked at the theme's files itself: the tray asks about them again.
                 tray_memo.invalidate();
             }
@@ -4513,8 +4550,29 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Cycling follows Active and the interval after every event: the module and its timer exist only while it is on.
         {
             let cycle = &host.settings().cycling;
-            let commands = cycling.follow(cycle.active && !quitting, cycle.transition_time, Instant::now());
+            let now = Instant::now();
+            let commands = cycling.follow(cycle.active && !quitting, cycle.transition_time, now);
             run_timers(&timers, commands.into_iter().collect());
+            // The clock stops while a performance rule pauses or closes the wallpaper and continues with the time that was
+            // left when it plays again (SVC-01, D-21).
+            let held = if fleet.rule_state() == RuleState::None {
+                cycling.resume(now)
+            } else {
+                cycling.pause(now)
+            };
+            run_timers(&timers, held.into_iter().collect());
+        }
+        // The Portal is told where cycling is, when it changed (D-008: nothing is looked at while no Portal runs).
+        if portals.registered_pid().is_some()
+            && let Some(input) = cycle_input(&host, &fleet, legacy_root.as_deref(), &mut tray_memo.cycle_themes)
+        {
+            let rule = fleet.rule().map(|(condition, _)| condition);
+            publish_cycling(
+                &mut portals,
+                &mut last_cycling,
+                cycling.epoch(),
+                cycling::view(&cycling, Instant::now(), rule, &input),
+            );
         }
         // The telemetry module follows the consent answer and Share Usage Statistics after every event: it is created or
         // dropped at once, and a post is never sent after the change.
@@ -7447,6 +7505,95 @@ fn handle_use_on(
     }
 }
 
+/// The folders cycling may pick from, in the order the Portal lists the library.
+fn scan_cycle_themes(settings: &Settings, root: &Path) -> std::io::Result<Vec<String>> {
+    let scan = library::scan(&settings.library_location(root), &app_version())?;
+    Ok(cycling::library_order(
+        scan.themes,
+        PLAYABLE,
+        settings.portal.library_sort_mode,
+        settings.portal.library_sort_kind,
+        i18n::locale(),
+    ))
+}
+
+/// What a cycling step is made from: `themes` and the settings and monitors the service holds now.
+fn cycle_input_from(settings: &Settings, fleet: &Fleet, themes: Vec<String>) -> cycling::CycleInput {
+    cycling::CycleInput {
+        themes,
+        exclusion: settings.cycling.exclusion.clone(),
+        mode: settings.cycling.transition_type,
+        scope: settings.cycling.monitor_type,
+        display_type: settings.engine.display_screen_type,
+        selected: settings.library.selected.clone(),
+        monitors: fleet
+            .targets
+            .iter()
+            .map(|(id, folder)| (id.clone(), folder.clone()))
+            .collect(),
+        target: placement::target_monitor(&fleet.connected, &settings.engine.screen_device)
+            .map(|monitor| monitor.id.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// [`cycle_input_from`] with the themes kept in `cache` while the library and the sort are as they were (the tray and the
+/// Portal ask after every loop event); `None` without a library root. A library that cannot be read has no themes.
+fn cycle_input(
+    host: &SettingsHost,
+    fleet: &Fleet,
+    legacy_root: Option<&Path>,
+    cache: &mut cycling::ThemeCache,
+) -> Option<cycling::CycleInput> {
+    let root = legacy_root?;
+    let settings = host.settings();
+    let themes = cache
+        .themes(
+            &settings.library_location(root),
+            settings.portal.library_sort_mode,
+            settings.portal.library_sort_kind,
+            i18n::locale(),
+            || {
+                scan_cycle_themes(settings, root).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "cycling cannot read the library");
+                    Vec::new()
+                })
+            },
+        )
+        .to_vec();
+    Some(cycle_input_from(settings, fleet, themes))
+}
+
+/// Runs one cycling step now and puts the tray in step with what it changed: the timer's, and the tray's Change Wallpaper. The
+/// interval starts again in full; a step that arrives while the interval was only just restarted (the other of the two ran
+/// first) or while a rule holds the clock does nothing, so a tray click and a timer that meet change the wallpaper once.
+#[allow(clippy::too_many_arguments)]
+fn change_wallpaper_now(
+    cycling: &mut CyclingModule,
+    timers: &LoopTimers,
+    host: &mut SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&Path>,
+    platform: &dyn sucrose_platform::Platform,
+    ctx: &Ctx<'_>,
+    status: &mut Status,
+    tray: Option<&Tray>,
+) {
+    let now = Instant::now();
+    if cycling.fresh(now) || cycling.paused() {
+        tracing::debug!("cycling changes once: the interval was just restarted or a rule holds the clock");
+        return;
+    }
+    run_timers(timers, cycling.restart(now).into_iter().collect());
+    if let Some(next) = cycle_wallpaper(host, fleet, legacy_root, platform, ctx) {
+        *status = next;
+        tracing::info!(status = %status.text(), "wallpaper status");
+        if let Some(tray) = tray {
+            show_tray(tray, status, fleet.rule());
+        }
+    }
+}
+
 /// One cycling step (SVC-01, D-20): the library is scanned and sorted as the Portal lists it, the next themes are picked
 /// by the legacy rules and each change goes through the Use path of its monitor, so the settings the service writes, the
 /// stored placement and the renderers stay consistent. Nothing changes while the wallpaper is closed, a rule holds it or
@@ -7469,35 +7616,14 @@ fn cycle_wallpaper(
     }
     let input = {
         let settings = host.settings();
-        let scan = match library::scan(&settings.library_location(root), &app_version()) {
-            Ok(scan) => scan,
+        let themes = match scan_cycle_themes(settings, root) {
+            Ok(themes) => themes,
             Err(error) => {
                 tracing::warn!(%error, "cycling cannot read the library");
                 return None;
             }
         };
-        cycling::CycleInput {
-            themes: cycling::library_order(
-                scan.themes,
-                PLAYABLE,
-                settings.portal.library_sort_mode,
-                settings.portal.library_sort_kind,
-                i18n::locale(),
-            ),
-            exclusion: settings.cycling.exclusion.clone(),
-            mode: settings.cycling.transition_type,
-            scope: settings.cycling.monitor_type,
-            display_type: settings.engine.display_screen_type,
-            selected: settings.library.selected.clone(),
-            monitors: fleet
-                .targets
-                .iter()
-                .map(|(id, folder)| (id.clone(), folder.clone()))
-                .collect(),
-            target: placement::target_monitor(&fleet.connected, &settings.engine.screen_device)
-                .map(|monitor| monitor.id.clone())
-                .unwrap_or_default(),
-        }
+        cycle_input_from(settings, fleet, themes)
     };
     if !cycling::can_cycle(&input) {
         tracing::info!("cycling has nothing to change");
@@ -7923,6 +8049,23 @@ fn publish_notices(portals: &mut PortalRegistry, last: &mut NoticesView, view: N
     }
     portals.send(PortalEvent::Notices(view.clone()));
     *last = view;
+    true
+}
+
+/// Tells the Portal where cycling is (SVC-01, D-21) when the clock or what the view shows changed since the last time; `true` when
+/// it was sent. The countdown alone does not count: the Portal counts down from the `next_in_ms` it was given.
+fn publish_cycling(
+    portals: &mut PortalRegistry,
+    last: &mut Option<cycling::ViewKey>,
+    epoch: u64,
+    view: cycling::CyclingView,
+) -> bool {
+    let key = cycling::view_key(epoch, &view);
+    if *last == Some(key) {
+        return false;
+    }
+    portals.send(PortalEvent::Cycling(view));
+    *last = Some(key);
     true
 }
 
@@ -11807,6 +11950,7 @@ mod tests {
             portal_running: false,
             startable_selected: false,
             app_exit: true,
+            can_change: false,
         });
         menu.iter()
             .find_map(|entry| match entry {
@@ -11911,6 +12055,7 @@ mod tests {
             portal_running: false,
             startable_selected: false,
             app_exit: true,
+            can_change: false,
         });
         assert_eq!(
             tray_menu::actions(&menu)
@@ -11936,6 +12081,7 @@ mod tests {
             portal_running: false,
             startable_selected: true,
             app_exit: true,
+            can_change: false,
         };
         let before = tray_menu::build(&state(&fleet, &slots));
 
@@ -11989,6 +12135,7 @@ mod tests {
             portal_running: false,
             startable_selected: false,
             app_exit: true,
+            can_change: false,
         };
 
         // The item stands for the one renderer of the span, whose surface is no monitor.
@@ -12018,6 +12165,48 @@ mod tests {
         // With no monitor connected nothing can stand for the span: the id is kept and nothing panics.
         fleet.connected.clear();
         assert_eq!(editor_monitor(&fleet, SPAN_TARGET.to_owned()), SPAN_TARGET);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_cycling_input_comes_from_the_library_and_the_monitors_and_is_kept_until_the_library_changes() {
+        let (fleet, _renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "cycle-input");
+        // Cycling lists the themes that pass the whole compatibility check, thumbnail and preview included.
+        let cyclable = |folder: &str| {
+            write_video_theme(&dir, folder);
+            let theme = dir.join("Library").join(folder);
+            let info = r#"{"AppVersion":"1.0.0.0","Version":"1.0.0.0","Title":"Same","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"video.mp4"}"#;
+            std::fs::write(theme.join("SucroseInfo.json"), info).expect("the info file is written");
+            for file in ["th.jpg", "pv.gif"] {
+                std::fs::write(theme.join(file), b"x").expect("a theme file is written");
+            }
+        };
+        cyclable("main");
+        cyclable("other");
+        let mut cache = cycling::ThemeCache::default();
+
+        // Without a library folder there is nothing to cycle.
+        assert!(cycle_input(&host, &fleet, None, &mut cache).is_none());
+
+        let input = cycle_input(&host, &fleet, Some(&dir), &mut cache).expect("a library folder");
+        let sorted = |input: &cycling::CycleInput| {
+            let mut themes = input.themes.clone();
+            themes.sort();
+            themes
+        };
+        assert_eq!(sorted(&input), ["main", "other"]);
+        assert_eq!(
+            input.monitors,
+            [(D1.to_owned(), "main".to_owned()), (D9.to_owned(), "other".to_owned())]
+        );
+        assert!(tray_menu::can_change(true, &input));
+        assert!(!tray_menu::can_change(false, &input), "cycling off: no item");
+
+        // A theme the library gets later is seen without anything telling the cache.
+        cyclable("third");
+        let input = cycle_input(&host, &fleet, Some(&dir), &mut cache).expect("a library folder");
+        assert_eq!(sorted(&input), ["main", "other", "third"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

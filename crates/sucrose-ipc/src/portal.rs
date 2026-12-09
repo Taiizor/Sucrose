@@ -16,8 +16,8 @@ use sucrose_core::{
     author::FieldError,
     guard::GuardRefusal,
     settings::{
-        Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
-        PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
+        Backdrop, CycleMonitorType, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType,
+        InputType, PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode, TransitionCycleType,
     },
     theme::{LocalizedText, WallpaperType},
 };
@@ -814,6 +814,32 @@ pub enum PortalEvent {
     /// The notices the service keeps (Round D, SVC-05, D-31): sent after the Welcome and whenever they change (a notice is added,
     /// dismissed or answered by Start Wallpaper Again). Appended after [`PortalEvent::System`].
     Notices(NoticesView),
+    /// Where wallpaper cycling is (Round D, SVC-01, D-21): sent after the Welcome and whenever cycling starts, changes, pauses,
+    /// resumes or stops, and after every interval that restarts. The Portal counts down from `next_in_ms` itself. Appended after
+    /// [`PortalEvent::Notices`].
+    Cycling(CyclingView),
+}
+
+/// The most folder names of [`PortalSettings::cycling_exclusion`] the view carries, so the Welcome stays far below
+/// [`crate::frame::MAX_FRAME`] (the service never writes more than it holds: the file keeps every name).
+pub const MAX_CYCLING_EXCLUSION: usize = 200;
+
+/// The longest folder name, in bytes, of [`PortalSettings::cycling_exclusion`]: a name above it is kept in the file and left
+/// out of the view.
+pub const MAX_CYCLING_FOLDER: usize = 100;
+
+/// What the Portal shows of wallpaper cycling besides its settings (SVC-01, D-21).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CyclingView {
+    /// Milliseconds until the next change, from the moment the event was sent; `None` while cycling is off. While a rule holds
+    /// the wallpaper it is the time that is left, frozen.
+    pub next_in_ms: Option<u32>,
+    /// The condition whose rule pauses or closes the wallpaper, and with it the cycling clock; `None` while none does.
+    pub paused_by: Option<RuleCondition>,
+    /// Fewer than two themes could be cycled (not excluded, compatible and playable): the Portal asks for another theme.
+    pub too_few: bool,
+    /// The wallpaper is one theme on every screen (Span or Duplicate), so the screens choice has no meaning.
+    pub single_wallpaper: bool,
 }
 
 /// What a [`PortalEvent::System`] answers.
@@ -1513,6 +1539,28 @@ pub enum SettingChange {
         /// Whether crash reports may be written and sent.
         exception: bool,
     },
+    /// Cycling on or off (`Cycling.Active`, Round D, SVC-01): the module and its timer start or stop at once. Appended after
+    /// [`SettingChange::DataConsent`].
+    CyclingActive(bool),
+    /// Seconds between two wallpapers (`Cycling.TransitionTime`), clamped to 10..=99999. Appended after
+    /// [`SettingChange::CyclingActive`].
+    CyclingTime(u32),
+    /// Random or Sequential (`Cycling.TransitionType`). Appended after [`SettingChange::CyclingTime`].
+    CyclingMode(TransitionCycleType),
+    /// How several monitors are treated (`Cycling.MonitorType`, D-20). Appended after [`SettingChange::CyclingMode`].
+    CyclingMonitors(CycleMonitorType),
+    /// Add to Cycle or Remove from Cycle for the theme in `folder` (`Cycling.Exclusion`): `excluded` is whether the theme is
+    /// skipped afterwards. A folder that is already in the wanted state changes and writes nothing. Appended after
+    /// [`SettingChange::CyclingMonitors`].
+    CyclingExclude {
+        /// The theme's folder name in the library: one plain name, never a path.
+        folder: String,
+        /// Whether cycling skips the theme afterwards.
+        excluded: bool,
+    },
+    /// Reset Cycle List: nothing is excluded any more (an empty list writes nothing). Appended after
+    /// [`SettingChange::CyclingExclude`].
+    CyclingResetList,
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -1771,6 +1819,17 @@ pub struct PortalSettings {
     /// The random installation ID the posts carry (`General.InstallationId`; D-43), shown on the Other page and copied on
     /// request. Appended after `consent_answered`; `PortalRequest::NewInstallationId` changes it.
     pub installation_id: String,
+    /// Whether wallpaper cycling is on (`Cycling.Active`; Round D, SVC-01). Appended after `installation_id`.
+    pub cycling_active: bool,
+    /// Seconds between two wallpapers (`Cycling.TransitionTime`), 10..=99999. Appended after `cycling_active`.
+    pub cycling_time: u32,
+    /// Random or Sequential (`Cycling.TransitionType`). Appended after `cycling_time`.
+    pub cycling_mode: TransitionCycleType,
+    /// How several monitors are treated (`Cycling.MonitorType`, D-20). Appended after `cycling_mode`.
+    pub cycling_monitors: CycleMonitorType,
+    /// The folders cycling skips (`Cycling.Exclusion`), at most [`MAX_CYCLING_EXCLUSION`] names of at most
+    /// [`MAX_CYCLING_FOLDER`] bytes. Appended after `cycling_monitors`.
+    pub cycling_exclusion: Vec<String>,
 }
 
 impl Default for PortalSettings {
@@ -1836,6 +1895,11 @@ impl Default for PortalSettings {
             exception_data: false,
             consent_answered: false,
             installation_id: String::new(),
+            cycling_active: false,
+            cycling_time: 1800,
+            cycling_mode: TransitionCycleType::default(),
+            cycling_monitors: CycleMonitorType::default(),
+            cycling_exclusion: Vec::new(),
         }
     }
 }
@@ -1901,6 +1965,19 @@ impl PortalSettings {
                 self.exception_data = *exception;
                 self.consent_answered = true;
             }
+            SettingChange::CyclingActive(value) => self.cycling_active = *value,
+            SettingChange::CyclingTime(value) => self.cycling_time = *value,
+            SettingChange::CyclingMode(value) => self.cycling_mode = *value,
+            SettingChange::CyclingMonitors(value) => self.cycling_monitors = *value,
+            SettingChange::CyclingExclude { folder, excluded } => {
+                let listed = self.cycling_exclusion.iter().any(|name| name == folder);
+                if *excluded && !listed {
+                    self.cycling_exclusion.push(folder.clone());
+                } else if !*excluded {
+                    self.cycling_exclusion.retain(|name| name != folder);
+                }
+            }
+            SettingChange::CyclingResetList => self.cycling_exclusion.clear(),
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -4062,6 +4139,90 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn round_d_cycling_messages_round_trip() {
+        let changes = [
+            SettingChange::CyclingActive(true),
+            SettingChange::CyclingTime(99_999),
+            SettingChange::CyclingMode(TransitionCycleType::Sequential),
+            SettingChange::CyclingMonitors(CycleMonitorType::Target),
+            SettingChange::CyclingExclude {
+                folder: "ab.cd".to_owned(),
+                excluded: true,
+            },
+            SettingChange::CyclingResetList,
+        ];
+        for change in &changes {
+            let request = PortalRequest::Change(change.clone());
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+            assert_eq!(request.kind(), "Change");
+            let event = PortalEvent::Changed(change.clone());
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+
+        // Each change sets exactly its own field of the view; an exclusion is added once and removed by name.
+        let mut shown = PortalSettings::default();
+        for change in &changes[..4] {
+            shown.apply(change);
+        }
+        assert_eq!(
+            shown,
+            PortalSettings {
+                cycling_active: true,
+                cycling_time: 99_999,
+                cycling_mode: TransitionCycleType::Sequential,
+                cycling_monitors: CycleMonitorType::Target,
+                ..PortalSettings::default()
+            }
+        );
+        let exclude = |folder: &str, excluded| SettingChange::CyclingExclude {
+            folder: folder.to_owned(),
+            excluded,
+        };
+        shown.apply(&exclude("a", true));
+        shown.apply(&exclude("a", true));
+        shown.apply(&exclude("b", true));
+        assert_eq!(shown.cycling_exclusion, ["a", "b"]);
+        shown.apply(&exclude("a", false));
+        shown.apply(&exclude("zz", false));
+        assert_eq!(shown.cycling_exclusion, ["b"]);
+        shown.apply(&SettingChange::CyclingResetList);
+        assert!(shown.cycling_exclusion.is_empty());
+
+        let views = [
+            CyclingView::default(),
+            CyclingView {
+                next_in_ms: Some(1_800_000),
+                paused_by: Some(RuleCondition::Lock),
+                too_few: true,
+                single_wallpaper: true,
+            },
+        ];
+        for view in views {
+            let event = PortalEvent::Cycling(view);
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn the_largest_cycling_exclusion_fits_one_frame() {
+        let mut settings = view();
+        settings.cycling_exclusion = (0..MAX_CYCLING_EXCLUSION)
+            .map(|index| format!("{index:0>width$}", width = MAX_CYCLING_FOLDER))
+            .collect();
+        let welcome = PortalEvent::Welcome {
+            settings,
+            runtime: runtime(),
+        };
+        let bytes = postcard::to_stdvec(&welcome).expect("encode");
+        let limit = usize::try_from(MAX_FRAME / 2).expect("the limit fits");
+        assert!(bytes.len() < limit, "{} bytes", bytes.len());
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), welcome);
     }
 
     #[test]

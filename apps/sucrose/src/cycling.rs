@@ -11,11 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use std::{path::PathBuf, time::SystemTime};
+
 use sucrose_core::{
     library::{Compatibility, LibraryTheme, sort},
-    settings::{CycleMonitorType, DisplayScreenType, SortKind, SortMode, TransitionCycleType},
+    settings::{CycleMonitorType, DisplayScreenType, RuleCondition, SortKind, SortMode, TransitionCycleType},
     theme::WallpaperType,
 };
+pub use sucrose_ipc::portal::CyclingView;
 
 use crate::{modules::start_module, topology::TimerCommand};
 
@@ -202,11 +205,76 @@ pub fn library_order(
     themes.into_iter().map(|theme| theme.folder).collect()
 }
 
+/// What the library scan of the cycling lists was made for: when none of it changes, the list of folders is the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ThemeKey {
+    location: PathBuf,
+    /// When the library folder last changed (a theme folder added, removed or renamed); `None` when the OS says nothing.
+    modified: Option<SystemTime>,
+    mode: SortMode,
+    kind: SortKind,
+    locale: String,
+}
+
+/// The folders cycling may pick from, kept between two events. The tray menu and the Portal's cycling view are made after
+/// every loop event and must not scan the library each time on the loop thread (D-012), so the list is kept until the library
+/// folder, the sort or the language change, or until [`ThemeCache::invalidate`].
+#[derive(Debug, Default)]
+pub struct ThemeCache {
+    kept: Option<(ThemeKey, Vec<String>)>,
+}
+
+impl ThemeCache {
+    /// Forgets the list, so the next [`ThemeCache::themes`] scans again.
+    pub fn invalidate(&mut self) {
+        self.kept = None;
+    }
+
+    /// The cycling folders of the library in `location` sorted by `mode` and `kind`: the kept list while nothing it was made
+    /// for changed, else `scan`'s answer, which is kept.
+    pub fn themes(
+        &mut self,
+        location: &std::path::Path,
+        mode: SortMode,
+        kind: SortKind,
+        locale: &str,
+        scan: impl FnOnce() -> Vec<String>,
+    ) -> &[String] {
+        let key = ThemeKey {
+            location: location.to_owned(),
+            modified: std::fs::metadata(location).and_then(|meta| meta.modified()).ok(),
+            mode,
+            kind,
+            locale: locale.to_owned(),
+        };
+        if self.kept.as_ref().is_none_or(|(kept, _)| *kept != key) {
+            self.kept = Some((key, scan()));
+        }
+        self.kept.as_ref().map_or(&[], |(_, themes)| themes.as_slice())
+    }
+}
+
 /// The running module: when its interval started and how long it is.
 #[derive(Debug, Clone, Copy)]
 struct Running {
     armed_at: Instant,
     interval: Duration,
+    /// How much of the interval had passed when a rule stopped the clock (D-21); `None` while it runs.
+    held: Option<Duration>,
+}
+
+impl Running {
+    /// How much of the interval has passed at `now`, never more than the interval.
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.held
+            .unwrap_or_else(|| now.saturating_duration_since(self.armed_at))
+            .min(self.interval)
+    }
+
+    /// What is left of the interval at `now`.
+    fn left(&self, now: Instant) -> Duration {
+        self.interval.saturating_sub(self.elapsed(now))
+    }
 }
 
 /// The cycling module: it exists only while `Cycling.Active` is on (D-008). The cycle starts from zero when the service
@@ -214,7 +282,14 @@ struct Running {
 #[derive(Debug, Default)]
 pub struct CyclingModule {
     running: Option<Running>,
+    /// Counts every change of the clock (start, stop, a new interval, a hold, a restart): the Portal's countdown is sent again
+    /// when it moves.
+    epoch: u64,
 }
+
+/// How long after an interval started a timer event or a Change Wallpaper counts as the same change (the shortest interval is
+/// 10 s, so no ordinary timer event is this early).
+const FRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The interval as a timer period, at least 1 ms.
 fn period_ms(interval: Duration) -> u32 {
@@ -232,8 +307,10 @@ impl CyclingModule {
                     Ok(Running {
                         armed_at: now,
                         interval,
+                        held: None,
                     })
                 });
+                self.epoch += 1;
                 self.running.map(|_| TimerCommand::Arm {
                     id: CYCLING_TIMER,
                     ms: period_ms(interval),
@@ -241,15 +318,20 @@ impl CyclingModule {
             }
             (Some(_), false) => {
                 self.running = None;
+                self.epoch += 1;
                 crate::modules::module_off(MODULE);
                 Some(TimerCommand::Kill(CYCLING_TIMER))
             }
             (Some(running), true) if running.interval != interval => {
                 running.interval = interval;
-                let left = interval.saturating_sub(now.saturating_duration_since(running.armed_at));
+                self.epoch += 1;
+                // A held clock stays held: it counts what had passed against the new interval when it continues.
+                if running.held.is_some() {
+                    return None;
+                }
                 Some(TimerCommand::Arm {
                     id: CYCLING_TIMER,
-                    ms: period_ms(left),
+                    ms: period_ms(running.left(now)),
                 })
             }
             _ => None,
@@ -261,16 +343,99 @@ impl CyclingModule {
         self.running.is_some()
     }
 
-    /// The timer fired: the next interval starts now; `None` while the module is off.
+    /// The timer fired, or Change Wallpaper was chosen: the next interval starts now in full; `None` while the module is off
+    /// or a rule holds the clock.
     pub fn restart(&mut self, now: Instant) -> Option<TimerCommand> {
-        self.running.as_mut().map(|running| {
-            running.armed_at = now;
-            TimerCommand::Arm {
-                id: CYCLING_TIMER,
-                ms: period_ms(running.interval),
-            }
+        let running = self.running.as_mut().filter(|running| running.held.is_none())?;
+        running.armed_at = now;
+        self.epoch += 1;
+        Some(TimerCommand::Arm {
+            id: CYCLING_TIMER,
+            ms: period_ms(running.interval),
         })
     }
+
+    /// A rule pauses or closes the wallpaper: the clock stops and keeps what had passed (D-21). Nothing while the module is off
+    /// or the clock is held already.
+    pub fn pause(&mut self, now: Instant) -> Option<TimerCommand> {
+        let running = self.running.as_mut().filter(|running| running.held.is_none())?;
+        running.held = Some(running.elapsed(now));
+        self.epoch += 1;
+        tracing::info!(left_ms = period_ms(running.left(now)), "cycling paused");
+        Some(TimerCommand::Kill(CYCLING_TIMER))
+    }
+
+    /// The wallpaper plays again: the clock continues with the time that was left (D-21). Nothing unless it was held.
+    pub fn resume(&mut self, now: Instant) -> Option<TimerCommand> {
+        let running = self.running.as_mut().filter(|running| running.held.is_some())?;
+        let left = running.left(now);
+        running.armed_at = now.checked_sub(running.elapsed(now)).unwrap_or(now);
+        running.held = None;
+        self.epoch += 1;
+        tracing::info!(remaining_ms = period_ms(left), "cycling resumed");
+        Some(TimerCommand::Arm {
+            id: CYCLING_TIMER,
+            ms: period_ms(left),
+        })
+    }
+
+    /// Whether a rule holds the clock.
+    pub fn paused(&self) -> bool {
+        self.running.is_some_and(|running| running.held.is_some())
+    }
+
+    /// The time until the next change at `now`: the time that is left, frozen while a rule holds the clock; `None` while the
+    /// module is off.
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.running.map(|running| running.left(now))
+    }
+
+    /// Whether the interval started less than [`FRESH_INTERVAL`] ago: a timer event that arrives then was on its way when
+    /// Change Wallpaper (or the timer itself) restarted the interval, and the wallpaper changed just now, so it changes once.
+    pub fn fresh(&self, now: Instant) -> bool {
+        self.running
+            .is_some_and(|running| running.held.is_none() && running.elapsed(now) < FRESH_INTERVAL)
+    }
+
+    /// A number that changes whenever the clock does (start, stop, a new interval, a hold, a restart).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+/// What the Portal is told about cycling (SVC-01, D-21): the time to the next change, the condition that holds the clock, whether
+/// the library has too few themes to cycle and whether the wallpaper is one theme on every screen. `input` is what the next
+/// step would be made from.
+pub fn view(module: &CyclingModule, now: Instant, paused_by: Option<RuleCondition>, input: &CycleInput) -> CyclingView {
+    let current: Vec<&str> = std::iter::once(input.selected.as_str())
+        .chain(input.monitors.iter().map(|(_, theme)| theme.as_str()))
+        .collect();
+    CyclingView {
+        next_in_ms: module.remaining(now).map(period_ms_or_zero),
+        paused_by: paused_by.filter(|_| module.paused()),
+        too_few: current.iter().all(|theme| candidates(input, theme).len() < 2),
+        single_wallpaper: input.display_type != DisplayScreenType::PerDisplay,
+    }
+}
+
+/// `left` in milliseconds, 0 for none.
+fn period_ms_or_zero(left: Duration) -> u32 {
+    u32::try_from(left.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// What decides that the Portal is told about cycling again: the clock's epoch and the parts of the view that are not the
+/// countdown (the Portal counts down by itself).
+pub type ViewKey = (u64, Option<RuleCondition>, bool, bool, bool);
+
+/// The [`ViewKey`] of `view` made at the clock's `epoch`.
+pub fn view_key(epoch: u64, view: &CyclingView) -> ViewKey {
+    (
+        epoch,
+        view.paused_by,
+        view.too_few,
+        view.single_wallpaper,
+        view.next_in_ms.is_some(),
+    )
 }
 
 #[cfg(test)]
@@ -622,6 +787,221 @@ mod tests {
         assert!(!module.exists());
         assert_eq!(module.follow(false, 60, start), None);
         assert_eq!(module.restart(start), None);
+    }
+
+    #[test]
+    fn a_pausing_or_closing_rule_stops_the_clock_and_the_resume_continues_from_where_it_was() {
+        let start = Instant::now();
+        let mut module = CyclingModule::default();
+        // Off: nothing to hold or continue.
+        assert_eq!(module.pause(start), None);
+        assert_eq!(module.resume(start), None);
+        assert_eq!(module.remaining(start), None);
+
+        assert!(module.follow(true, 600, start).is_some());
+        let epoch = module.epoch();
+        // A rule pauses the wallpaper 100 s in: the timer is killed and 500 s are left.
+        let at = start + Duration::from_secs(100);
+        assert_eq!(module.pause(at), Some(TimerCommand::Kill(CYCLING_TIMER)));
+        assert!(module.paused());
+        assert_ne!(module.epoch(), epoch);
+        assert_eq!(module.pause(at), None, "held already");
+        // However long the rule holds, the time left does not move.
+        assert_eq!(
+            module.remaining(start + Duration::from_secs(5000)),
+            Some(Duration::from_secs(500))
+        );
+        // A timer that was already on its way finds the clock held: nothing restarts.
+        assert_eq!(module.restart(start + Duration::from_secs(5000)), None);
+        // The rule lets go much later: the clock continues with 500 s.
+        let later = start + Duration::from_secs(9000);
+        assert_eq!(
+            module.resume(later),
+            Some(TimerCommand::Arm {
+                id: CYCLING_TIMER,
+                ms: 500_000
+            })
+        );
+        assert!(!module.paused());
+        assert_eq!(module.resume(later), None, "running already");
+        assert_eq!(
+            module.remaining(later + Duration::from_secs(200)),
+            Some(Duration::from_secs(300))
+        );
+        // A second hold counts the time since the resume.
+        assert_eq!(
+            module.pause(later + Duration::from_secs(200)),
+            Some(TimerCommand::Kill(CYCLING_TIMER))
+        );
+        assert_eq!(
+            module.resume(later + Duration::from_secs(900)),
+            Some(TimerCommand::Arm {
+                id: CYCLING_TIMER,
+                ms: 300_000
+            })
+        );
+        // Switching cycling off while held ends the module and kills the timer once more.
+        module.pause(later + Duration::from_secs(1000));
+        assert_eq!(
+            module.follow(false, 600, later + Duration::from_secs(1000)),
+            Some(TimerCommand::Kill(CYCLING_TIMER))
+        );
+        assert!(!module.exists() && !module.paused());
+    }
+
+    #[test]
+    fn a_new_interval_counts_the_time_already_passed() {
+        let start = Instant::now();
+        let mut module = CyclingModule::default();
+        module.follow(true, 600, start);
+        // Running: 100 s passed, the new interval is 400 s, so 300 s are left.
+        assert_eq!(
+            module.follow(true, 400, start + Duration::from_secs(100)),
+            Some(TimerCommand::Arm {
+                id: CYCLING_TIMER,
+                ms: 300_000
+            })
+        );
+        // Held: no timer is armed, and the passed time counts against the new interval when it continues.
+        let held_at = start + Duration::from_secs(150);
+        module.pause(held_at);
+        assert_eq!(module.follow(true, 1000, held_at + Duration::from_secs(50)), None);
+        assert!(module.paused());
+        assert_eq!(module.remaining(held_at), Some(Duration::from_secs(850)));
+        assert_eq!(
+            module.resume(held_at + Duration::from_secs(60)),
+            Some(TimerCommand::Arm {
+                id: CYCLING_TIMER,
+                ms: 850_000
+            })
+        );
+        // A held clock whose new interval is already over fires at once when it continues.
+        module.pause(held_at + Duration::from_secs(60));
+        module.follow(true, 100, held_at);
+        assert_eq!(
+            module.resume(held_at),
+            Some(TimerCommand::Arm {
+                id: CYCLING_TIMER,
+                ms: 1
+            })
+        );
+    }
+
+    #[test]
+    fn the_view_says_next_change_paused_or_too_few() {
+        let start = Instant::now();
+        let mut module = CyclingModule::default();
+        let mut one = input();
+        // Off: no countdown, nothing paused.
+        let off = view(&module, start, None, &one);
+        assert_eq!(off.next_in_ms, None);
+        assert_eq!(off.paused_by, None);
+        assert!(!off.too_few && !off.single_wallpaper);
+
+        module.follow(true, 600, start);
+        let running = view(
+            &module,
+            start + Duration::from_secs(100),
+            Some(RuleCondition::Lock),
+            &one,
+        );
+        assert_eq!(running.next_in_ms, Some(500_000));
+        assert_eq!(running.paused_by, None, "a condition says nothing while the clock runs");
+
+        module.pause(start + Duration::from_secs(100));
+        let held = view(
+            &module,
+            start + Duration::from_secs(900),
+            Some(RuleCondition::Lock),
+            &one,
+        );
+        assert_eq!(held.next_in_ms, Some(500_000), "the time that is left, frozen");
+        assert_eq!(held.paused_by, Some(RuleCondition::Lock));
+
+        // One theme in the library, or every other one excluded: too few. The current theme counts even when excluded.
+        one.themes = names(&["a"]);
+        assert!(view(&module, start, None, &one).too_few);
+        one.themes = names(&["a", "b", "c"]);
+        one.exclusion = names(&["b", "c"]);
+        assert!(view(&module, start, None, &one).too_few);
+        one.exclusion = names(&["a", "c"]);
+        assert!(!view(&module, start, None, &one).too_few);
+
+        // One theme on every screen in Span and Duplicate.
+        for display in [DisplayScreenType::SpanAcross, DisplayScreenType::SameDuplicate] {
+            one.display_type = display;
+            assert!(view(&module, start, None, &one).single_wallpaper, "{display:?}");
+        }
+        one.display_type = DisplayScreenType::PerDisplay;
+        assert!(!view(&module, start, None, &one).single_wallpaper);
+    }
+
+    #[test]
+    fn a_tray_change_and_a_timer_that_arrive_together_change_the_wallpaper_once() {
+        let start = Instant::now();
+        let mut module = CyclingModule::default();
+        module.follow(true, 600, start);
+        // Nothing fresh at the start's own timer: the interval is the whole 600 s.
+        assert!(!module.fresh(start + Duration::from_secs(600)));
+        // Change Wallpaper restarts the interval; the timer event that was on its way finds it fresh and does nothing.
+        let at = start + Duration::from_secs(600);
+        assert!(module.restart(at).is_some());
+        assert!(module.fresh(at + Duration::from_millis(5)));
+        assert!(!module.fresh(at + Duration::from_secs(2)));
+        // The same the other way round: the timer restarted the interval, a Change Wallpaper right behind it is the same change.
+        module.restart(at + Duration::from_secs(600));
+        assert!(module.fresh(at + Duration::from_secs(600) + Duration::from_millis(5)));
+        // A held clock has no fresh interval, and a module that is off has none either.
+        module.pause(at + Duration::from_secs(601));
+        assert!(!module.fresh(at + Duration::from_secs(601)));
+        module.follow(false, 600, at);
+        assert!(!module.fresh(at));
+    }
+
+    #[test]
+    fn the_view_is_sent_again_when_the_clock_or_what_the_portal_shows_changes() {
+        let start = Instant::now();
+        let mut module = CyclingModule::default();
+        let one = input();
+        module.follow(true, 600, start);
+        let first = view_key(module.epoch(), &view(&module, start, None, &one));
+        // Time passing alone is the Portal's own countdown: the key stays.
+        let later = view(&module, start + Duration::from_secs(30), None, &one);
+        assert_eq!(first, view_key(module.epoch(), &later));
+        // A restart moves the clock, a hold changes what is shown.
+        module.restart(start + Duration::from_secs(30));
+        assert_ne!(first, view_key(module.epoch(), &view(&module, start, None, &one)));
+        let before = view_key(module.epoch(), &view(&module, start, Some(RuleCondition::Lock), &one));
+        module.pause(start + Duration::from_secs(40));
+        assert_ne!(
+            before,
+            view_key(module.epoch(), &view(&module, start, Some(RuleCondition::Lock), &one))
+        );
+    }
+
+    #[test]
+    fn the_theme_list_is_scanned_again_only_when_the_library_or_the_sort_changes() {
+        let scratch = Scratch::new();
+        let mut cache = ThemeCache::default();
+        let scans = std::cell::Cell::new(0_u32);
+        let scan = || {
+            scans.set(scans.get() + 1);
+            vec!["a".to_owned()]
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                cache.themes(&scratch.0, SortMode::Name, SortKind::Ascending, "en", scan),
+                ["a"]
+            );
+        }
+        assert_eq!(scans.get(), 1, "kept while nothing changed");
+        cache.themes(&scratch.0, SortMode::Name, SortKind::Descending, "en", scan);
+        assert_eq!(scans.get(), 2, "another sort");
+        cache.themes(&scratch.0, SortMode::Name, SortKind::Descending, "tr", scan);
+        assert_eq!(scans.get(), 3, "another language");
+        cache.invalidate();
+        cache.themes(&scratch.0, SortMode::Name, SortKind::Descending, "tr", scan);
+        assert_eq!(scans.get(), 4, "forgotten");
     }
 
     #[test]

@@ -1058,6 +1058,15 @@ impl PortalApp {
                     self.notices = notices;
                     cx.notify();
                 }
+                // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog of 05-65 shows it; until then it is only logged.
+                PortalEvent::Cycling(view) => {
+                    tracing::debug!(
+                        next_in_ms = ?view.next_in_ms,
+                        paused = view.paused_by.is_some(),
+                        too_few = view.too_few,
+                        "the service sent the cycling view"
+                    );
+                }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {
                     tracing::debug!(?stage, "the service sent a publish stage");

@@ -66,6 +66,9 @@ pub enum TrayAction {
     CloseWallpapers,
     /// Reload Wallpaper, or Reload All Wallpapers likewise (D-33).
     ReloadWallpapers,
+    /// Change Wallpaper: the service changes the wallpaper at once by the cycling rules (D-20, D-33), while cycling is on and
+    /// another compatible theme exists.
+    ChangeWallpaper,
     /// Customize Wallpaper for the monitor whose renderer holds this slot: the direct item while one theme runs, one entry of
     /// the monitor submenu while several do (D-33). The slot is the service's number of the monitor's renderer.
     Customize(u32),

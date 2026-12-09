@@ -123,6 +123,7 @@ mod tests {
         "Launcher.TrayText",
         "Launcher.WallCloseText",
         "Launcher.WallReloadText",
+        "Launcher.WallChangeText",
         "Launcher.WallOpenText",
         "Launcher.SettingText",
         "Launcher.ReportText",

@@ -18,8 +18,9 @@ use sucrose_core::{
 };
 use sucrose_engine_web::args::{self, SucroseInputs, Switch, WebEngine};
 use sucrose_ipc::portal::{
-    MAX_ADAPTER_TEXT, MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE, MAX_SWITCHES, PING_HOSTS, PerformanceView,
-    PortalEvent, PortalSettings, STORAGE_UNITS, SettingChange, SoundView, SwitchView,
+    MAX_ADAPTER_TEXT, MAX_CYCLING_EXCLUSION, MAX_CYCLING_FOLDER, MAX_PATH_TEXT, MAX_SWITCH_NAME, MAX_SWITCH_VALUE,
+    MAX_SWITCHES, PING_HOSTS, PerformanceView, PortalEvent, PortalSettings, STORAGE_UNITS, SettingChange, SoundView,
+    SwitchView,
 };
 
 use crate::{governor::RuleSet, portal_link::clip};
@@ -91,6 +92,10 @@ impl SettingsHost {
     /// value or a failed write the previous settings stay and the error is the sentence the Portal shows.
     pub fn apply(&mut self, change: SettingChange) -> Result<SettingChange, String> {
         let stored = validate(change)?;
+        // An exclusion that is in the wanted state already, or a reset of an empty list, changes and writes nothing.
+        if unchanged(self.settings(), &stored) {
+            return Ok(stored);
+        }
         self.update(|settings| write(settings, &stored))?;
         Ok(stored)
     }
@@ -153,8 +158,66 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
             SettingChange::VolumeSilentSensitivity(value.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY))
         }
         SettingChange::Culture(code) => SettingChange::Culture(check_culture(code)?),
+        SettingChange::CyclingTime(value) => {
+            SettingChange::CyclingTime(value.clamp(MIN_CYCLING_TIME, MAX_CYCLING_TIME))
+        }
+        SettingChange::CyclingExclude { folder, excluded } => {
+            check_cycling_folder(&folder, excluded)?;
+            SettingChange::CyclingExclude { folder, excluded }
+        }
         other => other,
     })
+}
+
+/// The shortest and the longest interval of cycling in seconds (legacy `TransitionTime`).
+const MIN_CYCLING_TIME: u32 = 10;
+const MAX_CYCLING_TIME: u32 = 99_999;
+
+/// What the Portal is told when an exclusion is not the folder name of a theme.
+pub const CYCLING_FOLDER_INVALID: &str = "This is not the name of a theme folder.";
+
+/// What the Portal is told when a theme to add to the cycle list is not in the library.
+pub const CYCLING_FOLDER_UNKNOWN: &str = "This theme is not in the library.";
+
+/// An exclusion names one theme folder: a plain name, never a path (T-05-135). Adding one needs a name of at most
+/// [`MAX_PATH_TEXT`] bytes with no separator, no drive colon, no control character and not `.` or `..`; removing one only
+/// needs a text of that length without a NUL, so an odd name that a legacy file holds can still be taken out of the list.
+fn check_cycling_folder(folder: &str, excluded: bool) -> Result<(), String> {
+    let plain = !folder.is_empty()
+        && folder != "."
+        && folder != ".."
+        && !folder.contains(['/', '\\', ':'])
+        && !folder.chars().any(char::is_control);
+    if folder.len() > MAX_PATH_TEXT || folder.contains('\0') || (excluded && !plain) {
+        return Err(CYCLING_FOLDER_INVALID.to_owned());
+    }
+    Ok(())
+}
+
+/// Whether the theme a [`SettingChange::CyclingExclude`] adds to the cycle list is a folder of the library in `location`
+/// (other changes pass). The folder name was checked by [`validate`], so the join cannot leave the library.
+pub fn check_in_library(location: &Path, change: &SettingChange) -> Result<(), String> {
+    match change {
+        SettingChange::CyclingExclude { folder, excluded: true } => {
+            check_cycling_folder(folder, true)?;
+            if location.join(folder).is_dir() {
+                Ok(())
+            } else {
+                Err(CYCLING_FOLDER_UNKNOWN.to_owned())
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether `change` would leave `settings` as they are (only the exclusion list is asked).
+fn unchanged(settings: &Settings, change: &SettingChange) -> bool {
+    let list = &settings.cycling.exclusion;
+    match change {
+        SettingChange::CyclingExclude { folder, excluded } => list.contains(folder) == *excluded,
+        SettingChange::CyclingResetList => list.is_empty(),
+        _ => false,
+    }
 }
 
 /// What the Portal is told when a language code is none of the 25 languages.
@@ -465,6 +528,21 @@ fn write(settings: &mut Settings, change: &SettingChange) {
             settings.general.exception_data = *exception;
             settings.general.consent_answered = true;
         }
+        SettingChange::CyclingActive(value) => settings.cycling.active = *value,
+        SettingChange::CyclingTime(value) => settings.cycling.transition_time = *value,
+        SettingChange::CyclingMode(value) => settings.cycling.transition_type = *value,
+        SettingChange::CyclingMonitors(value) => settings.cycling.monitor_type = *value,
+        SettingChange::CyclingExclude { folder, excluded } => {
+            let list = &mut settings.cycling.exclusion;
+            if *excluded {
+                if !list.contains(folder) {
+                    list.push(folder.clone());
+                }
+            } else {
+                list.retain(|name| name != folder);
+            }
+        }
+        SettingChange::CyclingResetList => settings.cycling.exclusion.clear(),
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -593,6 +671,19 @@ fn view_of(settings: &Settings) -> PortalSettings {
         exception_data: settings.general.exception_data,
         consent_answered: settings.general.consent_answered,
         installation_id: settings.general.installation_id.clone(),
+        cycling_active: settings.cycling.active,
+        cycling_time: settings.cycling.transition_time,
+        cycling_mode: settings.cycling.transition_type,
+        cycling_monitors: settings.cycling.monitor_type,
+        // A name the view cannot carry stays in the file; the Portal never needs it.
+        cycling_exclusion: settings
+            .cycling
+            .exclusion
+            .iter()
+            .filter(|name| name.len() <= MAX_CYCLING_FOLDER)
+            .take(MAX_CYCLING_EXCLUSION)
+            .cloned()
+            .collect(),
     }
 }
 
@@ -639,11 +730,11 @@ fn performance_view(section: &Backgroundog) -> PerformanceView {
 mod tests {
     use std::{fs, path::PathBuf};
 
+    use sucrose_core::settings::{CycleMonitorType, FullScreenScope, PauseKind, TransitionCycleType};
     use sucrose_core::settings::{
         DisplayScreenType, EngineType, FullScreenAction, InputModuleType, InputType, RuleCondition, ScreenArea,
         Stretch, ThemeMode,
     };
-    use sucrose_core::settings::{FullScreenScope, PauseKind};
     use sucrose_ipc::portal::{MAX_ADAPTER_TEXT, MAX_PATH_TEXT, PING_HOSTS, STORAGE_UNITS};
 
     use super::*;
@@ -1505,6 +1596,101 @@ mod tests {
         let file = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the settings file exists");
         let json: serde_json::Value = serde_json::from_slice(&file).expect("the file is JSON");
         assert_eq!(json["Engine"]["AllowInvalidCertificates"], true);
+    }
+
+    #[test]
+    fn cycling_changes_clamp_the_interval_and_edit_the_exclusion_list() {
+        let scratch = Scratch::new("cycling");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert!(!shown.cycling_active && shown.cycling_time == 1800 && shown.cycling_exclusion.is_empty());
+
+        // The interval is clamped to 10..=99999 and every setting is stored under its legacy key.
+        for (sent, stored) in [(0, 10), (9, 10), (600, 600), (100_000, 99_999)] {
+            assert_eq!(
+                host.apply(SettingChange::CyclingTime(sent)),
+                Ok(SettingChange::CyclingTime(stored))
+            );
+            assert_eq!(host.view().cycling_time, stored);
+        }
+        host.apply(SettingChange::CyclingActive(true)).expect("stored");
+        host.apply(SettingChange::CyclingMode(TransitionCycleType::Sequential))
+            .expect("stored");
+        host.apply(SettingChange::CyclingMonitors(CycleMonitorType::Same))
+            .expect("stored");
+        let shown = host.view();
+        assert!(shown.cycling_active);
+        assert_eq!(shown.cycling_mode, TransitionCycleType::Sequential);
+        assert_eq!(shown.cycling_monitors, CycleMonitorType::Same);
+        let file = scratch.0.join(sucrose_config::store::SETTINGS_FILE);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).expect("the file exists")).expect("JSON");
+        assert_eq!(json["Cycling"]["TransitionTime"], 99_999);
+        assert_eq!(json["Cycling"]["Active"], true);
+        assert_eq!(json["Cycling"]["TransitionType"], "Sequential");
+        assert_eq!(json["Cycling"]["MonitorType"], "Same");
+
+        // Add to Cycle and Remove from Cycle edit the list.
+        let exclude = |folder: &str, excluded| SettingChange::CyclingExclude {
+            folder: folder.to_owned(),
+            excluded,
+        };
+        host.apply(exclude("one", true)).expect("stored");
+        host.apply(exclude("two", true)).expect("stored");
+        assert_eq!(host.view().cycling_exclusion, ["one", "two"]);
+        host.apply(exclude("one", false)).expect("stored");
+        assert_eq!(host.view().cycling_exclusion, ["two"]);
+
+        // A change that finds the list as wanted writes nothing: the file is deleted and does not come back.
+        for same in [exclude("two", true), exclude("never-listed", false)] {
+            let _ = fs::remove_file(&file);
+            assert_eq!(host.apply(same.clone()), Ok(same));
+            assert!(!file.exists(), "no write");
+        }
+        assert_eq!(host.view().cycling_exclusion, ["two"]);
+        host.apply(SettingChange::CyclingResetList).expect("stored");
+        assert!(host.view().cycling_exclusion.is_empty());
+        let _ = fs::remove_file(&file);
+        assert_eq!(
+            host.apply(SettingChange::CyclingResetList),
+            Ok(SettingChange::CyclingResetList)
+        );
+        assert!(!file.exists(), "an empty list is not written again");
+
+        // An exclusion is one plain folder name: a path, a drive, a dot name or a long text is refused.
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "C:",
+            "a\nb",
+            &"x".repeat(MAX_PATH_TEXT + 1),
+        ] {
+            assert!(host.apply(exclude(bad, true)).is_err(), "{bad:?}");
+        }
+        assert!(host.view().cycling_exclusion.is_empty());
+        // An odd name a legacy file holds can still be taken out; a long one cannot even be asked for.
+        assert!(host.apply(exclude("a/b", false)).is_ok());
+        assert!(host.apply(exclude(&"x".repeat(MAX_PATH_TEXT + 1), false)).is_err());
+
+        // A theme that is added must be a folder of the library.
+        let library = scratch.0.join("library");
+        fs::create_dir_all(library.join("real")).expect("a theme folder");
+        assert_eq!(check_in_library(&library, &exclude("real", true)), Ok(()));
+        assert_eq!(
+            check_in_library(&library, &exclude("missing", true)),
+            Err(CYCLING_FOLDER_UNKNOWN.to_owned())
+        );
+        assert_eq!(check_in_library(&library, &exclude("missing", false)), Ok(()));
+        assert!(check_in_library(&library, &exclude("..", true)).is_err());
+
+        // The view carries the names it can hold; the file keeps the others.
+        let mut settings = Settings::default();
+        settings.cycling.exclusion = vec!["x".repeat(MAX_CYCLING_FOLDER + 1), "ok".to_owned()];
+        assert_eq!(view_of(&settings).cycling_exclusion, ["ok"]);
+        settings.cycling.exclusion = (0..MAX_CYCLING_EXCLUSION + 5).map(|index| index.to_string()).collect();
+        assert_eq!(view_of(&settings).cycling_exclusion.len(), MAX_CYCLING_EXCLUSION);
     }
 
     #[test]
