@@ -227,6 +227,17 @@ pub fn is_language_code(code: &str) -> bool {
     Language::from_code(code).is_some_and(|known| known.code() == code)
 }
 
+/// The upper case code of the language that `code` spells in any letter case (the legacy dictionary lookups of a theme's texts ignore
+/// case, and nothing else: no trimming), or none when it is none of the 25. The Edit dialog shows and saves a language under this
+/// code; an entry of `Localization` that has no such code is not the dialog's and a save leaves it as it is.
+#[must_use]
+pub fn known_language_code(code: &str) -> Option<&'static str> {
+    language::ALL
+        .iter()
+        .map(Language::code)
+        .find(|known| known.eq_ignore_ascii_case(code))
+}
+
 /// The next version of a theme after a save, as the C# `Versionly.Increment` computes it: the revision goes up by one, and a
 /// component above 9 becomes 0 and carries into the one before it (1.0.0.9 becomes 1.0.1.0, 1.9.9.9 becomes 2.0.0.0). A
 /// version without a build or a revision cannot be written as four components, which made the legacy `new Version(...)` throw
@@ -531,6 +542,13 @@ mod tests {
             assert_eq!(validate_localization(&one(code, entry("t", "d"))), Ok(()), "{code}");
         }
         assert!(!is_language_code("tr") && !is_language_code("XX"));
+        // A known language in another letter case is that language; anything else is not one, and nothing is trimmed.
+        assert_eq!(known_language_code("tr"), Some("TR"));
+        assert_eq!(known_language_code("Zh"), Some("ZH"));
+        assert_eq!(known_language_code("TR"), Some("TR"));
+        for other in ["XX", "", " TR", "TR ", "TUR", "tr-TR"] {
+            assert_eq!(known_language_code(other), None, "{other:?}");
+        }
     }
 
     #[test]

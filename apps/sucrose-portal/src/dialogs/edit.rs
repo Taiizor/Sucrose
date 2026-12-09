@@ -24,7 +24,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::{
-    author::{self, ARGUMENTS_MAX, AUTHOR_MAX, CONTACT_MAX, DESCRIPTION_MAX, FieldError, TAGS_TEXT_MAX, TITLE_MAX},
+    author::{
+        self, ARGUMENTS_MAX, AUTHOR_MAX, CONTACT_MAX, DESCRIPTION_MAX, FieldError, TAGS_TEXT_MAX, TITLE_MAX,
+        known_language_code,
+    },
     language::{self, Language},
     library::LibraryTheme,
     theme::{LocalizedText, WallpaperType},
@@ -82,8 +85,14 @@ impl EditData {
         let info = &theme.info;
         let mut localization = BTreeMap::new();
         for (code, text) in info.localization.iter().flatten() {
-            if let Some(known) = Language::from_code(code) {
-                localization.insert(known.code().to_owned(), text.clone());
+            // A known code in another letter case is shown under the upper case one (the exact spelling wins when both exist);
+            // an entry under any other key is not the dialog's and the service leaves it as it is.
+            if let Some(known) = known_language_code(code) {
+                if code == known {
+                    localization.insert(known.to_owned(), text.clone());
+                } else {
+                    localization.entry(known.to_owned()).or_insert_with(|| text.clone());
+                }
             }
         }
         Self {
@@ -1300,6 +1309,40 @@ mod tests {
             form(window).read_with(window, |form, cx| form.choices(cx)[0].code.clone()),
             "",
             "Default is first"
+        );
+    }
+
+    #[test]
+    fn edit_data_shows_a_known_code_in_any_case_and_hides_unknown_ones() {
+        let info = sucrose_core::theme::parse_info(
+            r#"{"AppVersion":"1.0.0.0","Title":"T","Thumbnail":"t","Preview":"p","Type":2,"Source":"s",
+            "Localization":{"tr":{"Title":"Küçük","Description":"d1"},"XX":{"Title":"x","Description":"y"},
+            "DE":{"Title":"Upper","Description":"d2"},"de":{"Title":"Lower","Description":"d3"}}}"#,
+        )
+        .expect("the description parses");
+        let theme = sucrose_core::library::LibraryTheme {
+            folder: FOLDER.to_owned(),
+            dir: std::path::PathBuf::new(),
+            info,
+            thumbnail: std::path::PathBuf::new(),
+            preview: std::path::PathBuf::new(),
+            compatibility: sucrose_core::library::Compatibility::Compatible,
+            created: None,
+            modified: None,
+            index: Vec::new(),
+        };
+        let data = EditData::from_theme(&theme, "en");
+        let shown = data.view.localization.expect("languages are shown");
+        let codes: Vec<&str> = shown.keys().map(String::as_str).collect();
+        assert_eq!(
+            codes,
+            ["DE", "TR"],
+            "an unknown key is not shown, a lower case known one is shown as upper case"
+        );
+        assert_eq!(shown["TR"].title, "Küçük");
+        assert_eq!(
+            shown["DE"].title, "Upper",
+            "the exact spelling wins over another letter case"
         );
     }
 

@@ -31,7 +31,7 @@ use sucrose_core::{
     archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
     author::{
         COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, increment_version,
-        validate_fields, validate_localization, validate_texts,
+        known_language_code, validate_fields, validate_localization, validate_texts,
     },
     guard::{GuardError, GuardLimits, GuardOutcome, KnownFolders, scan_folder},
     library::{check_theme, is_staging, scan},
@@ -576,7 +576,18 @@ pub fn save(folder: &str, edit: &ThemeEditView, library: &Path) -> SaveOutcome {
     if info.kind == WallpaperType::Application {
         info.arguments = arguments;
     }
-    info.localization = localization;
+    // The legacy edit changes only the entry of the language being edited: an entry under a key that is none of the 25 codes is not the
+    // dialog's and stays exactly as it was. A known code in another letter case ("tr") is the same language as "TR": the dialog showed it
+    // under "TR" and the request carries it there, so the old spelling goes and no duplicate is left beside the new one.
+    let mut kept: std::collections::BTreeMap<_, _> = info
+        .localization
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(code, _)| known_language_code(code).is_none())
+        .collect();
+    kept.extend(localization.into_iter().flatten());
+    info.localization = (!kept.is_empty()).then_some(kept);
     info.version = increment_version(info.version);
     let part = dir.join(format!("{INFO_FILE}{SAVE_SUFFIX}"));
     let written = write_info(&part, &info).and_then(|()| fs::rename(&part, dir.join(INFO_FILE)));
@@ -3102,6 +3113,73 @@ mod tests {
                 "{expected:?} writes nothing"
             );
         }
+    }
+
+    #[test]
+    fn theme_ops_save_keeps_localization_entries_of_unknown_codes() {
+        let scratch = Scratch::new("save-unknown-codes");
+        let library = scratch.path("Library");
+        let dir = theme_to_edit(&library, "Unknown", 5);
+        // Entries under keys that are none of the 25 codes, one known language spelled in lower case and one in upper case.
+        let entries = r#"{"XX":{"Title":"Ünknown \"title\"","Description":"Line one\nLine two"},"Klingon":{"Title":"tlhIngan","Description":"Hol"},"tlh":{"Title":"t","Description":"d"},"tr":{"Title":"Eski","Description":"Eski açıklama"},"DE":{"Title":"Regen","Description":"Ein Thema"}}"#;
+        let path = dir.join(INFO_FILE);
+        let text = fs::read_to_string(&path)
+            .expect("the file")
+            .replace("\"Localization\": null", &format!("\"Localization\": {entries}"));
+        fs::write(&path, text).expect("the file with entries");
+        let before: serde_json::Value = serde_json::from_str(entries).expect("the entries parse");
+
+        // The dialog showed "tr" under TR and the person typed a new Turkish text and cleared German.
+        let mut edit = edit_view();
+        edit.localization = Some(std::collections::BTreeMap::from([(
+            "TR".to_owned(),
+            sucrose_core::theme::LocalizedText {
+                title: "Yeni".to_owned(),
+                description: "Yeni açıklama".to_owned(),
+            },
+        )]));
+        assert!(matches!(save("Unknown", &edit, &library), SaveOutcome::Saved { .. }));
+        let after: serde_json::Value = serde_json::from_str(
+            fs::read_to_string(&path)
+                .expect("the file")
+                .trim_start_matches('\u{feff}'),
+        )
+        .expect("the saved file parses");
+        let kept = &after["Localization"];
+        for code in ["XX", "Klingon", "tlh"] {
+            assert_eq!(kept[code], before[code], "{code} is left exactly as it was");
+            assert_eq!(
+                serde_json::to_string(&kept[code]).expect("encodes"),
+                serde_json::to_string(&before[code]).expect("encodes"),
+                "{code}: the same text, byte for byte"
+            );
+        }
+        assert_eq!(kept["TR"]["Title"], "Yeni");
+        assert!(
+            kept.get("tr").is_none(),
+            "the old spelling of a known code is replaced, not left as a duplicate"
+        );
+        assert!(kept.get("DE").is_none(), "a cleared known language is removed");
+        assert_eq!(kept.as_object().map(serde_json::Map::len), Some(4));
+
+        // With every known language cleared the unknown entries remain, so Localization is not null.
+        let mut cleared = edit_view();
+        cleared.localization = None;
+        assert!(matches!(save("Unknown", &cleared, &library), SaveOutcome::Saved { .. }));
+        let info = read_info(&dir).expect("the second save reads");
+        let left: Vec<_> = info
+            .localization
+            .as_ref()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        assert_eq!(left, ["Klingon", "XX", "tlh"]);
+        assert_eq!(
+            info.localization
+                .as_ref()
+                .and_then(|map| map.get("XX"))
+                .map(|text| text.description.as_str()),
+            Some("Line one\nLine two")
+        );
     }
 
     #[test]
