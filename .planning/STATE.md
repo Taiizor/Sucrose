@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-63-PLAN.md
-last_updated: "2026-12-09T21:04:32.827Z"
+stopped_at: Completed 05-64-PLAN.md
+last_updated: "2026-12-09T21:31:10.772Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: a7ac02e05bae0df057ccdd07ed7cea5ddebd0d11
+state_head: 150436d21dda9f416425cfcf84dd384eb5cde770
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 233
+  completed_plans: 234
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 64 of 75
+Plan: 65 of 75
 Status: Ready to execute
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -289,6 +289,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P61 | 39 min | 2 tasks | 43 files |
 | Phase 05 P62 | 26 min | 2 tasks | 17 files |
 | Phase 05 P63 | 18 min | 2 tasks | 7 files |
+| Phase 05 P64 | 19 min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -652,6 +653,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-62: the service start marker is written only after the endpoint was bound and removed by Drop, at a clean exit and at WM_ENDSESSION; a panic keeps it
 - [Phase 05]: 05-62: a renderer notice is dropped once its slot is no longer in fleet.stopped; the tray notice line is a thread-local read by tray_tooltip
 - [Phase 05]: 05-63: cycling Same follows the target monitor's theme, Target with a target that plays nothing changes nothing, the target monitor is applied last so Library.Selected ends as its theme; candidates are the compatible playable themes in the Portal's sort order
+- [Phase 05]: 05-64: the cycling clock is held while Fleet::rule_state is Paused or Closed and continues with the time left; a step that meets a fresh interval (under 1 s old) does nothing, so a tray Change Wallpaper and the timer change once
+- [Phase 05]: 05-64: CyclingView lives in sucrose-ipc; the Welcome's exclusion list is bounded (200 names of at most 100 bytes), the file keeps all names
 
 ### Pending Todos
 
@@ -747,6 +750,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T21:04:18.278Z
-Stopped at: Completed 05-63-PLAN.md
+Last session: 2026-12-09T21:30:55.420Z
+Stopped at: Completed 05-64-PLAN.md
 Resume file: None
