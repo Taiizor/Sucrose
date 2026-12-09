@@ -209,3 +209,177 @@ pub fn open_consent(link: ServiceLink, window: &mut Window, cx: &mut App) {
     });
     cx.set_global(Open(Some(id)));
 }
+
+/// Makes the installation ID new after asking (D-43): Make New ID sends [`PortalRequest::NewInstallationId`] and nothing else does. Keep Current ID,
+/// Escape and a click outside keep the ID and send nothing. The focus starts on Keep Current ID, so a stray Enter keeps it.
+pub fn open_new_id_question(link: ServiceLink, window: &mut Window, cx: &mut App) {
+    let keep_focus = cx.focus_handle();
+    let confirm_focus = cx.focus_handle();
+    let focus_pending = std::rc::Rc::new(std::cell::Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, _cx| {
+        // The focus moves once, to Keep Current ID, in the frame after the dialog's first (docs/GPUI.md).
+        if focus_pending.replace(false) {
+            let keep_focus = keep_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&keep_focus, cx));
+        }
+        let (button_link, enter_link, enter_on) = (link.clone(), link.clone(), confirm_focus.clone());
+        dialog
+            .title(tr("Portal.OtherSettingPage.InstallationId.NewTitle"))
+            .w(px(DIALOG_WIDTH))
+            .child(body(
+                window,
+                [div()
+                    .text_sm()
+                    .child(tr("Portal.OtherSettingPage.InstallationId.NewBody"))
+                    .into_any_element()],
+            ))
+            // Enter renews the ID only while Make New ID holds the focus; in every other case it keeps the ID.
+            .on_ok(move |_, window, cx| {
+                let confirmed = enter_on.is_focused(window);
+                window.close_dialog(cx);
+                if confirmed {
+                    enter_link.send(PortalRequest::NewInstallationId);
+                }
+                false
+            })
+            .footer(
+                footer()
+                    .child(
+                        Button::new("new-id-keep")
+                            .debug_selector(|| "new-id-keep".to_string())
+                            .outline()
+                            .label(tr("Portal.OtherSettingPage.InstallationId.Keep"))
+                            .track_focus(&keep_focus)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("new-id-confirm")
+                            .debug_selector(|| "new-id-confirm".to_string())
+                            .primary()
+                            .label(tr("Portal.OtherSettingPage.InstallationId.New"))
+                            .track_focus(&confirm_focus)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                button_link.send(PortalRequest::NewInstallationId);
+                            }),
+                    ),
+            )
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+        base::Root, div, px, size,
+    };
+    use sucrose_core::language::{Language, Source};
+    use sucrose_ipc::portal::PortalSettings;
+
+    use super::open_consent;
+    use crate::{i18n, ipc::ServiceLink, settings::other::OtherPage};
+
+    /// A window root that shows nothing of its own: the dialog is the subject.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn settle(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn apply(code: &str, cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+    }
+
+    /// UI-SPEC direction: the consent window and the Data rows mirror in Arabic and Hebrew, and nothing is cut in German
+    /// (the +40 % pseudo-locale needs the `pseudo-locale` build and is not part of this test).
+    #[gpui_kit::test]
+    fn rtl_consent_window_and_data_rows_mirror(cx: &mut TestAppContext) {
+        for (code, rtl) in [("EN", false), ("DE", false), ("AR", true), ("HE", true)] {
+            // The window: the switches sit at the end edge of their row (the left one in a right-to-left layout), the
+            // footer keeps the primary action flush right in both directions, and every part is inside the dialog.
+            apply(code, cx);
+            // The window of the last round is still open in this app: its Open mark is cleared.
+            cx.update(|cx| cx.set_global(super::Open(None)));
+            let (link, _queue) = ServiceLink::recording();
+            let (_, window) = cx.add_window_view(|window, cx| {
+                let host = cx.new(|_| Host);
+                Root::new(host, window, cx)
+            });
+            window.simulate_resize(size(px(800.), px(700.)));
+            window.update(|window, cx| open_consent(link, window, cx));
+            settle(window);
+            let dialog = window.debug_bounds("dialog-0").expect("the dialog is drawn");
+            let parts = [
+                "consent-report",
+                "consent-statistics",
+                "consent-policy",
+                "consent-later",
+                "consent-save",
+            ]
+            .map(|name| {
+                (
+                    name,
+                    window.debug_bounds(name).unwrap_or_else(|| panic!("{code}: no {name}")),
+                )
+            });
+            for (name, bounds) in parts {
+                // The body scrolls when a long text makes it taller than the room (a nothing-is-cut rule, not a fit rule):
+                // every part stays inside the dialog sideways, and the footer inside it altogether.
+                let inside_sideways = dialog.left() <= bounds.left() && bounds.right() <= dialog.right();
+                let inside = inside_sideways && dialog.top() <= bounds.top() && bounds.bottom() <= dialog.bottom();
+                let footer = name == "consent-later" || name == "consent-save";
+                assert!(
+                    if footer { inside } else { inside_sideways },
+                    "{code}: {name} {bounds:?} stays inside the dialog {dialog:?}"
+                );
+            }
+            for name in ["consent-report", "consent-statistics"] {
+                let switch = window.debug_bounds(name).expect("the switch");
+                let left_half = switch.center().x < dialog.center().x;
+                assert_eq!(left_half, rtl, "{code}: {name} {switch:?} in {dialog:?}");
+            }
+            let (later, save) = (
+                window.debug_bounds("consent-later").expect("Ask Me Later"),
+                window.debug_bounds("consent-save").expect("Save My Choice"),
+            );
+            assert!(
+                later.right() <= save.left(),
+                "{code}: Ask Me Later, then Save My Choice"
+            );
+            assert!(
+                (f32::from(dialog.right() - save.right())) < 40.,
+                "{code}: Save My Choice is at the right edge {save:?} {dialog:?}"
+            );
+
+            // The Data rows of the Other page: the switch is at the end edge of its row.
+            apply(code, cx);
+            let (link, _queue) = ServiceLink::recording();
+            let (page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+            window.simulate_resize(size(px(1000.), px(900.)));
+            page.update_in(window, |page, window, cx| {
+                page.set_connected(true, cx);
+                page.load(&PortalSettings::default(), window, cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            for name in ["data-report", "data-statistics"] {
+                let switch = window.debug_bounds(name).expect("the switch");
+                assert_eq!(switch.center().x < px(500.), rtl, "{code}: {name} {switch:?}");
+            }
+        }
+    }
+}

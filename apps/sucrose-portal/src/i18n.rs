@@ -1020,6 +1020,14 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Consent.Save",
     "Portal.OtherSettingPage.ReportData.Hint",
     "Portal.OtherSettingPage.StatisticsData.Hint",
+    "Portal.OtherSettingPage.InstallationId",
+    "Portal.OtherSettingPage.InstallationId.Description",
+    "Portal.OtherSettingPage.InstallationId.Copy",
+    "Portal.OtherSettingPage.InstallationId.Copied",
+    "Portal.OtherSettingPage.InstallationId.New",
+    "Portal.OtherSettingPage.InstallationId.NewTitle",
+    "Portal.OtherSettingPage.InstallationId.NewBody",
+    "Portal.OtherSettingPage.InstallationId.Keep",
 ];
 
 #[cfg(test)]

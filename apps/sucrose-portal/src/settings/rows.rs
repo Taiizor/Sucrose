@@ -694,6 +694,12 @@ pub const SETTING_ROWS: &[SettingRowSpec] = &[
     ),
     row(
         Page::Other,
+        "Portal.OtherSettingPage.InstallationId",
+        Owner::RoundD,
+        "Rust addition, not a row of the legacy page: the random installation ID of D-43 with Copy ID and Make New ID.",
+    ),
+    row(
+        Page::Other,
         "Portal.OtherSettingPage.DiscordHook",
         Owner::RoundD,
         "Hook: Discord.",
@@ -984,8 +990,12 @@ mod tests {
     fn setting_rows_a_later_round_registers_its_rows_one_plan_at_a_time() {
         // A row of a round after the current one, on a page that has a tab (Store Refresh of Round B while Round A is
         // current). From Round E on every row is required and there is no such row.
+        // One that no page registers yet: the Data rows are registered already (05-56) and this proves the registration of one that is not.
         let Some(later) = SETTING_ROWS.iter().find(|spec| {
-            spec.page.tab().is_some() && spec.owner.round().is_some() && !spec.owner.is_built(CURRENT_ROUND)
+            spec.page.tab().is_some()
+                && spec.owner.round().is_some()
+                && !spec.owner.is_built(CURRENT_ROUND)
+                && !registered(spec.page).is_some_and(|keys| keys.contains(&spec.key))
         }) else {
             return;
         };
@@ -1063,6 +1073,26 @@ mod tests {
         let at = |key: &str| keys.iter().position(|known| *known == key);
         assert!(at(icons.key) > at(method.key));
         assert!(at(slideshow.key) > at(picture.key));
+    }
+
+    #[test]
+    fn setting_rows_the_installation_id_row_is_a_round_d_rust_addition() {
+        let spec = SETTING_ROWS
+            .iter()
+            .find(|spec| spec.key == "Portal.OtherSettingPage.InstallationId")
+            .expect("the table lists the Installation ID row");
+        assert_eq!(spec.page, Page::Other);
+        assert_eq!(spec.owner, Owner::RoundD);
+        assert!(
+            spec.note.contains("Rust addition") && spec.note.contains("D-43"),
+            "{}",
+            spec.note
+        );
+        // Registered by the Other page, right after Share Usage Statistics, in the table order.
+        let keys = registered(Page::Other).expect("the Other page has a tab");
+        let at = |key: &str| keys.iter().position(|known| *known == key);
+        assert!(at(spec.key) > at("Portal.OtherSettingPage.StatisticsData"));
+        assert!(at(spec.key) < at("Portal.OtherSettingPage.Agent"));
     }
 
     #[test]

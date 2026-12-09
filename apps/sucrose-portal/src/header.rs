@@ -222,12 +222,12 @@ impl Header {
         }
         // The legacy box sent the text as typed, trimmed, once the debounce ended; an emptied box sends nothing.
         let typed = self.search.read(cx).value().trim().to_owned();
-        if !typed.is_empty() {
-            let page = match self.page {
-                TopPage::Library => SearchPageView::Library,
-                TopPage::Store => SearchPageView::Store,
-            };
-            self.link.send(PortalRequest::Searched { page, query: typed });
+        // Only a store search is reported (D-44): what is typed on the Library page never leaves the Portal.
+        if self.page == TopPage::Store && !typed.is_empty() {
+            self.link.send(PortalRequest::Searched {
+                page: SearchPageView::Store,
+                query: typed,
+            });
         }
     }
 }
@@ -678,11 +678,14 @@ mod tests {
     #[gpui_kit::test]
     fn header_a_settled_search_sends_one_searched_request_per_page(cx: &mut TestAppContext) {
         let (header, _library, _store, requests, window) = header_over_both(cx);
+        window.update(|window, cx| header.update(cx, |header, cx| header.set_page(TopPage::Store, window, cx)));
+        window.run_until_parked();
+        assert!(searched(&requests).is_empty(), "a page change alone sends nothing");
 
         // Keystrokes inside the debounce send nothing; the settled text goes out once, as typed and trimmed.
-        type_without_waiting(&header, "R", window);
-        type_without_waiting(&header, "Ra", window);
-        type_without_waiting(&header, "  Rain ", window);
+        type_without_waiting(&header, "T", window);
+        type_without_waiting(&header, "Ta", window);
+        type_without_waiting(&header, "  Tavern ", window);
         window.executor().advance_clock(DEBOUNCE / 2);
         window.run_until_parked();
         assert!(searched(&requests).is_empty(), "nothing is sent before the box settles");
@@ -690,8 +693,8 @@ mod tests {
         window.run_until_parked();
         assert_eq!(
             searched(&requests),
-            [(SearchPageView::Library, "Rain".to_owned())],
-            "one request for the Library page"
+            [(SearchPageView::Store, "Tavern".to_owned())],
+            "one request for the Store page"
         );
 
         // An emptied box and a blank box send nothing.
@@ -700,18 +703,28 @@ mod tests {
         assert!(searched(&requests).is_empty());
 
         // The same text typed again after clearing is a new search.
-        type_into(&header, "Rain", window);
-        assert_eq!(searched(&requests), [(SearchPageView::Library, "Rain".to_owned())]);
-
-        // On the Store page the request names that page.
-        window.update(|window, cx| header.update(cx, |header, cx| header.set_page(TopPage::Store, window, cx)));
-        window.run_until_parked();
-        assert!(
-            searched(&requests).is_empty(),
-            "a page change alone sends nothing: the box of the Store page is empty"
-        );
         type_into(&header, "Tavern", window);
         assert_eq!(searched(&requests), [(SearchPageView::Store, "Tavern".to_owned())]);
+    }
+
+    /// D-44: only a store search leaves the Portal; a Library search filters the Library and sends nothing.
+    #[gpui_kit::test]
+    fn header_a_library_search_sends_no_searched_request(cx: &mut TestAppContext) {
+        let (header, library, _store, requests, window) = header_over_both(cx);
+
+        type_without_waiting(&header, "  Rain ", window);
+        window.executor().advance_clock(DEBOUNCE + Duration::from_millis(50));
+        window.run_until_parked();
+        assert_eq!(
+            library.read_with(window, |library, _| library.query().to_owned()),
+            "rain",
+            "the Library still filters"
+        );
+        assert!(searched(&requests).is_empty(), "a Library search is not reported");
+
+        type_into(&header, "", window);
+        type_into(&header, "Rain", window);
+        assert!(searched(&requests).is_empty(), "nor a second one");
     }
 
     /// The more menu's Import Theme on a header whose service link is up (`connected`) or down.

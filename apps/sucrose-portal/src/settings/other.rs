@@ -3,6 +3,8 @@
 //! wallpaper; nothing else ever opens them (D-13). The page shows only what the service reported: the monitors that play
 //! a wallpaper on a web engine come from the runtime state, the agent from the settings.
 
+use std::rc::Rc;
+
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -22,10 +24,14 @@ use super::{
     wallpaper::info_alert,
 };
 use crate::{
-    dialogs::restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
+    dialogs::{
+        consent::open_new_id_question,
+        restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
+    },
     i18n::tr,
     ipc::ServiceLink,
     theme::{own_direction_tooltip, text_tooltip},
+    toast,
 };
 
 /// What the Open DevTools button can do for the wallpapers that run now (UI-SPEC E10: empty and partial).
@@ -77,6 +83,36 @@ pub fn screen_label(monitor: &str) -> SharedString {
     SharedString::from(monitor.trim_start_matches(r"\\.\").to_owned())
 }
 
+/// Where Copy ID puts the installation ID: the system clipboard in the app, a recorder in the tests (a test never writes the
+/// maintainer's clipboard).
+pub type ClipboardSink = Rc<dyn Fn(String, &mut App)>;
+
+/// The sink the app uses: the system clipboard.
+fn system_clipboard() -> ClipboardSink {
+    Rc::new(|text, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)))
+}
+
+/// The two data switches as the Data rows show them, (Share Usage Statistics, Automatic Error Reporting): while the service
+/// has no answer both show off whatever the stored values are, and a toggle then stores the answer with the values shown
+/// (D-42, planner proposal P12).
+pub fn shown_data(settings: &PortalSettings) -> (bool, bool) {
+    (
+        settings.consent_answered && settings.telemetry_data,
+        settings.consent_answered && settings.exception_data,
+    )
+}
+
+/// The change a toggle of one data switch sends: both switches as shown, with the toggled one set to `value`.
+pub fn data_change(settings: &PortalSettings, statistics: bool, value: bool) -> SettingChange {
+    let (mut telemetry, mut exception) = shown_data(settings);
+    if statistics {
+        telemetry = value;
+    } else {
+        exception = value;
+    }
+    SettingChange::DataConsent { telemetry, exception }
+}
+
 /// The Other settings page.
 pub struct OtherPage {
     link: ServiceLink,
@@ -92,6 +128,10 @@ pub struct OtherPage {
     port: PortField,
     /// The read-only Internet Agent field.
     agent: Entity<InputState>,
+    /// The read-only Installation ID field (D-43).
+    installation_id: Entity<InputState>,
+    /// Where Copy ID puts the ID.
+    clipboard: ClipboardSink,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,6 +172,7 @@ impl OtherPage {
         });
         let port = PortField::new(window, cx);
         let agent = cx.new(|cx| InputState::new(window, cx));
+        let installation_id = cx.new(|cx| InputState::new(window, cx));
         // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
         let port_commit = cx.subscribe_in(&port.state, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -147,6 +188,8 @@ impl OtherPage {
             chosen: None,
             port,
             agent,
+            installation_id,
+            clipboard: system_clipboard(),
             _subscriptions: vec![subscription, port_commit],
         }
     }
@@ -166,6 +209,22 @@ impl OtherPage {
         self.port.show(settings.developer_port, window, cx);
         let shown = SharedString::from(internet_agent_display(&settings.user_agent));
         self.agent.update(cx, |state, cx| state.set_value(shown, window, cx));
+        self.show_installation_id(&settings.installation_id, window, cx);
+        cx.notify();
+    }
+
+    /// The Installation ID field shows `id`.
+    fn show_installation_id(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = SharedString::from(id.to_owned());
+        self.installation_id
+            .update(cx, |state, cx| state.set_value(shown, window, cx));
+    }
+
+    /// The service replaced the settings view on its own (a new installation ID, D-43): the Data rows and the ID field show
+    /// it.
+    pub fn replace_settings(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = Some(settings.clone());
+        self.show_installation_id(&settings.installation_id, window, cx);
         cx.notify();
     }
 
@@ -247,6 +306,23 @@ impl OtherPage {
         self.screens.read(cx).focus_handle(cx).contains_focused(window, cx)
             || self.port.focused(window, cx)
             || self.agent.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || self
+                .installation_id
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+    }
+
+    /// Copy ID puts the ID on `sink` instead of the system clipboard.
+    #[cfg(test)]
+    pub fn set_clipboard(&mut self, sink: ClipboardSink) {
+        self.clipboard = sink;
+    }
+
+    /// The Installation ID field, for the tests.
+    #[cfg(test)]
+    pub fn installation_field(&self) -> Entity<InputState> {
+        self.installation_id.clone()
     }
 
     /// The Internet Agent field, for the tests of the window's keys.
@@ -318,6 +394,132 @@ impl OtherPage {
                 .into_any_element(),
         );
         lines
+    }
+
+    /// A data switch (Automatic Error Reporting or Share Usage Statistics): it shows what [`shown_data`] says and a toggle sends
+    /// both switches as shown. The view tests find it by `id`.
+    fn data_switch(&self, id: &'static str, statistics: bool, label: SharedString, cx: &mut Context<Self>) -> Div {
+        let (telemetry, exception) = self.settings.as_ref().map_or((false, false), shown_data);
+        let checked = if statistics { telemetry } else { exception };
+        div().flex_none().debug_selector(move || id.to_owned()).child(
+            Switch::new(id)
+                .checked(checked)
+                .disabled(self.state().disabled())
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, value: &bool, _, _| this.change_data(statistics, *value))),
+        )
+    }
+
+    /// Sends the answer a toggle of a data switch stands for.
+    fn change_data(&self, statistics: bool, value: bool) {
+        if self.state() != ControlState::Enabled {
+            return;
+        }
+        if let Some(settings) = &self.settings {
+            self.link
+                .send(PortalRequest::Change(data_change(settings, statistics, value)));
+        }
+    }
+
+    /// Puts the installation ID on the clipboard and says so.
+    fn copy_id(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        if settings.installation_id.is_empty() {
+            return;
+        }
+        (self.clipboard)(settings.installation_id.clone(), cx);
+        toast::show_info(tr("Portal.OtherSettingPage.InstallationId.Copied"), window, cx);
+    }
+
+    /// The Data group (D-42, D-43): the two switches with their hints and the Installation ID row. Both switches show off
+    /// until the service has an answer.
+    fn data_group(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let state = self.state();
+        let report = SettingRow::new(
+            tr("Portal.OtherSettingPage.ReportData"),
+            Some(tr("Portal.OtherSettingPage.ReportData.Description")),
+        )
+        .control(
+            self.data_switch(
+                "data-report",
+                false,
+                label_text("Portal.OtherSettingPage.ReportData"),
+                cx,
+            ),
+            40.,
+        )
+        .footer(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("Portal.OtherSettingPage.ReportData.Hint")),
+        )
+        .state(state)
+        .build(cx);
+        let statistics = SettingRow::new(
+            tr("Portal.OtherSettingPage.StatisticsData"),
+            Some(tr("Portal.OtherSettingPage.StatisticsData.Description")),
+        )
+        .control(
+            self.data_switch(
+                "data-statistics",
+                true,
+                label_text("Portal.OtherSettingPage.StatisticsData"),
+                cx,
+            ),
+            40.,
+        )
+        .footer(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("Portal.OtherSettingPage.StatisticsData.Hint")),
+        )
+        .footer(div().text_xs().text_color(muted).child(tr("Portal.Consent.SearchText")))
+        .state(state)
+        .build(cx);
+
+        let has_id = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| !settings.installation_id.is_empty());
+        let enabled = !state.disabled() && has_id;
+        let field = div()
+            .id("installation-id-box")
+            .w_full()
+            .child(Input::new(&self.installation_id).readonly(true));
+        let buttons = crate::theme::row()
+            .w_full()
+            .gap_2()
+            .justify_flex_end()
+            .child(
+                Button::new("installation-id-copy")
+                    .debug_selector(|| "installation-id-copy".to_string())
+                    .outline()
+                    .label(tr("Portal.OtherSettingPage.InstallationId.Copy"))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.copy_id(window, cx))),
+            )
+            .child(
+                Button::new("installation-id-new")
+                    .debug_selector(|| "installation-id-new".to_string())
+                    .outline()
+                    .label(tr("Portal.OtherSettingPage.InstallationId.New"))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        open_new_id_question(this.link.clone(), window, cx);
+                    })),
+            );
+        let id_row = SettingRow::new(
+            tr("Portal.OtherSettingPage.InstallationId"),
+            Some(tr("Portal.OtherSettingPage.InstallationId.Description")),
+        )
+        .footer(field)
+        .footer(buttons)
+        .state(state)
+        .build(cx);
+        super::group(tr("Portal.Area.Data"), vec![report, statistics, id_row])
     }
 
     /// The Priority group: the Internet Agent row (legacy: a read-only text box with a maximum length of 100). The field
@@ -399,7 +601,7 @@ impl Render for OtherPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::column(
             "settings-other",
-            vec![self.priority_group(cx), self.developer_group(cx)],
+            vec![self.data_group(cx), self.priority_group(cx), self.developer_group(cx)],
         )
     }
 }
@@ -407,6 +609,9 @@ impl Render for OtherPage {
 /// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS` is checked against it).
 #[cfg(test)]
 pub const KEYS: &[&str] = &[
+    "Portal.OtherSettingPage.ReportData",
+    "Portal.OtherSettingPage.StatisticsData",
+    "Portal.OtherSettingPage.InstallationId",
     "Portal.OtherSettingPage.Agent",
     "Portal.OtherSettingPage.Developer",
     "Portal.OtherSettingPage.Developer.DeveloperMode",
@@ -417,7 +622,7 @@ pub const KEYS: &[&str] = &[
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, WebViewLive};
 
-    use gpui_kit::component::input::SelectAll;
+    use gpui_kit::component::{WindowExt as _, input::SelectAll};
     use gpui_kit::{Focusable as _, SharedString};
     use sucrose_core::language::{Language, Source};
     use sucrose_ipc::portal::{PortalSettings, SettingChange};
@@ -677,5 +882,237 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The pieces of a Data page test: the page, its window, the requests it sends and what Copy ID handed to the clipboard.
+    type DataPage<'a> = (
+        gpui_kit::Entity<OtherPage>,
+        &'a mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<sucrose_ipc::portal::PortalRequest>,
+        std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    );
+
+    /// The page on a recording link and a recording clipboard, in a window with a Root (toasts and dialogs need one), loaded
+    /// with `settings` on a connected link when `connected`. The requests of the setup are read.
+    fn data_page<'a>(cx: &'a mut gpui_kit::TestAppContext, settings: &PortalSettings, connected: bool) -> DataPage<'a> {
+        use gpui_kit::AppContext as _;
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<OtherPage>>>> = std::rc::Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let page = cx.new(|cx| OtherPage::new(link, window, cx));
+            *handed.borrow_mut() = Some(page.clone());
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        let page = slot.borrow().clone().expect("the page was built with the window");
+        let copied: std::rc::Rc<std::cell::RefCell<Vec<String>>> = std::rc::Rc::default();
+        let recorder = copied.clone();
+        page.update_in(window, |page, window, cx| {
+            // A test never writes the system clipboard.
+            page.set_clipboard(std::rc::Rc::new(move |text, _| recorder.borrow_mut().push(text)));
+            page.set_connected(connected, cx);
+            page.load(settings, window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let _ = queue.try_iter().count();
+        (page, window, queue, copied)
+    }
+
+    /// Presses the element marked `name` in its middle (a press in the GPUI test window never reaches the OS).
+    fn press(window: &mut gpui_kit::VisualTestContext, name: &'static str) {
+        let at = window
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("no element marked {name}"))
+            .center();
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The answers to the data question that `queue` holds.
+    fn answers(queue: &crossbeam_channel::Receiver<sucrose_ipc::portal::PortalRequest>) -> Vec<SettingChange> {
+        queue
+            .try_iter()
+            .filter_map(|request| match request {
+                sucrose_ipc::portal::PortalRequest::Change(change @ SettingChange::DataConsent { .. }) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn other_data_rows_show_off_until_answered_and_a_toggle_answers(cx: &mut gpui_kit::TestAppContext) {
+        // No answer yet: both switches show off whatever is stored, and a toggle stores the answer with the values shown.
+        let stored = PortalSettings {
+            telemetry_data: true,
+            exception_data: true,
+            consent_answered: false,
+            ..settings()
+        };
+        assert_eq!(super::shown_data(&stored), (false, false));
+        let (_page, window, queue, _copied) = data_page(cx, &stored, true);
+        press(window, "data-statistics");
+        assert_eq!(
+            answers(&queue),
+            [SettingChange::DataConsent {
+                telemetry: true,
+                exception: false
+            }],
+            "the Automatic Error Reporting switch showed off, so it is sent off"
+        );
+        press(window, "data-report");
+        assert_eq!(
+            answers(&queue),
+            [SettingChange::DataConsent {
+                telemetry: false,
+                exception: true
+            }]
+        );
+
+        // Answered: the switches show the stored values and a toggle sends both.
+        let answered = PortalSettings {
+            telemetry_data: true,
+            exception_data: false,
+            consent_answered: true,
+            ..settings()
+        };
+        assert_eq!(super::shown_data(&answered), (true, false));
+        let (page, window, queue, _copied) = data_page(cx, &answered, true);
+        press(window, "data-report");
+        assert_eq!(
+            answers(&queue),
+            [SettingChange::DataConsent {
+                telemetry: true,
+                exception: true
+            }]
+        );
+        press(window, "data-statistics");
+        assert_eq!(
+            answers(&queue),
+            [SettingChange::DataConsent {
+                telemetry: false,
+                exception: false
+            }]
+        );
+
+        // A refused answer: the page is told the unchanged settings and shows the broadcast values again (UI-SPEC E2 error;
+        // the toast is the Portal's).
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(
+                &answered,
+                &SettingChange::DataConsent {
+                    telemetry: false,
+                    exception: false,
+                },
+                window,
+                cx,
+            );
+        });
+        assert_eq!(
+            page.read_with(window, |page, _| page.settings.as_ref().map(super::shown_data)),
+            Some((true, false)),
+            "the switches show the broadcast values"
+        );
+
+        // While the service is unreachable the switches do not answer, and before the settings arrive they are skeletons.
+        let (_page, window, queue, _copied) = data_page(cx, &answered, false);
+        press(window, "data-statistics");
+        assert!(answers(&queue).is_empty(), "a disabled switch sends nothing");
+        cx.update(gpui_kit::init);
+        let (link, _queue) = ServiceLink::recording();
+        let (_page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            window.debug_bounds("data-statistics").is_none() && window.debug_bounds("data-report").is_none(),
+            "loading: no switch yet"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn other_installation_id_copies_and_a_new_id_asks_first(cx: &mut gpui_kit::TestAppContext) {
+        use sucrose_ipc::portal::PortalRequest;
+        // A made-up ID: no real installation ID is ever written into a test.
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        const NEW_ID: &str = "00000000-0000-4000-8000-000000000002";
+        let stored = PortalSettings {
+            installation_id: ID.to_owned(),
+            consent_answered: true,
+            ..settings()
+        };
+        let (page, window, queue, copied) = data_page(cx, &stored, true);
+        let field = page.read_with(window, |page, _| page.installation_field());
+        assert_eq!(field.read_with(window, |state, _| state.value()).as_ref(), ID);
+
+        // Copy ID hands the ID to the clipboard and says so.
+        let toasts =
+            |window: &mut gpui_kit::VisualTestContext| window.update(|window, cx| window.notifications(cx).len());
+        press(window, "installation-id-copy");
+        assert_eq!(
+            *copied.borrow(),
+            [ID.to_owned()],
+            "the text handed to the clipboard call"
+        );
+        assert_eq!(toasts(window), 1, "the toast says the ID was copied");
+
+        // Make New ID asks first; Keep Current ID sends nothing.
+        let settle = |window: &mut gpui_kit::VisualTestContext| {
+            window.run_until_parked();
+            window.executor().advance_clock(std::time::Duration::from_secs(1));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.run_until_parked();
+        };
+        press(window, "installation-id-new");
+        settle(window);
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "the question is open"
+        );
+        assert!(
+            queue
+                .try_iter()
+                .all(|request| request != PortalRequest::NewInstallationId),
+            "asking sends nothing"
+        );
+        press(window, "new-id-keep");
+        settle(window);
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "Keep Current ID closes it"
+        );
+        assert!(
+            queue
+                .try_iter()
+                .all(|request| request != PortalRequest::NewInstallationId)
+        );
+
+        // Escape keeps the ID too.
+        press(window, "installation-id-new");
+        settle(window);
+        window.simulate_keystrokes("escape");
+        settle(window);
+        assert!(
+            queue
+                .try_iter()
+                .all(|request| request != PortalRequest::NewInstallationId)
+        );
+
+        // Make New ID sends the one request, after the question.
+        press(window, "installation-id-new");
+        settle(window);
+        press(window, "new-id-confirm");
+        let sent: Vec<PortalRequest> = queue.try_iter().collect();
+        assert_eq!(sent, [PortalRequest::NewInstallationId]);
+
+        // The service answers with the new view: the field shows the new ID, and nothing was copied again.
+        let renewed = PortalSettings {
+            installation_id: NEW_ID.to_owned(),
+            ..stored
+        };
+        page.update_in(window, |page, window, cx| page.replace_settings(&renewed, window, cx));
+        assert_eq!(field.read_with(window, |state, _| state.value()).as_ref(), NEW_ID);
+        assert_eq!(copied.borrow().len(), 1);
     }
 }

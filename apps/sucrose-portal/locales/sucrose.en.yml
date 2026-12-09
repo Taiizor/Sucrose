@@ -359,3 +359,12 @@
 "Portal.Consent.Save": "Save My Choice"
 "Portal.OtherSettingPage.ReportData.Hint": "Reports hold the error details, the Sucrose version and your Windows version. They never include your files. While this is off, nothing is written or sent."
 "Portal.OtherSettingPage.StatisticsData.Hint": "Statistics never include your name, Windows account ID, device serial number or library folder."
+# Round D (05-56): the Installation ID row of the Other page (D-43) and its renew question.
+"Portal.OtherSettingPage.InstallationId": "Installation ID"
+"Portal.OtherSettingPage.InstallationId.Description": "A random ID of this installation. It is sent instead of your name, so what you share is not tied to you."
+"Portal.OtherSettingPage.InstallationId.Copy": "Copy ID"
+"Portal.OtherSettingPage.InstallationId.Copied": "Installation ID copied."
+"Portal.OtherSettingPage.InstallationId.New": "Make New ID"
+"Portal.OtherSettingPage.InstallationId.NewTitle": "Make a new installation ID?"
+"Portal.OtherSettingPage.InstallationId.NewBody": "Sucrose will use a new random ID from now on. What was sent before stays with the old ID and can no longer be linked to this installation."
+"Portal.OtherSettingPage.InstallationId.Keep": "Keep Current ID"

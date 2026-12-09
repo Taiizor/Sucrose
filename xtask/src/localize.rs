@@ -1449,6 +1449,7 @@ mod tests {
         "Portal.Consent.",
         "Portal.OtherSettingPage.ReportData.Hint",
         "Portal.OtherSettingPage.StatisticsData.Hint",
+        "Portal.OtherSettingPage.InstallationId",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).

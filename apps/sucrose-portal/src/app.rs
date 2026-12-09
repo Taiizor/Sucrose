@@ -1028,6 +1028,8 @@ impl PortalApp {
                 // The service changed settings on its own (a new installation ID, D-43): the view it shows is replaced. The pages
                 // that show the new fields (Round D, 05-56) read it from here.
                 PortalEvent::Settings(settings) => {
+                    self.other
+                        .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
                     self.settings = Some(settings);
                 }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
@@ -2997,6 +2999,34 @@ mod tests {
         assert!(!consent_open(window), "the hidden window does not ask");
         app.update_in(window, |app, window, cx| app.show_main_window("test", window, cx));
         assert!(consent_open(window), "the window the user sees asks");
+        assert!(consents(&requests).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_rejected_data_consent_says_so_once_and_keeps_the_broadcast_answer(cx: &mut TestAppContext) {
+        let (app, window, _events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        draw(window);
+        let before = toasts(window);
+        app.update_in(window, |app, window, cx| {
+            app.on_link_event(
+                LinkEvent::Event(PortalEvent::Rejected {
+                    reason: "refused".to_owned(),
+                    change: SettingChange::DataConsent {
+                        telemetry: true,
+                        exception: true,
+                    },
+                }),
+                window,
+                cx,
+            );
+        });
+        draw(window);
+        assert_eq!(toasts(window), before + 1, "one save-failed toast");
+        let kept = app.read_with(window, |app, _| {
+            app.settings.as_ref().map(|s| (s.telemetry_data, s.exception_data))
+        });
+        assert_eq!(kept, Some((false, false)), "the broadcast values stay");
         assert!(consents(&requests).is_empty());
     }
 }
