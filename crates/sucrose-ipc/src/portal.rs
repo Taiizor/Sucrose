@@ -363,6 +363,34 @@ pub enum PortalRequest {
     /// restart budget and the renderer notice is cleared; the service answers with [`PortalEvent::Notices`]. Appended after
     /// [`PortalRequest::DismissNotice`].
     StartWallpaperAgain,
+    /// Back up the settings and the customizations into one zip at `path` (Round D, SVC-08, D-28): the service's system worker writes
+    /// `Setting/Sucrose.json` and the `Properties` folder of the data folder (no web data, no library) through `<path>.tmp` and a
+    /// rename, and answers [`PortalEvent::System`] with [`SystemActionView::Backup`]. A `path` that is not absolute or exceeds
+    /// [`MAX_PATH_TEXT`] bytes is refused (`Failed(Other)`) before anything is written; it is never logged. Appended after
+    /// [`PortalRequest::StartWallpaperAgain`].
+    BackUpSettings {
+        /// The absolute path of the zip, at most [`MAX_PATH_TEXT`] bytes.
+        path: String,
+    },
+    /// Restore the settings from a backup zip or from a classic C# backup folder (Round D, SVC-08, D-28). Everything is read and checked
+    /// first; a backup that is refused changes nothing and is answered [`SystemFailureView::Newer`] or
+    /// [`SystemFailureView::Unusable`]. A restore that is applied is answered [`SystemOutcomeView::Done`] and followed by a
+    /// [`PortalEvent::Settings`] with the whole new view. A restore during a library move or while another system job runs is
+    /// answered [`SystemFailureView::Busy`]. Appended after [`PortalRequest::BackUpSettings`].
+    RestoreSettings(RestoreSourceView),
+    /// Reset every setting to the legacy defaults (Round D, SVC-08, D-29): the installation ID stays, the consent answer is cleared and
+    /// the previous file is kept as `Sucrose.json.bak`. Answered like [`PortalRequest::RestoreSettings`]. Appended after
+    /// [`PortalRequest::RestoreSettings`].
+    ResetSettings,
+}
+
+/// What a [`PortalRequest::RestoreSettings`] reads.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum RestoreSourceView {
+    /// A backup zip made by [`PortalRequest::BackUpSettings`]: an absolute path of at most [`MAX_PATH_TEXT`] bytes.
+    Zip(String),
+    /// A classic C# backup folder of `*.json` files: an absolute path of at most [`MAX_PATH_TEXT`] bytes.
+    ClassicFolder(String),
 }
 
 /// Which notice a [`PortalRequest::DismissNotice`] clears.
@@ -570,6 +598,9 @@ impl PortalRequest {
             Self::ClearLogs => "ClearLogs",
             Self::DismissNotice(..) => "DismissNotice",
             Self::StartWallpaperAgain => "StartWallpaperAgain",
+            Self::BackUpSettings { .. } => "BackUpSettings",
+            Self::RestoreSettings(..) => "RestoreSettings",
+            Self::ResetSettings => "ResetSettings",
         }
     }
 }
@@ -849,6 +880,12 @@ pub enum SystemActionView {
     LogBundle,
     /// A [`PortalRequest::ClearLogs`].
     ClearLogs,
+    /// A [`PortalRequest::BackUpSettings`] (Round D, SVC-08). Appended after [`SystemActionView::ClearLogs`].
+    Backup,
+    /// A [`PortalRequest::RestoreSettings`]. Appended after [`SystemActionView::Backup`].
+    Restore,
+    /// A [`PortalRequest::ResetSettings`]. Appended after [`SystemActionView::Restore`].
+    Reset,
 }
 
 /// How a system job ended.
@@ -867,7 +904,7 @@ pub enum SystemOutcomeView {
 }
 
 /// Why a system job failed.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum SystemFailureView {
     /// The destination (or a file to delete) cannot be written: no permission, a locked folder, a full disk.
     Access,
@@ -875,6 +912,12 @@ pub enum SystemFailureView {
     Busy,
     /// Anything else, a refused path included.
     Other,
+    /// A restore was refused: the backup's settings file is from a newer build (Round D, SVC-08, 05-RESEARCH Pitfall 14). Nothing
+    /// changed. Appended after [`SystemFailureView::Other`].
+    Newer,
+    /// A restore was refused: the zip or the folder is not a usable backup. The text is one short English sentence of the service
+    /// (never a path) for the log and the Portal's detail line. Nothing changed. Appended after [`SystemFailureView::Newer`].
+    Unusable(String),
 }
 
 /// The answer of a system job: which one and how it ended.
@@ -4155,6 +4198,64 @@ mod tests {
                 action: SystemActionView::LogBundle,
                 outcome: SystemOutcomeView::Failed(SystemFailureView::Other),
             }),
+        ];
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn round_d_backup_messages_round_trip() {
+        let requests = [
+            PortalRequest::BackUpSettings {
+                path: "C:\\Users\\x\\Desktop\\sucrose_backup.zip".to_owned(),
+            },
+            PortalRequest::RestoreSettings(RestoreSourceView::Zip("C:\\b\\sucrose_backup.zip".to_owned())),
+            PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder("C:\\b\\Setting".to_owned())),
+            PortalRequest::ResetSettings,
+        ];
+        for request in requests {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        assert_eq!(
+            PortalRequest::BackUpSettings { path: String::new() }.kind(),
+            "BackUpSettings"
+        );
+        assert_eq!(
+            PortalRequest::RestoreSettings(RestoreSourceView::Zip(String::new())).kind(),
+            "RestoreSettings"
+        );
+        assert_eq!(PortalRequest::ResetSettings.kind(), "ResetSettings");
+
+        let events = [
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::Backup,
+                outcome: SystemOutcomeView::Done {
+                    bytes: 4321,
+                    path: Some("C:\\a.zip".to_owned()),
+                },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::Restore,
+                outcome: SystemOutcomeView::Done { bytes: 0, path: None },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::Reset,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Busy),
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::Restore,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Newer),
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::Restore,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Unusable(
+                    "The backup has no settings file.".to_owned(),
+                )),
+            }),
+            PortalEvent::Settings(PortalSettings::default()),
         ];
         for event in events {
             let bytes = postcard::to_stdvec(&event).expect("encode");

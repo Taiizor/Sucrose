@@ -24,8 +24,8 @@ use sucrose_ipc::{
     portal::{
         EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
         MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome,
-        RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView, SystemFailureView,
-        SystemOutcomeView, SystemResultView, UseOutcome, UseRefusal,
+        RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView,
+        SystemFailureView, SystemOutcomeView, SystemResultView, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -6135,4 +6135,181 @@ fn the_harness_turns_discord_off_over_ipc() {
     service.turn_discord_off();
 
     assert_eq!(service.settings_file()["Hook"]["DiscordConnect"], json!(false));
+}
+
+/// Sends `request` and reads until the whole new settings view and the System answer of `action` have both arrived (in either
+/// order). With `quiet`, the notification area icon and Discord are turned off the moment the view arrives: a reset or a classic
+/// restore brings the legacy defaults, which have both on, and no test may show an icon or look for the maintainer's Discord.
+fn whole_settings_answer(
+    portal: &mut PortalClient,
+    request: &PortalRequest,
+    action: SystemActionView,
+    quiet: bool,
+) -> (sucrose_ipc::portal::PortalSettings, SystemResultView) {
+    portal.request(request);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let (mut view, mut result) = (None, None);
+    while std::time::Instant::now() < deadline && (view.is_none() || result.is_none()) {
+        match portal.next_event_any() {
+            Some(PortalEvent::Settings(shown)) => {
+                if quiet {
+                    portal.request(&PortalRequest::Change(SettingChange::DiscordConnect(false)));
+                    portal.request(&PortalRequest::Change(SettingChange::AppVisible(false)));
+                }
+                view = Some(shown);
+            }
+            Some(PortalEvent::System(answer)) if answer.action == action => result = Some(answer),
+            _ => {}
+        }
+    }
+    (
+        view.unwrap_or_else(|| panic!("no Settings event after {}", request.kind())),
+        result.unwrap_or_else(|| panic!("no System answer after {}", request.kind())),
+    )
+}
+
+#[test]
+fn system_backup_reset_and_restore_round_trip() {
+    const NAME: &str = "system_backup_reset_and_restore_round_trip";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({ "Portal": { "LibraryPagination": 12 } }));
+    let (mut portal, welcome) = PortalClient::hello(&service, None);
+    let PortalEvent::Welcome { settings: first, .. } = welcome else {
+        panic!("the first event is not a Welcome: {welcome:?}");
+    };
+    assert_eq!(first.library_pagination, 12);
+    let id = first.installation_id.clone();
+    assert!(!id.is_empty(), "the service made an installation ID at its start");
+    let properties = service.dir.join("Properties");
+    std::fs::create_dir_all(&properties).expect("the Properties folder");
+    std::fs::write(properties.join("ThemeA"), b"{\"a\":1}").expect("a property file");
+
+    // Back up: one zip with the settings file and the Properties folder.
+    let backup = service.dir.join("settings-backup.zip");
+    let answer = system_answer(
+        &mut portal,
+        &PortalRequest::BackUpSettings {
+            path: backup.to_string_lossy().into_owned(),
+        },
+    );
+    assert_eq!(answer.action, SystemActionView::Backup);
+    let SystemOutcomeView::Done { bytes, path } = answer.outcome else {
+        panic!("the backup did not complete: {answer:?}");
+    };
+    assert_eq!(bytes, std::fs::metadata(&backup).expect("the zip exists").len());
+    assert_eq!(path.as_deref(), Some(backup.to_string_lossy().as_ref()));
+    let archive = zip::ZipArchive::new(std::fs::File::open(&backup).expect("opens")).expect("a zip");
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect();
+    assert!(names.iter().any(|name| name == "Setting/Sucrose.json"), "{names:?}");
+    assert!(names.iter().any(|name| name == "Properties/ThemeA"), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("Setting/") || name.starts_with("Properties/")),
+        "{names:?}"
+    );
+    std::fs::remove_file(properties.join("ThemeA")).expect("the property file is removed");
+
+    // Reset: the defaults, the ID kept, the consent answer cleared, the previous file kept as .bak.
+    let (view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::ResetSettings,
+        SystemActionView::Reset,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(view.library_pagination, 30, "the legacy default");
+    assert_eq!(view.installation_id, id);
+    assert!(!view.consent_answered);
+    assert!(service.dir.join("Setting").join("Sucrose.json.bak").exists());
+    assert!(
+        !properties.join("ThemeA").exists(),
+        "a reset leaves the Properties folder alone"
+    );
+
+    // Restore from the zip: the settings and the customization come back.
+    let (restored, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::Zip(backup.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        false,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(restored.library_pagination, 12);
+    assert_eq!(restored.installation_id, id, "the current ID is kept");
+    assert!(
+        !restored.discord_connect && !restored.app_visible,
+        "the backup had both off"
+    );
+    assert_eq!(
+        std::fs::read(properties.join("ThemeA")).expect("the property file is back"),
+        b"{\"a\":1}"
+    );
+    assert_eq!(service.settings_file()["Portal"]["LibraryPagination"], json!(12));
+
+    // The same backup twice gives the same settings.
+    let (again, _) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::Zip(backup.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        false,
+    );
+    assert_eq!(again, restored);
+
+    // A backup that is refused changes nothing.
+    let missing = service.dir.join("missing.zip");
+    let refused = system_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::Zip(missing.to_string_lossy().into_owned())),
+    );
+    assert!(
+        matches!(
+            refused.outcome,
+            SystemOutcomeView::Failed(SystemFailureView::Unusable(_))
+        ),
+        "{refused:?}"
+    );
+    let relative = system_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder("Setting".to_owned())),
+    );
+    assert_eq!(relative.outcome, SystemOutcomeView::Failed(SystemFailureView::Other));
+    assert_eq!(service.settings_file()["Portal"]["LibraryPagination"], json!(12));
+
+    // A classic C# folder: converted by the migration; it has no consent answer, so the window asks again. Its library location
+    // names the scratch library, never the real one.
+    let classic = service.dir.join("classic-backup");
+    std::fs::create_dir_all(&classic).expect("a classic folder");
+    let library = service.dir.join("Library");
+    std::fs::write(
+        classic.join("Library.json"),
+        json!({ "Properties": { "Location": library.to_string_lossy() } }).to_string(),
+    )
+    .expect("a classic file");
+    std::fs::write(
+        classic.join("Hook.json"),
+        json!({ "Properties": { "DiscordConnect": false } }).to_string(),
+    )
+    .expect("a classic file");
+    let (converted, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(classic.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(
+        converted.library_pagination, 30,
+        "the classic folder holds no Portal.json: the legacy default"
+    );
+    assert_eq!(converted.installation_id, id);
+    assert!(!converted.consent_answered);
+    common::wait_for_service_log(&service, "settings restored", 10);
+    common::wait_for_service_log(&service, "settings reset", 10);
 }

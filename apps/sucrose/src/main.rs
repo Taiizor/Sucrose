@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analytic;
+mod backup;
 mod crash;
 mod cycling;
 mod data_hub;

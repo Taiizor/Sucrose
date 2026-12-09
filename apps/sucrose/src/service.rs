@@ -60,7 +60,7 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
-    crash,
+    backup, crash,
     cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     discord::{DiscordModule, unix_now},
@@ -94,7 +94,7 @@ use crate::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
     },
-    system_ops::{self, SystemWorker},
+    system_ops::{self, SystemReport, SystemWorker},
     telemetry::TelemetryHost,
     theme_ops::{self, ThemeDirs, ThemeWorker},
     topology::{
@@ -166,8 +166,9 @@ enum Event {
     /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], an import row, a create stage or a
     /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is.
     Theme(PortalEvent),
-    /// The system worker answered a job (Round D, SVC-07): a [`PortalEvent::System`], sent to the Portal as it is.
-    System(PortalEvent),
+    /// The system worker answered a job (Round D, SVC-07) or read a restore (SVC-08), or the main loop asked itself to reset: see
+    /// [`SystemReport`].
+    System(SystemReport),
     /// The person chose where the tray's Create Log File writes the bundle in the native save dialog.
     LogFile(PathBuf),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
@@ -698,6 +699,37 @@ fn desktop_icons_answer(platform: &dyn sucrose_platform::Platform, wanted: Optio
                 failed: true,
             }
         }
+    }
+}
+
+/// What replaces every setting at once (SVC-08): a restore that was read and checked, or a reset.
+enum WholeSettings {
+    /// The backup the system worker read.
+    Restore(Box<backup::RestoreSet>),
+    /// The legacy defaults.
+    Reset,
+}
+
+impl WholeSettings {
+    /// The action the Portal's answer names.
+    const fn action(&self) -> SystemActionView {
+        match self {
+            Self::Restore(_) => SystemActionView::Restore,
+            Self::Reset => SystemActionView::Reset,
+        }
+    }
+
+    /// What the backup was read from, for the log.
+    fn source(&self) -> &'static str {
+        match self {
+            Self::Restore(set) => set.source(),
+            Self::Reset => "defaults",
+        }
+    }
+
+    /// Whether a `Properties` folder comes with it.
+    fn has_properties(&self) -> bool {
+        matches!(self, Self::Restore(set) if set.has_properties())
     }
 }
 
@@ -3435,6 +3467,33 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         portals.send(answer);
                                     }
                                 }
+                                // Back Up Settings (SVC-08, D-28): the destination is the person's own choice and is never logged.
+                                PortalRequest::BackUpSettings { path } => {
+                                    let job = system_ops::backup_job(&path);
+                                    if let Some(answer) = system.submit(job, SystemActionView::Backup) {
+                                        portals.send(answer);
+                                    }
+                                }
+                                // Restore (SVC-08, D-28): the worker only reads and checks the backup; the settings are applied on this
+                                // loop when it reports. Busy during a library move or while another system job runs.
+                                PortalRequest::RestoreSettings(source) => {
+                                    if fleet.library_move.is_some() || system.busy() {
+                                        portals.send(system_ops::busy(SystemActionView::Restore));
+                                    } else {
+                                        let job = system_ops::restore_job(&source);
+                                        if let Some(answer) = system.submit(job, SystemActionView::Restore) {
+                                            portals.send(answer);
+                                        }
+                                    }
+                                }
+                                // Reset (SVC-08, D-29): nothing is read, so the loop asks itself to apply it where a restore is applied.
+                                PortalRequest::ResetSettings => {
+                                    if fleet.library_move.is_some() || system.busy() {
+                                        portals.send(system_ops::busy(SystemActionView::Reset));
+                                    } else {
+                                        notifier.send(Event::System(SystemReport::Reset));
+                                    }
+                                }
                                 // Dismiss Notice (SVC-05, D-31): the notice and its tooltip line go; the end of this pass tells the Portal.
                                 PortalRequest::DismissNotice(kind) => {
                                     notices.dismiss(kind);
@@ -3681,9 +3740,157 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                         portals.send(event);
                     }
-                    Event::System(event) => {
-                        // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
-                        portals.send(event);
+                    Event::System(report) => {
+                        let whole = match report {
+                            // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
+                            SystemReport::Answer(event) => {
+                                portals.send(*event);
+                                None
+                            }
+                            SystemReport::Restore(Err(failure)) => {
+                                portals.send(system_ops::failed(SystemActionView::Restore, failure.view()));
+                                None
+                            }
+                            SystemReport::Restore(Ok(set)) => Some(WholeSettings::Restore(set)),
+                            SystemReport::Reset => Some(WholeSettings::Reset),
+                        };
+                        // A restore or a reset replaces every setting at once, on this loop, the only settings writer (SVC-08).
+                        if let Some(whole) = whole {
+                            let action = whole.action();
+                            if quitting {
+                                tracing::debug!("settings were not replaced, the service is closing");
+                            } else if fleet.library_move.is_some() {
+                                tracing::info!("settings were not replaced, the library moves");
+                                portals.send(system_ops::busy(action));
+                            } else {
+                                let source = whole.source();
+                                if whole.has_properties() {
+                                    // What the editor changed last is saved before the folder is swapped.
+                                    log_property_writes(props.close_all());
+                                }
+                                let selected_before = fleet.placement.selected.clone();
+                                let result = match whole {
+                                    WholeSettings::Restore(set) => match sucrose_core::paths::data_dir() {
+                                        Some(dir) => backup::restore_into(&mut host, *set, &dir),
+                                        None => Err(backup::RestoreFailure::Access),
+                                    },
+                                    WholeSettings::Reset => {
+                                        backup::reset_into(&mut host).map_err(|_| backup::RestoreFailure::Access)
+                                    }
+                                };
+                                match result {
+                                    Err(failure) => {
+                                        tracing::warn!(reason = failure.reason(), "restore refused");
+                                        portals.send(system_ops::failed(action, failure.view()));
+                                    }
+                                    Ok(()) => {
+                                        if action == SystemActionView::Reset {
+                                            tracing::info!("settings reset");
+                                        } else {
+                                            tracing::info!(source, "settings restored");
+                                        }
+                                        check_exit = true;
+                                        // The Notification Area Icon appears or goes at once.
+                                        match tray_action(tray.is_some(), host.settings().general.app_visible) {
+                                            ModuleAction::Create => {
+                                                let menu = tray_state(
+                                                    &host,
+                                                    &fleet,
+                                                    &supervisor,
+                                                    portals.main_window_open(),
+                                                    &mut tray_memo,
+                                                    legacy_root.as_deref(),
+                                                );
+                                                tray = build_tray(
+                                                    true,
+                                                    &status,
+                                                    fleet.rule(),
+                                                    &menu,
+                                                    &mut tray_memo,
+                                                    &notifier,
+                                                );
+                                            }
+                                            ModuleAction::Drop => {
+                                                tray = None;
+                                                module_off("tray");
+                                            }
+                                            ModuleAction::Keep => {}
+                                        }
+                                        // Every text of the service follows the restored language in the same loop turn.
+                                        let os = platform.os_ui_language();
+                                        if i18n::language_changed(host.settings(), os.as_deref()) {
+                                            let (language, language_source) = i18n::effective(host.settings(), os.as_deref());
+                                            i18n::apply(language, language_source);
+                                        }
+                                        if let Some(tray) = &tray {
+                                            show_tray(tray, &status, fleet.rule());
+                                            show_direction(tray);
+                                        }
+                                        // The display choices follow, and the wallpapers restart on the new settings: the restored
+                                        // theme when it is another one, else the themes that play, built again from the settings.
+                                        let wanted = Placement::from_settings(host.settings());
+                                        fleet.placement.mode = wanted.mode;
+                                        fleet.placement.assignments = wanted.assignments;
+                                        fleet.placement.screen_device = wanted.screen_device;
+                                        let ctx = Ctx {
+                                            supervisor: &supervisor,
+                                            renderers: &renderers,
+                                        };
+                                        let selected = host.settings().library.selected.clone();
+                                        let installed = legacy_root.as_deref().is_some_and(|root| {
+                                            host.settings().library_location(root).join(&selected).is_dir()
+                                        });
+                                        if !selected.is_empty() && selected != selected_before && installed {
+                                            let done = handle_use(
+                                                &selected,
+                                                &mut host,
+                                                &mut fleet,
+                                                legacy_root.as_deref(),
+                                                platform.as_ref(),
+                                                &ctx,
+                                            );
+                                            if let Some(next) = done.status {
+                                                status = next;
+                                                if let Some(tray) = &tray {
+                                                    show_tray(tray, &status, fleet.rule());
+                                                }
+                                            }
+                                        } else {
+                                            match reload_wallpapers(&host, &mut fleet, legacy_root.as_deref(), &renderers) {
+                                                Ok(closed) => tracing::info!(renderers = closed, "the wallpapers restart on the new settings"),
+                                                Err(reason) => tracing::warn!(%reason, "the wallpapers could not be reloaded"),
+                                            }
+                                        }
+                                        last_engines = None;
+                                        // The Engine Volume, the sound rules and the performance rules follow at once.
+                                        let volume = host.settings().engine.volume;
+                                        let silence = fleet.silence;
+                                        fleet.set_sound(Some(volume), silence, &renderers);
+                                        follow_sound(
+                                            &mut sound,
+                                            &host.settings().engine,
+                                            platform.as_ref(),
+                                            &timers,
+                                            &notifier,
+                                            &mut fleet,
+                                            &renderers,
+                                        );
+                                        let backgroundog = &host.settings().backgroundog;
+                                        let _ = fleet.performance_changed(
+                                            RuleSet::from_settings(backgroundog),
+                                            backgroundog.pause,
+                                            platform.as_ref(),
+                                            &ctx,
+                                        );
+                                        sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
+                                        tray_memo.invalidate();
+                                        // The Portal replaces the whole view it shows, then hears how the job ended.
+                                        portals.send(PortalEvent::Settings(host.view()));
+                                        portals.send(system_ops::done(action));
+                                    }
+                                }
+                            }
+                        }
                     }
                     Event::LogFile(path) => {
                         // The path is the person's own choice in the native dialog and is never logged.
