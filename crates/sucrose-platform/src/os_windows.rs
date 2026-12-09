@@ -12,6 +12,7 @@ mod foreground;
 mod gpu;
 mod installer;
 mod job;
+mod known_folders;
 mod language;
 mod memory;
 mod os_wallpaper;
@@ -111,6 +112,7 @@ impl Platform for Current {
             keep_awake: true,
             os_wallpaper: true,
             shell_thumbnail: true,
+            known_folders: true,
         }
     }
 
@@ -248,6 +250,10 @@ impl Platform for Current {
 
     fn disable_slideshow(&self) -> Result<bool, PlatformError> {
         os_wallpaper::disable_slideshow()
+    }
+
+    fn known_folders(&self) -> sucrose_core::guard::KnownFolders {
+        known_folders::known_folders()
     }
 }
 

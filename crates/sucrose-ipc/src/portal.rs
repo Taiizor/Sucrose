@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sucrose_core::{
     archive::CompatibilityType,
     author::FieldError,
+    guard::GuardRefusal,
     settings::{
         Backdrop, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType, InputType,
         PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode,
@@ -705,6 +706,9 @@ pub enum CreateFailure {
     Access,
     /// The library folder could not take the theme, or the theme worker is not available.
     Library,
+    /// The folder of the picked file of a Web or Application theme is refused by the folder guard (D-25). Appended after
+    /// [CreateFailure::Library].
+    Guard(GuardRefusal),
 }
 
 /// Where one archive of an import is.
@@ -3359,6 +3363,19 @@ mod tests {
             CreateStageView::Failed(CreateFailure::Access),
             CreateStageView::Failed(CreateFailure::Library),
         ];
+        for refusal in [
+            GuardRefusal::Drive,
+            GuardRefusal::Profile,
+            GuardRefusal::Desktop,
+            GuardRefusal::Documents,
+            GuardRefusal::Downloads,
+            GuardRefusal::ProgramFiles,
+            GuardRefusal::Windows,
+            GuardRefusal::TooLarge { bytes: 2_147_483_649 },
+            GuardRefusal::TooMany { files: 20_001 },
+        ] {
+            stages.push(CreateStageView::Failed(CreateFailure::Guard(refusal)));
+        }
         for field in [
             FieldError::Title,
             FieldError::Description,

@@ -10,6 +10,8 @@ pub mod author;
 pub mod collation;
 /// Live-data templates of themes (`SucroseCompatible.json`).
 pub mod compatible;
+/// The folder guard of Web and Application themes: known folders, drive roots and size limits are refused before a copy (D-25).
+pub mod guard;
 /// The 25 UI languages, their names and directions, and the choice between a stored code and the OS language.
 pub mod language;
 pub mod library;

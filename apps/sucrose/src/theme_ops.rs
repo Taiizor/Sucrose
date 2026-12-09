@@ -30,6 +30,7 @@ use std::{
 use sucrose_core::{
     archive::{CompatibilityType, ExtractCaps, ExtractError, extract_theme, validate_archive},
     author::{COVER_EXTENSIONS, FieldError, PREVIEW_EXTENSIONS, ThemeFields, has_extension, validate_fields},
+    guard::{GuardError, GuardLimits, GuardOutcome, KnownFolders, scan_folder},
     library::{check_theme, is_staging, scan},
     theme::{INFO_FILE, SucroseInfo, WallpaperType, write_info},
     version::{LegacyVersion, app_version},
@@ -41,7 +42,7 @@ use sucrose_platform::Thumbnail;
 use sucrose_store::install::install_key;
 
 use crate::{
-    library_ops::Trash,
+    library_ops::{Trash, copy_tree_cancellable},
     service::properties::{PropertiesKind, copy_path},
     theme_preview::{self, PreviewError, PreviewOutcome},
 };
@@ -53,6 +54,10 @@ const GIF_EXTENSIONS: [&str; 1] = ["gif"];
 const VIDEO_EXTENSIONS: [&str; 13] = [
     "mp4", "avi", "mov", "mkv", "ogv", "flv", "wmv", "hevc", "webm", "mpeg", "mpeg1", "mpeg2", "mpeg4",
 ];
+
+/// The extensions a Web theme's source file has (any letter case): the pages the legacy picker took (HTM, XML, HTML, SHTML and
+/// XHTML). The theme copies the whole folder of the file.
+const WEB_EXTENSIONS: [&str; 5] = ["htm", "xml", "html", "shtml", "xhtml"];
 
 /// How long the worker waits with an empty queue before it ends.
 pub const IDLE_END: Duration = Duration::from_secs(30);
@@ -387,7 +392,13 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, idle: Durat
             }
             ThemeJob::Create { view, library, cancel } => {
                 let stopping = || lock(shared).stopping;
-                create_files(&view, &library, report, &stopping, shell, &cancel);
+                // Only a theme that copies a folder asks the OS for its known folders.
+                let known = if matches!(view.kind, WallpaperType::Web | WallpaperType::Application) {
+                    sucrose_platform::current().known_folders()
+                } else {
+                    KnownFolders::default()
+                };
+                create_files(&view, &library, report, &stopping, shell, &known, &cancel);
                 lock(shared).running_create = None;
             }
         }
@@ -607,11 +618,20 @@ fn create_files(
     report: &dyn Fn(PortalEvent),
     stopping: &dyn Fn() -> bool,
     shell: &Shell,
+    known: &KnownFolders,
     cancel: &AtomicBool,
 ) {
     let stage = |stage: CreateStageView| report(PortalEvent::CreateProgress(stage));
     let done = catch_unwind(AssertUnwindSafe(|| {
-        create_theme(view, library, &app_version(), &stage, stopping, shell, cancel)
+        create_theme(
+            view,
+            library,
+            &app_version(),
+            &stage,
+            stopping,
+            &Host { shell, known },
+            cancel,
+        )
     }))
     .unwrap_or_else(|_| {
         tracing::error!("theme create failed, the create panicked");
@@ -631,6 +651,12 @@ fn create_files(
             stage(CreateStageView::Cancelled);
         }
     }
+}
+
+/// What a create asks the OS: the shell's thumbnails and the folders the guard refuses by name.
+struct Host<'a> {
+    shell: &'a Shell,
+    known: &'a KnownFolders,
 }
 
 /// How a create that made no theme ended.
@@ -765,6 +791,23 @@ fn copy_pick(source: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), Cr
     })
 }
 
+/// Copies the contents of the folder `from` (links skipped) into the staging folder `to`, reading `cancel` between files.
+fn copy_folder(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<(), CreateEnd> {
+    copy_tree_cancellable(from, to, cancel)
+        .map(drop)
+        .map_err(|error| match error {
+            CopyError::Read(error) => {
+                tracing::warn!(%error, "a picked folder could not be copied into a created theme");
+                read_failure(&error).into()
+            }
+            CopyError::Write(error) => {
+                tracing::warn!(%error, "a created theme cannot be written to the library");
+                CreateFailure::Library.into()
+            }
+            CopyError::Cancelled => CreateEnd::Cancelled,
+        })
+}
+
 /// Writes the default `bytes` as the file `name` of the staging folder.
 fn write_default(staging: &Path, name: &str, bytes: &[u8]) -> Result<(), CreateFailure> {
     fs::write(staging.join(name), bytes).map_err(|error| {
@@ -828,12 +871,42 @@ fn shell_cover(staging: &Path, source: &Path, shell: &Shell) -> Result<(), Creat
     }
 }
 
+/// The folder guard (D-25) for the folder of the picked file `source` of a Web or Application theme: a refusal by name or by size
+/// is [`CreateFailure::Guard`], a folder that cannot be read is Locked or Access, a stop is [`CreateEnd::Cancelled`]. Nothing is
+/// written. A large folder passes (the Portal warned about it).
+fn guard_folder(source: &Path, known: &KnownFolders, cancel: &AtomicBool) -> Result<(), CreateEnd> {
+    let Some(folder) = source.parent() else {
+        return Err(CreateFailure::Access.into());
+    };
+    match scan_folder(folder, known, GuardLimits::DEFAULT, cancel) {
+        Ok(GuardOutcome::Ready { files, bytes }) => {
+            tracing::info!(files, bytes, "theme create guard: the folder is ready");
+            Ok(())
+        }
+        Ok(GuardOutcome::Large { files, bytes }) => {
+            tracing::info!(files, bytes, "theme create guard: the folder is large");
+            Ok(())
+        }
+        Ok(GuardOutcome::Refused(reason)) => {
+            tracing::info!(?reason, "theme create guard: the folder is refused");
+            Err(CreateFailure::Guard(reason).into())
+        }
+        Err(GuardError::Cancelled) => Err(CreateEnd::Cancelled),
+        Err(GuardError::Unreadable(error)) => {
+            tracing::warn!(%error, "theme create guard: the folder cannot be read");
+            Err(read_failure(&error).into())
+        }
+    }
+}
+
 /// Creates one theme in `library`: the fields are checked again, the theme is built in `<key>.tmp` (the picked cover and
 /// preview copied as `t_<name>` and `p_<name>`, or the legacy defaults), `SucroseInfo.json` is written as the C# dialog writes
 /// it, the library's own check runs on the staged folder and the folder gets its final name. Every failure removes the staging
-/// folder. Url, YouTube, Gif and Video themes; the other two types arrive with the plans that need a file for them. A Gif or
+/// folder. Url, YouTube, Gif, Video and Web themes; Application themes arrive with 05-46's second task. A Gif or
 /// Video theme's source is copied as `s_<name>`, its cover is the shell's thumbnail of it and its preview a smaller copy of the
-/// GIF or a short GIF of the video (D-26).
+/// GIF or a short GIF of the video (D-26). A Web theme copies the whole folder of its picked file into the theme (its contents
+/// at the theme root, links skipped) after the folder guard (D-25, `known` is the OS's list of folders it refuses by name); its
+/// source is that file's name and its cover and preview are the picked ones or the legacy defaults.
 /// Returns the theme's folder name.
 fn create_theme(
     view: &CreateThemeView,
@@ -841,12 +914,13 @@ fn create_theme(
     app: &LegacyVersion,
     stage: &dyn Fn(CreateStageView),
     stopping: &dyn Fn() -> bool,
-    shell: &Shell,
+    host: &Host<'_>,
     cancel: &AtomicBool,
 ) -> Result<String, CreateEnd> {
+    let (shell, known) = (host.shell, host.known);
     if !matches!(
         view.kind,
-        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif | WallpaperType::Video
+        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Gif | WallpaperType::Video | WallpaperType::Web
     ) {
         return Err(CreateFailure::Invalid(FieldError::Source).into());
     }
@@ -874,6 +948,10 @@ fn create_theme(
     let gif = matches!(view.kind, WallpaperType::Gif | WallpaperType::Video)
         .then(|| check_pick(&view.source, "s_", extensions).map(|name| (view.source.as_str(), name)))
         .transpose()?;
+    // A Web theme's source is a page of a folder, which is copied whole: the page's own name, no prefix.
+    let folder = (view.kind == WallpaperType::Web)
+        .then(|| check_pick(&view.source, "", &WEB_EXTENSIONS).map(|name| (Path::new(view.source.as_str()), name)))
+        .transpose()?;
     let cover = view
         .thumbnail
         .as_deref()
@@ -885,6 +963,10 @@ fn create_theme(
         .map(|path| check_pick(path, "p_", &PREVIEW_EXTENSIONS).map(|name| (path, name)))
         .transpose()?;
 
+    // The guard runs before anything is written: a refused folder leaves not even the library folder behind.
+    if let Some((path, _)) = &folder {
+        guard_folder(path, known, cancel)?;
+    }
     fs::create_dir_all(library).map_err(|error| {
         tracing::warn!(%error, "the library folder cannot be made for a create");
         CreateFailure::Library
@@ -904,6 +986,11 @@ fn create_theme(
     stage(CreateStageView::Copying);
     if let Some((path, name)) = &gif {
         copy_pick(Path::new(path), &staging.path.join(name), cancel)?;
+    }
+    if let Some((path, _)) = &folder
+        && let Some(parent) = path.parent()
+    {
+        copy_folder(parent, &staging.path, cancel)?;
     }
 
     let step = |next: CreateStageView| -> Result<(), CreateEnd> {
@@ -961,7 +1048,9 @@ fn create_theme(
         kind: view.kind,
         source: gif
             .as_ref()
-            .map_or_else(|| view.source.clone(), |(_, name)| name.clone()),
+            .map(|(_, name)| name)
+            .or(folder.as_ref().map(|(_, name)| name))
+            .map_or_else(|| view.source.clone(), Clone::clone),
         tags: Some(tags),
         // Only an Application theme has arguments, and this create does not make one yet.
         arguments: None,
@@ -998,7 +1087,10 @@ fn create_theme(
 mod tests {
     use std::sync::Mutex;
 
-    use sucrose_core::theme::{check_selected, read_info};
+    use sucrose_core::{
+        guard::{GuardRefusal, KnownFolder},
+        theme::{check_selected, read_info},
+    };
 
     use super::*;
 
@@ -1735,7 +1827,15 @@ mod tests {
             };
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(view, library, &report, stopping, shell, &AtomicBool::new(false));
+        create_files(
+            view,
+            library,
+            &report,
+            stopping,
+            shell,
+            &KnownFolders::default(),
+            &AtomicBool::new(false),
+        );
         events.into_inner().expect("the events are readable")
     }
 
@@ -1857,7 +1957,7 @@ mod tests {
                 },
                 FieldError::YouTube,
             ),
-            (|v| v.kind = WallpaperType::Web, FieldError::Source),
+            (|v| v.kind = WallpaperType::Application, FieldError::Source),
         ];
         for (change, field) in cases {
             let mut view = url_view();
@@ -2294,6 +2394,187 @@ mod tests {
             &report,
             &|| false,
             &|_| None,
+            &KnownFolders::default(),
+            &AtomicBool::new(true),
+        );
+
+        assert_eq!(
+            events.into_inner().expect("readable"),
+            [PortalEvent::CreateProgress(CreateStageView::Cancelled)]
+        );
+        assert!(!library.exists(), "not even the library folder is made");
+    }
+
+    /// A site folder of a Web theme: a page, a script, a nested picture and a link (when the system lets the test make one).
+    fn web_site(scratch: &Scratch, name: &str) -> PathBuf {
+        let site = scratch.path(name);
+        fs::create_dir_all(site.join("assets")).expect("a site folder");
+        fs::write(site.join("Index.HTML"), b"<html></html>").expect("a page");
+        fs::write(site.join("app.js"), b"let a = 1;").expect("a script");
+        fs::write(site.join("assets").join("img.png"), b"png").expect("a picture");
+        site
+    }
+
+    /// A valid Web theme request for the page at `source`.
+    fn web_view(source: &Path) -> CreateThemeView {
+        let mut view = url_view();
+        view.kind = WallpaperType::Web;
+        view.source = source.to_string_lossy().into_owned();
+        view
+    }
+
+    /// Runs a create with the folders of `known` refused by name and returns the stages it sent.
+    fn run_create_known(view: &CreateThemeView, library: &Path, known: &KnownFolders) -> Vec<CreateStageView> {
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| {
+            let PortalEvent::CreateProgress(stage) = event else {
+                panic!("a create answers with CreateProgress only: {event:?}");
+            };
+            events.lock().expect("the events are writable").push(stage);
+        };
+        create_files(
+            view,
+            library,
+            &report,
+            &|| false,
+            &|_| None,
+            known,
+            &AtomicBool::new(false),
+        );
+        events.into_inner().expect("the events are readable")
+    }
+
+    #[test]
+    fn theme_ops_create_web_copies_the_folder_flat_with_source_the_file_name() {
+        let scratch = Scratch::new("create-web");
+        let library = scratch.path("Library");
+        let site = web_site(&scratch, "My Site");
+        if !make_link(&scratch.path("Library"), &site.join("link")) {
+            // A link needs a privilege on some systems; the rest of the test does not.
+        }
+
+        let stages = run_create(&web_view(&site.join("Index.HTML")), &library);
+
+        let folder = created_folder(&stages);
+        let theme = library.join(&folder);
+        // The contents of the folder are at the theme's root, nested folders kept, the link left out.
+        assert_eq!(fs::read(theme.join("Index.HTML")).expect("the page"), b"<html></html>");
+        assert_eq!(fs::read(theme.join("app.js")).expect("the script"), b"let a = 1;");
+        assert_eq!(
+            fs::read(theme.join("assets").join("img.png")).expect("the picture"),
+            b"png"
+        );
+        assert!(!theme.join("link").exists(), "a link is neither copied nor followed");
+        assert!(
+            !theme.join("My Site").exists(),
+            "the folder itself is not a level of the theme"
+        );
+        assert_eq!(fs::read(theme.join("Thumbnail.jpg")).expect("the cover"), DEFAULT_COVER);
+        assert_eq!(
+            fs::read(theme.join("Preview.gif")).expect("the preview"),
+            DEFAULT_PREVIEW
+        );
+        let info = read_info(&theme).expect("the info");
+        assert_eq!(info.kind, WallpaperType::Web);
+        assert_eq!(info.source, "Index.HTML", "the source is the picked file's name");
+        assert_eq!(info.arguments, None);
+        assert!(check_theme(&theme, &app_version()).is_ok(), "the library accepts it");
+        assert_eq!(folders(&library), [folder], "no .tmp is left");
+        assert_eq!(
+            stages.first(),
+            Some(&CreateStageView::Copying),
+            "the stages start with the copy as for every type"
+        );
+
+        // A picked cover and preview win over the defaults; any case of the five extensions is a page.
+        let picked = scratch.path("cover.png");
+        fs::write(&picked, b"cover bytes").expect("a cover");
+        for name in ["a.htm", "b.XML", "c.shtml", "d.XHTML"] {
+            fs::write(site.join(name), b"x").expect("a page");
+            let mut view = web_view(&site.join(name));
+            view.thumbnail = Some(picked.to_string_lossy().into_owned());
+            let theme = library.join(created_folder(&run_create(&view, &library)));
+            assert_eq!(read_info(&theme).expect("the info").source, name);
+            assert_eq!(read_info(&theme).expect("the info").thumbnail, "t_cover.png");
+            assert_eq!(fs::read(theme.join("t_cover.png")).expect("the cover"), b"cover bytes");
+        }
+
+        // The source rule: a page extension, an existing regular file, and nothing is written for a refusal.
+        let before = folders(&library);
+        fs::write(site.join("script.js"), b"x").expect("a script");
+        for refused in [site.join("script.js"), site.join("missing.html"), site.clone()] {
+            assert_eq!(
+                run_create(&web_view(&refused), &library),
+                [CreateStageView::Failed(CreateFailure::Access)],
+                "{refused:?}"
+            );
+        }
+        assert_eq!(folders(&library), before, "nothing was written");
+    }
+
+    #[test]
+    fn theme_ops_create_refuses_a_guarded_folder_and_writes_nothing() {
+        let scratch = Scratch::new("create-guard");
+        let library = scratch.path("Library");
+        let site = web_site(&scratch, "Desktop");
+        let page = site.join("Index.HTML");
+        // The folder of the page is listed as the Desktop: refused by name, before the library folder is even made.
+        let known = KnownFolders {
+            entries: vec![(site.clone(), KnownFolder::Desktop)],
+            case_insensitive: true,
+        };
+        assert_eq!(
+            run_create_known(&web_view(&page), &library, &known),
+            [CreateStageView::Failed(CreateFailure::Guard(GuardRefusal::Desktop))]
+        );
+        assert!(!library.exists(), "nothing was written, not even the library folder");
+
+        // A page in a subfolder of a known folder is allowed.
+        let nested = site.join("assets");
+        fs::write(nested.join("deep.html"), b"x").expect("a page");
+        let stages = run_create_known(&web_view(&nested.join("deep.html")), &library, &known);
+        let folder = created_folder(&stages);
+        assert!(library.join(folder).join("img.png").is_file());
+
+        // A page whose folder is a drive root is refused as a drive, whatever the list holds.
+        let root = scratch.0.ancestors().last().expect("a root").join("guard-probe.html");
+        assert_eq!(
+            run_create_known(&web_view(&root), &library, &KnownFolders::default()),
+            [CreateStageView::Failed(CreateFailure::Access)],
+            "the file does not exist, so the pick is refused before the folder is looked at"
+        );
+    }
+
+    #[test]
+    fn theme_ops_create_web_does_not_copy_the_library_into_itself() {
+        let scratch = Scratch::new("create-web-inside");
+        let site = web_site(&scratch, "Site");
+        // The library lies inside the folder of the page: the theme's own staging folder must not be copied into itself.
+        let library = site.join("Library");
+
+        let stages = run_create(&web_view(&site.join("Index.HTML")), &library);
+
+        let theme = library.join(created_folder(&stages));
+        assert!(theme.join("app.js").is_file());
+        assert!(!theme.join("Library").exists(), "the library is not part of the theme");
+        assert_eq!(folders(&library).len(), 1, "no .tmp is left");
+    }
+
+    #[test]
+    fn theme_ops_create_web_stopped_before_it_begins_makes_nothing() {
+        let scratch = Scratch::new("create-web-cancel");
+        let library = scratch.path("Library");
+        let site = web_site(&scratch, "Site");
+        let events = Mutex::new(Vec::new());
+        let report = |event: PortalEvent| events.lock().expect("writable").push(event);
+
+        create_files(
+            &web_view(&site.join("Index.HTML")),
+            &library,
+            &report,
+            &|| false,
+            &|_| None,
+            &KnownFolders::default(),
             &AtomicBool::new(true),
         );
 
@@ -2336,7 +2617,15 @@ mod tests {
             }
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(&view, &library, &report, &|| false, &|_| None, &cancel);
+        create_files(
+            &view,
+            &library,
+            &report,
+            &|| false,
+            &|_| None,
+            &KnownFolders::default(),
+            &cancel,
+        );
         let stages = events.into_inner().expect("the events are readable");
         assert_eq!(
             stages,
@@ -2357,7 +2646,15 @@ mod tests {
         let waiting = AtomicBool::new(true);
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("writable").push(event);
-        create_files(&view, &library, &report, &|| false, &|_| None, &waiting);
+        create_files(
+            &view,
+            &library,
+            &report,
+            &|| false,
+            &|_| None,
+            &KnownFolders::default(),
+            &waiting,
+        );
         assert_eq!(
             events.into_inner().expect("readable"),
             [PortalEvent::CreateProgress(CreateStageView::Cancelled)]

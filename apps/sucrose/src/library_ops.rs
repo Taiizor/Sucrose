@@ -7,6 +7,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use sucrose_config::model::Settings;
@@ -16,6 +17,8 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::portal::{MaintainReport, MoveRefusal};
+
+use crate::theme_ops::{CopyError, copy_chunked};
 
 /// What one maintenance run works on, copied from the settings so the worker never touches them.
 #[derive(Debug, Clone)]
@@ -64,6 +67,43 @@ pub struct CopyStats {
 /// followed.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<CopyStats> {
     copy_tree_with(from, to, &|source, destination| fs::copy(source, destination))
+}
+
+/// Copies the contents of the folder `from` into `to` (created), nested folders included, in pieces, reading `cancel` before each
+/// entry and each piece (THEM-01: a Web or Application theme copies the folder of its picked file). Symbolic links and junctions
+/// are skipped, never followed, and so is every folder that holds the destination when the destination lies inside `from` (a
+/// library under the folder the theme is made from would otherwise copy itself, and every theme in it, without end). What was copied stays when the copy stops.
+pub(crate) fn copy_tree_cancellable(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<CopyStats, CopyError> {
+    fs::create_dir_all(to).map_err(CopyError::Write)?;
+    let root = fs::canonicalize(to).map_err(CopyError::Write)?;
+    copy_tree_into(from, to, &root, cancel)
+}
+
+fn copy_tree_into(from: &Path, to: &Path, root: &Path, cancel: &AtomicBool) -> Result<CopyStats, CopyError> {
+    fs::create_dir_all(to).map_err(CopyError::Write)?;
+    let mut stats = CopyStats::default();
+    for entry in fs::read_dir(from).map_err(CopyError::Read)? {
+        let entry = entry.map_err(CopyError::Read)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CopyError::Cancelled);
+        }
+        // The type of the entry itself: a link is neither a file nor a folder here, so it is never followed.
+        let kind = entry.file_type().map_err(CopyError::Read)?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            if fs::canonicalize(&source).is_ok_and(|resolved| root.starts_with(resolved)) {
+                continue;
+            }
+            let inner = copy_tree_into(&source, &target, root, cancel)?;
+            stats.files += inner.files;
+            stats.bytes += inner.bytes;
+        } else if kind.is_file() {
+            copy_chunked(&source, &target, cancel)?;
+            stats.bytes += fs::metadata(&target).map_or(0, |meta| meta.len());
+            stats.files += 1;
+        }
+    }
+    Ok(stats)
 }
 
 /// How one file is copied; tests swap it for one that fails.
@@ -807,6 +847,30 @@ mod tests {
 
         assert_eq!(stats, CopyStats { files: 2, bytes: 12 });
         assert!(scratch.path("dst/assets/video.mp4").is_file());
+    }
+
+    #[test]
+    fn copy_tree_cancellable_copies_the_contents_skips_itself_and_stops_on_the_flag() {
+        let scratch = Scratch::new("tree-cancel");
+        theme(&scratch.0, "src");
+
+        let stats = copy_tree_cancellable(&scratch.path("src"), &scratch.path("dst"), &AtomicBool::new(false))
+            .expect("the copy succeeds");
+        assert_eq!(stats, CopyStats { files: 2, bytes: 12 });
+        assert!(scratch.path("dst/assets/video.mp4").is_file());
+
+        // A destination inside the source is not copied into itself, nor is the folder that holds it.
+        let inside = scratch.path("src/lib/inner.tmp");
+        let stats =
+            copy_tree_cancellable(&scratch.path("src"), &inside, &AtomicBool::new(false)).expect("the copy ends");
+        assert_eq!(stats.files, 2);
+        assert!(!inside.join("inner.tmp").exists());
+        assert!(!scratch.path("src/lib/lib").exists());
+
+        // A set flag stops it before the first file.
+        let result = copy_tree_cancellable(&scratch.path("src"), &scratch.path("never"), &AtomicBool::new(true));
+        assert!(matches!(result, Err(CopyError::Cancelled)), "{result:?}");
+        assert!(!scratch.path("never/assets/video.mp4").exists());
     }
 
     #[test]

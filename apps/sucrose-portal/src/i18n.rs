@@ -915,6 +915,25 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.ThemeCreate.Progress.Preview",
     "Portal.ThemeCreate.Progress.Cover",
     "Portal.ThemeCreate.Progress.Writing",
+    // The folder guard and the Web tile (05-46).
+    "Portal.ThemeCreate.Guard.Scanning",
+    "Portal.ThemeCreate.Guard.Ready",
+    "Portal.ThemeCreate.Guard.Large",
+    "Portal.ThemeCreate.Guard.Refused",
+    "Portal.ThemeCreate.Guard.Files",
+    "Portal.ThemeCreate.Guard.Size",
+    "Portal.ThemeCreate.Guard.Reason.Drive",
+    "Portal.ThemeCreate.Guard.Reason.Profile",
+    "Portal.ThemeCreate.Guard.Reason.Desktop",
+    "Portal.ThemeCreate.Guard.Reason.Documents",
+    "Portal.ThemeCreate.Guard.Reason.Downloads",
+    "Portal.ThemeCreate.Guard.Reason.ProgramFiles",
+    "Portal.ThemeCreate.Guard.Reason.Windows",
+    "Portal.ThemeCreate.Guard.Reason.TooLarge",
+    "Portal.ThemeCreate.Guard.Reason.TooMany",
+    "Portal.ThemeCreate.Web",
+    "Portal.ThemeCreate.Web.Description",
+    "Portal.ThemeCreate.WebSource.Title",
 ];
 
 #[cfg(test)]

@@ -312,6 +312,10 @@ pub struct Capabilities {
     /// made without a picked one (THEM-01). Windows only; where this is `false` the cover is the default picture, never faked
     /// (D-002).
     pub shell_thumbnail: bool,
+    /// The folders the folder guard refuses by name can be listed ([`Platform::known_folders`]): the profile, Desktop, Documents,
+    /// Downloads, Program Files and Windows folders. Windows only until Phases 6 and 7 add their own lists; where this is `false`
+    /// only a filesystem root and the size and count limits refuse a Web or Application theme's folder (D-002, D-25).
+    pub known_folders: bool,
 }
 
 /// A picture the OS shell made of a file ([`Platform::shell_thumbnail`]): straight (not premultiplied) RGBA, `width * height * 4`
@@ -927,6 +931,13 @@ pub trait Platform: Send + Sync {
         let _ = (path, max);
         Err(PlatformError::Unsupported("the shell thumbnail"))
     }
+
+    /// The folders the folder guard of Web and Application themes refuses by name, from the OS's own list of known folders. It
+    /// is empty and case-sensitive where [`Capabilities::known_folders`] is false: there only a filesystem root and the limits
+    /// refuse. It reads the OS list only, never the folders' contents.
+    fn known_folders(&self) -> sucrose_core::guard::KnownFolders {
+        sucrose_core::guard::KnownFolders::default()
+    }
 }
 
 /// The work of the elevated Sucrose process for `verb` (`sucrose.exe --elevated <verb>`) and its exit code (see
@@ -965,6 +976,15 @@ mod tests {
             platform.shell_thumbnail(std::path::Path::new("a.gif"), 1024),
             Err(super::PlatformError::Unsupported(_))
         ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn known_folders_is_empty_where_the_os_reports_no_capability() {
+        let platform = super::current();
+
+        assert!(!platform.capabilities().known_folders);
+        assert!(platform.known_folders().entries.is_empty());
     }
 
     #[cfg(not(target_os = "windows"))]

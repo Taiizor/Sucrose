@@ -1,7 +1,9 @@
 //! The Create Theme dialog (THEM-01, UI-SPEC "Theme dialogs (Round C)" Create Theme, E7): the header's Create Wallpaper opens step 1, the
-//! type tiles; a tile opens step 2, the form of that type (Gif, Url, Video and YouTube so far; Web and Application join with
-//! 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
-//! for one file) where Url and YouTube have an address field. The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
+//! type tiles; a tile opens step 2, the form of that type (Gif, Url, Web, Video and YouTube so far; Application joins in the
+//! second task of 05-46). A Gif theme's source is a file: the form shows a drop zone (a button that opens the picker, and a drop target
+//! for one file) where Url and YouTube have an address field. A Web theme's source is a page too, but the theme copies the whole
+//! folder of the page: the form shows a picker button with the chosen path and, under it, the folder guard's panel (D-25), which
+//! counts the folder on a background thread each time a page is picked. The fields follow the legacy dialog (`ThemeCreate.xaml`): the address, the cover and preview pickers, title,
 //! description, author, contact and tags, each with its legacy label, hint and counter. Author and Contact are prefilled as the legacy
 //! dialog did (the OS user name and a made-up example.com address).
 //!
@@ -15,6 +17,10 @@
 use std::{
     collections::BTreeSet,
     hash::{BuildHasher as _, Hasher as _},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui_kit::assets::IconName;
@@ -33,6 +39,7 @@ use sucrose_core::{
         self, AUTHOR_MAX, CONTACT_MAX, COVER_EXTENSIONS, DESCRIPTION_MAX, FieldError, PREVIEW_EXTENSIONS, SOURCE_MAX,
         TAGS_TEXT_MAX, TITLE_MAX, ThemeFields,
     },
+    guard::{GuardError, GuardLimits, GuardOutcome, GuardRefusal, scan_folder},
     theme::WallpaperType,
 };
 use sucrose_ipc::portal::{CreateFailure, CreateStageView, CreateThemeView, PortalRequest};
@@ -56,12 +63,13 @@ const PICK_TILE: (f32, f32) = (96.0, 60.0);
 /// The height of the description field.
 const DESCRIPTION_HEIGHT: f32 = 96.0;
 
-/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Web and Application
-/// join with 05-46 (Web goes between Url and Video). UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
+/// The types that have a tile and a form, in the legacy order of the tiles, with the icon of the tile. Application joins with the
+/// second task of 05-46 (last). UI-SPEC names the `Youtube` icon for the YouTube tile; the pinned icon set has no brand
 /// icons, so the tile shows `SquarePlay`.
-const TILES: [(WallpaperType, IconName); 4] = [
+const TILES: [(WallpaperType, IconName); 5] = [
     (WallpaperType::Gif, IconName::Image),
     (WallpaperType::Url, IconName::Link),
+    (WallpaperType::Web, IconName::Globe),
     (WallpaperType::Video, IconName::Video),
     (WallpaperType::YouTube, IconName::SquarePlay),
 ];
@@ -77,12 +85,31 @@ const VIDEO_EXTENSIONS: [&str; 13] = [
     "mp4", "avi", "mov", "mkv", "ogv", "flv", "wmv", "hevc", "webm", "mpeg", "mpeg1", "mpeg2", "mpeg4",
 ];
 
+/// The extensions of a Web theme's source file (the legacy picker took HTML; the service takes these five, any letter case).
+const WEB_EXTENSIONS: [&str; 5] = ["htm", "xml", "html", "shtml", "xhtml"];
+
 /// The extensions the source file of a theme of `kind` has, or none when its source is typed (an address).
 fn source_extensions(kind: WallpaperType) -> Option<&'static [&'static str]> {
     match kind {
         WallpaperType::Gif => Some(&GIF_EXTENSIONS),
         WallpaperType::Video => Some(&VIDEO_EXTENSIONS),
-        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Web | WallpaperType::Application => None,
+        WallpaperType::Web => Some(&WEB_EXTENSIONS),
+        WallpaperType::Url | WallpaperType::YouTube | WallpaperType::Application => None,
+    }
+}
+
+/// Whether the theme of `kind` copies the whole folder of its source file: its source is chosen with a picker button and the
+/// folder guard (D-25) looks at the folder, where Gif and Video have a drop zone.
+fn is_folder_source(kind: WallpaperType) -> bool {
+    matches!(kind, WallpaperType::Web | WallpaperType::Application)
+}
+
+/// The key of the picker's title for the source file of a theme of `kind`.
+fn source_title_key(kind: WallpaperType) -> String {
+    match kind {
+        WallpaperType::Web => "Portal.ThemeCreate.WebSource.Title".to_owned(),
+        WallpaperType::Application => "Portal.ThemeCreate.ApplicationSource.Title".to_owned(),
+        other => format!("Portal.ThemeCreate.DragDrop.{}.Title", type_key(other)),
     }
 }
 
@@ -325,14 +352,76 @@ fn error_key(error: FieldError) -> &'static str {
     }
 }
 
-/// The reason line of a failed create.
-fn reason(failure: CreateFailure) -> SharedString {
+/// The reason line of a failed create; `folder` is the folder of the chosen file, which a guard refusal names.
+fn reason(failure: CreateFailure, folder: &str) -> SharedString {
     match failure {
         CreateFailure::Invalid(error) => tr(error_key(error)),
         CreateFailure::Locked => tr("Portal.ThemeCreate.Lock.Message"),
         CreateFailure::Access => tr("Portal.ThemeCreate.Access.Message"),
         CreateFailure::Library => tr("Portal.ThemeImport.LocationError"),
+        CreateFailure::Guard(refusal) => guard_refused_text(refusal, folder),
     }
+}
+
+/// What the folder guard says about the folder of the chosen file, as the panel shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardView {
+    /// The folder is being counted.
+    Scanning,
+    /// The scan answered.
+    Answer(GuardOutcome),
+    /// The folder cannot be read (a locked or missing folder): handled like a refusal, with the "no access" text.
+    Unreadable,
+}
+
+/// The key of the reason a folder is refused, which finishes "Sucrose won't copy {path} because ...".
+fn guard_reason_key(refusal: GuardRefusal) -> &'static str {
+    match refusal {
+        GuardRefusal::Drive => "Portal.ThemeCreate.Guard.Reason.Drive",
+        GuardRefusal::Profile => "Portal.ThemeCreate.Guard.Reason.Profile",
+        GuardRefusal::Desktop => "Portal.ThemeCreate.Guard.Reason.Desktop",
+        GuardRefusal::Documents => "Portal.ThemeCreate.Guard.Reason.Documents",
+        GuardRefusal::Downloads => "Portal.ThemeCreate.Guard.Reason.Downloads",
+        GuardRefusal::ProgramFiles => "Portal.ThemeCreate.Guard.Reason.ProgramFiles",
+        GuardRefusal::Windows => "Portal.ThemeCreate.Guard.Reason.Windows",
+        GuardRefusal::TooLarge { .. } => "Portal.ThemeCreate.Guard.Reason.TooLarge",
+        GuardRefusal::TooMany { .. } => "Portal.ThemeCreate.Guard.Reason.TooMany",
+    }
+}
+
+/// The sentence of a refused folder: the reason (with the limit and what was counted when it is a size or a count) and the advice.
+fn guard_refused_text(refusal: GuardRefusal, folder: &str) -> SharedString {
+    let reason = match refusal {
+        GuardRefusal::TooLarge { bytes } => tr_with(
+            guard_reason_key(refusal),
+            &[
+                ("limit", &super::review::size_text(GuardLimits::DEFAULT.refuse_bytes)),
+                ("size", &super::review::size_text(bytes)),
+            ],
+        ),
+        GuardRefusal::TooMany { files } => tr_with(
+            guard_reason_key(refusal),
+            &[
+                ("limit", &GuardLimits::DEFAULT.refuse_files.to_string()),
+                ("count", &files.to_string()),
+            ],
+        ),
+        _ => tr(guard_reason_key(refusal)),
+    };
+    tr_with(
+        "Portal.ThemeCreate.Guard.Refused",
+        &[("path", folder), ("reason", reason.as_ref())],
+    )
+}
+
+/// "Files: n. Size: s." for a folder that is ready or large.
+fn guard_details(files: u64, bytes: u64) -> String {
+    let files = tr_with("Portal.ThemeCreate.Guard.Files", &[("count", &files.to_string())]);
+    let size = tr_with(
+        "Portal.ThemeCreate.Guard.Size",
+        &[("size", &super::review::size_text(bytes))],
+    );
+    format!("{files} {size}")
 }
 
 /// Which picker a pick belongs to.
@@ -359,6 +448,13 @@ pub struct CreateDialog {
     /// The size of that file, once it was read on the background executor.
     source_size: Option<u64>,
     _source_size_task: Option<Task<()>>,
+    /// What the folder guard says about the folder of the chosen file (Web and Application themes); none before a file is chosen.
+    guard: Option<GuardView>,
+    /// Counts the scans: an answer for an older scan than the newest is dropped.
+    guard_run: u64,
+    /// Set to stop the scan that runs; each scan has its own flag.
+    guard_cancel: Arc<AtomicBool>,
+    _guard_task: Option<Task<()>>,
     errors: BTreeSet<Field>,
     /// The key of the stage line while a create runs.
     creating: Option<&'static str>,
@@ -421,6 +517,10 @@ impl CreateDialog {
             source_file: None,
             source_size: None,
             _source_size_task: None,
+            guard: None,
+            guard_run: 0,
+            guard_cancel: Arc::new(AtomicBool::new(false)),
+            _guard_task: None,
             errors: BTreeSet::new(),
             creating: None,
             failure: None,
@@ -432,6 +532,79 @@ impl CreateDialog {
             drop_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The guard's state for the chosen file.
+    #[cfg(test)]
+    pub fn guard(&self) -> Option<GuardView> {
+        self.guard
+    }
+
+    /// Whether the guard forbids Create Theme: the folder was refused or cannot be read. Until another file is chosen.
+    pub fn guard_blocks(&self) -> bool {
+        match self.guard {
+            Some(GuardView::Answer(GuardOutcome::Refused(_)) | GuardView::Unreadable) => true,
+            Some(GuardView::Scanning | GuardView::Answer(_)) | None => false,
+        }
+    }
+
+    /// The folder of the chosen file, as text.
+    fn guard_folder(&self) -> String {
+        self.source_file
+            .as_deref()
+            .and_then(|file| std::path::Path::new(file).parent())
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Stops the scan that runs and forgets what the guard said.
+    fn reset_guard(&mut self) {
+        self.guard_cancel.store(true, Ordering::Relaxed);
+        self.guard = None;
+        self._guard_task = None;
+    }
+
+    /// Starts the scan of the folder of the chosen file on the background executor; the newest scan's answer is the only one kept.
+    fn start_guard(&mut self, cx: &mut Context<Self>) {
+        self.reset_guard();
+        let Some(folder) = self
+            .source_file
+            .as_deref()
+            .and_then(|file| std::path::Path::new(file).parent())
+            .map(std::path::Path::to_path_buf)
+        else {
+            return;
+        };
+        self.guard_run += 1;
+        let run = self.guard_run;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.guard_cancel = Arc::clone(&stop);
+        self.guard = Some(GuardView::Scanning);
+        let scan = cx.background_executor().spawn(async move {
+            let known = sucrose_platform::current().known_folders();
+            scan_folder(&folder, &known, GuardLimits::DEFAULT, &stop)
+        });
+        self._guard_task = Some(cx.spawn(async move |this, cx| {
+            let answer = scan.await;
+            this.update(cx, |this, cx| this.on_guard(run, answer, cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    /// The scan `run` answered. An answer of an older scan, or of a file that is no longer chosen, is dropped.
+    fn on_guard(&mut self, run: u64, answer: Result<GuardOutcome, GuardError>, cx: &mut Context<Self>) {
+        if run != self.guard_run || self.source_file.is_none() {
+            return;
+        }
+        match answer {
+            Ok(outcome) => self.guard = Some(GuardView::Answer(outcome)),
+            Err(GuardError::Cancelled) => return,
+            Err(GuardError::Unreadable(error)) => {
+                tracing::info!(%error, "the folder of a chosen file cannot be counted");
+                self.guard = Some(GuardView::Unreadable);
+            }
+        }
+        cx.notify();
     }
 
     /// The step the dialog shows.
@@ -537,6 +710,7 @@ impl CreateDialog {
         self.source_file = None;
         self.source_size = None;
         self._source_size_task = None;
+        self.reset_guard();
         self.thumbnail = None;
         self.preview = None;
         self.errors.clear();
@@ -565,6 +739,7 @@ impl CreateDialog {
         self.step = CreateStep::Types;
         self.errors.clear();
         self.failure = None;
+        self.reset_guard();
         cx.notify();
         let focus = self.tile_focus.clone();
         window.on_next_frame(move |window, cx| window.focus(&focus, cx));
@@ -608,7 +783,8 @@ impl CreateDialog {
         let CreateStep::Form(kind) = self.step else {
             return;
         };
-        if self.creating.is_some() {
+        // A refused folder cannot be copied by any button: Create Theme waits for another file.
+        if self.creating.is_some() || self.guard_blocks() {
             return;
         }
         let values = self.values(cx);
@@ -738,7 +914,7 @@ impl CreateDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr(&format!("Portal.ThemeCreate.DragDrop.{}.Title", type_key(kind)))),
+            prompt: Some(tr(&source_title_key(kind))),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -782,6 +958,7 @@ impl CreateDialog {
         };
         self.source_size = None;
         self._source_size_task = None;
+        self.reset_guard();
         if !author::has_extension(text, extensions) {
             self.source_file = None;
             self.errors.insert(Field::Source);
@@ -790,6 +967,10 @@ impl CreateDialog {
         }
         self.source_file = Some(text.to_owned());
         self.errors.remove(&Field::Source);
+        if is_folder_source(kind) {
+            // The folder of the file is counted on a background thread, each time a file is chosen.
+            self.start_guard(cx);
+        }
         let file = path.to_owned();
         let measure = cx
             .background_executor()
@@ -817,6 +998,7 @@ impl CreateDialog {
         self.source_file = None;
         self.source_size = None;
         self._source_size_task = None;
+        self.reset_guard();
         self.errors.remove(&Field::Source);
         cx.notify();
     }
@@ -865,6 +1047,10 @@ impl CreateDialog {
                 }
                 self.failure = Some(failure);
                 match failure {
+                    // The service's own check refused the folder: the panel shows the same refusal.
+                    CreateFailure::Guard(refusal) => {
+                        self.guard = Some(GuardView::Answer(GuardOutcome::Refused(refusal)));
+                    }
                     CreateFailure::Invalid(error) => {
                         if let Some(field) = Field::of_error(error) {
                             self.errors.insert(field);
@@ -1337,6 +1523,138 @@ impl CreateDialog {
         })
     }
 
+    /// The source of a Web or Application theme: a picker button with the chosen path and Remove File (UI-SPEC: "an HTML picker
+    /// button with the chosen path"), and the error line. The folder guard's panel follows it.
+    fn path_picker(&self, kind: WallpaperType, cx: &mut Context<Self>) -> Div {
+        let colors = cx.theme();
+        let muted = colors.muted_foreground;
+        let busy = self.creating.is_some();
+        let chosen = self.source_file.clone();
+        let button = Button::new("create-source-pick")
+            .outline()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(tr(&source_title_key(kind)))
+            .disabled(busy)
+            .track_focus(&self.drop_focus)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_source(window, cx)));
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                theme::row()
+                    .gap_2()
+                    .items_center()
+                    .child(div().debug_selector(|| "create-source-pick".to_string()).child(button))
+                    .when(chosen.is_some(), |row| {
+                        row.child(
+                            div().debug_selector(|| "create-remove-source".to_string()).child(
+                                Button::new("create-remove-source")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::X)
+                                    .label(tr("Portal.ThemeCreate.Remove"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.remove_source(cx))),
+                            ),
+                        )
+                    }),
+            )
+            .children(chosen.map(|path| {
+                div()
+                    .debug_selector(|| "create-source-path".to_string())
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .text_start()
+                    .child(theme::own_direction(&path))
+            }))
+            .when(self.errors.contains(&Field::Source), |column| {
+                column.child(error_line(
+                    self.error_text(Field::Source),
+                    "create-error-source".to_string(),
+                    cx,
+                ))
+            })
+    }
+
+    /// The folder guard's panel (UI-SPEC: a secondary-surface panel, 8 px radius, 16 px padding, a 16 px icon and Label text):
+    /// scanning with a Spinner, ready (`Info`), large (warning, `TriangleAlert`) or refused (destructive, `CircleAlert`).
+    fn guard_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let view = self.guard?;
+        let colors = cx.theme();
+        let (secondary, danger, muted) = (colors.secondary, colors.danger, colors.muted_foreground);
+        let warning = theme::warning_colors(cx);
+        let folder = self.guard_folder();
+        let (icon, text, border, tone) = match view {
+            GuardView::Scanning => (
+                Spinner::new().with_size(px(16.)).into_any_element(),
+                tr_with("Portal.ThemeCreate.Guard.Scanning", &[("path", &folder)]),
+                hsla(0., 0., 0., 0.),
+                muted,
+            ),
+            GuardView::Answer(GuardOutcome::Ready { files, bytes }) => (
+                Icon::new(IconName::Info).with_size(px(16.)).into_any_element(),
+                tr_with(
+                    "Portal.ThemeCreate.Guard.Ready",
+                    &[("path", &folder), ("details", &guard_details(files, bytes))],
+                ),
+                hsla(0., 0., 0., 0.),
+                muted,
+            ),
+            GuardView::Answer(GuardOutcome::Large { files, bytes }) => (
+                Icon::new(IconName::TriangleAlert).with_size(px(16.)).into_any_element(),
+                tr_with(
+                    "Portal.ThemeCreate.Guard.Large",
+                    &[("details", &guard_details(files, bytes))],
+                ),
+                warning.border,
+                warning.icon,
+            ),
+            GuardView::Answer(GuardOutcome::Refused(refusal)) => (
+                Icon::new(IconName::CircleAlert).with_size(px(16.)).into_any_element(),
+                guard_refused_text(refusal, &folder),
+                danger,
+                danger,
+            ),
+            GuardView::Unreadable => (
+                Icon::new(IconName::CircleAlert).with_size(px(16.)).into_any_element(),
+                tr("Portal.ThemeCreate.Access.Message"),
+                danger,
+                danger,
+            ),
+        };
+        let fill = if matches!(view, GuardView::Answer(GuardOutcome::Large { .. })) {
+            warning.background
+        } else {
+            secondary
+        };
+        Some(
+            theme::row()
+                .debug_selector(|| "create-guard".to_string())
+                .w_full()
+                .gap_3()
+                .items_start()
+                .p_4()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(fill)
+                .child(div().flex_none().mt(px(1.)).text_color(tone).child(icon))
+                .child(
+                    div()
+                        .debug_selector(|| "create-guard-text".to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .whitespace_normal()
+                        .text_start()
+                        .child(theme::own_direction(&text)),
+                ),
+        )
+    }
+
     /// Step 1: the tiles.
     fn types(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme();
@@ -1427,7 +1745,10 @@ impl CreateDialog {
                 .child(tr(key))
         });
         let failed = self.failure.map(|failure| {
-            let line = tr_with("Portal.ThemeCreate.Failed", &[("reason", reason(failure).as_ref())]);
+            let line = tr_with(
+                "Portal.ThemeCreate.Failed",
+                &[("reason", reason(failure, &self.guard_folder()).as_ref())],
+            );
             theme::row()
                 .debug_selector(|| "create-failed".to_string())
                 .gap_1()
@@ -1448,7 +1769,13 @@ impl CreateDialog {
                 .debug_selector(|| "create-form".to_string())
                 .w_full()
                 .gap_4()
-                .child(if source_extensions(kind).is_some() {
+                .child(if is_folder_source(kind) {
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(self.path_picker(kind, cx))
+                        .children(self.guard_panel(cx))
+                } else if source_extensions(kind).is_some() {
                     self.drop_zone(kind, cx)
                 } else {
                     self.block(
@@ -1592,9 +1919,15 @@ impl CreateFooter {
 
 impl Render for CreateFooter {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (step, creating, stopping, focus) = {
+        let (step, creating, stopping, focus, blocked) = {
             let form = self.form.read(cx);
-            (form.step(), form.creating(), form.stopping(), form.create_focus.clone())
+            (
+                form.step(),
+                form.creating(),
+                form.stopping(),
+                form.create_focus.clone(),
+                form.guard_blocks(),
+            )
         };
         let stop_form = self.form.clone();
         let accent = cx.theme().primary_foreground;
@@ -1645,7 +1978,7 @@ impl Render for CreateFooter {
                     Button::new("create-submit")
                         .primary()
                         .child(label)
-                        .disabled(creating)
+                        .disabled(creating || blocked)
                         .track_focus(&focus)
                         .on_click(move |_, window, cx| {
                             submit_form.update(cx, |form, cx| form.submit(window, cx));
@@ -1675,9 +2008,11 @@ mod tests {
     };
     use sucrose_ipc::portal::{CreateFailure, CreateStageView, PortalRequest};
 
+    use sucrose_core::guard::{GuardOutcome, GuardRefusal};
+
     use super::{
-        CreateStep, Field, Pick, TILES, Values, field_invalid, invalid_fields, on_stage, open_create, open_form,
-        prefill, prefill_contact, prefill_name,
+        CreateStep, Field, GuardView, Pick, TILES, Values, field_invalid, invalid_fields, on_stage, open_create,
+        open_form, prefill, prefill_contact, prefill_name,
     };
     use crate::{
         i18n::{self, test_log},
@@ -1886,6 +2221,7 @@ mod tests {
             [
                 WallpaperType::Gif,
                 WallpaperType::Url,
+                WallpaperType::Web,
                 WallpaperType::Video,
                 WallpaperType::YouTube
             ],
@@ -1893,27 +2229,32 @@ mod tests {
         );
         let gif = bounds(window, "create-tile-Gif");
         let url = bounds(window, "create-tile-Url");
+        let web = bounds(window, "create-tile-Web");
         let video = bounds(window, "create-tile-Video");
         let youtube = bounds(window, "create-tile-YouTube");
-        for tile in [gif, url, video, youtube] {
+        for tile in [gif, url, web, video, youtube] {
             assert!((f32::from(tile.size.width) - 184.).abs() < 0.5, "{tile:?} is 184 wide");
             assert!((f32::from(tile.size.height) - 96.).abs() < 0.5, "{tile:?} is 96 high");
         }
-        // Three tiles fit a row of the dialog: Gif, Url and Video, then YouTube starts the next row.
+        // Three tiles fit a row of the dialog: Gif, Url and Web, then Video and YouTube start the next row.
         assert!(
-            gif.right() <= url.left() && url.right() <= video.left(),
-            "Gif first, then Url, then Video: {gif:?} {url:?} {video:?}"
+            gif.right() <= url.left() && url.right() <= web.left(),
+            "Gif first, then Url, then Web: {gif:?} {url:?} {web:?}"
         );
         assert!(
-            video.bottom() <= youtube.top() && (youtube.left() - gif.left()).abs() < px(0.5),
-            "YouTube wraps to the start of the next row: {gif:?} {video:?} {youtube:?}"
+            web.bottom() <= video.top()
+                && (video.left() - gif.left()).abs() < px(0.5)
+                && video.right() <= youtube.left(),
+            "Video wraps to the start of the next row, YouTube follows it: {gif:?} {web:?} {video:?} {youtube:?}"
         );
-        for missing in ["create-tile-Web", "create-tile-Application"] {
-            assert!(!has(window, missing), "{missing}: no tile, not even a disabled one");
-        }
+        assert!(
+            !has(window, "create-tile-Application"),
+            "no tile, not even a disabled one"
+        );
         let position = |key: &str| log.iter().position(|(name, _)| name == key);
         assert!(position("Portal.ThemeCreate.Gif") < position("Portal.ThemeCreate.Url"));
-        assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.Video"));
+        assert!(position("Portal.ThemeCreate.Url") < position("Portal.ThemeCreate.Web"));
+        assert!(position("Portal.ThemeCreate.Web") < position("Portal.ThemeCreate.Video"));
         assert!(position("Portal.ThemeCreate.Video") < position("Portal.ThemeCreate.YouTube"));
         assert_eq!(drawn(&log, "Portal.ThemeCreate.Url").as_deref(), Some("Url Theme"));
         assert_eq!(
@@ -2540,19 +2881,14 @@ mod tests {
         let (window, link, requests) = window("EN", cx);
         test_log::start();
         open(window, &link);
-        let (gif, url, video, youtube) = (
-            bounds(window, "create-tile-Gif"),
-            bounds(window, "create-tile-Url"),
+        let (web, video, youtube) = (
+            bounds(window, "create-tile-Web"),
             bounds(window, "create-tile-Video"),
             bounds(window, "create-tile-YouTube"),
         );
         assert!(
-            gif.right() <= url.left() && url.right() <= video.left(),
-            "the Video tile follows Gif and Url on the first row: {gif:?} {url:?} {video:?}"
-        );
-        assert!(
-            video.bottom() <= youtube.top(),
-            "YouTube, the last tile, wraps below: {video:?} {youtube:?}"
+            web.bottom() <= video.top() && video.right() <= youtube.left(),
+            "the Video tile starts the second row, YouTube follows it: {web:?} {video:?} {youtube:?}"
         );
 
         click(window, "create-tile-Video");
@@ -2642,13 +2978,294 @@ mod tests {
         );
     }
 
+    /// A scratch folder of its own, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("sucrose-portal-create-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
+            Self(dir)
+        }
+
+        /// A page in a folder of its own with one more file next to it; returns the page.
+        fn site(&self, name: &str, page: &str) -> PathBuf {
+            let folder = self.0.join(name);
+            std::fs::create_dir_all(&folder).expect("a site folder");
+            std::fs::write(folder.join(page), b"<html></html>").expect("a page");
+            std::fs::write(folder.join("app.js"), b"1234567").expect("a script");
+            folder.join(page)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The guard's state of the open form.
+    fn guard_of(window: &mut VisualTestContext) -> Option<GuardView> {
+        form(window).read_with(window, |form, _| form.guard())
+    }
+
+    /// Chooses the file at `path` as the source, as the picker or a drop would.
+    fn choose(window: &mut VisualTestContext, path: &Path) {
+        let form = form(window);
+        window.update(|window, cx| form.update(cx, |form, cx| form.choose_source(path, window, cx)));
+    }
+
+    /// Delivers the answer of the scan `run` as the background task would.
+    fn answer_without_drawing(window: &mut VisualTestContext, run: u64, outcome: GuardOutcome) {
+        let form = form(window);
+        window.update(|_, cx| form.update(cx, |form, cx| form.on_guard(run, Ok(outcome), cx)));
+    }
+
+    /// Delivers the answer of the scan `run` and draws the dialog again.
+    fn answer(window: &mut VisualTestContext, run: u64, outcome: GuardOutcome) {
+        answer_without_drawing(window, run, outcome);
+        draw(window);
+    }
+
+    fn run_of(window: &mut VisualTestContext) -> u64 {
+        form(window).read_with(window, |form, _| form.guard_run)
+    }
+
+    #[gpui_kit::test]
+    fn create_web_guard_panel_shows_scanning_then_ready(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("web-guard");
+        let page = scratch.site("My Site", "index.html");
+        let folder = page.parent().expect("a folder").to_string_lossy().into_owned();
+        let (window, link, requests) = window("EN", cx);
+        test_log::start();
+        open_form_of(window, &link, "create-tile-Web");
+        let log = test_log::take();
+        assert_eq!(
+            form(window).read_with(window, |form, _| form.step()),
+            CreateStep::Form(WallpaperType::Web)
+        );
+        // The form of a Web theme: a picker button, no drop zone and no address field, and no panel before a file is chosen.
+        assert!(has(window, "create-source-pick"), "an HTML picker button");
+        assert!(!has(window, "create-drop") && !has(window, "create-source"));
+        assert!(!has(window, "create-guard") && guard_of(window).is_none());
+        assert_eq!(drawn(&log, "Portal.ThemeCreate.Web").as_deref(), Some("Web Theme"));
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.WebSource.Title").as_deref(),
+            Some("Select Web Page")
+        );
+        // The pickers beside it keep the generated-preview note of the types without one.
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.PreviewNote.Default").as_deref(),
+            Some("Sucrose will use its default preview.")
+        );
+
+        // A page with another extension is refused like any other source; a page is kept and its folder is counted.
+        choose(window, &scratch.0.join("notes.txt"));
+        draw(window);
+        assert!(has(window, "create-error-source") && guard_of(window).is_none());
+        test_log::start();
+        choose(window, &page);
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let log = test_log::take();
+        assert_eq!(
+            guard_of(window),
+            Some(GuardView::Scanning),
+            "the scan is on the background thread"
+        );
+        assert!(has(window, "create-guard"), "the panel shows at once");
+        assert!(
+            drawn(&log, "Portal.ThemeCreate.Guard.Scanning")
+                .is_some_and(|text| text.starts_with("Counting the files in ") && text.contains(&folder)),
+            "{log:?}"
+        );
+
+        test_log::start();
+        draw(window);
+        let log = test_log::take();
+        let Some(GuardView::Answer(GuardOutcome::Ready { files, bytes })) = guard_of(window) else {
+            panic!("a small folder is ready: {:?}", guard_of(window));
+        };
+        assert_eq!((files, bytes), (2, 20));
+        let text = drawn(&log, "Portal.ThemeCreate.Guard.Ready").expect("the ready text is drawn");
+        assert!(
+            text.starts_with("Sucrose copies the whole folder ") && text.contains(&folder),
+            "{text}"
+        );
+        assert!(
+            text.contains("Files: 2.") && text.contains("Size: 20 B."),
+            "the count and the size are shown, no plural sentence: {text}"
+        );
+        assert!(has(window, "create-source-path") && has(window, "create-remove-source"));
+
+        // Large keeps Create Theme enabled and shows the warning text.
+        test_log::start();
+        let run = run_of(window);
+        answer(
+            window,
+            run,
+            GuardOutcome::Large {
+                files: 2_001,
+                bytes: 600 * 1024 * 1024,
+            },
+        );
+        let log = test_log::take();
+        let text = drawn(&log, "Portal.ThemeCreate.Guard.Large").expect("the large text is drawn");
+        assert!(
+            text.starts_with("This folder is large.")
+                && text.contains("Files: 2001.")
+                && text.contains("Size: 600.0 MB."),
+            "{text}"
+        );
+        for (field, value) in [
+            (Field::Title, "My Web"),
+            (Field::Description, "A description"),
+            (Field::Tags, "one"),
+        ] {
+            set(window, field, value);
+        }
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("a large folder can still be created: {sent:?}");
+        };
+        assert_eq!(view.kind, WallpaperType::Web);
+        assert_eq!(view.source, page.to_string_lossy());
+        assert_eq!(view.arguments, None);
+    }
+
+    #[gpui_kit::test]
+    fn create_guard_refused_disables_create_and_a_new_pick_rescans(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("web-refused");
+        let (first, second) = (scratch.site("First", "a.html"), scratch.site("Second", "b.htm"));
+        let (window, link, requests) = window("EN", cx);
+        open_form_of(window, &link, "create-tile-Web");
+        for (field, value) in [
+            (Field::Title, "My Web"),
+            (Field::Description, "A description"),
+            (Field::Tags, "one"),
+        ] {
+            set(window, field, value);
+        }
+        choose(window, &first);
+        draw(window);
+
+        // A refusal shows the destructive panel with the reason and keeps Create Theme from sending anything.
+        test_log::start();
+        let run = run_of(window);
+        answer(window, run, GuardOutcome::Refused(GuardRefusal::Desktop));
+        let log = test_log::take();
+        let text = drawn(&log, "Portal.ThemeCreate.Guard.Refused").expect("the refused text is drawn");
+        assert!(
+            text.starts_with("Sucrose won't copy ") && text.contains("because it is your Desktop. Choose the file"),
+            "{text}"
+        );
+        assert!(form(window).read_with(window, |form, _| form.guard_blocks()));
+        click(window, "create-submit");
+        assert!(
+            requests_of(&requests).is_empty(),
+            "a refused folder cannot be copied by any button"
+        );
+        let open_form = form(window);
+        window.update(|window, cx| open_form.update(cx, |form, cx| form.submit(window, cx)));
+        assert!(requests_of(&requests).is_empty(), "nor by Enter");
+
+        // The size and count reasons name the limit and what was counted.
+        test_log::start();
+        answer(
+            window,
+            run,
+            GuardOutcome::Refused(GuardRefusal::TooMany { files: 20_001 }),
+        );
+        answer(
+            window,
+            run,
+            GuardOutcome::Refused(GuardRefusal::TooLarge { bytes: 2_147_483_649 }),
+        );
+        let log = test_log::take();
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.Guard.Reason.TooMany").as_deref(),
+            Some("it holds more than 20000 files (20001)")
+        );
+        assert_eq!(
+            drawn(&log, "Portal.ThemeCreate.Guard.Reason.TooLarge").as_deref(),
+            Some("it is larger than 2.0 GB (2.0 GB)")
+        );
+
+        // Another pick starts a new scan; its answer lifts the block and Create Theme sends the new file.
+        choose(window, &second);
+        assert_eq!(guard_of(window), Some(GuardView::Scanning));
+        assert!(!form(window).read_with(window, |form, _| form.guard_blocks()));
+        draw(window);
+        assert!(matches!(
+            guard_of(window),
+            Some(GuardView::Answer(GuardOutcome::Ready { files: 2, .. }))
+        ));
+        click(window, "create-submit");
+        let sent = requests_of(&requests);
+        let [PortalRequest::CreateTheme(view)] = sent.as_slice() else {
+            panic!("the new pick is created: {sent:?}");
+        };
+        assert_eq!(view.source, second.to_string_lossy());
+
+        // The service's own check refuses a folder the panel let through: its reason is shown and the panel agrees.
+        test_log::start();
+        stage(
+            window,
+            CreateStageView::Failed(CreateFailure::Guard(GuardRefusal::Profile)),
+        );
+        let log = test_log::take();
+        assert!(has(window, "create-failed") && has(window, "create-guard"));
+        assert!(form(window).read_with(window, |form, _| form.guard_blocks()));
+        assert!(
+            drawn(&log, "Portal.ThemeCreate.Guard.Reason.Profile").is_some(),
+            "{log:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn create_guard_drops_an_older_scan_answer(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("web-older");
+        let (first, second) = (scratch.site("First", "a.html"), scratch.site("Second", "b.html"));
+        let (window, link, _requests) = window("EN", cx);
+        open_form_of(window, &link, "create-tile-Web");
+        choose(window, &first);
+        let older = run_of(window);
+        choose(window, &second);
+        let newer = run_of(window);
+        assert_eq!(newer, older + 1, "each pick is a new scan");
+
+        // The answer of the first scan arrives after the second pick: it changes nothing.
+        answer_without_drawing(window, older, GuardOutcome::Refused(GuardRefusal::Drive));
+        assert_eq!(guard_of(window), Some(GuardView::Scanning));
+        draw(window);
+        assert!(matches!(
+            guard_of(window),
+            Some(GuardView::Answer(GuardOutcome::Ready { .. }))
+        ));
+        answer(window, older, GuardOutcome::Refused(GuardRefusal::Drive));
+        assert!(
+            matches!(guard_of(window), Some(GuardView::Answer(GuardOutcome::Ready { .. }))),
+            "the newer answer stays"
+        );
+        assert!(!form(window).read_with(window, |form, _| form.guard_blocks()));
+
+        // Remove File forgets the guard, and an answer that arrives after it is dropped too.
+        click(window, "create-remove-source");
+        assert!(guard_of(window).is_none() && !has(window, "create-guard"));
+        answer(window, newer, GuardOutcome::Refused(GuardRefusal::Drive));
+        assert!(guard_of(window).is_none());
+    }
+
     /// Opens the dialog in the language of `code` on the form and returns the bounds of the parts the RTL test compares.
     fn parts(code: &str, cx: &mut TestAppContext) -> [Bounds<Pixels>; 8] {
         let (window, link, _requests) = window(code, cx);
         open(window, &link);
         let url = bounds(window, "create-tile-Url");
-        // The tiles wrap after three: Url and Video share the first row.
-        let video = bounds(window, "create-tile-Video");
+        // The tiles wrap after three: Url and Web share the first row.
+        let video = bounds(window, "create-tile-Web");
         click(window, "create-tile-Url");
         let parts = [
             url,
@@ -2668,7 +3285,7 @@ mod tests {
     #[gpui_kit::test]
     fn rtl_create_mirrors_tiles_back_counters_and_footer(cx: &mut TestAppContext) {
         let [url, video, back, heading, label, counter, close, submit] = parts("EN", cx);
-        assert!(url.right() <= video.left(), "English: Url, then Video");
+        assert!(url.right() <= video.left(), "English: Url, then Web");
         assert!(back.right() <= heading.left(), "English: Back before the heading");
         assert!(
             label.right() <= counter.left(),
@@ -2745,10 +3362,19 @@ mod tests {
             CreateFailure::Access,
             CreateFailure::Invalid(FieldError::Arguments),
             CreateFailure::Invalid(FieldError::Source),
+            CreateFailure::Guard(GuardRefusal::Drive),
+            CreateFailure::Guard(GuardRefusal::Profile),
+            CreateFailure::Guard(GuardRefusal::Desktop),
+            CreateFailure::Guard(GuardRefusal::Documents),
+            CreateFailure::Guard(GuardRefusal::Downloads),
+            CreateFailure::Guard(GuardRefusal::ProgramFiles),
+            CreateFailure::Guard(GuardRefusal::Windows),
+            CreateFailure::Guard(GuardRefusal::TooLarge { bytes: 2_147_483_649 }),
+            CreateFailure::Guard(GuardRefusal::TooMany { files: 20_001 }),
         ] {
             let line = i18n::tr_with(
                 "Portal.ThemeCreate.Failed",
-                &[("reason", super::reason(failure).as_ref())],
+                &[("reason", super::reason(failure, "A Folder").as_ref())],
             );
             assert!(
                 !line.contains("%{") && !line.contains("Portal.ThemeCreate"),

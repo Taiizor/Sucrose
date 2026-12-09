@@ -335,6 +335,64 @@ fn themes_create_a_video_theme_through_the_service() {
 }
 
 #[test]
+fn themes_create_a_web_theme_through_the_service() {
+    const NAME: &str = "themes_create_a_web_theme_through_the_service";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = service("themes-create-web");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    // A small site in the service's own scratch folder: the folder of the picked page is copied whole.
+    let site = service.dir.join("Hello Site");
+    fs::create_dir_all(site.join("assets")).expect("the site folder");
+    fs::write(site.join("hello.html"), b"<html><body>hello</body></html>").expect("the page");
+    fs::write(site.join("assets").join("hello.js"), b"let hello = 1;").expect("the script");
+
+    let stages = create(
+        &mut portal,
+        create_view(WallpaperType::Web, &site.join("hello.html").to_string_lossy()),
+    );
+
+    let [
+        CreateStageView::Copying,
+        CreateStageView::Preview,
+        CreateStageView::Cover,
+        CreateStageView::Writing,
+        CreateStageView::Done { folder },
+    ] = stages.as_slice()
+    else {
+        panic!("the four stages in order, then Done: {stages:?}");
+    };
+    let theme = service.dir.join("Library").join(folder);
+    let info = read_info(&theme).expect("the created theme parses");
+    assert_eq!(info.kind, WallpaperType::Web);
+    assert_eq!(info.source, "hello.html", "the source is the picked file's name");
+    assert_eq!(
+        fs::read(theme.join("hello.html")).expect("the page"),
+        b"<html><body>hello</body></html>"
+    );
+    assert_eq!(
+        fs::read(theme.join("assets").join("hello.js")).expect("the script"),
+        b"let hello = 1;"
+    );
+    assert_eq!(
+        &fs::read(theme.join("Thumbnail.jpg")).expect("the cover")[..3],
+        &[0xFF, 0xD8, 0xFF]
+    );
+    assert_eq!(&fs::read(theme.join("Preview.gif")).expect("the preview")[..3], b"GIF");
+    // The Use gate of Phase 4 accepts the theme as a Web theme.
+    let selected = check_selected(
+        &service.dir.join("Library"),
+        folder,
+        &app_version(),
+        &[WallpaperType::Web],
+    );
+    assert!(selected.is_ok(), "{selected:?}");
+    let log = wait_for_service_log(&service, &format!("theme created folder={folder} kind=Web"), 10);
+    assert!(log.contains("theme create guard: the folder is ready"), "{log}");
+}
+
+#[test]
 fn themes_create_a_youtube_theme_through_the_service() {
     const NAME: &str = "themes_create_a_youtube_theme_through_the_service";
     if !service_runs(NAME) {
