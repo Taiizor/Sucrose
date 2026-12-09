@@ -214,6 +214,27 @@ mod tests {
     use sucrose_core::theme::WallpaperType;
 
     use super::{DropPlan, SHORTCUT_READ_LIMIT, address_kind, classify, read_shortcut};
+    use crate::i18n::tr;
+
+    /// The three texts of the overlay resolve to the UI-SPEC copy (the other languages follow in 05-52 and 05-53).
+    #[test]
+    fn drop_every_text_resolves() {
+        for (key, text) in [
+            ("Portal.LibraryDrop.Title", "Drop files to add them."),
+            (
+                "Portal.LibraryDrop.Body",
+                "Themes (.zip), GIFs, videos, web pages, applications and links (.url) are accepted.",
+            ),
+            (
+                "Portal.LibraryDrop.Disconnected",
+                "Sucrose can't add themes until it is connected.",
+            ),
+        ] {
+            let drawn = tr(key);
+            assert_ne!(drawn.as_ref(), key, "{key} has no text");
+            assert_eq!(drawn.as_ref(), text, "{key}");
+        }
+    }
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()

@@ -1342,8 +1342,18 @@ impl Render for LibraryView {
             self.bucket = bucket;
             self.request_page(cx);
         }
+        let blocked = self.drops_blocked(window, cx);
+        let layer = self
+            .drop
+            .showing(blocked, cx)
+            .then(|| self.drop.element(self.connected, cx));
         let Some(settings) = self.settings.clone() else {
-            return div().size_full().into_any_element();
+            // Before the service's first answer the page is empty; a drag still gets its line (the service is not connected).
+            return div()
+                .relative()
+                .size_full()
+                .when_some(layer, |page, layer| page.child(layer))
+                .into_any_element();
         };
         let content_width = (f32::from(window.viewport_size().width) - 2.0 * grid::CONTENT_PADDING).max(0.0);
         // While the service prepares a library that shows nothing yet, the skeleton grid and the preparing line stand in for
@@ -1425,11 +1435,6 @@ impl Render for LibraryView {
             });
             pagination::bar(self.page, pages, &self.jump, on_page, on_jump)
         });
-        let blocked = self.drops_blocked(window, cx);
-        let layer = self
-            .drop
-            .showing(blocked, cx)
-            .then(|| self.drop.element(self.connected, cx));
         v_flex()
             .relative()
             .size_full()

@@ -2658,4 +2658,35 @@ mod tests {
             "the file goes to the import"
         );
     }
+
+    /// The overlay's texts are centred in the outline in every direction, and the layout direction is the language's.
+    #[gpui_kit::test]
+    fn rtl_drop_overlay_centres_its_text_and_reads_right_to_left(cx: &mut TestAppContext) {
+        let files = DropFiles::new("rtl");
+        let gif = files.file("a.gif", b"gif");
+        for (code, rtl) in [("EN", false), ("AR", true), ("HE", true)] {
+            let (_app, window, sender) = portal_before_the_welcome(code, cx);
+            assert_eq!(theme::direction().is_rtl(), rtl, "{code}");
+            sender.try_send(LinkEvent::Connected).expect("the link event is taken");
+            draw(window);
+            sender
+                .try_send(welcome("", Vec::new()))
+                .expect("the link event is taken");
+            draw(window);
+            drag_enters(window, std::slice::from_ref(&gif), over_the_library());
+            let outline = bounds_of("drop-outline", window);
+            for part in ["drop-title", "drop-body"] {
+                let text = bounds_of(part, window);
+                assert!(
+                    (f32::from(text.center().x - outline.center().x)).abs() < 1.0,
+                    "{code}: {part} is centred in the outline: {text:?} in {outline:?}"
+                );
+                assert!(
+                    outline.left() <= text.left() && text.right() <= outline.right(),
+                    "{code}: {part} stays inside the outline: {text:?} in {outline:?}"
+                );
+            }
+            drag_leaves(window);
+        }
+    }
 }
