@@ -70,6 +70,77 @@ pub(crate) fn motherboard_payload(info: &MotherboardInfo, state: bool) -> Value 
     })
 }
 
+/// What the Analytic post lists about the computer (legacy `Sucrose.Shared.Space/Helper/User.cs` `GetGraphic`, `GetNetwork`,
+/// `GetProcessor` and `GetNumberOfCores`): the WMI `Name` of every video controller, network adapter and processor, and the core
+/// count of the first processor. A name WMI does not give is `Default` (the legacy fallback text); a list that could not be read
+/// is empty. The values describe the person's computer: they are sent only where the person allowed it and never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceLists {
+    /// `Win32_VideoController` names.
+    pub graphics: Vec<String>,
+    /// `Win32_NetworkAdapter` names.
+    pub networks: Vec<String>,
+    /// `Win32_Processor` names.
+    pub processors: Vec<String>,
+    /// `NumberOfCores` of the first `Win32_Processor` (0 when WMI gives none).
+    pub cores: u64,
+}
+
+/// The text of an unreadable name, as the legacy code writes it (`SMMRG.Default`).
+const UNREADABLE_NAME: &str = "Default";
+
+/// Reads [`DeviceLists`] from WMI now. The caller keeps the result for the run: WMI is slow, so this never belongs on a main loop.
+///
+/// # Errors
+/// [`SysInfoError::Os`] when no list could be read (WMI is unavailable), [`SysInfoError::Unsupported`] on an OS without a
+/// provider. A list that failed while another succeeded is empty, as the legacy code's per-list fallback.
+#[cfg(windows)]
+pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
+    let names = |class: &str| {
+        query::rows(&format!("SELECT Name FROM {class}")).map(|rows| {
+            rows.iter()
+                .map(|row| match query::text(row, "Name") {
+                    name if name.trim().is_empty() => UNREADABLE_NAME.to_owned(),
+                    name => name,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let graphics = names("Win32_VideoController");
+    let networks = names("Win32_NetworkAdapter");
+    let processor_rows = query::rows("SELECT Name, NumberOfCores FROM Win32_Processor");
+    if let (Err(error), Err(_), Err(_)) = (&graphics, &networks, &processor_rows) {
+        return Err(error.clone());
+    }
+    let (processors, cores) = match processor_rows {
+        Ok(rows) => (
+            rows.iter()
+                .map(|row| match query::text(row, "Name") {
+                    name if name.trim().is_empty() => UNREADABLE_NAME.to_owned(),
+                    name => name,
+                })
+                .collect(),
+            rows.first().map_or(0, |row| query::number(row, "NumberOfCores")),
+        ),
+        Err(_) => (Vec::new(), 0),
+    };
+    Ok(DeviceLists {
+        graphics: graphics.unwrap_or_default(),
+        networks: networks.unwrap_or_default(),
+        processors,
+        cores,
+    })
+}
+
+/// Reads [`DeviceLists`]: this OS has no provider.
+///
+/// # Errors
+/// Always [`SysInfoError::Unsupported`].
+#[cfg(not(windows))]
+pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
+    Err(SysInfoError::Unsupported("the device lists"))
+}
+
 /// The Bios group of the legacy default: `State` false and empty texts.
 #[must_use]
 pub fn bios_unavailable() -> Value {
@@ -277,6 +348,25 @@ mod tests {
 
         assert_eq!(value["Name"], "ASUSTeK B550M");
         assert_eq!(value["State"], true);
+    }
+
+    /// Only the shape is checked: the names belong to the person's computer and are never written down.
+    #[test]
+    fn device_lists_name_every_controller_and_the_first_processor_cores() {
+        #[cfg(windows)]
+        {
+            let lists = device_lists().expect("WMI answers");
+
+            assert!(!lists.graphics.is_empty(), "a computer has a video controller");
+            assert!(!lists.networks.is_empty(), "a computer has a network adapter");
+            assert!(!lists.processors.is_empty(), "a computer has a processor");
+            assert!(lists.cores > 0, "the first processor has cores");
+            for name in lists.graphics.iter().chain(&lists.networks).chain(&lists.processors) {
+                assert!(!name.trim().is_empty(), "an unreadable name is Default, never empty");
+            }
+        }
+        #[cfg(not(windows))]
+        assert_eq!(device_lists(), Err(SysInfoError::Unsupported("the device lists")));
     }
 
     #[test]

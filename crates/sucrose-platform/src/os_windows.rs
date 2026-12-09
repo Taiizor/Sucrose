@@ -5,6 +5,7 @@ mod audio_session;
 mod autostart;
 mod awake;
 mod desktop_icons;
+mod device;
 mod display;
 mod elevate;
 mod event_loop;
@@ -74,6 +75,7 @@ use crate::{
 pub use app::AppProcess;
 pub(crate) use audio_session::audio_session_levels;
 pub(crate) use autostart::{autostart_state, disable_autostart, enable_autostart, legacy_entry};
+pub(crate) use device::device_names;
 pub(crate) use display::init_dpi_awareness;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;

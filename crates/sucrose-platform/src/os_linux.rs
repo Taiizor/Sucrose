@@ -6,9 +6,9 @@ pub use crate::unsupported::{
     AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray,
 };
 pub(crate) use crate::unsupported::{
-    allow_set_foreground, autostart_state, cursor_position, disable_autostart, enable_autostart, init_dpi_awareness,
-    legacy_entry, monotonic_ns, press_lands_on_desktop, primary_button, refresh_desktop, run_verb, spawn_detached,
-    userinit_value,
+    allow_set_foreground, autostart_state, cursor_position, device_names, disable_autostart, enable_autostart,
+    init_dpi_awareness, legacy_entry, monotonic_ns, press_lands_on_desktop, primary_button, refresh_desktop, run_verb,
+    spawn_detached, userinit_value,
 };
 
 pub(crate) struct Current;

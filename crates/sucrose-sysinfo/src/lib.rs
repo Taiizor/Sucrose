@@ -41,7 +41,9 @@ pub use power::{
 pub use process_watch::ProcessWatch;
 pub use processor::{ProcessorSampler, processor_unavailable};
 pub use storage::{DiskThroughput, DriveRow, StorageReadings, StorageSampler, storage_snapshot, storage_unavailable};
-pub use wmi_info::{bios_snapshot, bios_unavailable, motherboard_snapshot, motherboard_unavailable};
+pub use wmi_info::{
+    DeviceLists, bios_snapshot, bios_unavailable, device_lists, motherboard_snapshot, motherboard_unavailable,
+};
 
 /// A single-precision figure as a JSON number. The legacy payload holds C# `float` values, which Newtonsoft writes as the
 /// shortest text that reads back as the same float (`12.345678`, not the `f64` expansion of it); a figure that is not

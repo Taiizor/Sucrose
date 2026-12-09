@@ -39,12 +39,12 @@ fn registry_view(arch: Arch) -> REG_SAM_FLAGS {
 }
 
 /// NUL-terminated UTF-16 for a Win32 string argument.
-fn wide(text: &str) -> Vec<u16> {
+pub(super) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Closes a registry key when dropped.
-struct Key(HKEY);
+pub(super) struct Key(pub(super) HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -55,7 +55,7 @@ impl Drop for Key {
 }
 
 /// The type and bytes of the value `name` of `key`; `None` when it is missing or unreadable.
-fn read_value(key: &Key, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+pub(super) fn read_value(key: &Key, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
     let name = wide(name);
     let mut kind = REG_VALUE_TYPE(0);
     let mut bytes = 0_u32;
@@ -101,7 +101,7 @@ fn dword(bytes: &[u8]) -> Option<u32> {
 }
 
 /// The text of a string value: UTF-16 up to the first NUL.
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     let (pairs, _) = bytes.as_chunks::<2>();
     let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());

@@ -596,6 +596,23 @@ pub fn os_build() -> u32 {
     }
 }
 
+/// The product name and the maker of this computer, as the firmware reports them (the SMBIOS strings). Both are personal to
+/// the machine: callers show or send them only where the person allowed it, and never log them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceNames {
+    /// The product name (SMBIOS `SystemProductName`): trimmed, at most 250 characters; `None` when the OS gives none.
+    pub model: Option<String>,
+    /// The maker (SMBIOS `SystemManufacturer`): trimmed, at most 250 characters; `None` when the OS gives none.
+    pub manufacturer: Option<String>,
+}
+
+/// Reads [`DeviceNames`] without WMI (Windows keeps the two strings in the registry, read only); both are `None` where the
+/// OS has no such source (macOS and Linux report none until their phases).
+#[must_use]
+pub fn device_names() -> DeviceNames {
+    imp::device_names()
+}
+
 /// The cursor position in physical pixels on the virtual screen, or `None` where the OS cannot tell (another OS, a locked
 /// session).
 #[must_use]

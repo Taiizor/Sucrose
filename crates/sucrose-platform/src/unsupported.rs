@@ -353,6 +353,11 @@ pub(crate) fn legacy_entry() -> bool {
     false
 }
 
+/// These OSes have no SMBIOS source yet: both names are missing, never guessed.
+pub(crate) fn device_names() -> crate::DeviceNames {
+    crate::DeviceNames::default()
+}
+
 /// There is no Winlogon Userinit value on these OSes.
 pub(crate) fn userinit_value() -> Result<String, crate::userinit::UserinitError> {
     Err(crate::userinit::UserinitError::NotPlainString)
