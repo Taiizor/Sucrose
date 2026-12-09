@@ -5,8 +5,8 @@ current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-54-PLAN.md
 last_updated: "2026-12-09T13:19:45.937Z"
-last_activity: 2026-12-08
-last_activity_desc: Phase 05 execution started
+last_activity: 2026-12-09
+last_activity_desc: Round C (05-38..05-54) executed; next is Round D planning
 state_head: 6eb95516e4a030fc240889e4e057d7664681f372
 progress:
   total_phases: 8
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 05 (M4 — Product features) — EXECUTING
-Plan: 54 of 54
-Status: Executing Round C (themes, 05-38..05-54) one plan at a time on the main tree; Rounds A, B and the gap round 05-34..05-37 are done; phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-08 — `/gsd-execute-phase 5` started Round C (05-38 first)
-Next step: `/gsd-execute-phase 5` runs Round C (05-38..05-54). 05-51 stops for the maintainer's push approval of the gpui-pre-windows crate into Taiizor/gpui-pre; 05-54 is the Round C maintainer checkpoint (about 30 minutes: the two-way C# archive proof, one real upload with approval at the step, the Arabic eye check C9, the Turkish review). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Phase: 05 (M4 — Product features) — IN PROGRESS (Rounds A–C executed; Rounds D–F not planned yet)
+Plan: 54 of 54 planned plans executed
+Status: Round C (themes, 05-38..05-54) executed on 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete (05-54); THEM-05 open under case 2 (G7: two real uploads, both HTTP 200, the first by the maintainer's own Publish click during C3; flagged for /gsd-verify-work); LIB-05 completes in Round D, UI-04 in Round E. Rounds A, B, the gap round 05-34..05-37 and Round C are done; phase verification waits for Round F (05-CONTEXT D-01)
+Last activity: 2026-12-09 — `/gsd-execute-phase 5` ran Round C: 17 plans, the maintainer approved nix 0.32.0 (05-40) and the gpui-pre-windows push (05-51, Taiizor/gpui-pre 9778a594 → 6043e558, D-061), ran the 05-54 checkpoint; orchestrator fixes 345455b4 (05-47 keeps unknown Localization entries), 34e80fee (test Portal skips Memory reports), a57fc1e9 (CI makes the tone fixture; Windows CI legs were red since 05-45); every workspace gate green (last: 3651 passed, 0 failed)
+Next step: `/gsd-plan-phase 5` plans Round D (cycling; LIB-05 completes there). Before that, optionally `/gsd-verify-work 5` for THEM-05 (two real uploads, the maintainer deletes both on the server) and the Round C open observations in 05-54-SUMMARY. The maintainer pushes develop-rust (CI fix a57fc1e9 turns the Windows legs green). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
