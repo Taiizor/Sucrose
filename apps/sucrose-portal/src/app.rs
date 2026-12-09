@@ -958,7 +958,14 @@ impl PortalApp {
                 }
                 // The answers name the cache files the store page reads (STOR-02); the page decides what they mean.
                 PortalEvent::StoreIndex(view) => {
-                    self.store.update(cx, |store, cx| store.on_index(&view, cx));
+                    // An open Theme Sharing dialog that asked for the index reads its categories from it; the store page, which was
+                    // not asked, takes the answer only when it is on screen.
+                    let for_share = self
+                        .library
+                        .update(cx, |library, cx| library.on_store_index(&view, window, cx));
+                    if !for_share || self.store.read(cx).shown() {
+                        self.store.update(cx, |store, cx| store.on_index(&view, cx));
+                    }
                 }
                 PortalEvent::StoreCard { card, ready } => {
                     self.store.update(cx, |store, cx| store.on_card(&card, ready, cx));
@@ -1000,8 +1007,12 @@ impl PortalApp {
                     let library = self.library.clone();
                     library.update(cx, |library, cx| library.on_export_result(&folder, outcome, window, cx));
                 }
-                // The stages of a publish (THEM-05): nothing in the Portal sends PublishTheme yet, so they are only logged.
-                PortalEvent::Publish(stage) => tracing::debug!(?stage, "the service sent a publish stage"),
+                // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
+                PortalEvent::Publish(stage) => {
+                    tracing::debug!(?stage, "the service sent a publish stage");
+                    self.library
+                        .update(cx, |library, cx| library.on_publish(stage, window, cx));
+                }
                 // The stages of a create go to the Create Theme dialog; a theme that is in the library shows as a card.
                 PortalEvent::CreateProgress(stage) => {
                     if create::on_stage(stage, window, cx) {

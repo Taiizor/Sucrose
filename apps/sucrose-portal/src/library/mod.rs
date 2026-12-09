@@ -34,8 +34,8 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::portal::{
-    DeleteOutcome, EngineReportView, ExportOutcome, MaintainReport, PortalRequest, PortalSettings, RuntimeState,
-    UseOutcome,
+    DeleteOutcome, EngineReportView, ExportOutcome, MaintainReport, PortalRequest, PortalSettings, PublishStageView,
+    RuntimeState, StoreIndexView, UseOutcome,
 };
 
 use card::{CardData, Thumb};
@@ -420,9 +420,16 @@ impl LibraryView {
             self.preparing = false;
             // An export that was on its way is lost with the connection: the dialog's button is free again.
             self.exporting.clear();
-            if let Some((_, dialog)) = &self.share_dialog {
-                dialog.update(cx, |view, cx| view.set_exporting(false, cx)).ok();
-            }
+        }
+        if let Some((_, dialog)) = &self.share_dialog {
+            dialog
+                .update(cx, |view, cx| {
+                    if !connected {
+                        view.set_exporting(false, cx);
+                    }
+                    view.set_connected(connected, cx);
+                })
+                .ok();
         }
         cx.notify();
     }
@@ -485,9 +492,16 @@ impl LibraryView {
         let data = ReviewData::from_theme(theme, &applied_locale());
         let thumbnail = self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket));
         let (this, asked_folder, title) = (cx.weak_entity(), folder.to_owned(), data.title.clone());
+        let setup = review::PublishSetup {
+            link: self.link.clone(),
+            layout: sucrose_store::CacheLayout::new(&sucrose_core::paths::cache_dir().unwrap_or_default()),
+            connected: self.connected,
+            folder: folder.to_owned(),
+        };
         let view = review::open_share(
             data,
             thumbnail,
+            setup,
             move |destination, window, cx| {
                 this.update(cx, |view, cx| {
                     view.export_theme(&asked_folder, &title, destination, window, cx);
@@ -498,6 +512,26 @@ impl LibraryView {
             cx,
         );
         self.share_dialog = Some((folder.to_owned(), view.downgrade()));
+    }
+
+    /// The service answered a `StoreRefresh`: the open Theme Sharing dialog, when it waits for the store index, reads its categories.
+    /// Returns whether the dialog was waiting, so the app does not hand an answer nobody on the store page asked for to that page.
+    pub fn on_store_index(&mut self, view: &StoreIndexView, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, dialog)) = &self.share_dialog else {
+            return false;
+        };
+        dialog
+            .update(cx, |dialog, cx| dialog.on_index(view, window, cx))
+            .unwrap_or(false)
+    }
+
+    /// The service reported a stage of a publish: the open Theme Sharing dialog follows it.
+    pub fn on_publish(&mut self, stage: PublishStageView, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, dialog)) = &self.share_dialog {
+            dialog
+                .update(cx, |dialog, cx| dialog.on_publish(stage, window, cx))
+                .ok();
+        }
     }
 
     /// The person chose where the archive of the theme in `folder` (whose title is `title`) goes: asks the service to write it.

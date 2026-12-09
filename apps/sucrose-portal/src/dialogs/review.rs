@@ -11,7 +11,14 @@
 //! thumbnail, the title and the description, one line each) and the Export Theme section. Export Theme asks the native save dialog
 //! for a path (it starts in the Desktop folder, with the name `<title>.zip`) and hands the chosen path to the library, which asks the
 //! service to write the archive; a theme that carries `SucrosePremium.json` shows the legacy Export Warning instead and asks for
-//! nothing. The dialog writes no file itself. The Publish in Store section joins with the plan that backs it.
+//! nothing. The dialog writes no file itself.
+//!
+//! The Publish in Store section (THEM-05) lists the store's categories (read from the index the service keeps in `Cache/Store`, which
+//! the dialog asks the service to refresh when it opens; a Skeleton stands where the select goes until they are there) and sends
+//! `PublishTheme` only when Publish Theme is pressed. A theme installed from the store or the premium store shows the legacy
+//! Publishing Warning and asks for nothing. While the service publishes, a status area with the legacy lines, an 8 px bar and its percent
+//! replaces the button row; Stop Upload is the only enabled control, and Escape and Close are blocked until the publish ends or is
+//! stopped. Without the store (no connection to the service or to the host) the select is empty and Publish Theme is disabled.
 //!
 //! The Delete Theme confirmation (THEM-03, D-27) is the same body with the consequence paragraph above the thumbnail row: [`open_delete`]
 //! opens it with Keep Theme (which holds the focus) and Move to the bin (destructive); while the theme plays the second button
@@ -27,8 +34,10 @@ use std::{
 };
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    progress::Progress,
+    select::Select,
     skeleton::Skeleton,
     v_flex,
 };
@@ -36,16 +45,25 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::{
     author::{PREMIUM_FILE, file_name_for},
+    collation::Collation,
     guard::{KnownFolder, KnownFolders},
     library::{self, LibraryTheme},
+    store_marker::STORE_MARKER,
     theme::WallpaperType,
 };
+use sucrose_ipc::portal::{PortalRequest, PublishStageView, StoreIndexSource, StoreIndexView, StoreStageView};
+use sucrose_store::{CacheLayout, IndexKind, StoreError, StoreIndex};
 
 use super::{ABOUT_WIDTH, DIALOG_WIDTH, body, close_footer, footer, open_link, report::is_mail};
 use crate::{
-    i18n::{tr, tr_with},
+    i18n::{applied_locale, tr, tr_with},
+    ipc::ServiceLink,
     library::bin_name,
-    settings::wallpaper::type_label_key,
+    settings::{
+        row::{Choice, ChoiceSelect, choice_select, set_choices},
+        wallpaper::type_label_key,
+    },
+    store::category_name,
     theme::{self, Mirror as _, own_direction, own_direction_tooltip},
 };
 
@@ -615,12 +633,154 @@ pub struct ShareView {
     asking: bool,
     /// Whether the service has the request and has not answered yet.
     exporting: bool,
+    /// The way to the service, for the store index and for the publish.
+    link: ServiceLink,
+    /// The service's store cache, where the index file is read from.
+    layout: CacheLayout,
+    /// The theme's folder name in the library, which `PublishTheme` names.
+    folder: String,
+    /// Whether the Portal is connected to the service.
+    connected: bool,
+    /// What the category select shows.
+    categories_state: Categories,
+    /// The categories of the store, by their key.
+    categories: ChoiceSelect<String>,
+    /// The index file is being read: a second answer of the service is not read again.
+    reading: bool,
+    /// Counts the reads of the index, so a read that is overtaken by a newer one is dropped.
+    index_generation: u64,
+    /// Where the publish is.
+    publish: Publish,
+}
+
+/// What the Publish in Store section needs of the Portal: the way to the service, the service's store cache, whether the service is
+/// there and the name of the theme's folder.
+pub struct PublishSetup {
+    /// The way to the service.
+    pub link: ServiceLink,
+    /// The store cache the service fills.
+    pub layout: CacheLayout,
+    /// Whether the Portal is connected to the service now.
+    pub connected: bool,
+    /// The theme's folder name in the library (never a path).
+    pub folder: String,
+}
+
+/// What the category select shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Categories {
+    /// The service was asked for the index; a Skeleton stands in.
+    Loading,
+    /// There is no store to list: the service or the host cannot be reached, or the index cannot be read. The select is empty.
+    Offline,
+    /// The categories are listed and the first is chosen.
+    Ready,
+}
+
+/// Where the publish of this dialog is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Publish {
+    /// Nothing runs; Publish Theme can be pressed.
+    Idle,
+    /// Publish Theme was pressed and the theme is checked for a store mark (a moment).
+    Asking,
+    /// The service publishes; `stopping` is set once Stop Upload was pressed.
+    Running { stage: PublishStageView, stopping: bool },
+    /// The publish ended with this stage; its line stays above the button row.
+    Ended(PublishStageView),
+}
+
+/// The most megabytes of an archive the store takes, as the legacy line names it.
+const PUBLISH_LIMIT_MB: &str = "90";
+
+/// The text of a stage of the publish: the legacy line of that step. A stop and a blocked theme have none (the stop clears the area,
+/// the block opens a dialog).
+fn stage_line(stage: &PublishStageView) -> Option<SharedString> {
+    use PublishStageView as Stage;
+    match stage {
+        Stage::Preparing => Some(tr("Portal.ThemeShare.ThemePublish.Preparing")),
+        Stage::Checking => Some(tr("Portal.ThemeShare.ThemePublish.Limit")),
+        Stage::Compressing => Some(tr("Portal.ThemeShare.ThemePublish.Compress")),
+        Stage::Measuring => Some(tr("Portal.ThemeShare.ThemePublish.Size")),
+        Stage::Verifying => Some(tr("Portal.ThemeShare.ThemePublish.Check")),
+        Stage::Uploading { .. } => Some(tr("Portal.ThemeShare.ThemePublish.Upload.Start")),
+        Stage::Done => Some(tr("Portal.ThemeShare.ThemePublish.Upload.Succeded")),
+        Stage::LimitReached => Some(tr("Portal.ThemeShare.ThemePublish.Limit.Exceeded")),
+        Stage::Offline => Some(tr("Portal.ThemeShare.Offline")),
+        Stage::CheckFailed => Some(tr("Portal.ThemeShare.ThemePublish.Limit.Error")),
+        Stage::CompressFailed => Some(tr("Portal.ThemeShare.ThemePublish.Compress.Error")),
+        Stage::TooLarge => Some(tr_with(
+            "Portal.ThemeShare.ThemePublish.Size.Exceeded",
+            &[("size", PUBLISH_LIMIT_MB)],
+        )),
+        Stage::VerifyFailed(_) => Some(tr("Portal.ThemeShare.ThemePublish.Check.Error")),
+        Stage::Failed { status: Some(status) } => Some(tr_with(
+            "Portal.ThemeShare.ThemePublish.Upload.Errored",
+            &[("status", &status.to_string())],
+        )),
+        Stage::Failed { status: None } => Some(tr("Portal.ThemeShare.ThemePublish.Upload.Error")),
+        Stage::Cancelled | Stage::Blocked { .. } => None,
+    }
+}
+
+/// Whether an ended stage is an error that ends with the next-step sentence (the legacy lines of a failure; a refusal for the limit or
+/// a missing connection says what to do itself).
+fn ends_with_next_step(stage: &PublishStageView) -> bool {
+    matches!(
+        stage,
+        PublishStageView::CheckFailed
+            | PublishStageView::CompressFailed
+            | PublishStageView::TooLarge
+            | PublishStageView::VerifyFailed(_)
+            | PublishStageView::Failed { .. }
+    )
+}
+
+/// The legacy Publishing Warning: a theme installed from the store or from the premium store is not published. The Portal shows it
+/// before it asks the service, and when the service refuses the theme itself.
+pub fn open_publish_blocked(premium: bool, window: &mut Window, cx: &mut App) {
+    let (title, message, close) = if premium {
+        (
+            tr("Portal.ThemeShare.ThemePublish.Premium.Title"),
+            tr("Portal.ThemeShare.ThemePublish.Premium.Message"),
+            tr("Portal.ThemeShare.ThemePublish.Premium.Close"),
+        )
+    } else {
+        (
+            tr("Portal.ThemeShare.ThemePublish.Already.Title"),
+            tr("Portal.ThemeShare.ThemePublish.Already.Message"),
+            tr("Portal.ThemeShare.ThemePublish.Already.Close"),
+        )
+    };
+    window.open_dialog(cx, move |dialog, window, _cx| {
+        dialog
+            .title(title.clone())
+            .w(px(DIALOG_WIDTH))
+            .child(body(
+                window,
+                [div()
+                    .debug_selector(|| "share-publish-warning".to_string())
+                    .text_sm()
+                    .text_start()
+                    .child(message.clone())
+                    .into_any_element()],
+            ))
+            .footer(
+                footer().child(
+                    Button::new("publish-warning-close")
+                        .debug_selector(|| "publish-warning-close".to_string())
+                        .primary()
+                        .label(close.clone())
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
+    });
 }
 
 impl ShareView {
     /// Whether Export Theme is disabled: a path is being chosen or the service has not answered.
     fn busy(&self) -> bool {
-        self.asking || self.exporting
+        self.asking || self.exporting || self.publishing()
     }
 
     /// The library tells the dialog that the service took the request (`true`) or answered it (`false`).
@@ -690,12 +850,441 @@ impl ShareView {
     }
 }
 
+impl ShareView {
+    /// Whether the dialog cannot be closed: the theme is being checked for a store mark, or the service publishes.
+    pub fn publishing(&self) -> bool {
+        matches!(self.publish, Publish::Asking | Publish::Running { .. })
+    }
+
+    /// Asks the service for the store index (it reads the cache unless that is stale) so the categories can be listed; without a
+    /// connection there is no store to list.
+    fn request_index(&mut self) {
+        if self.connected {
+            self.categories_state = Categories::Loading;
+            self.link.send(PortalRequest::StoreRefresh);
+        } else {
+            self.categories_state = Categories::Offline;
+        }
+    }
+
+    /// The service answered a `StoreRefresh`: the categories are read from the index file it names, off the UI thread. Returns whether
+    /// the dialog was waiting for the answer (the caller then does not hand the answer to the store page, which was not asked).
+    pub fn on_index(&mut self, view: &StoreIndexView, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.categories_state != Categories::Loading || self.reading {
+            return false;
+        }
+        match (view.stage, view.source) {
+            (StoreStageView::Full, Some(source)) => {
+                let kind = match source {
+                    StoreIndexSource::Store => IndexKind::Store,
+                    StoreIndexSource::Pattern => IndexKind::Pattern,
+                };
+                let path = self.layout.index_file(kind);
+                let parsed = cx
+                    .background_executor()
+                    .spawn(async move { sucrose_store::read_index(&path) });
+                self.reading = true;
+                self.index_generation += 1;
+                let generation = self.index_generation;
+                let this = cx.weak_entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = parsed.await;
+                        cx.update(|window, cx| {
+                            this.update(cx, |this, cx| this.set_categories(generation, result, window, cx))
+                                .ok();
+                        })
+                        .ok();
+                    })
+                    .detach();
+            }
+            _ => {
+                self.categories_state = Categories::Offline;
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    /// The index is read: its categories are listed in the alphabetical order of the language of the texts (D-057), by the names the
+    /// store page shows, and the first is chosen (as the legacy dialog did). An index that cannot be read, or has no category, is no store.
+    fn set_categories(
+        &mut self,
+        generation: u64,
+        result: Result<StoreIndex, StoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.index_generation {
+            return;
+        }
+        self.reading = false;
+        let rows = match result {
+            Ok(index) if !index.categories.is_empty() => {
+                let collation = Collation::new(&applied_locale());
+                let mut rows: Vec<(String, Choice<String>)> = index
+                    .categories
+                    .iter()
+                    .map(|category| {
+                        let (name, plain) = category_name(&category.key);
+                        (plain, Choice::new(category.key.clone(), name))
+                    })
+                    .collect();
+                // `sort_by` is stable, so equal names keep the order of the index.
+                rows.sort_by(|a, b| collation.compare(&a.0, &b.0));
+                Some(rows.into_iter().map(|(_, choice)| choice).collect::<Vec<_>>())
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(%error, "the store index could not be read for publishing");
+                None
+            }
+        };
+        match rows {
+            Some(items) => {
+                set_choices(&self.categories, items, window, cx);
+                self.categories.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                });
+                self.categories_state = Categories::Ready;
+            }
+            None => self.categories_state = Categories::Offline,
+        }
+        cx.notify();
+    }
+
+    /// The connection to the service came up or went down. A publish that was on its way is lost with the connection (the dialog can be
+    /// closed again); a dialog that has no store asks again when the service is back.
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        if self.connected == connected {
+            return;
+        }
+        self.connected = connected;
+        if connected {
+            if self.categories_state == Categories::Offline {
+                self.request_index();
+            }
+        } else {
+            self.reading = false;
+            self.index_generation += 1;
+            if self.categories_state == Categories::Loading {
+                self.categories_state = Categories::Offline;
+            }
+            if self.publishing() {
+                self.publish = Publish::Idle;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The category the select shows, when it lists any.
+    fn chosen_category(&self, cx: &App) -> Option<String> {
+        if self.categories_state != Categories::Ready {
+            return None;
+        }
+        self.categories.read(cx).selected_value().cloned()
+    }
+
+    /// Whether Publish Theme can be pressed: the service is there, the store is listed and nothing runs.
+    fn can_publish(&self, cx: &App) -> bool {
+        self.connected
+            && self.chosen_category(cx).is_some()
+            && matches!(self.publish, Publish::Idle | Publish::Ended(_))
+    }
+
+    /// Publish Theme was pressed: a theme with a store or premium mark shows the legacy Publishing Warning and asks for nothing; any
+    /// other is handed to the service, which runs the steps. The marks are looked for off the UI thread.
+    fn publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_publish(cx) {
+            return;
+        }
+        let Some(category) = self.chosen_category(cx) else {
+            return;
+        };
+        self.publish = Publish::Asking;
+        cx.notify();
+        let dir = self.data.dir.clone();
+        let marks = cx.background_executor().spawn(async move {
+            if dir.join(STORE_MARKER).exists() {
+                Some(false)
+            } else if dir.join(PREMIUM_FILE).exists() {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        let (link, folder, this) = (self.link.clone(), self.folder.clone(), cx.weak_entity());
+        window
+            .spawn(cx, async move |cx| {
+                let blocked = marks.await;
+                cx.update(|window, cx| {
+                    this.update(cx, |this, cx| {
+                        // The connection may have gone while the marks were looked for: then nothing is sent.
+                        if this.publish == Publish::Asking {
+                            if blocked.is_none() && this.connected {
+                                tracing::debug!("publish requested");
+                                link.send(PortalRequest::PublishTheme { folder, category });
+                                this.publish = Publish::Running {
+                                    stage: PublishStageView::Preparing,
+                                    stopping: false,
+                                };
+                            } else {
+                                this.publish = Publish::Idle;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                    if let Some(premium) = blocked {
+                        open_publish_blocked(premium, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+    }
+
+    /// Stop Upload was pressed: the service stops the publish at its next check and answers Cancelled.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Publish::Running { stage, stopping: false } = &self.publish {
+            self.publish = Publish::Running {
+                stage: stage.clone(),
+                stopping: true,
+            };
+            self.link.send(PortalRequest::CancelPublish);
+            cx.notify();
+        }
+    }
+
+    /// The service reported a stage of the publish. A stage that this dialog did not ask for (nothing was pressed here) is ignored.
+    pub fn on_publish(&mut self, stage: PublishStageView, window: &mut Window, cx: &mut Context<Self>) {
+        use PublishStageView as Stage;
+        if !self.publishing() {
+            return;
+        }
+        let stopping = matches!(self.publish, Publish::Running { stopping: true, .. });
+        match stage {
+            Stage::Blocked { premium } => {
+                self.publish = Publish::Idle;
+                open_publish_blocked(premium, window, cx);
+            }
+            Stage::Cancelled => self.publish = Publish::Idle,
+            Stage::Preparing
+            | Stage::Checking
+            | Stage::Compressing
+            | Stage::Measuring
+            | Stage::Verifying
+            | Stage::Uploading { .. } => self.publish = Publish::Running { stage, stopping },
+            ended => self.publish = Publish::Ended(ended),
+        }
+        cx.notify();
+    }
+
+    /// The Publish in Store section: its heading, the category select, the consequence line, and the button row or the status area.
+    fn publish_section(
+        &self,
+        secondary: Hsla,
+        muted: Hsla,
+        danger: Hsla,
+        success: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let publishing = self.publishing();
+        let category: AnyElement = match self.categories_state {
+            Categories::Loading => div()
+                .debug_selector(|| "share-category-skeleton".to_string())
+                .w_full()
+                .child(Skeleton::new().h(px(32.)).w_full().rounded(px(6.)))
+                .into_any_element(),
+            Categories::Offline | Categories::Ready => div()
+                .debug_selector(|| "share-category".to_string())
+                .w_full()
+                .child(
+                    Select::new(&self.categories).disabled(publishing || self.categories_state == Categories::Offline),
+                )
+                .into_any_element(),
+        };
+        let consequence = div()
+            .debug_selector(|| "share-publish-consequence".to_string())
+            .w_full()
+            .text_xs()
+            .text_color(muted)
+            .text_start()
+            .child(tr("Portal.ThemeShare.Consequence"));
+        let offline = (self.categories_state == Categories::Offline).then(|| {
+            div()
+                .debug_selector(|| "share-publish-offline".to_string())
+                .w_full()
+                .text_sm()
+                .text_color(danger)
+                .text_start()
+                .child(tr("Portal.ThemeShare.Offline"))
+        });
+        let ended = match &self.publish {
+            Publish::Ended(stage) => stage_line(stage).map(|line| {
+                let color = if *stage == PublishStageView::Done {
+                    success
+                } else {
+                    danger
+                };
+                v_flex()
+                    .debug_selector(|| "share-publish-result".to_string())
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .debug_selector(|| "share-publish-state".to_string())
+                            .w_full()
+                            .text_sm()
+                            .text_color(color)
+                            .text_start()
+                            .child(line),
+                    )
+                    .when(ends_with_next_step(stage), |column| {
+                        column.child(
+                            div()
+                                .debug_selector(|| "share-publish-next".to_string())
+                                .w_full()
+                                .text_sm()
+                                .text_color(muted)
+                                .text_start()
+                                .child(tr("Portal.ThemeShare.NextStep")),
+                        )
+                    })
+            }),
+            _ => None,
+        };
+        let controls = match &self.publish {
+            Publish::Asking => self.status_area(&PublishStageView::Preparing, true, muted, cx),
+            Publish::Running { stage, stopping } => self.status_area(stage, *stopping, muted, cx),
+            Publish::Idle | Publish::Ended(_) => {
+                gpui_kit::base::LogicalStyledExt::justify_flex_end(theme::row().w_full())
+                    .child(
+                        Button::new("share-publish")
+                            .debug_selector(|| "share-publish".to_string())
+                            .label(tr("Portal.ThemeShare.ThemePublish.Publish"))
+                            .disabled(!self.can_publish(cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.publish(window, cx))),
+                    )
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .debug_selector(|| "share-publish-section".to_string())
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded(px(8.))
+            .bg(secondary)
+            .child(
+                div()
+                    .debug_selector(|| "share-publish-heading".to_string())
+                    .w_full()
+                    .text_sm()
+                    .font_semibold()
+                    .text_start()
+                    .child(tr("Portal.ThemeShare.ThemePublish")),
+            )
+            .child(category)
+            .children(offline)
+            .child(consequence)
+            .children(ended)
+            .child(controls)
+    }
+
+    /// The status area that replaces the button row while the publish runs: the line of the step, the 8 px bar (with its percent while
+    /// the archive goes up) and Stop Upload, which is the only enabled control.
+    fn status_area(&self, stage: &PublishStageView, stopping: bool, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let percent = match stage {
+            PublishStageView::Uploading { percent } => Some(*percent),
+            _ => None,
+        };
+        let stoppable = matches!(self.publish, Publish::Running { .. }) && !stopping;
+        v_flex()
+            .debug_selector(|| "share-publish-status".to_string())
+            .w_full()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "share-publish-state".to_string())
+                    .w_full()
+                    .text_sm()
+                    .text_color(muted)
+                    .text_start()
+                    .whitespace_normal()
+                    .child(stage_line(stage).unwrap_or_default()),
+            )
+            .child(
+                div().debug_selector(|| "share-publish-bar".to_string()).w_full().child(
+                    Progress::new("share-publish-bar")
+                        .h(px(8.))
+                        .loading(percent.is_none())
+                        .value(f32::from(percent.unwrap_or(0))),
+                ),
+            )
+            .children(percent.map(|percent| {
+                div()
+                    .debug_selector(|| "share-publish-percent".to_string())
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("{percent}%"))
+            }))
+            .child(
+                gpui_kit::base::LogicalStyledExt::justify_flex_end(theme::row().w_full()).child(
+                    Button::new("share-publish-stop")
+                        .debug_selector(|| "share-publish-stop".to_string())
+                        .outline()
+                        .label(tr("Portal.ThemeShare.Stop"))
+                        .disabled(!stoppable)
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+/// The footer of the Theme Sharing dialog: Close, which cannot be pressed while the theme is published. It follows the view.
+pub struct ShareFooter {
+    view: Entity<ShareView>,
+    _observation: Subscription,
+}
+
+impl ShareFooter {
+    fn new(view: Entity<ShareView>, cx: &mut Context<Self>) -> Self {
+        let observation = cx.observe(&view, |_, _, cx| cx.notify());
+        Self {
+            view,
+            _observation: observation,
+        }
+    }
+}
+
+impl Render for ShareFooter {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let publishing = self.view.read(cx).publishing();
+        let view = self.view.clone();
+        footer().child(
+            Button::new("dialog-close")
+                .debug_selector(|| "share-close".to_string())
+                .primary()
+                .label(tr("Portal.ThemeShare.Close"))
+                .disabled(publishing)
+                .on_click(move |_, window, cx| {
+                    if !view.read(cx).publishing() {
+                        window.close_dialog(cx);
+                    }
+                }),
+        )
+    }
+}
+
 impl Render for ShareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, secondary) = {
+        let (muted, secondary, danger, success) = {
             let colors = cx.theme();
-            (colors.muted_foreground, colors.secondary)
+            (colors.muted_foreground, colors.secondary, colors.danger, colors.success)
         };
+        let publish = self.publish_section(secondary, muted, danger, success, cx);
         let data = &self.data;
         let thumbnail = {
             let frame = div()
@@ -766,42 +1355,76 @@ impl Render for ShareView {
                         .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
                 ),
             );
-        body(window, [header.into_any_element(), export.into_any_element()])
+        body(
+            window,
+            [
+                header.into_any_element(),
+                export.into_any_element(),
+                publish.into_any_element(),
+            ],
+        )
     }
 }
 
 /// Opens the Theme Sharing dialog of `data`; `thumbnail` is the decoded cover the library already holds, when it still does.
-/// `on_export` runs with the absolute path the person chose in the save dialog. The returned view is the dialog's body: the library
+/// `setup` is what the Publish in Store section needs (opening the dialog asks the service for the store index). `on_export` runs with
+/// the absolute path the person chose in the save dialog. The returned view is the dialog's body: the library
 /// tells it when the service took the request and when it answered.
 pub fn open_share(
     data: ReviewData,
     thumbnail: Option<Arc<RenderImage>>,
+    setup: PublishSetup,
     on_export: impl Fn(String, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ShareView> {
-    let view = cx.new(|_| ShareView {
-        data,
-        thumbnail,
-        on_export: Rc::new(on_export),
-        asking: false,
-        exporting: false,
+    let view = cx.new(|cx| {
+        let categories = choice_select(Vec::<Choice<String>>::new(), None, window, cx);
+        let mut view = ShareView {
+            data,
+            thumbnail,
+            on_export: Rc::new(on_export),
+            asking: false,
+            exporting: false,
+            link: setup.link,
+            layout: setup.layout,
+            folder: setup.folder,
+            connected: setup.connected,
+            categories_state: Categories::Loading,
+            categories,
+            reading: false,
+            index_generation: 0,
+            publish: Publish::Idle,
+        };
+        view.request_index();
+        view
     });
+    let footer_entity = cx.new(|cx| ShareFooter::new(view.clone(), cx));
     let shown = view.clone();
     window.open_dialog(cx, move |dialog, _, _cx| {
+        let guard = view.clone();
         dialog
             .title(tr("Portal.ThemeShare.Title"))
             .w(px(ABOUT_WIDTH))
+            // Escape and a click outside close the dialog unless the theme is being published.
+            .on_cancel(move |_, _, cx| !guard.read(cx).publishing())
             .child(view.clone())
-            .footer(close_footer(tr("Portal.ThemeShare.Close")))
+            .footer(footer_entity.clone())
     });
     shown
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs, path::PathBuf, rc::Rc, time::Duration};
+    use std::{
+        cell::Cell,
+        fs,
+        path::{Path, PathBuf},
+        rc::Rc,
+        time::Duration,
+    };
 
+    use crossbeam_channel::Receiver;
     use gpui_kit::{
         AppContext as _, Bounds, Context, Entity, FocusHandle, Modifiers, Pixels, Render, TestAppContext,
         VisualTestContext, Window, base::Root, div, px, size,
@@ -813,13 +1436,20 @@ mod tests {
         theme::{SucroseInfo, WallpaperType},
         version::LegacyVersion,
     };
+    use sucrose_ipc::portal::{PortalRequest, PublishStageView, StoreIndexSource, StoreIndexView, StoreStageView};
+    use sucrose_store::{CacheLayout, IndexKind};
 
     use super::{
-        DASH, ReviewData, ReviewView, ShareView, Size, consequence_text, contact_target, export_file_name,
-        export_start_folder, open_delete_focusing, open_review, open_review_focusing, open_share, size_text,
-        tags_shown,
+        DASH, PublishSetup, ReviewData, ReviewView, ShareView, Size, consequence_text, contact_target,
+        export_file_name, export_start_folder, open_delete_focusing, open_review, open_review_focusing, open_share,
+        size_text, tags_shown,
     };
-    use crate::{i18n, library::bin_name, theme};
+    use crate::{
+        i18n::{self, test_log},
+        ipc::ServiceLink,
+        library::bin_name,
+        theme,
+    };
 
     /// A theme as the scan reads it.
     fn library_theme(dir: PathBuf, contact: &str, tags: Option<Vec<String>>) -> LibraryTheme {
@@ -1439,12 +2069,31 @@ mod tests {
     /// The paths the Theme Sharing dialog handed on.
     type Chosen = Rc<std::cell::RefCell<Vec<String>>>;
 
-    /// A window in the language of `code` with the Theme Sharing dialog of `data` open.
+    /// A window in the language of `code` with the Theme Sharing dialog of `data` open; the service is connected and has no store index.
     fn share_window<'a>(
         cx: &'a mut TestAppContext,
         code: &str,
         data: ReviewData,
     ) -> (Entity<ShareView>, Chosen, &'a mut VisualTestContext) {
+        let (view, chosen, _requests, window) =
+            share_window_with(cx, code, data, CacheLayout::new(Path::new("")), true);
+        (view, chosen, window)
+    }
+
+    /// A window in the language of `code` with the Theme Sharing dialog of `data` open over the store cache `layout`; `connected` says
+    /// whether the service is there. The requests the dialog sends are returned.
+    fn share_window_with<'a>(
+        cx: &'a mut TestAppContext,
+        code: &str,
+        data: ReviewData,
+        layout: CacheLayout,
+        connected: bool,
+    ) -> (
+        Entity<ShareView>,
+        Chosen,
+        Receiver<PortalRequest>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(gpui_kit::init);
         cx.update(theme::install);
         cx.update(|cx| {
@@ -1461,10 +2110,25 @@ mod tests {
         window.simulate_resize(size(px(900.), px(900.)));
         let chosen: Chosen = Rc::default();
         let sink = Rc::clone(&chosen);
-        let view = window
-            .update(|window, cx| open_share(data, None, move |path, _, _| sink.borrow_mut().push(path), window, cx));
+        let (link, requests) = ServiceLink::recording();
+        let setup = PublishSetup {
+            link,
+            layout,
+            connected,
+            folder: "Rain".to_owned(),
+        };
+        let view = window.update(|window, cx| {
+            open_share(
+                data,
+                None,
+                setup,
+                move |path, _, _| sink.borrow_mut().push(path),
+                window,
+                cx,
+            )
+        });
         draw(window);
-        (view, chosen, window)
+        (view, chosen, requests, window)
     }
 
     #[test]
@@ -1651,5 +2315,575 @@ mod tests {
         for key in keys {
             assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
         }
+    }
+
+    /// The store cache of a scratch folder with an index of `categories` (in this order, one wallpaper each).
+    fn fixture_layout(scratch: &Scratch, categories: &[&str]) -> CacheLayout {
+        let layout = CacheLayout::new(&scratch.0.join("Cache"));
+        fs::create_dir_all(layout.store_dir()).expect("the cache folder");
+        let entries: Vec<String> = categories
+            .iter()
+            .map(|category| {
+                format!(
+                    "\"{category}\": {{\"Wallpapers\": {{\"AbCdEfGhIjKlMnOpQrStUvWxY\": {{\"Live\": \"l.gif\", \"Cover\": \"c.jpg\", \"Source\": \"{category}\"}}}}}}"
+                )
+            })
+            .collect();
+        fs::write(
+            layout.index_file(IndexKind::Store),
+            format!("{{\"Categories\": {{{}}}}}", entries.join(", ")),
+        )
+        .expect("the index");
+        layout
+    }
+
+    /// The service answers the dialog's `StoreRefresh`.
+    fn answer_index(
+        window: &mut VisualTestContext,
+        view: &Entity<ShareView>,
+        stage: StoreStageView,
+        source: Option<StoreIndexSource>,
+    ) -> bool {
+        let consumed = window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.on_index(&StoreIndexView { stage, source }, window, cx)
+            })
+        });
+        window.run_until_parked();
+        draw(window);
+        consumed
+    }
+
+    /// The service reports a stage of the publish.
+    fn stage(window: &mut VisualTestContext, view: &Entity<ShareView>, stage: PublishStageView) {
+        window.update(|window, cx| view.update(cx, |view, cx| view.on_publish(stage, window, cx)));
+        draw(window);
+    }
+
+    fn sent(requests: &Receiver<PortalRequest>) -> Vec<PortalRequest> {
+        requests.try_iter().collect()
+    }
+
+    fn noted(log: &[(String, String)], key: &str) -> Option<String> {
+        log.iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, text)| text.clone())
+    }
+
+    /// A dialog whose store index is listed (`Abstract` first in English).
+    fn ready_dialog<'a>(
+        cx: &'a mut TestAppContext,
+        scratch: &Scratch,
+        theme: &LibraryTheme,
+    ) -> (Entity<ShareView>, Receiver<PortalRequest>, &'a mut VisualTestContext) {
+        let layout = fixture_layout(scratch, &["Sky", "Nature", "Anime", "Landscape", "Abstract"]);
+        let (view, _chosen, requests, window) = share_window_with(cx, "EN", data_of(theme), layout, true);
+        assert!(answer_index(
+            window,
+            &view,
+            StoreStageView::Full,
+            Some(StoreIndexSource::Store)
+        ));
+        (view, requests, window)
+    }
+
+    #[gpui_kit::test]
+    fn share_publish_lists_the_store_categories_in_the_ui_order(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-categories");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let layout = fixture_layout(&scratch, &["Sky", "Nature", "Anime", "Landscape", "Abstract"]);
+        for (code, expected, first) in [
+            ("EN", "Abstract|Anime|Landscape|Nature|Sky", "Abstract"),
+            ("TR", "Anime|Do\u{11f}a|G\u{f6}kyüzü|Manzara|Soyut", "Anime"),
+        ] {
+            let (view, _chosen, requests, window) = share_window_with(cx, code, data_of(&theme), layout.clone(), true);
+            assert!(
+                has(window, "share-publish-section") && has(window, "share-publish-heading"),
+                "{code}: the Publish in Store section is drawn"
+            );
+            assert!(
+                has(window, "share-category-skeleton"),
+                "{code}: a Skeleton while the index loads"
+            );
+            assert!(!has(window, "share-category"));
+            assert_eq!(
+                sent(&requests)
+                    .iter()
+                    .filter(|request| **request == PortalRequest::StoreRefresh)
+                    .count(),
+                1,
+                "{code}: opening the dialog asks the service for the index, once"
+            );
+            assert!(
+                !view.read_with(window, |view, cx| view.can_publish(cx)),
+                "{code}: nothing to publish to before the index is there"
+            );
+
+            test_log::start();
+            assert!(answer_index(
+                window,
+                &view,
+                StoreStageView::Full,
+                Some(StoreIndexSource::Store)
+            ));
+            let log = test_log::take();
+            assert!(
+                has(window, "share-category"),
+                "{code}: the select replaces the Skeleton"
+            );
+            assert!(!has(window, "share-category-skeleton"));
+            assert_eq!(
+                noted(&log, "select-items").as_deref(),
+                Some(expected),
+                "{code}: the alphabetical order of the language of the texts (D-057)"
+            );
+            assert!(has(window, "share-publish-consequence"));
+            let consequence = noted(&log, "Portal.ThemeShare.Consequence").expect("the consequence line is drawn");
+            if code == "EN" {
+                assert_eq!(
+                    consequence,
+                    "Your theme is uploaded to the Sucrose store and published after it is checked. \
+                     Its title, author and contact address become public."
+                );
+            }
+            // The first of the list is chosen, as the legacy dialog did, and Publish Theme can be pressed.
+            assert_eq!(
+                view.read_with(window, |view, cx| view.chosen_category(cx)).as_deref(),
+                Some(first),
+                "{code}"
+            );
+            assert!(view.read_with(window, |view, cx| view.can_publish(cx)), "{code}");
+            // A second answer, for the store page, is not taken (nobody waits).
+            assert!(!answer_index(
+                window,
+                &view,
+                StoreStageView::Full,
+                Some(StoreIndexSource::Store)
+            ));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn share_publish_without_the_store_disables_publish_and_keeps_export(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-offline");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let layout = fixture_layout(&scratch, &["Anime"]);
+
+        // The host cannot be reached: the service says Broken.
+        let (view, chosen, requests, window) = share_window_with(cx, "EN", data_of(&theme), layout.clone(), true);
+        test_log::start();
+        assert!(answer_index(window, &view, StoreStageView::Broken, None));
+        let log = test_log::take();
+        assert!(!has(window, "share-category-skeleton"), "the Skeleton is gone");
+        assert!(has(window, "share-category"), "the select stays, empty");
+        assert!(has(window, "share-publish-offline"));
+        assert_eq!(
+            noted(&log, "Portal.ThemeShare.Offline").as_deref(),
+            Some("Publishing needs an internet connection.")
+        );
+        sent(&requests);
+        click_named(window, "share-publish");
+        window.run_until_parked();
+        assert!(
+            !sent(&requests)
+                .iter()
+                .any(|request| matches!(request, PortalRequest::PublishTheme { .. })),
+            "a disabled Publish Theme sends nothing"
+        );
+        // Export stays available.
+        click_named(window, "share-export");
+        window.run_until_parked();
+        assert!(window.did_prompt_for_new_path(), "Export Theme still works");
+        window.simulate_new_path_selection(|_| None);
+        window.run_until_parked();
+        draw(window);
+        assert!(chosen.borrow().is_empty());
+
+        // The service is not there at all: nothing is asked, the select is empty.
+        let (view, _chosen, requests, window) = share_window_with(cx, "EN", data_of(&theme), layout.clone(), false);
+        assert!(sent(&requests).is_empty(), "no connection, no request");
+        assert!(has(window, "share-publish-offline") && !has(window, "share-category-skeleton"));
+        assert!(!view.read_with(window, |view, cx| view.can_publish(cx)));
+
+        // An index file that is gone is no store either.
+        let missing = CacheLayout::new(&scratch.0.join("Nowhere"));
+        let (view, _chosen, _requests, window) = share_window_with(cx, "EN", data_of(&theme), missing, true);
+        answer_index(window, &view, StoreStageView::Full, Some(StoreIndexSource::Store));
+        assert!(has(window, "share-publish-offline"));
+        assert!(!view.read_with(window, |view, cx| view.can_publish(cx)));
+
+        // The connection comes back: the dialog asks again.
+        let (view, _chosen, requests, window) = share_window_with(cx, "EN", data_of(&theme), layout, false);
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        draw(window);
+        assert_eq!(sent(&requests), [PortalRequest::StoreRefresh]);
+        assert!(has(window, "share-category-skeleton"));
+    }
+
+    #[gpui_kit::test]
+    fn share_publish_of_a_store_or_premium_theme_shows_the_warning(cx: &mut TestAppContext) {
+        // A legacy store mark is an empty file; the Rust one holds the identity; the premium mark is its own file.
+        for (name, files, message, close) in [
+            (
+                "legacy",
+                vec![("SucroseStore.json", "")],
+                "The selected theme is already installed from the store.",
+                "Close",
+            ),
+            (
+                "rust",
+                vec![("SucroseStore.json", "{\"Category\":\"Anime\"}")],
+                "The selected theme is already installed from the store.",
+                "Close",
+            ),
+            (
+                "premium",
+                vec![("SucrosePremium.json", "{}")],
+                "The selected theme is already installed from the premium store.",
+                "Close",
+            ),
+        ] {
+            let scratch = Scratch::new(&format!("share-blocked-{name}"));
+            for (file, text) in files {
+                fs::write(scratch.0.join(file), text).expect("a mark");
+            }
+            let theme = library_theme(scratch.0.clone(), "", None);
+            let (view, requests, window) = ready_dialog(cx, &scratch, &theme);
+            sent(&requests);
+
+            test_log::start();
+            click_named(window, "share-publish");
+            window.run_until_parked();
+            draw(window);
+            let log = test_log::take();
+            assert!(
+                has(window, "share-publish-warning"),
+                "{name}: the Publishing Warning is shown"
+            );
+            let key = if name == "premium" {
+                "Portal.ThemeShare.ThemePublish.Premium.Message"
+            } else {
+                "Portal.ThemeShare.ThemePublish.Already.Message"
+            };
+            assert_eq!(noted(&log, key).as_deref(), Some(message), "{name}");
+            let close_key = if name == "premium" {
+                "Portal.ThemeShare.ThemePublish.Premium.Close"
+            } else {
+                "Portal.ThemeShare.ThemePublish.Already.Close"
+            };
+            assert_eq!(noted(&log, close_key).as_deref(), Some(close), "{name}");
+            assert!(
+                !sent(&requests)
+                    .iter()
+                    .any(|request| matches!(request, PortalRequest::PublishTheme { .. })),
+                "{name}: nothing is asked of the service"
+            );
+            assert!(
+                !view.read_with(window, |view, _| view.publishing()),
+                "{name}: nothing runs"
+            );
+            click_named(window, "publish-warning-close");
+            assert!(
+                !has(window, "share-publish-warning"),
+                "{name}: Close closes the warning"
+            );
+        }
+
+        // A theme without marks that the service refuses on its own (the marks were written after the Portal looked).
+        let scratch = Scratch::new("share-blocked-service");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, requests, window) = ready_dialog(cx, &scratch, &theme);
+        sent(&requests);
+        click_named(window, "share-publish");
+        window.run_until_parked();
+        draw(window);
+        assert_eq!(
+            sent(&requests),
+            [PortalRequest::PublishTheme {
+                folder: "Rain".to_owned(),
+                category: "Abstract".to_owned()
+            }]
+        );
+        stage(window, &view, PublishStageView::Blocked { premium: true });
+        assert!(
+            has(window, "share-publish-warning"),
+            "the service's refusal shows the same warning"
+        );
+        assert!(has(window, "share-publish"), "the dialog is free again");
+    }
+
+    #[gpui_kit::test]
+    fn share_publishing_shows_the_status_lines_and_only_stop_upload(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-publishing");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, requests, window) = ready_dialog(cx, &scratch, &theme);
+        sent(&requests);
+
+        click_named(window, "share-publish");
+        window.run_until_parked();
+        draw(window);
+        assert_eq!(
+            sent(&requests),
+            [PortalRequest::PublishTheme {
+                folder: "Rain".to_owned(),
+                category: "Abstract".to_owned()
+            }],
+            "the one click sends one request"
+        );
+        assert!(has(window, "share-publish-status"), "the status area is there");
+        assert!(!has(window, "share-publish"), "it replaces the button row");
+        assert!(has(window, "share-publish-stop"), "Stop Upload is offered");
+        assert!(view.read_with(window, |view, _| view.publishing()));
+        let bar = bounds(window, "share-publish-bar");
+        assert!(
+            (f32::from(bar.size.height) - 8.0).abs() < 0.5,
+            "the bar is 8 px high: {bar:?}"
+        );
+
+        // Every other control waits: Export Theme asks for nothing, and a second publish is not possible.
+        click_named(window, "share-export");
+        window.run_until_parked();
+        assert!(
+            !window.did_prompt_for_new_path(),
+            "Export Theme is disabled while the theme is published"
+        );
+        assert!(!view.read_with(window, |view, cx| view.can_publish(cx)));
+
+        // The legacy lines, in the order of the steps.
+        for (step, key) in [
+            (PublishStageView::Preparing, "Portal.ThemeShare.ThemePublish.Preparing"),
+            (PublishStageView::Checking, "Portal.ThemeShare.ThemePublish.Limit"),
+            (PublishStageView::Compressing, "Portal.ThemeShare.ThemePublish.Compress"),
+            (PublishStageView::Measuring, "Portal.ThemeShare.ThemePublish.Size"),
+            (PublishStageView::Verifying, "Portal.ThemeShare.ThemePublish.Check"),
+            (
+                PublishStageView::Uploading { percent: 37 },
+                "Portal.ThemeShare.ThemePublish.Upload.Start",
+            ),
+        ] {
+            test_log::start();
+            stage(window, &view, step.clone());
+            let log = test_log::take();
+            assert!(noted(&log, key).is_some(), "{step:?} shows {key}");
+            assert_eq!(
+                has(window, "share-publish-percent"),
+                matches!(step, PublishStageView::Uploading { .. }),
+                "{step:?}: the percent belongs to the upload"
+            );
+            assert!(has(window, "share-publish-stop") && has(window, "share-publish-bar"));
+        }
+
+        // Stop Upload asks the service once; the dialog goes on waiting until the service says Cancelled.
+        click_named(window, "share-publish-stop");
+        assert_eq!(sent(&requests), [PortalRequest::CancelPublish]);
+        click_named(window, "share-publish-stop");
+        assert!(sent(&requests).is_empty(), "a second click asks for nothing more");
+        assert!(view.read_with(window, |view, _| view.publishing()));
+        stage(window, &view, PublishStageView::Cancelled);
+        assert!(!view.read_with(window, |view, _| view.publishing()));
+        assert!(has(window, "share-publish") && !has(window, "share-publish-status"));
+
+        // The ends: the legacy line, and the next step after the errors. A second publish of the same theme is a new request.
+        for (end, key, next) in [
+            (
+                PublishStageView::LimitReached,
+                "Portal.ThemeShare.ThemePublish.Limit.Exceeded",
+                false,
+            ),
+            (PublishStageView::Offline, "Portal.ThemeShare.Offline", false),
+            (
+                PublishStageView::CheckFailed,
+                "Portal.ThemeShare.ThemePublish.Limit.Error",
+                true,
+            ),
+            (
+                PublishStageView::CompressFailed,
+                "Portal.ThemeShare.ThemePublish.Compress.Error",
+                true,
+            ),
+            (
+                PublishStageView::TooLarge,
+                "Portal.ThemeShare.ThemePublish.Size.Exceeded",
+                true,
+            ),
+            (
+                PublishStageView::VerifyFailed(sucrose_core::archive::CompatibilityType::InvalidFile),
+                "Portal.ThemeShare.ThemePublish.Check.Error",
+                true,
+            ),
+            (
+                PublishStageView::Failed { status: Some(500) },
+                "Portal.ThemeShare.ThemePublish.Upload.Errored",
+                true,
+            ),
+            (
+                PublishStageView::Failed { status: None },
+                "Portal.ThemeShare.ThemePublish.Upload.Error",
+                true,
+            ),
+            (
+                PublishStageView::Done,
+                "Portal.ThemeShare.ThemePublish.Upload.Succeded",
+                false,
+            ),
+        ] {
+            click_named(window, "share-publish");
+            window.run_until_parked();
+            draw(window);
+            assert!(
+                sent(&requests)
+                    .iter()
+                    .any(|request| matches!(request, PortalRequest::PublishTheme { .. })),
+                "{end:?}: a publish of the same theme is a new request"
+            );
+            test_log::start();
+            stage(window, &view, end.clone());
+            let log = test_log::take();
+            let text = noted(&log, key).unwrap_or_else(|| panic!("{end:?} shows {key}"));
+            assert!(!text.contains("%{"), "{end:?}: every placeholder is filled: {text}");
+            assert!(has(window, "share-publish-result"), "{end:?}");
+            assert_eq!(
+                has(window, "share-publish-next"),
+                next,
+                "{end:?}: the next step after an error"
+            );
+            if next {
+                assert_eq!(
+                    noted(&log, "Portal.ThemeShare.NextStep").as_deref(),
+                    Some("Try again later, or export the theme and share the file yourself.")
+                );
+            }
+            assert!(has(window, "share-publish"), "{end:?}: Publish Theme is back");
+            assert!(!view.read_with(window, |view, _| view.publishing()));
+        }
+        // The two lines that carry a value.
+        test_log::start();
+        click_named(window, "share-publish");
+        stage(window, &view, PublishStageView::TooLarge);
+        stage(window, &view, PublishStageView::Failed { status: Some(500) });
+        let log = test_log::take();
+        assert_eq!(
+            noted(&log, "Portal.ThemeShare.ThemePublish.Size.Exceeded").as_deref(),
+            Some("The compressed theme cannot be uploaded because it exceeds 90 MB.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn share_close_and_escape_are_blocked_while_uploading(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-close-blocked");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, requests, window) = ready_dialog(cx, &scratch, &theme);
+        sent(&requests);
+        assert!(dialog_open(window));
+
+        click_named(window, "share-publish");
+        window.run_until_parked();
+        draw(window);
+        stage(window, &view, PublishStageView::Uploading { percent: 10 });
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(dialog_open(window), "Escape does not close the dialog while it uploads");
+        click_named(window, "share-close");
+        assert!(dialog_open(window), "a disabled Close does nothing");
+
+        // Stop Upload ends it, and then the dialog closes again.
+        click_named(window, "share-publish-stop");
+        stage(window, &view, PublishStageView::Cancelled);
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(
+            !dialog_open(window),
+            "Escape closes the dialog when the upload was stopped"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn share_losing_the_service_ends_the_wait_for_the_publish(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("share-lost");
+        let theme = library_theme(scratch.0.clone(), "", None);
+        let (view, requests, window) = ready_dialog(cx, &scratch, &theme);
+        sent(&requests);
+        click_named(window, "share-publish");
+        window.run_until_parked();
+        draw(window);
+        assert!(view.read_with(window, |view, _| view.publishing()));
+
+        view.update(window, |view, cx| view.set_connected(false, cx));
+        draw(window);
+        assert!(
+            !view.read_with(window, |view, _| view.publishing()),
+            "the dialog can be closed again"
+        );
+        window.simulate_keystrokes("escape");
+        draw(window);
+        assert!(!dialog_open(window));
+    }
+
+    #[test]
+    fn share_every_publish_text_resolves() {
+        let mut keys: Vec<String> = Vec::new();
+        for source in [include_str!("review.rs"), include_str!("../library/mod.rs")] {
+            let production = source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .expect("the production part");
+            for opener in ["tr(\"", "tr_with(\""] {
+                for part in production.split(opener).skip(1) {
+                    if let Some(key) = part.split('"').next()
+                        && key.starts_with("Portal.ThemeShare.")
+                    {
+                        keys.push(key.to_owned());
+                    }
+                }
+            }
+        }
+        // The two lines with a value are chosen in calls whose key is on its own line, so they are listed here.
+        keys.extend(
+            [
+                "Portal.ThemeShare.ThemePublish.Size.Exceeded",
+                "Portal.ThemeShare.ThemePublish.Upload.Errored",
+            ]
+            .map(str::to_owned),
+        );
+        for needed in [
+            "Portal.ThemeShare.ThemePublish",
+            "Portal.ThemeShare.ThemePublish.Publish",
+            "Portal.ThemeShare.ThemePublish.Preparing",
+            "Portal.ThemeShare.ThemePublish.Limit",
+            "Portal.ThemeShare.ThemePublish.Limit.Error",
+            "Portal.ThemeShare.ThemePublish.Limit.Exceeded",
+            "Portal.ThemeShare.ThemePublish.Compress",
+            "Portal.ThemeShare.ThemePublish.Compress.Error",
+            "Portal.ThemeShare.ThemePublish.Size",
+            "Portal.ThemeShare.ThemePublish.Size.Exceeded",
+            "Portal.ThemeShare.ThemePublish.Check",
+            "Portal.ThemeShare.ThemePublish.Check.Error",
+            "Portal.ThemeShare.ThemePublish.Upload.Start",
+            "Portal.ThemeShare.ThemePublish.Upload.Error",
+            "Portal.ThemeShare.ThemePublish.Upload.Errored",
+            "Portal.ThemeShare.ThemePublish.Upload.Succeded",
+            "Portal.ThemeShare.ThemePublish.Already.Title",
+            "Portal.ThemeShare.ThemePublish.Already.Message",
+            "Portal.ThemeShare.ThemePublish.Already.Close",
+            "Portal.ThemeShare.ThemePublish.Premium.Title",
+            "Portal.ThemeShare.ThemePublish.Premium.Message",
+            "Portal.ThemeShare.ThemePublish.Premium.Close",
+            "Portal.ThemeShare.Consequence",
+            "Portal.ThemeShare.Stop",
+            "Portal.ThemeShare.Offline",
+            "Portal.ThemeShare.NextStep",
+        ] {
+            assert!(
+                keys.iter().any(|key| key == needed),
+                "{needed} is used by the code: {keys:?}"
+            );
+        }
+        for key in keys {
+            assert_ne!(rust_i18n::t!(&key, locale = "en"), key, "{key} has no English text");
+        }
+        // The two lines with a value take it as a named placeholder.
+        assert!(rust_i18n::t!("Portal.ThemeShare.ThemePublish.Size.Exceeded", locale = "en").contains("%{size}"));
+        assert!(rust_i18n::t!("Portal.ThemeShare.ThemePublish.Upload.Errored", locale = "en").contains("%{status}"));
     }
 }

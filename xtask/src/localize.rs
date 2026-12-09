@@ -143,6 +143,14 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.LibraryCard.MenuShare",
     "Portal.ThemeShare.ThemeExport",
     "Portal.ThemeShare.ThemeExport.Premium.Close",
+    // The publish button is Publish Theme, the first line says Preparing to publish, the two blocked-publish buttons read Close
+    // (UI-SPEC forced-generic rule), and the two lines that carry a number take it as a named placeholder, not {0}.
+    "Portal.ThemeShare.ThemePublish.Publish",
+    "Portal.ThemeShare.ThemePublish.Preparing",
+    "Portal.ThemeShare.ThemePublish.Already.Close",
+    "Portal.ThemeShare.ThemePublish.Premium.Close",
+    "Portal.ThemeShare.ThemePublish.Size.Exceeded",
+    "Portal.ThemeShare.ThemePublish.Upload.Errored",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.

@@ -12,6 +12,8 @@ mod browse;
 mod card;
 mod sidebar;
 
+pub use sidebar::category_name;
+
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -425,6 +427,11 @@ impl StoreView {
             self.release_covers(cx);
         }
         cx.notify();
+    }
+
+    /// Whether the store page is the one on screen.
+    pub fn shown(&self) -> bool {
+        self.shown
     }
 
     /// The connection to the service came up or went down. A refresh that was in flight is lost with the connection, so a

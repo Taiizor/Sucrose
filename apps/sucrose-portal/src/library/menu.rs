@@ -768,9 +768,10 @@ mod tests {
         click_on(window, &format!("library-menu-share-{card}"));
         assert!(dialog_open(window), "the Theme Sharing dialog opened");
         assert!(has(window, "share-export-section") && has(window, "share-title"));
-        assert!(
-            rig.requests.try_iter().next().is_none(),
-            "choosing the item sends nothing"
+        assert_eq!(
+            rig.requests.try_iter().collect::<Vec<_>>(),
+            [PortalRequest::StoreRefresh],
+            "choosing the item sends only the refresh that lists the categories of the store; no export, no publish"
         );
         window.simulate_keystrokes("escape");
         draw(window);
