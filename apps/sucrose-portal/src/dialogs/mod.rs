@@ -9,6 +9,7 @@
 pub mod about;
 pub mod consent;
 pub mod create;
+pub mod cycling;
 pub mod display;
 pub mod edit;
 pub mod help;

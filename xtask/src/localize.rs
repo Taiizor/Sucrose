@@ -78,6 +78,8 @@ const PREFIXES: &[&str] = &[
     "Portal.PerformanceSettingPage.",
     "Portal.WallpaperSettingPage.",
     "Portal.DisplayPreferences.",
+    // The Wallpaper Cycling dialog (Round D, SVC-01): the legacy rows plus the Rust-only keys of the same prefix.
+    "Portal.WallpaperCycling.",
     "Portal.OtherSettingPage.",
     "Portal.Area.",
     "Portal.Enum.",
@@ -153,6 +155,8 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.ThemeShare.ThemePublish.Premium.Close",
     "Portal.ThemeShare.ThemePublish.Size.Exceeded",
     "Portal.ThemeShare.ThemePublish.Upload.Errored",
+    // The cycle list button reads Reset Cycle List (UI-SPEC forced-generic rule).
+    "Portal.WallpaperCycling.List.Reset",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1085,18 +1089,14 @@ mod tests {
             "Portal.Copyright",
             "Portal.DisplayPreferences.Title",
             "Portal.DisplayPreferences.Expander.Description",
+            "Portal.WallpaperCycling.Title",
             "Property.WindowTitle",
             "Property.FileDropDown.OpenTip",
             "Property.Localization.Mirror.Vertical",
         ] {
             assert!(keep_key(&PORTAL, key), "{key} should be kept");
         }
-        for key in [
-            "Portal.LibraryPage.Title",
-            "Portal.ReleaseNotes",
-            "Portal.WallpaperCycling.Title",
-            "Other.Quoting0",
-        ] {
+        for key in ["Portal.LibraryPage.Title", "Portal.ReleaseNotes", "Other.Quoting0"] {
             assert!(!keep_key(&PORTAL, key), "{key} should be dropped");
         }
     }
@@ -1459,6 +1459,8 @@ mod tests {
         // 05-62: the two tray notice lines of the service (the keys of the Portal's banners are under Portal.Crash.).
         "Portal.TrayIcon.ServiceNotice",
         "Portal.TrayIcon.RendererNotice",
+        // 05-65: the Wallpaper Cycling dialog (its legacy keys come translated; the Rust-only ones and the reworded Reset do not).
+        "Portal.WallpaperCycling.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).

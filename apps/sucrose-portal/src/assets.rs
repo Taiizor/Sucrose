@@ -86,6 +86,7 @@ gpui_kit::assets::icon_assets!(
         Power,
         Rabbit,
         RefreshCw,
+        Repeat,
         Rocket,
         RotateCcw,
         SearchX,

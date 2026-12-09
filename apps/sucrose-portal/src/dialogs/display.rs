@@ -435,7 +435,7 @@ impl DisplayModel {
 
 /// The index of the target monitor among the connected ones: the one whose device name is stored, else the first (an
 /// empty or unknown value auto-chooses the first screen, D-02).
-fn target_index(connected: &[&DisplayView], device: &str) -> Option<usize> {
+pub(super) fn target_index(connected: &[&DisplayView], device: &str) -> Option<usize> {
     if connected.is_empty() {
         return None;
     }

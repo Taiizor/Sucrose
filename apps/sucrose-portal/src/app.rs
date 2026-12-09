@@ -681,7 +681,8 @@ impl PortalApp {
         edit::set_connected(connected, cx);
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
-        self.header.update(cx, |header, cx| header.set_connected(connected, cx));
+        self.header
+            .update(cx, |header, cx| header.set_connected(connected, window, cx));
         self.store.update(cx, |store, cx| store.set_connected(connected, cx));
         self.personal.update(cx, |page, cx| page.set_connected(connected, cx));
         self.general
@@ -729,6 +730,8 @@ impl PortalApp {
                     }
                     self.display
                         .update(cx, |display, cx| display.load(&settings, &runtime, cx));
+                    let cycling = self.header.read(cx).cycling();
+                    cycling.update(cx, |cycling, cx| cycling.load(&settings, &runtime, window, cx));
                     self.other.update(cx, |page, cx| {
                         page.load(&settings, window, cx);
                         page.set_runtime(&runtime, window, cx);
@@ -761,8 +764,10 @@ impl PortalApp {
                         consent::close(window, cx);
                     }
                     self.display.update(cx, |display, cx| display.on_setting(&change, cx));
+                    let cycling = self.header.read(cx).cycling();
                     if let Some(settings) = &mut self.settings {
                         settings.apply(&change);
+                        cycling.update(cx, |cycling, cx| cycling.on_setting(settings, &change, window, cx));
                         crate::crash::update_context(settings);
                         self.library
                             .update(cx, |library, cx| library.update_settings(settings, cx));
@@ -821,6 +826,8 @@ impl PortalApp {
                     self.other.update(cx, |page, cx| page.set_runtime(&runtime, window, cx));
                     self.display
                         .update(cx, |display, cx| display.set_runtime(runtime.clone(), cx));
+                    let cycling = self.header.read(cx).cycling();
+                    cycling.update(cx, |cycling, cx| cycling.set_runtime(runtime.clone(), cx));
                     self.runtime = Some(runtime);
                 }
                 PortalEvent::Startup(info) => {
@@ -885,7 +892,9 @@ impl PortalApp {
                     let placement = self.display.update(cx, |display, cx| display.on_rejected(&change, cx));
                     self.wallpaper.update(cx, |page, cx| page.on_rejected(&change, cx));
                     // The control that sent it shows the broadcast value again.
+                    let cycling = self.header.read(cx).cycling();
                     if let Some(settings) = &self.settings {
+                        cycling.update(cx, |cycling, cx| cycling.on_setting(settings, &change, window, cx));
                         self.personal
                             .update(cx, |page, cx| page.on_setting(settings, &change, window, cx));
                         self.general
@@ -1058,7 +1067,7 @@ impl PortalApp {
                     self.notices = notices;
                     cx.notify();
                 }
-                // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog of 05-65 shows it; until then it is only logged.
+                // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog counts down from it.
                 PortalEvent::Cycling(view) => {
                     tracing::debug!(
                         next_in_ms = ?view.next_in_ms,
@@ -1066,6 +1075,8 @@ impl PortalApp {
                         too_few = view.too_few,
                         "the service sent the cycling view"
                     );
+                    let cycling = self.header.read(cx).cycling();
+                    cycling.update(cx, |cycling, cx| cycling.set_view(view, cx));
                 }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {

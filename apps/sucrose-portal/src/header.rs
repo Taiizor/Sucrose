@@ -22,6 +22,7 @@ use crate::{
     dialogs::{
         self,
         create::open_create,
+        cycling::{CyclingDialog, open_cycling},
         display::{DisplayPreferences, open_display_preferences},
         import::pick_and_import,
     },
@@ -79,6 +80,9 @@ pub struct Header {
     link: ServiceLink,
     /// The Display Preferences dialog's model; its button opens the dialog.
     display: Entity<DisplayPreferences>,
+    /// The Wallpaper Cycling dialog's model; its button opens the dialog. The app feeds it the settings, the monitors and where
+    /// cycling is.
+    cycling: Entity<CyclingDialog>,
     /// Whether the service is connected: Import Theme and Create Wallpaper need it.
     connected: bool,
     /// Whether the window shows the dark theme (what the toggle's icon reflects).
@@ -95,6 +99,8 @@ impl Header {
         self.search.update(cx, |state, cx| {
             state.set_placeholder(tr("Portal.MainWindow.SearchBoxHint"), window, cx);
         });
+        self.cycling
+            .update(cx, |cycling, cx| cycling.rebuild_labels(window, cx));
         cx.notify();
     }
 
@@ -127,6 +133,7 @@ impl Header {
                 this.on_search_changed(cx);
             }
         });
+        let cycling = cx.new(|cx| CyclingDialog::new(link.clone(), window, cx));
         Self {
             mode,
             page: TopPage::Library,
@@ -135,6 +142,7 @@ impl Header {
             parked_text: String::new(),
             link,
             display,
+            cycling,
             connected: false,
             dark: false,
             search,
@@ -143,10 +151,17 @@ impl Header {
         }
     }
 
-    /// The link to the service came up or went down: Import Theme is disabled while it is down.
-    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+    /// The Wallpaper Cycling dialog's model, for the app to feed.
+    pub fn cycling(&self) -> Entity<CyclingDialog> {
+        self.cycling.clone()
+    }
+
+    /// The link to the service came up or went down: Import Theme and Wallpaper Cycling are disabled while it is down.
+    pub fn set_connected(&mut self, connected: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected != connected {
             self.connected = connected;
+            self.cycling
+                .update(cx, |cycling, cx| cycling.set_connected(connected, window, cx));
             cx.notify();
         }
     }
@@ -326,6 +341,7 @@ impl Header {
         let library_page = self.page == TopPage::Library;
         let (connected, import_link) = (self.connected, self.link.clone());
         // Create Wallpaper belongs to the library; while the service is down it is disabled and its tooltip says why.
+        let cycling_label = tr("Portal.MainWindow.MenuWallpaperCyclingTip");
         let create_label = tr("Portal.MainWindow.MenuCreateWallpaperTip");
         let create_tip = if connected {
             create_label.clone()
@@ -405,6 +421,28 @@ impl Header {
                                         .disabled(!connected)
                                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                             open_create(this.link.clone(), window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(library_page, |row| {
+                        row.child(
+                            // The wrapper gives the view tests the button's bounds and carries the tooltip, which a disabled button
+                            // does not show.
+                            div()
+                                .id("header-cycling")
+                                .debug_selector(|| "header-cycling".to_string())
+                                .flex_none()
+                                .tooltip(text_tooltip(cycling_label.clone()))
+                                .child(
+                                    Button::new("wallpaper-cycling")
+                                        .ghost()
+                                        .icon(IconName::Repeat)
+                                        .accessibility_label(cycling_label.clone())
+                                        .disabled(!connected)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            let cycling = this.cycling.clone();
+                                            open_cycling(&cycling, window, cx);
                                         })),
                                 ),
                         )
@@ -736,7 +774,7 @@ mod tests {
         let (header, _library, _store, requests, window) = header_over_both(cx);
         window.update(|window, cx| {
             header.update(cx, |header, cx| {
-                header.set_connected(connected, cx);
+                header.set_connected(connected, window, cx);
                 header.set_page(page, window, cx);
             })
         });
@@ -894,6 +932,151 @@ mod tests {
         assert!(
             window.debug_bounds("header-create").is_none(),
             "the Store page has no Create Wallpaper"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn cycling_dialog_opens_from_the_header_and_the_switch_saves_at_once(cx: &mut TestAppContext) {
+        use sucrose_core::settings::DisplayScreenType;
+        use sucrose_ipc::portal::{CyclingView, PortalSettings, RuleState, RuntimeState, SettingChange};
+
+        let (header, _library, _store, requests, window) = header_over_both(cx);
+        window.update(|_, cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        let broadcast = PortalSettings {
+            display_screen_type: DisplayScreenType::PerDisplay,
+            ..PortalSettings::default()
+        };
+        let state = RuntimeState {
+            selected: None,
+            running: false,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: false,
+            running_engines: Vec::new(),
+            displays: Vec::new(),
+        };
+        let cycling = header.read_with(window, |header, _| header.cycling());
+        window.update(|window, cx| {
+            header.update(cx, |header, cx| header.set_connected(true, window, cx));
+            cycling.update(cx, |cycling, cx| cycling.load(&broadcast, &state, window, cx));
+        });
+        window.run_until_parked();
+
+        // The button follows Create Wallpaper and a click opens the dialog.
+        let create = window.debug_bounds("header-create").expect("Create Wallpaper");
+        let button = window
+            .debug_bounds("header-cycling")
+            .expect("the header has Wallpaper Cycling");
+        let toggle = window.debug_bounds("header-more").expect("the more button");
+        assert!(
+            create.right() <= button.left(),
+            "Wallpaper Cycling comes after Create Wallpaper"
+        );
+        assert!(button.right() <= toggle.left(), "and before the buttons that follow it");
+        window.simulate_click(button.center(), gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "a click opens the Wallpaper Cycling dialog"
+        );
+        assert!(
+            window.debug_bounds("cycling-status").is_none(),
+            "cycling is off: no status line"
+        );
+
+        // The switch sends the change at once and shows only what the service broadcast.
+        let _ = requests.try_iter().count();
+        let switch = window
+            .debug_bounds("cycling-switch")
+            .expect("the dialog has the switch");
+        window.simulate_click(switch.center(), gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        let changes: Vec<SettingChange> = requests
+            .try_iter()
+            .filter_map(|request| match request {
+                PortalRequest::Change(change) => Some(change),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, [SettingChange::CyclingActive(true)]);
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(
+            window.debug_bounds("cycling-status").is_none(),
+            "nothing changed before the broadcast"
+        );
+
+        // The broadcast and the service's view bring the line with the next change.
+        let on = PortalSettings {
+            cycling_active: true,
+            ..broadcast
+        };
+        window.update(|window, cx| {
+            cycling.update(cx, |cycling, cx| {
+                cycling.on_setting(&on, &SettingChange::CyclingActive(true), window, cx);
+                cycling.set_view(
+                    CyclingView {
+                        next_in_ms: Some(90_000),
+                        ..CyclingView::default()
+                    },
+                    cx,
+                );
+            });
+        });
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("cycling-status").is_some(),
+            "cycling is on: the status line"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn header_wallpaper_cycling_is_hidden_on_the_store_and_disabled_while_disconnected(cx: &mut TestAppContext) {
+        // Connected on the Library page: the button is there.
+        let (window, _requests) = menu_window(true, TopPage::Library, cx);
+        assert!(
+            window.debug_bounds("header-cycling").is_some(),
+            "the Library header has Wallpaper Cycling"
+        );
+        let at = window.debug_bounds("header-cycling").expect("the button").center();
+        crate::i18n::test_log::start();
+        window.simulate_mouse_move(at, None, gpui_kit::Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        let log = crate::i18n::test_log::take();
+        assert!(
+            log.iter()
+                .any(|(key, text)| key == "tooltip" && text == "Wallpaper Cycling"),
+            "the legacy tooltip: {log:?}"
+        );
+
+        // Disconnected: the button is there and does nothing.
+        let (window, requests) = menu_window(false, TopPage::Library, cx);
+        let at = window
+            .debug_bounds("header-cycling")
+            .expect("the button is listed while disconnected")
+            .center();
+        window.simulate_click(at, gpui_kit::Modifiers::none());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "a disabled Wallpaper Cycling opens nothing"
+        );
+        assert!(requests.try_iter().next().is_none());
+
+        // The Store page has no Wallpaper Cycling.
+        let (window, _requests) = menu_window(true, TopPage::Store, cx);
+        assert!(
+            window.debug_bounds("header-cycling").is_none(),
+            "the Store page has no Wallpaper Cycling"
         );
     }
 
