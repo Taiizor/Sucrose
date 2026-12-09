@@ -1028,6 +1028,23 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.OtherSettingPage.InstallationId.NewTitle",
     "Portal.OtherSettingPage.InstallationId.NewBody",
     "Portal.OtherSettingPage.InstallationId.Keep",
+    // Round D (05-61): the crash dialog (the Watchdog keys are legacy, the Portal.Crash keys are new).
+    "Watchdog.WindowTitle",
+    "Watchdog.ErrorMessage",
+    "Watchdog.StackTrace",
+    "Watchdog.CloseButton",
+    "Portal.Crash.Title",
+    "Portal.Crash.Body",
+    "Portal.Crash.ReportOn",
+    "Portal.Crash.ReportOff",
+    "Portal.Crash.Restart",
+    "Portal.Crash.Details",
+    "Portal.Crash.HideDetails",
+    "Portal.Crash.CopyDetails",
+    "Portal.Crash.Copied",
+    "Portal.Crash.Help",
+    "Portal.Crash.Fallback",
+    "Portal.Crash.Empty",
 ];
 
 #[cfg(test)]

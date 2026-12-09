@@ -134,6 +134,19 @@ pub fn pick_save_path(title: &str, filter: &str, default_name: &str) -> Option<s
     imp::pick_save_path(title, filter, default_name)
 }
 
+/// Shows the native error message box (title, text, one OK button, an error icon, system modal) and returns when the person closes
+/// it: the fallback of the Portal's crash dialog when its own window cannot be drawn (D-31). `false` where the OS cannot show one (the
+/// caller logs it, nothing is faked, D-002).
+#[must_use]
+pub fn show_error_box(title: &str, text: &str) -> bool {
+    imp::show_error_box(title, text)
+}
+
+/// Plays the system error sound (the crash dialog plays it when it opens). Nothing is played where the OS has none.
+pub fn error_sound() {
+    imp::error_sound();
+}
+
 /// Whether `url` is an address `Platform::open_url` may open: `https://` with a host, and no whitespace or control
 /// character anywhere (T-05-12). Nothing else (`http`, `file`, a program name, a path) is ever handed to the shell.
 #[must_use]

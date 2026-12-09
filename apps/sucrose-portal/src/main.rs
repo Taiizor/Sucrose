@@ -3,6 +3,9 @@
 //!
 //! `--no-focus` opens the window without taking focus (for automated checks).
 //!
+//! `--crash` is what a crashed Portal starts (alone, or with `--no-focus` for automated checks): the same executable as the separate
+//! process of the crash dialog (SVC-05, D-31). It takes the crash details on its stdin, has no service link and installs no panic hook.
+//!
 //! `--editor-only` is what the service passes when the tray's Customize Wallpaper starts the Portal: on an OS that can open
 //! a window hidden the main window stays hidden and only the properties editor shows (TRAY-02).
 
@@ -21,6 +24,8 @@ mod atlas;
 mod background;
 mod banner;
 mod close;
+mod crash;
+mod crash_window;
 mod dialogs;
 mod header;
 #[allow(dead_code, reason = "the Portal pages of the following plans call these helpers")]
@@ -46,9 +51,11 @@ struct Args {
     no_focus: bool,
     /// Started by the service for the tray's Customize Wallpaper: show only the properties editor.
     editor_only: bool,
+    /// Started by a crashed Portal: show only the crash dialog (the details come on stdin).
+    crash: bool,
 }
 
-/// Reads the arguments (without the program name). Only `--no-focus`, `--editor-only`, `GeneralSetting`, `SystemSetting`,
+/// Reads the arguments (without the program name). Only `--no-focus`, `--editor-only`, `--crash`, `GeneralSetting`, `SystemSetting`,
 /// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens General
 /// too until the System page exists (UI-03). `--editor-only` comes alone: with a page it contradicts itself, and the later
 /// show of the window takes the focus, which `--no-focus` forbids.
@@ -56,21 +63,23 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut page = None;
     let mut no_focus = false;
     let mut editor_only = false;
+    let mut crash = false;
     for arg in args {
         match arg.as_str() {
             "--no-focus" if !no_focus => no_focus = true,
             "--editor-only" if !editor_only => editor_only = true,
+            "--crash" if !crash => crash = true,
             "GeneralSetting" | "SystemSetting" if page.is_none() => page = Some(PortalPage::General),
             "PerformanceSetting" if page.is_none() => page = Some(PortalPage::Performance),
             "WallpaperSetting" if page.is_none() => page = Some(PortalPage::Wallpaper),
             "OtherSetting" if page.is_none() => page = Some(PortalPage::Other),
-            "--no-focus" | "--editor-only" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting"
+            "--no-focus" | "--editor-only" | "--crash" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting"
             | "WallpaperSetting" | "OtherSetting" => {
                 return Err(format!("{arg} is given more than once"));
             }
             _ => {
                 return Err(format!(
-                    "unknown argument {arg:?}; use --no-focus, --editor-only, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
+                    "unknown argument {arg:?}; use --no-focus, --editor-only, --crash, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
                 ));
             }
         }
@@ -78,10 +87,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if editor_only && (page.is_some() || no_focus) {
         return Err("--editor-only is not given with a page or with --no-focus".to_owned());
     }
+    // The crash process shows only the dialog, so a page or the editor flag contradicts it; `--no-focus` stays for automated checks.
+    if crash && (page.is_some() || editor_only) {
+        return Err("--crash is given alone or with --no-focus".to_owned());
+    }
     Ok(Args {
         page: page.unwrap_or(PortalPage::Library),
         no_focus,
         editor_only,
+        crash,
     })
 }
 
@@ -125,8 +139,13 @@ fn main() -> anyhow::Result<ExitCode> {
             return Ok(ExitCode::from(EXIT_USAGE));
         }
     };
+    if args.crash {
+        // The separate process of the crash dialog: no service link, no panic hook of its own (a crash here ends without a loop).
+        return Ok(crash_window::run(args.no_focus));
+    }
     let no_focus = args.no_focus;
     let page = args.page;
+    crash::install(no_focus);
 
     // Read once: whether this OS can show a window backdrop (D-22), and whether it can open a window hidden.
     let capabilities = sucrose_platform::current().capabilities();
@@ -235,6 +254,7 @@ mod tests {
                 page: PortalPage::Library,
                 no_focus: false,
                 editor_only: false,
+                crash: false,
             })
         );
     }
@@ -248,6 +268,7 @@ mod tests {
                     page: PortalPage::General,
                     no_focus: false,
                     editor_only: false,
+                    crash: false,
                 }),
                 "{page}"
             );
@@ -262,6 +283,7 @@ mod tests {
                 page: PortalPage::Wallpaper,
                 no_focus: false,
                 editor_only: false,
+                crash: false,
             })
         );
         assert_eq!(
@@ -270,6 +292,7 @@ mod tests {
                 page: PortalPage::Wallpaper,
                 no_focus: true,
                 editor_only: false,
+                crash: false,
             })
         );
         assert!(parse_args(&args(&["WallpaperSetting", "GeneralSetting"])).is_err());
@@ -284,6 +307,7 @@ mod tests {
                 page: PortalPage::Performance,
                 no_focus: false,
                 editor_only: false,
+                crash: false,
             })
         );
         assert_eq!(
@@ -292,6 +316,7 @@ mod tests {
                 page: PortalPage::Performance,
                 no_focus: true,
                 editor_only: false,
+                crash: false,
             })
         );
         assert!(parse_args(&args(&["PerformanceSetting", "OtherSetting"])).is_err());
@@ -306,6 +331,7 @@ mod tests {
                 page: PortalPage::Other,
                 no_focus: false,
                 editor_only: false,
+                crash: false,
             })
         );
         assert_eq!(
@@ -314,6 +340,7 @@ mod tests {
                 page: PortalPage::Other,
                 no_focus: true,
                 editor_only: false,
+                crash: false,
             })
         );
         assert!(parse_args(&args(&["OtherSetting", "WallpaperSetting"])).is_err());
@@ -326,6 +353,7 @@ mod tests {
             page: PortalPage::General,
             no_focus: true,
             editor_only: false,
+            crash: false,
         });
         assert_eq!(parse_args(&args(&["--no-focus", "GeneralSetting"])), expected);
         assert_eq!(parse_args(&args(&["GeneralSetting", "--no-focus"])), expected);
@@ -335,6 +363,7 @@ mod tests {
                 page: PortalPage::Library,
                 no_focus: true,
                 editor_only: false,
+                crash: false,
             })
         );
     }
@@ -347,6 +376,7 @@ mod tests {
                 page: PortalPage::Library,
                 no_focus: false,
                 editor_only: true,
+                crash: false,
             })
         );
         for bad in [
@@ -365,11 +395,43 @@ mod tests {
             super::Args {
                 page: PortalPage::Library,
                 no_focus: false,
-                editor_only: true
+                editor_only: true,
+                crash: false,
             }
             .hello_page(),
             None
         );
+    }
+
+    #[test]
+    fn crash_mode_takes_only_no_focus_beside_it() {
+        let alone = Ok(Args {
+            page: PortalPage::Library,
+            no_focus: false,
+            editor_only: false,
+            crash: true,
+        });
+        assert_eq!(parse_args(&args(&["--crash"])), alone);
+        let quiet = Ok(Args {
+            page: PortalPage::Library,
+            no_focus: true,
+            editor_only: false,
+            crash: true,
+        });
+        assert_eq!(parse_args(&args(&["--crash", "--no-focus"])), quiet);
+        assert_eq!(parse_args(&args(&["--no-focus", "--crash"])), quiet);
+        for bad in [
+            &["--crash", "--crash"][..],
+            &["--crash", "GeneralSetting"],
+            &["OtherSetting", "--crash"],
+            &["--crash", "--editor-only"],
+            &["--editor-only", "--crash"],
+            &["--crash", "--no-focus", "--no-focus"],
+            &["--Crash"],
+            &["crash"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

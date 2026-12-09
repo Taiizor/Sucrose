@@ -83,6 +83,8 @@ const PREFIXES: &[&str] = &[
     "Portal.Enum.",
     "Portal.Quoting",
     "Property.",
+    // The crash dialog (Round D, SVC-05, D-31): the legacy Watchdog window title, error and stack trace lines.
+    "Watchdog.",
 ];
 /// Single keys of the Portal's String Inventory that have no common prefix.
 const EXACT_KEYS: &[&str] = &["Portal.Release", "Portal.Copyright"];
@@ -159,6 +161,8 @@ const PORTAL: Target = Target {
     roots: &[
         "src/Library/Sucrose.Resources/Locales/Portal",
         "src/Library/Sucrose.Resources/Locales/Property",
+        // The crash dialog (Round D, SVC-05): the legacy Watchdog texts.
+        "src/Library/Sucrose.Resources/Locales/Watchdog",
     ],
     neutral: &["Portal.xaml"],
     generated: "legacy",
@@ -1450,6 +1454,8 @@ mod tests {
         "Portal.OtherSettingPage.ReportData.Hint",
         "Portal.OtherSettingPage.StatisticsData.Hint",
         "Portal.OtherSettingPage.InstallationId",
+        // 05-61: the crash dialog (the Watchdog texts are legacy and come translated).
+        "Portal.Crash.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).

@@ -7841,6 +7841,7 @@ dependencies = [
  "jpeg-decoder",
  "raw-window-handle",
  "rust-i18n",
+ "serde",
  "serde_json",
  "sucrose-core",
  "sucrose-ipc",

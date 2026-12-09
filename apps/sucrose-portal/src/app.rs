@@ -724,6 +724,8 @@ impl PortalApp {
                         page.load(&settings, window, cx);
                         page.set_runtime(&runtime, window, cx);
                     });
+                    // What the crash dialog will need if the Portal panics now (SVC-05, D-31).
+                    crate::crash::update_context(&settings);
                     self.settings = Some(settings);
                     self.runtime = Some(runtime);
                     // The language that started the Portal came from the same stored value, so this applies only
@@ -752,6 +754,7 @@ impl PortalApp {
                     self.display.update(cx, |display, cx| display.on_setting(&change, cx));
                     if let Some(settings) = &mut self.settings {
                         settings.apply(&change);
+                        crate::crash::update_context(settings);
                         self.library
                             .update(cx, |library, cx| library.update_settings(settings, cx));
                         self.store.update(cx, |store, cx| store.update_settings(settings, cx));

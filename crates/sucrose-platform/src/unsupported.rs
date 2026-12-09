@@ -118,6 +118,14 @@ pub(crate) fn pick_save_path(_title: &str, _filter: &str, _default_name: &str) -
     None
 }
 
+/// The native error message box. Not available on this OS: nothing is shown and `false` says so.
+pub(crate) fn show_error_box(_title: &str, _text: &str) -> bool {
+    false
+}
+
+/// The system error sound. Not available on this OS: nothing is played.
+pub(crate) fn error_sound() {}
+
 /// The cursor position. Not available on this OS.
 pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     None
