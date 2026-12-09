@@ -3451,7 +3451,11 @@ mod tests {
             "a folder is no archive"
         );
         assert_eq!(
-            export("Plain", &absolute("missing/c.zip").replace('/', "\\"), &library),
+            export(
+                "Plain",
+                &scratch.path("Out").join("missing").join("c.zip").to_string_lossy(),
+                &library
+            ),
             ExportOutcome::Failed
         );
         let inside = library.join("Plain").join("self.zip").to_string_lossy().into_owned();
