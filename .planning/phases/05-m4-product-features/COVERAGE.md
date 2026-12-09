@@ -1,6 +1,6 @@
-# API Coverage — Phase 5 Rounds A, B and C (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives)
+# API Coverage — Phase 5 Rounds A, B, C and D (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives, Discord IPC)
 
-> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target); Rounds D–F add the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
+> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target), Round D 05-55..05-75 (the Online, Analytic and Exception posts, Discord IPC, the save dialog, the crash message box); Rounds E–F add the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
 
 | capability | decision | reason |
 |---|---|---|
@@ -17,8 +17,17 @@
 | soferity v8: Optional/Upload/Theme/Check | INTEGRATE | 05-49 (THEM-05): the daily-limit check before a publish; tests reach only the fake server (D-03) |
 | soferity v8: Optional/Upload/Theme/{guid}/{category}/{appVersion} | INTEGRATE | 05-49 (THEM-05): one multipart `file` part, application/zip, at most 90 MiB; the one real upload is 05-54 C7 |
 | sucrose-http: POST of one file as multipart/form-data | INTEGRATE | 05-49 (Client::post_file, hand-built, progress and cancel, never retried; no ureq multipart feature) |
-| soferity v8: Telemetry/Download and Telemetry/Search | INTEGRATE | 05-27, 05-28 (SVC-06 partial): MD5-GUID identity, sent only with TelemetryData on (D-32) |
-| soferity v8: Telemetry Analytic, Online, Update and Exception/Throw | OPT-OUT | not needed yet: Round D (SVC-05, SVC-06) and Round E (the Update post) |
+| soferity v8: Telemetry/Download and Telemetry/Search | INTEGRATE | 05-27, 05-28; 05-55: the random installation ID (D-43), the store search only (D-44), nothing before the consent answer (D-42) |
+| soferity v8: Telemetry/Online | INTEGRATE | 05-57 (SVC-06): Time 1, then every 120..150 s, after the consent answer; tests reach only the fake server (D-03) |
+| soferity v8: Telemetry/Analytic | INTEGRATE | 05-58 (SVC-06): the 99 legacy fields with the D-32 placeholders, until the first success, stops after 3 rejections; fake server only |
+| soferity v8: Exception/Throw | INTEGRATE | 05-59 (SVC-05): the legacy report, written and sent only with reporting on and answered; fake server only |
+| soferity v8: Telemetry/Update | OPT-OUT | not needed yet: Round E (SVC-03, the updater) |
+| Discord IPC: handshake, SET_ACTIVITY (and a null activity to clear), close | INTEGRATE | 05-66 (SVC-02, D-34): presence only, own frame client over the discord-ipc-N pipes, Canary included |
+| Discord IPC: other RPC commands (subscribe, authorize, voice, guild reads) | OPT-OUT | explicitly out of scope: Sucrose only shows a presence (D-34) |
+| discord-rich-presence crate | OPT-OUT | not needed: an own client of the documented frames, testable against a fake pipe (planner proposal P5) |
+| Win32: IFileSaveDialog (common item dialog) | INTEGRATE | 05-60 (TRAY-02 Create Log File from the tray, legacy SaveFileDialog) |
+| Win32: MessageBoxW and MessageBeep | INTEGRATE | 05-61 (SVC-05: the crash dialog's native fallback and error sound, legacy Watchdog) |
+| Win32: registry read of HKLM HARDWARE DESCRIPTION System BIOS | INTEGRATE | 05-58 (DeviceModel and ManufacturerBrand of the Analytic and Exception posts, planner proposal P10) |
 | sucrose-http: POST of a JSON body | INTEGRATE | 05-27 (Client::post_json, never retried) |
 | soferity v8: Optional/Feedback | OPT-OUT | explicitly out of scope: the legacy Send Feedback was always disabled and is not ported (UI-SPEC) |
 | Win32: GetUserPreferredUILanguages | INTEGRATE | the default language, 05-01 |

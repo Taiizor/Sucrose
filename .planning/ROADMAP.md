@@ -565,7 +565,7 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: 54/54 plans executed (Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; gap closure 05-34..05-37 from the Round B UAT, executed; Round C = themes, 05-38..05-54, planned 2026-12-08, executed 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete by 05-54, THEM-05 open (case 2, for /gsd-verify-work), LIB-05 partial until Round D, UI-04 partial; Rounds D..F are planned after Round C executes, 05-CONTEXT D-01)
+**Plans**: 54/75 plans executed (Round D = services, 05-55..05-75, planned 2026-12-09: SVC-01, SVC-02, SVC-07, SVC-08 and LIB-05 complete in Round D, SVC-05 and SVC-06 wait for their real-server acceptance (a later /gsd-verify-work), TRAY-02 and UI-04 partial until Round E; Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; gap closure 05-34..05-37 from the Round B UAT, executed; Round C = themes, 05-38..05-54, planned 2026-12-08, executed 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete by 05-54, THEM-05 open (case 2, for /gsd-verify-work), LIB-05 partial until Round D, UI-04 partial; Rounds D..F are planned after Round C executes, 05-CONTEXT D-01)
 Plans:
 **Wave 1**
 - [x] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
@@ -672,6 +672,11 @@ Plans:
 - Each new translation is marked 'machine translation, needs review' in apps/sucrose-portal/translation-review.yml with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
 - Each new translation is marked "machine translation, needs review" in apps/sucrose-portal/translation-review.yml with the hash of its text (`cargo xtask localize --review-mark`), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
 - The CompatibilityType texts keep the code meaning of the legacy translation where only the English wording changed: in every language of this plan the `Portal.Enum.CompatibilityType.Access` line equals the language's legacy line at 524e44e4 (only the English apostrophe changed), and `UnforeseenConsequences` is a translation of the new English sentence, so it differs from the legacy line
+- No step needs DISPLAY9; whether it is attached does not matter to any proof of this plan
+- The eleven legacy keys Round D rewords (`Portal.WallpaperCycling.List.Reset` and `Portal.SystemSettingPage.{LogTemporary.Create, LogTemporary.Delete, CacheTemporary.Start, StoreTemporary.Start, LibraryTemporary.Start, SettingBackup.Export, SettingBackup.Import, SettingReset.Start, Access.Close, Access.Message}`) have in each language of this plan a translation of the new English text, never the language's legacy translation of the old text (the verify compares each with the language's legacy XAML line), and every key whose English text changed since f2762482 has a new translation
+- The review marks of each language are re-recorded with `cargo xtask localize --review-mark <xx>`, which writes the hash of every key of that language's Rust-only file (the practice of 05-31/05-32 and 05-52/05-53): every new Round D key is marked "machine translation, needs review"; a key whose mark was cleared before is marked again, and the Turkish marks are cleared again after "Türkçe tamam" in 05-75; the marks survive a POEditor round trip because POEditor never sees the review lists (D-22)
+- `cargo xtask localize --check` reports nothing for the six languages of this plan; its only other reports are Round D keys still missing in the languages of the other translation plans of the round
+- Counted texts stay label plus number ("Skipped themes: {count}", "Themes in your library: {count}", "Monitors affected: {count}") and the time units stay short unit words (h, min, s), so no plural rule is needed (UI-SPEC Numbers, dates, plurals)
 
 **Gap closure from the Round B UAT** *(2026-12-08, 05-UAT.md gaps G-05-3a, G-05-3b and G-05-4 and the library card tooltips the maintainer added to the fix; gap_closure plans 05-34..05-37 in their own waves 1–4, each after the one before; not Round C; run with `/gsd-execute-phase 5 --gaps-only`)*
 - [x] 05-34-PLAN.md — gap wave 1: text-tooltip helpers (260 px, wraps; a Portal text at the UI's start edge, a theme text in its own direction and aligned by it) on the store card, Display Preferences row, store category and properties editor help tooltips; the editor's labels and texts drawn in their own direction; the plain-tooltip rule changed in the code, docs/GPUI.md and docs/DECISIONS.md (D-060) (G-05-3a, G-05-3b; UI-06)
@@ -734,6 +739,69 @@ Plans:
 - Every key written here is marked "machine translation, needs review" in the review list of its crate (translation-review.yml next to the locales folder, outside it) with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
 - Product and technical names stay untranslated (Sucrose, Windows, macOS, Linux, Discord, CEF, WebView2, mpv, libVLC, Media Foundation), the legacy translations of the same language are the glossary for shared terms (wallpaper, theme, library, settings), and no plural rule is needed (label plus number keys, UI-SPEC)
 - Each new translation is marked 'machine translation, needs review' in apps/sucrose-portal/translation-review.yml with the hash of its text (cargo xtask localize --review-mark), and the mark survives a POEditor round trip because POEditor never sees the review list (D-22)
+
+**Wave 55** *(after Round C; Round D, 05-CONTEXT D-01)*
+- [ ] 05-55-PLAN.md — Round D: the consent gate and the random installation ID in the service, Library searches kept local (D-42..D-44; SVC-05, SVC-06)
+
+**Wave 56** *(blocked on Wave 55 completion)*
+- [ ] 05-56-PLAN.md — The consent window, the Other page Data rows and Installation ID row, D-062 and the Rust section of the privacy policy (D-42..D-45; SVC-05, SVC-06, UI-04 partial)
+
+**Wave 57** *(blocked on Wave 56 completion)*
+- [ ] 05-57-PLAN.md — The telemetry module and the Online post after the consent answer (SVC-06)
+
+**Wave 58** *(blocked on Wave 57 completion)*
+- [ ] 05-58-PLAN.md — The Analytic post with the D-32 placeholders and a bounded retry; device names from SMBIOS (SVC-06)
+
+**Wave 59** *(blocked on Wave 58 completion)*
+- [ ] 05-59-PLAN.md — Crash reports of the service and renderers, written only when allowed, uploaded by the telemetry module; md-5 test-only (SVC-05)
+
+**Wave 60** *(blocked on Wave 59 completion)*
+- [ ] 05-60-PLAN.md — The log bundle, Clear Logs, the system worker and the tray Report Issue submenu with Create Log File (SVC-07, TRAY-02 partial)
+
+**Wave 61** *(blocked on Wave 60 completion)*
+- [ ] 05-61-PLAN.md — The Portal crash dialog from a separate process, its native fallback and the crash-test feature (SVC-05, D-31)
+
+**Wave 62** *(blocked on Wave 61 completion)*
+- [ ] 05-62-PLAN.md — The service crash notice and the renderer budget notice in the Portal and the tray; the crash-test service address (SVC-05)
+
+**Wave 63** *(blocked on Wave 62 completion)*
+- [ ] 05-63-PLAN.md — Cycling in the service: interval, Random or Sequential in the library order, exclusions, Cycling.MonitorType (SVC-01, D-20)
+
+**Wave 64** *(blocked on Wave 63 completion)*
+- [ ] 05-64-PLAN.md — The cycling clock under the rules (D-21), the tray Change Wallpaper, cycling over IPC (SVC-01, TRAY-02 partial)
+
+**Wave 65** *(blocked on Wave 64 completion)*
+- [ ] 05-65-PLAN.md — The Wallpaper Cycling header action and dialog, the card items Add to Cycle and Remove from Cycle (SVC-01, LIB-05)
+
+**Wave 66** *(blocked on Wave 65 completion)*
+- [ ] 05-66-PLAN.md — Discord Rich Presence through the discord-ipc pipes with Canary, the Hook rows (SVC-02, UI-04 partial)
+
+**Wave 67** *(blocked on Wave 66 completion)*
+- [ ] 05-67-PLAN.md — Back up, restore (zip and classic folder) and reset the settings in the service (SVC-08, D-28, D-29)
+
+**Wave 68** *(blocked on Wave 67 completion)*
+- [ ] 05-68-PLAN.md — Clear Cache, Clear Store, Clear Library and the folder sizes in the service (SVC-08, D-30)
+
+**Wave 69** *(blocked on Wave 68 completion)*
+- [ ] 05-69-PLAN.md — The System tab and page: Log Files, Clear Cache, Clear Store, Clear Library (SVC-07, SVC-08, UI-04 partial)
+
+**Wave 70** *(blocked on Wave 69 completion)*
+- [ ] 05-70-PLAN.md — The Backup and Reset rows, the whole-settings reload, CURRENT_ROUND = Round D (SVC-08, UI-04 partial)
+
+**Wave 71** *(blocked on Wave 70 completion)*
+- [ ] 05-71-PLAN.md — Machine translations of the Round D strings: AR, HE, CS, DA, DE, EL (D-22)
+
+**Wave 72** *(blocked on Wave 71 completion)*
+- [ ] 05-72-PLAN.md — Machine translations of the Round D strings: ES, FR, HI, ID, IT, JA (D-22)
+
+**Wave 73** *(blocked on Wave 72 completion)*
+- [ ] 05-73-PLAN.md — Machine translations of the Round D strings: KO, MS, NB, NL, PL, PT (D-22)
+
+**Wave 74** *(blocked on Wave 73 completion)*
+- [ ] 05-74-PLAN.md — Machine translations of the Round D strings: RO, RU, SV, TR, UK, ZH (D-22)
+
+**Wave 75** *(blocked on Wave 74 completion)*
+- [ ] 05-75-PLAN.md — Round D maintainer checkpoint: unattended proofs, measurements, the short run with no real Soferity write, the Turkish review, the privacy placeholders, requirement marks (D-02)
 
 **UI hint**: yes
 **Notes**: DESK-10 (lock screen) needs a `docs/DECISIONS.md` entry on the mechanism before it is built (D-026; reference: `docs/legacy/lock-screen.md`, branch `lock-screen-native` 112de37f). STOR-01 and FMT-05 use the existing v8 endpoints until the API rewrite (D-022, deferred). The update signing key scheme (Ed25519 proposed, D-019) is settled before the updater ships. signtool reads the certificate location from environment variables (D-025). Legacy defaults stay (`StoreAdult`, `TelemetryData`, `ExceptionData` = true, D-024).

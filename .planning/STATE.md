@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 05
+current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-54-PLAN.md
-last_updated: "2026-12-09T13:55:30.113Z"
+last_updated: "2026-12-09T16:27:04.729Z"
 last_activity: 2026-12-09
-last_activity_desc: Round C UAT passed, THEM-05 Complete (quick 261209-n5s); next is Round D planning
-state_head: 3dd5745a9dd6bae044001c87ee4fd5298a4d8260
+last_activity_desc: Round D planned (05-55..05-75); next is /gsd-execute-phase 5
+state_head: f2762482f74670d1ae63f5b8806fe627a577773d
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 224
+  total_plans: 245
   completed_plans: 224
   percent: 50
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 05 (M4 — Product features) — IN PROGRESS (Rounds A–C executed; Rounds D–F not planned yet)
-Plan: 54 of 54 planned plans executed
-Status: Round C (themes, 05-38..05-54) executed on 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete (05-54); THEM-05 Complete after the Round C UAT (05-UAT.md test 5, 2026-12-09: the maintainer accepted the two HTTP 200 publishes as the proof of the publish path; G7 stays a measured FAIL; 05-54 addendum, quick 261209-n5s); LIB-05 completes in Round D, UI-04 in Round E. Rounds A, B, the gap round 05-34..05-37 and Round C are done; phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-09 - Completed quick task 261209-n5s: Mark THEM-05 Complete from the Round C UAT (05-54 addendum), after `/gsd-verify-work 5` (05-UAT.md test 5 passed, fc8df4dd)
-Next step: `/gsd-plan-phase 5` plans Round D (cycling; LIB-05 completes there). `/gsd-verify-work 5` ran on 2026-12-09 (05-UAT.md test 5): the maintainer accepted the two HTTP 200 publishes of 05-54 as the proof of the publish path, so THEM-05 is Complete (05-54 addendum, quick 261209-n5s); the maintainer deletes both uploaded files and records on the server (their action, not the agent's). The Round C open observations stay recorded in 05-54-SUMMARY and docs/FEATURES.md. The maintainer pushes develop-rust (CI fix a57fc1e9 turns the Windows legs green). Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Phase: 5 (M4 — Product features) — READY TO EXECUTE (Rounds A–C executed; Round D planned, 05-55..05-75; Rounds E–F not planned yet)
+Plan: 54 of 75 planned plans executed (Round D, 05-55..05-75, planned on 2026-12-09, not executed)
+Status: Round D (services, 05-55..05-75) planned on 2026-12-09: 05-75 can mark SVC-01, SVC-02, SVC-07, SVC-08 and LIB-05; SVC-05 and SVC-06 stay case 2 for the real-server acceptance (no real Soferity write in Round D, the maintainer's choice; left for /gsd-verify-work); TRAY-02 and UI-04 stay partial until Round E. The issue #213 privacy decisions D-42..D-45 (nothing sent before a consent answer, a random installation ID, only the store search is sent, the privacy text) and the planner confirmations are in 05-CONTEXT D-01 "Round D scope". Coverage gates: SVC-03, SVC-04 and D-04, D-06, D-07, D-12, D-14 are uncovered as the approved deferral to Round E (05-CONTEXT D-01). Rounds A–C are done; phase verification waits for Round F
+Last activity: 2026-12-09 - Planned Round D with `/gsd-plan-phase 5` (21 plans 05-55..05-75; checker pass, 8-group content pass, two planner revisions, narrow fix checks passed)
+Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
