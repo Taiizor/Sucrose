@@ -221,9 +221,14 @@ fn main() -> anyhow::Result<ExitCode> {
             // The window opens asynchronously in gpui-pre 0.3.16 (D-056): the task resolves once it is open.
             cx.spawn(async move |cx| match opened.await {
                 Ok(_) => {
-                    if !no_focus && !hidden {
-                        cx.update(|cx| cx.activate(true));
-                    }
+                    cx.update(|cx| {
+                        if !no_focus && !hidden {
+                            cx.activate(true);
+                        }
+                        // Verification builds only: the deliberate crash that proves the crash dialog (never in CI or a release).
+                        #[cfg(feature = "crash-test")]
+                        crash::arm_crash_test(cx);
+                    });
                 }
                 Err(error) => {
                     tracing::error!(%error, "cannot open the Portal window");

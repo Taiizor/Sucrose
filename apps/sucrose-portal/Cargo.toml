@@ -30,6 +30,10 @@ tracing = { workspace = true }
 # plan 05-04 build it into their own target folder.
 [features]
 pseudo-locale = []
+# Verification only (SVC-05, D-31): with the environment variable SUCROSE_CRASH_TEST=portal the Portal panics once, 5 s after its window opened, to
+# prove the crash dialog end to end. Off by default; no CI job and no release build turns it on, the one run of plan 05-61 builds it into
+# target/crash-test. The variable is not an app flag.
+crash-test = []
 
 [dev-dependencies]
 gpui = { workspace = true }

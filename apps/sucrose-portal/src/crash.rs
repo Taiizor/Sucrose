@@ -247,6 +247,35 @@ pub fn encode(payload: &CrashPayload) -> Vec<u8> {
     }
 }
 
+/// Whether the value of [`CRASH_TEST_VARIABLE`] arms the deliberate panic: only `portal`.
+#[cfg(any(test, feature = "crash-test"))]
+fn crash_test_armed(value: Option<&str>) -> bool {
+    value == Some("portal")
+}
+
+/// How long after the window opened a `crash-test` build panics, so the window has drawn (planner assumption P7).
+#[cfg(feature = "crash-test")]
+const CRASH_TEST_DELAY: Duration = Duration::from_secs(5);
+
+/// The deliberate crash of a `crash-test` build: with `SUCROSE_CRASH_TEST=portal` set, the Portal panics once, [`CRASH_TEST_DELAY`] after its
+/// window opened, with the message [`CRASH_TEST_MESSAGE`]. The feature is off by default and built only into `target/crash-test` (never in CI
+/// or a release), and the variable is no app flag; the dialog's Restart removes it, so a restart does not crash again.
+#[cfg(feature = "crash-test")]
+pub fn arm_crash_test(cx: &mut gpui_kit::App) {
+    if !crash_test_armed(std::env::var(CRASH_TEST_VARIABLE).ok().as_deref()) {
+        return;
+    }
+    tracing::warn!(
+        seconds = CRASH_TEST_DELAY.as_secs(),
+        "crash test armed, the Portal panics on purpose"
+    );
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CRASH_TEST_DELAY).await;
+        panic!("{CRASH_TEST_MESSAGE}");
+    })
+    .detach();
+}
+
 /// The command that starts the crash process: this executable with `--crash` (and `--no-focus` for an automated check) and a piped stdin.
 fn crash_command(exe: &Path, no_focus: bool) -> Command {
     let mut command = Command::new(exe);
@@ -741,6 +770,36 @@ mod tests {
         assert_eq!(plain.get_args().collect::<Vec<_>>(), ["--crash"]);
         let quiet = crash_command(Path::new("p.exe"), true);
         assert_eq!(quiet.get_args().collect::<Vec<_>>(), ["--crash", "--no-focus"]);
+    }
+
+    #[test]
+    fn crash_test_feature_is_off_in_a_default_build() {
+        let built_in = cfg!(feature = "crash-test");
+        assert!(!built_in, "the deliberate crash is built only into target/crash-test");
+        // Only the exact value arms it.
+        assert!(crash_test_armed(Some("portal")));
+        for other in [None, Some(""), Some("1"), Some("Portal"), Some("service")] {
+            assert!(!crash_test_armed(other), "{other:?}");
+        }
+        // No CI job names the feature, and the xtask checks do not turn it on.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut checked = 0;
+        for folder in [root.join(".github").join("workflows"), root.join("xtask").join("src")] {
+            for entry in fs::read_dir(&folder).expect("the folder reads").flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                assert!(
+                    !text.contains("crash-test"),
+                    "{} names the crash-test feature",
+                    path.display()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3, "the scan found the workflow and xtask files: {checked}");
     }
 
     #[test]
