@@ -427,6 +427,10 @@ mod tests {
     #[test]
     fn a_missing_folder_gives_the_legacy_defaults() {
         let settings = migrate(&fixtures().join("nothing"), Path::new("root"));
-        assert_eq!(settings, Settings::default());
+        // The C# app defaulted both data switches on; a fresh Rust file has them off (D-42), a migrated one keeps the legacy values.
+        let mut expected = Settings::default();
+        expected.general.telemetry_data = true;
+        expected.general.exception_data = true;
+        assert_eq!(settings, expected);
     }
 }

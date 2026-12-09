@@ -22,6 +22,7 @@ mod modules;
 mod os_wallpaper;
 mod placement;
 mod portal_link;
+mod privacy;
 mod render;
 mod service;
 mod settings_host;

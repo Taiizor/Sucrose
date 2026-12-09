@@ -57,7 +57,9 @@ use sucrose_store::{
     install::{InstallError, KEY_LENGTH, download_theme, install_key},
 };
 
-use crate::library_ops::copy_tree;
+use sucrose_config::model::Settings;
+
+use crate::{library_ops::copy_tree, privacy};
 
 /// The most card refs the worker keeps queued; when more arrive the oldest are dropped.
 pub const MAX_QUEUED_CARDS: usize = 200;
@@ -113,9 +115,9 @@ pub trait StoreFetch: Sync {
     /// The caller has checked the setting; this only sends.
     fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError>;
 
-    /// Sends the legacy Search post of a settled search with the identity of this computer and returns the status the server
+    /// Sends the legacy Search post of a settled search with the installation ID `identity` (D-43) and returns the status the server
     /// answered. The caller has checked the setting and the payload; this only sends.
-    fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError>;
+    fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError>;
 
     /// Asks the server whether this identity may report now (the legacy check) and returns the status it answered. Only a person's
     /// click on Send Report reaches this: the check creates the identity's record on the server.
@@ -136,6 +138,25 @@ pub struct StoreParams {
     /// `General.TelemetryData`: an install sends its Download post only when this is on (D-024). The install takes the value
     /// from the request that queued it, so a later request cannot change what an earlier click does.
     pub telemetry: bool,
+    /// `General.ConsentAnswered`: false until the person has answered the consent question (D-42), so the logs can tell "asked
+    /// nothing yet" from "switched off".
+    pub consent_answered: bool,
+    /// `General.InstallationId` (D-43): the identity of every post this request leads to. It is read when the request is
+    /// accepted, so a new ID applies from the next request. Never logged.
+    pub identity: String,
+}
+
+impl StoreParams {
+    /// The parameters of a request accepted now: `telemetry` is the one consent gate ([`privacy::may_send_statistics`]).
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            hours: settings.portal.store_duration,
+            user_agent: settings.general.user_agent.clone(),
+            telemetry: privacy::may_send_statistics(settings),
+            consent_answered: settings.general.consent_answered,
+            identity: settings.general.installation_id.clone(),
+        }
+    }
 }
 
 /// Builds the steps of a new worker from the user agent.
@@ -160,7 +181,7 @@ struct State {
     /// The index the last refresh showed; one byte that outlives the worker.
     shown: Option<IndexKind>,
     /// The Search posts that wait for their turn, oldest first (at most [`MAX_WAITING_SEARCHES`]).
-    searches: VecDeque<SearchTelemetry>,
+    searches: VecDeque<SearchJob>,
     /// The report that waits for its turn.
     report: Option<ReportRequest>,
     /// Whether a report is queued or runs: a second one is refused until the first ends.
@@ -178,6 +199,12 @@ struct InstallRequest {
     library: PathBuf,
     /// `General.TelemetryData` when the click was accepted.
     telemetry: bool,
+}
+
+/// A Search post that waits for its turn, with the installation ID of the request that queued it.
+struct SearchJob {
+    payload: SearchTelemetry,
+    identity: String,
 }
 
 /// A report the person sent: the card, the reason and the person's own words.
@@ -231,6 +258,8 @@ impl StoreWorker {
                         hours: 3,
                         user_agent: String::new(),
                         telemetry: false,
+                        consent_answered: false,
+                        identity: String::new(),
                     },
                 }),
                 wake: Condvar::new(),
@@ -362,11 +391,20 @@ impl StoreWorker {
         }
     }
 
-    /// Queues the Search post of one settled search of `page` (SVC-06, D-32). With `params.telemetry` off (`General.TelemetryData`)
-    /// nothing is built, queued or sent, the worker is not started and the line `search post skipped telemetry=off` is
-    /// logged. A text the server would refuse (blank, over 50 characters) is not queued either. The log says the page and the
-    /// length of the text, never the text.
+    /// Queues the Search post of one settled search (SVC-06, D-32, D-44). Only a search of the store page is posted: a Library
+    /// search stays local (`search post skipped page=Library`). With the consent unanswered (`search post skipped
+    /// consent=unanswered`) or `params.telemetry` off (`search post skipped telemetry=off`) nothing is built, queued or sent and
+    /// the worker is not started. A text the server would refuse (blank, over 50 characters) is not queued either. The log
+    /// says the page and the length of the text, never the text.
     pub fn search(&self, page: SearchPageView, query: &str, params: StoreParams) {
+        if page == SearchPageView::Library {
+            tracing::info!(page = "Library", "search post skipped");
+            return;
+        }
+        if !params.consent_answered {
+            tracing::info!(consent = "unanswered", "search post skipped");
+            return;
+        }
         if !params.telemetry {
             tracing::info!(telemetry = "off", "search post skipped");
             return;
@@ -381,12 +419,13 @@ impl StoreWorker {
             if state.stopping {
                 return;
             }
+            let identity = params.identity.clone();
             state.params = params;
             if state.searches.len() >= MAX_WAITING_SEARCHES {
                 state.searches.pop_front();
                 tracing::debug!("a search post was dropped, the queue is full");
             }
-            state.searches.push_back(payload);
+            state.searches.push_back(SearchJob { payload, identity });
             if self.ensure_running(&mut state) {
                 false
             } else {
@@ -527,7 +566,7 @@ enum Job {
         clean: bool,
     },
     Search {
-        payload: SearchTelemetry,
+        job: SearchJob,
     },
     Report {
         request: ReportRequest,
@@ -589,8 +628,8 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
                 shown: state.shown,
             };
         }
-        if let Some(payload) = state.searches.pop_front() {
-            return Job::Search { payload };
+        if let Some(job) = state.searches.pop_front() {
+            return Job::Search { job };
         }
         if !state.queue.is_empty() {
             let count = state.queue.len().min(CARD_PARALLEL);
@@ -669,7 +708,7 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                 }
                 start_install(shared, make_arc, report_arc, request, shown);
             }
-            Job::Search { payload } => send_search(&*fetch, &payload),
+            Job::Search { job } => send_search(&*fetch, &job),
             Job::Report { request, shown } => {
                 let end = run_report(&*fetch, shown, &request, report);
                 // The next report is accepted before the dialog hears how this one ended.
@@ -1096,10 +1135,11 @@ fn search_payload(page: SearchPageView, query: &str) -> SearchTelemetry {
 
 /// Sends the Search post and logs how it went: the page and the length of the text, never the text and never the identity.
 /// The post is not tried again whatever the result.
-fn send_search(fetch: &dyn StoreFetch, payload: &SearchTelemetry) {
+fn send_search(fetch: &dyn StoreFetch, job: &SearchJob) {
+    let payload = &job.payload;
     let page = payload.active_page.as_str();
     let length = payload.query_text.chars().count();
-    match fetch.post_search(payload) {
+    match fetch.post_search(payload, &job.identity) {
         Ok(status) => tracing::info!(status, page, length, "search post sent"),
         Err(SearchPostError::NotSent(reason)) => tracing::info!(reason, page, length, "search post not sent"),
         Err(SearchPostError::Http(HttpError::Status(status))) => tracing::info!(status, "search post refused"),
@@ -1378,9 +1418,8 @@ impl StoreFetch for SystemStore {
         soferity::post_download(&self.client, SOFERITY, guid, payload)
     }
 
-    fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
-        let guid = machine_guid().ok_or(SearchPostError::NotSent("identity"))?;
-        soferity::post_search(&self.client, SOFERITY, guid, payload)
+    fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError> {
+        soferity::post_search(&self.client, SOFERITY, identity, payload)
     }
 
     fn check_report(&self) -> Result<u16, ReportPostError> {
@@ -1431,6 +1470,8 @@ mod tests {
         recycled: Mutex<Vec<PathBuf>>,
         /// The Search posts the fake was asked to send.
         searches: Mutex<Vec<SearchTelemetry>>,
+        /// The identity each of those Search posts was given.
+        search_identities: Mutex<Vec<String>>,
         /// The card info the fake serves (none unless a test sets it).
         info: Mutex<Option<SucroseInfo>>,
         /// How many report checks were made and the reports the fake was asked to send.
@@ -1571,7 +1612,12 @@ mod tests {
             Ok(200)
         }
 
-        fn post_search(&self, payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+        fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError> {
+            self.counters
+                .search_identities
+                .lock()
+                .expect("identities")
+                .push(identity.to_owned());
             self.counters.searches.lock().expect("searches").push(payload.clone());
             Ok(200)
         }
@@ -1613,12 +1659,26 @@ mod tests {
             hours: 3,
             user_agent: String::new(),
             telemetry: false,
+            consent_answered: true,
+            identity: TEST_ID.to_owned(),
         }
     }
+
+    /// The installation ID the tests give their requests; a made-up value.
+    const TEST_ID: &str = "4f2a9c1e-7b3d-4a68-8e15-0c9d2b7a6f31";
 
     fn params_with_telemetry() -> StoreParams {
         StoreParams {
             telemetry: true,
+            ..params()
+        }
+    }
+
+    /// The consent question not answered yet: whatever the switch says, nothing is sent (D-42).
+    fn params_unanswered() -> StoreParams {
+        StoreParams {
+            telemetry: false,
+            consent_answered: false,
             ..params()
         }
     }
@@ -2134,7 +2194,7 @@ mod tests {
             self.post_answer.clone()
         }
 
-        fn post_search(&self, _payload: &SearchTelemetry) -> Result<u16, SearchPostError> {
+        fn post_search(&self, _payload: &SearchTelemetry, _identity: &str) -> Result<u16, SearchPostError> {
             Err(SearchPostError::NotSent("identity"))
         }
 
@@ -2554,13 +2614,15 @@ mod tests {
             rig.counters.searches.lock().expect("searches").len() == 1
         });
         // What the server would refuse is not queued: a blank text and one over fifty characters.
+        rig.worker.search(SearchPageView::Store, "   ", params_with_telemetry());
         rig.worker
-            .search(SearchPageView::Library, "   ", params_with_telemetry());
-        rig.worker
-            .search(SearchPageView::Library, &"x".repeat(51), params_with_telemetry());
-        // The same text again (typed again after clearing the box) is a new search: it posts again.
+            .search(SearchPageView::Store, &"x".repeat(51), params_with_telemetry());
+        // A Library search is never posted (D-44).
         rig.worker
             .search(SearchPageView::Library, "rain", params_with_telemetry());
+        // The same text again (typed again after clearing the box) is a new search: it posts again.
+        rig.worker
+            .search(SearchPageView::Store, "rain", params_with_telemetry());
         wait_until("the second post", || {
             rig.counters.searches.lock().expect("searches").len() == 2
         });
@@ -2573,9 +2635,69 @@ mod tests {
         assert_eq!(posts[0].active_page, "Store");
         assert_eq!(posts[0].app_version, app_version().to_string());
         assert_eq!(posts[1].query_text, "rain");
-        assert_eq!(posts[1].active_page, "Library");
+        assert_eq!(posts[1].active_page, "Store");
         assert!(posts.iter().all(|post| post.validate().is_ok()));
         assert_eq!(rig.counters.makes.load(Ordering::SeqCst), 1, "one worker sent them all");
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn a_store_search_before_the_consent_answer_sends_nothing() {
+        let rig = rig(Duration::from_secs(30), None, 0);
+
+        // Both switches on in the settings, but the answer is missing: the gate says no.
+        let mut settings = Settings::default();
+        settings.general.telemetry_data = true;
+        settings.general.exception_data = true;
+        settings.general.installation_id = TEST_ID.to_owned();
+        rig.worker
+            .search(SearchPageView::Store, "rain", StoreParams::from_settings(&settings));
+        rig.worker.search(SearchPageView::Store, "rain", params_unanswered());
+
+        assert_eq!(
+            rig.counters.makes.load(Ordering::SeqCst),
+            0,
+            "nothing is queued and the worker is not even started"
+        );
+        assert!(rig.counters.searches.lock().expect("searches").is_empty());
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn an_answered_store_search_is_sent_with_the_installation_id() {
+        let rig = rig(Duration::from_secs(30), None, 0);
+
+        let mut settings = Settings::default();
+        settings.general.consent_answered = true;
+        settings.general.telemetry_data = true;
+        settings.general.installation_id = TEST_ID.to_owned();
+        rig.worker
+            .search(SearchPageView::Store, "rain", StoreParams::from_settings(&settings));
+        wait_until("the post", || {
+            rig.counters.searches.lock().expect("searches").len() == 1
+        });
+
+        assert_eq!(
+            rig.counters.search_identities.lock().expect("identities").as_slice(),
+            [TEST_ID.to_owned()],
+            "the post carries the ID of the request"
+        );
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn a_library_search_is_never_posted() {
+        let rig = rig(Duration::from_secs(30), None, 0);
+
+        rig.worker
+            .search(SearchPageView::Library, "rain", params_with_telemetry());
+
+        assert_eq!(
+            rig.counters.makes.load(Ordering::SeqCst),
+            0,
+            "a Library search starts no worker"
+        );
+        assert!(rig.counters.searches.lock().expect("searches").is_empty());
         rig.worker.stop();
     }
 

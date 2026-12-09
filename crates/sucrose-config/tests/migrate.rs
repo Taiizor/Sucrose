@@ -311,6 +311,15 @@ fn a_file_with_a_byte_order_mark_migrates() {
     assert_eq!(portal.background_image, "\u{e7}ay.png");
 }
 
+/// The settings a migration gives when the C# files say nothing: the fresh Rust defaults, but with both data switches on as the
+/// C# app defaulted them (a fresh Rust file has them off, D-42).
+fn legacy_defaults() -> Settings {
+    let mut settings = Settings::default();
+    settings.general.telemetry_data = true;
+    settings.general.exception_data = true;
+    settings
+}
+
 #[test]
 fn an_empty_or_wrapperless_file_gives_that_files_defaults() {
     let settings = migrate_files(
@@ -322,7 +331,7 @@ fn an_empty_or_wrapperless_file_gives_that_files_defaults() {
             ("Library.json", r#"{"Properties":{"Selected":"abc"}}"#),
         ],
     );
-    assert_eq!(settings.general, Settings::default().general);
+    assert_eq!(settings.general, legacy_defaults().general);
     assert_eq!(settings.portal, Settings::default().portal);
     assert_eq!(settings.warehouse, Settings::default().warehouse);
     // The other file in the same folder is not affected.
@@ -332,7 +341,7 @@ fn an_empty_or_wrapperless_file_gives_that_files_defaults() {
 #[test]
 fn a_missing_setting_folder_gives_every_legacy_default() {
     let settings = migrate(&scratch("none", &[]).join("nothing"), Path::new(ROOT));
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, legacy_defaults());
     assert!(settings.general.app_visible);
     assert_eq!(settings.portal.library_pagination, 30);
     assert!(settings.warehouse.hint_tray_icon);

@@ -128,6 +128,14 @@ pub struct General {
     /// Whether closing the portal exits it instead of hiding it (`AppExit`).
     #[serde(rename = "AppExit")]
     pub app_exit: bool,
+    /// Whether the person has answered the data consent question; until then nothing is posted and no crash report is
+    /// written or sent (new, D-42; `ConsentAnswered`).
+    #[serde(rename = "ConsentAnswered")]
+    pub consent_answered: bool,
+    /// The random per-installation ID every Soferity call carries: a version 4 GUID in the "D" form, lower case (new, D-43;
+    /// `InstallationId`). Empty until the service creates it at its first start.
+    #[serde(rename = "InstallationId")]
+    pub installation_id: String,
     /// Keys of the section this build does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -559,10 +567,12 @@ impl Default for General {
             culture: None,
             run_startup: 0,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
-            telemetry_data: true,
-            exception_data: true,
+            telemetry_data: false,
+            exception_data: false,
             app_visible: true,
             app_exit: true,
+            consent_answered: false,
+            installation_id: String::new(),
             extra: Map::new(),
         }
     }
@@ -813,10 +823,12 @@ impl Settings {
                 culture: general.optional_string("Culture"),
                 run_startup: general.clamped("RunStartup", 0, 0, 10),
                 user_agent: general.string("UserAgent", DEFAULT_USER_AGENT),
-                telemetry_data: general.boolean("TelemetryData", true),
-                exception_data: general.boolean("ExceptionData", true),
+                telemetry_data: general.boolean("TelemetryData", false),
+                exception_data: general.boolean("ExceptionData", false),
                 app_visible: general.boolean("AppVisible", true),
                 app_exit: general.boolean("AppExit", true),
+                consent_answered: general.boolean("ConsentAnswered", false),
+                installation_id: general.string("InstallationId", ""),
                 extra: general.rest(),
             },
             portal: Portal {
@@ -1256,6 +1268,31 @@ fn is_plain_folder_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_settings_file_has_both_data_switches_off_and_no_answer() {
+        for settings in [Settings::default(), Settings::from_slice(b"{}").unwrap()] {
+            assert!(!settings.general.telemetry_data);
+            assert!(!settings.general.exception_data);
+            assert!(!settings.general.consent_answered);
+            assert_eq!(settings.general.installation_id, "");
+        }
+    }
+
+    #[test]
+    fn the_consent_answer_and_the_installation_id_round_trip() {
+        let id = "0b9d6f3e-4c1a-4e7b-9a52-3d8f1c2e7a60";
+        let mut settings = Settings::default();
+        settings.general.consent_answered = true;
+        settings.general.telemetry_data = true;
+        settings.general.installation_id = id.to_owned();
+        let again = Settings::from_slice(&settings.to_bytes().unwrap()).unwrap();
+        assert_eq!(again, settings);
+        let value = serde_json::to_value(&again).unwrap();
+        assert_eq!(value["General"]["ConsentAnswered"], true);
+        assert_eq!(value["General"]["InstallationId"], id);
+    }
+
     #[test]
     fn display_assignments_are_absent_by_default_and_stay_absent_on_a_round_trip() {
         let settings = Settings::from_slice(br#"{"Engine":{"WallpaperVolume":7}}"#).unwrap();

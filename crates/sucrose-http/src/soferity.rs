@@ -46,7 +46,8 @@ pub fn identity_guid(user_name: &str, model: &str, identifier: &str) -> String {
 }
 
 /// Whether `text` is a GUID in the "D" form (so it is safe in an address).
-fn is_guid_text(text: &str) -> bool {
+#[must_use]
+pub fn is_guid_text(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',

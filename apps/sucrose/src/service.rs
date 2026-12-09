@@ -18,6 +18,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use sucrose_config::{
     migrate::migrate,
     model::{Engine, Settings, Warehouse},
+    store::LoadOutcome,
 };
 use sucrose_core::{
     APP_LONG_NAME,
@@ -77,6 +78,7 @@ use crate::{
         PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, editor_only_args, portal_args,
         runtime_state, spawn_pending,
     },
+    privacy,
     settings_host::{SettingsHost, arguments_answer, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
@@ -3050,31 +3052,19 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                                 // The store is read by the service only; the Portal reads the cache files the answers name.
                                 PortalRequest::StoreRefresh => {
-                                    store.refresh(StoreParams {
-                                        hours: host.settings().portal.store_duration,
-                                        user_agent: host.settings().general.user_agent.clone(),
-                                        telemetry: host.settings().general.telemetry_data,
-                                    });
+                                    store.refresh(StoreParams::from_settings(host.settings()));
                                 }
                                 PortalRequest::StoreCards { cards } => {
                                     store.cards(
                                         take_cards(cards),
-                                        StoreParams {
-                                            hours: host.settings().portal.store_duration,
-                                            user_agent: host.settings().general.user_agent.clone(),
-                                            telemetry: host.settings().general.telemetry_data,
-                                        },
+                                        StoreParams::from_settings(host.settings()),
                                     );
                                 }
                                 PortalRequest::StorePreview { card } => {
                                     if let Some(card) = take_preview(card) {
                                         store.preview(
                                             card,
-                                            StoreParams {
-                                                hours: host.settings().portal.store_duration,
-                                                user_agent: host.settings().general.user_agent.clone(),
-                                                telemetry: host.settings().general.telemetry_data,
-                                            },
+                                            StoreParams::from_settings(host.settings()),
                                         );
                                     }
                                 }
@@ -3088,11 +3078,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         (Some(card), Some(library)) => store.install(
                                             card,
                                             library,
-                                            StoreParams {
-                                                hours: host.settings().portal.store_duration,
-                                                user_agent: host.settings().general.user_agent.clone(),
-                                                telemetry: host.settings().general.telemetry_data,
-                                            },
+                                            StoreParams::from_settings(host.settings()),
                                         ),
                                         (_, library) => {
                                             tracing::info!(
@@ -3113,11 +3099,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     store.search(
                                         page,
                                         &query,
-                                        StoreParams {
-                                            hours: host.settings().portal.store_duration,
-                                            user_agent: host.settings().general.user_agent.clone(),
-                                            telemetry: host.settings().general.telemetry_data,
-                                        },
+                                        StoreParams::from_settings(host.settings()),
                                     );
                                 }
                                 // The person's click on Send Report (STOR-05, D-020): the worker checks, then posts, and tells the dialog each
@@ -3134,11 +3116,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         reason,
                                         email,
                                         notes,
-                                        StoreParams {
-                                            hours: host.settings().portal.store_duration,
-                                            user_agent: host.settings().general.user_agent.clone(),
-                                            telemetry: host.settings().general.telemetry_data,
-                                        },
+                                        StoreParams::from_settings(host.settings()),
                                     ),
                                     None => {
                                         tracing::info!(reason = "name too long", "report refused");
@@ -7933,17 +7911,47 @@ fn plan_wallpapers(engines: &EngineReport) -> (Plan, SettingsHost) {
 fn load_settings(root: &std::path::Path, legacy_setting: &std::path::Path) -> SettingsHost {
     let Some(dir) = setting_dir() else {
         tracing::error!("the OS reports no config folder; using the legacy settings without saving");
-        let host = SettingsHost::unsaved(migrate(legacy_setting, root));
+        let mut settings = migrate(legacy_setting, root);
+        // Nothing is saved here, so the ID lasts for this run only.
+        let fix = privacy::settle_at_start(&mut settings, LoadOutcome::Migrated);
+        log_privacy_fix(fix);
+        let host = SettingsHost::unsaved(settings);
         log_settings(host.settings(), &"Unsaved");
         return host;
     };
-    let (host, outcome) = SettingsHost::open(&dir, Some((legacy_setting, root)));
+    let (mut host, outcome) = SettingsHost::open(&dir, Some((legacy_setting, root)));
+    settle_privacy(&mut host, outcome);
     if host.persists() {
         log_settings(host.settings(), &outcome);
     } else {
         log_settings(host.settings(), &"Unsaved");
     }
     host
+}
+
+/// Creates the installation ID and decides whether a migrated C# file answered the consent question (D-42, D-43). It runs once,
+/// on the service's main thread, right after the settings are opened and before any worker or module starts, so a worker never
+/// sees an empty ID. When the settings cannot be saved the ID lasts for this run only.
+fn settle_privacy(host: &mut SettingsHost, outcome: LoadOutcome) {
+    let mut probe = host.settings().clone();
+    let fix = privacy::settle_at_start(&mut probe, outcome);
+    if !fix.changed() {
+        return;
+    }
+    log_privacy_fix(fix);
+    if host.update(|settings| *settings = probe).is_err() {
+        tracing::warn!("the installation ID could not be saved; it lasts for this run only");
+    }
+}
+
+/// Logs what [`privacy::settle_at_start`] changed; never the ID.
+fn log_privacy_fix(fix: privacy::StartFix) {
+    if fix.id_created {
+        tracing::info!("installation id created");
+    }
+    if fix.answered_from_classic {
+        tracing::info!("consent answered from the classic settings");
+    }
 }
 
 /// Values only: no paths and no theme names (D-08, D-09). The legacy DisplayScreenType and ScreenDevice are not read:
