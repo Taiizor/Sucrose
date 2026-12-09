@@ -325,6 +325,20 @@ legacy_enum! {
 }
 
 legacy_enum! {
+    /// How cycling treats several monitors (D-20, new in the Rust app: the legacy app has one wallpaper per start); the
+    /// default is `Own`. The names are stored as written, in `Cycling.MonitorType`.
+    CycleMonitorType, default Own {
+        /// Each monitor advances from its own theme.
+        #[default]
+        Own,
+        /// Every monitor gets the same next theme.
+        Same,
+        /// Only the Display Preferences target monitor (`Engine.ScreenDevice`) changes.
+        Target,
+    }
+}
+
+legacy_enum! {
     /// How an update is downloaded (`UpdateModuleType`); the legacy default is `Downloader`.
     UpdateModuleType, default Downloader {
         /// The built-in downloader of the legacy app.

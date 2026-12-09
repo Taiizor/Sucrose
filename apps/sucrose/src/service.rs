@@ -23,6 +23,7 @@ use sucrose_config::{
 use sucrose_core::{
     APP_LONG_NAME,
     compatible::DataGroup,
+    library,
     paths::{
         legacy_data_dir, legacy_properties_cache_dir, legacy_setting_dir, properties_cache_dir, properties_dir,
         setting_dir,
@@ -60,6 +61,7 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
     crash,
+    cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
@@ -2569,6 +2571,21 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut os_picture_exit: Option<Sender<()>> = None;
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
+    // Cycling exists only while Cycling.Active is on (D-008): off, nothing is created and the module says so once. The cycle
+    // starts from zero with the service (D-21).
+    let mut cycling = CyclingModule::default();
+    if host.settings().cycling.active {
+        let cycle = &host.settings().cycling;
+        run_timers(
+            &timers,
+            cycling
+                .follow(true, cycle.transition_time, Instant::now())
+                .into_iter()
+                .collect(),
+        );
+    } else {
+        module_off(cycling::MODULE);
+    }
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
     let data_settings = DataSettings::default();
     let (data_sample, data_release, data_take) = system_sampling_with_thumbnails(data_settings.clone());
@@ -3872,7 +3889,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             themes.stop();
                             system.stop();
                             tracing::info!("Close Applications chosen, closing the renderers and the Portal");
-                            for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
+                            for id in [
+                    TOPOLOGY_DEBOUNCE,
+                    TOPOLOGY_SETTLE,
+                    GOVERNOR_TIMER,
+                    MEMORY_TIMER,
+                    SOUND_TIMER,
+                    CYCLING_TIMER,
+                ] {
                                 timers.kill(id);
                             }
                             closing_portal = portals.registered_pid();
@@ -4168,7 +4192,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 system.stop();
                 tracing::info!("Quit chosen, closing the renderers");
                 // No monitor change is applied while the renderers are being closed.
-                for id in [TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, GOVERNOR_TIMER, MEMORY_TIMER, SOUND_TIMER] {
+                for id in [
+                    TOPOLOGY_DEBOUNCE,
+                    TOPOLOGY_SETTLE,
+                    GOVERNOR_TIMER,
+                    MEMORY_TIMER,
+                    SOUND_TIMER,
+                    CYCLING_TIMER,
+                ] {
                     timers.kill(id);
                 }
                 let (hold, os_picture_done) = crossbeam_channel::bounded(0);
@@ -4287,6 +4318,33 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 sync_tray_rule(tray.as_ref(), &status, fleet.rule(), &mut tray_rule);
             }
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
+            Flow::Continue
+        }
+        LoopEvent::Timer(CYCLING_TIMER) => {
+            if quitting || !cycling.exists() {
+                timers.kill(CYCLING_TIMER);
+            } else {
+                run_timers(&timers, cycling.restart(Instant::now()).into_iter().collect());
+                let next = cycle_wallpaper(
+                    &mut host,
+                    &mut fleet,
+                    legacy_root.as_deref(),
+                    platform.as_ref(),
+                    &Ctx {
+                        supervisor: &supervisor,
+                        renderers: &renderers,
+                    },
+                );
+                if let Some(next) = next {
+                    status = next;
+                    tracing::info!(status = %status.text(), "wallpaper status");
+                    if let Some(tray) = &tray {
+                        show_tray(tray, &status, fleet.rule());
+                    }
+                }
+                // The change looked at the theme's files itself: the tray asks about them again.
+                tray_memo.invalidate();
+            }
             Flow::Continue
         }
         LoopEvent::Timer(SOUND_TIMER) => {
@@ -4452,6 +4510,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
         refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
+        // Cycling follows Active and the interval after every event: the module and its timer exist only while it is on.
+        {
+            let cycle = &host.settings().cycling;
+            let commands = cycling.follow(cycle.active && !quitting, cycle.transition_time, Instant::now());
+            run_timers(&timers, commands.into_iter().collect());
+        }
         // The telemetry module follows the consent answer and Share Usage Statistics after every event: it is created or
         // dropped at once, and a post is never sent after the change.
         telemetry.follow(host.settings());
@@ -7182,6 +7246,21 @@ fn handle_use(
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> UseDone {
+    handle_use_on(folder, None, host, fleet, legacy_root, platform, ctx)
+}
+
+/// [`handle_use`] for a named monitor: in Per display `monitor` (a monitor id) replaces the Display Preferences target, so
+/// cycling can change each monitor in turn (SVC-01, D-20). A monitor the OS does not report refuses the Use; Span and
+/// Duplicate ignore it.
+fn handle_use_on(
+    folder: &str,
+    monitor: Option<&str>,
+    host: &mut SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&std::path::Path>,
+    platform: &dyn sucrose_platform::Platform,
+    ctx: &Ctx<'_>,
+) -> UseDone {
     let Some(root) = legacy_root else {
         return UseDone::refused(UseRefusal::Unavailable);
     };
@@ -7190,7 +7269,13 @@ fn handle_use(
     // refused, not half applied.
     let connected = platform.monitors();
     let target = if per_display {
-        let found = placement::target_monitor(&connected, &host.settings().engine.screen_device).cloned();
+        let found = match monitor {
+            Some(id) => connected
+                .iter()
+                .find(|known| known.id.eq_ignore_ascii_case(id))
+                .cloned(),
+            None => placement::target_monitor(&connected, &host.settings().engine.screen_device).cloned(),
+        };
         if found.is_none() {
             tracing::info!("use refused: the OS reports no monitor");
             return UseDone::refused(UseRefusal::Unavailable);
@@ -7360,6 +7445,86 @@ fn handle_use(
     UseDone {
         ..UseDone::applied(Some(Status::Starting { title, fallback }))
     }
+}
+
+/// One cycling step (SVC-01, D-20): the library is scanned and sorted as the Portal lists it, the next themes are picked
+/// by the legacy rules and each change goes through the Use path of its monitor, so the settings the service writes, the
+/// stored placement and the renderers stay consistent. Nothing changes while the wallpaper is closed, a rule holds it or
+/// the library moves. Returns the tray status the last change set, if any.
+fn cycle_wallpaper(
+    host: &mut SettingsHost,
+    fleet: &mut Fleet,
+    legacy_root: Option<&std::path::Path>,
+    platform: &dyn sucrose_platform::Platform,
+    ctx: &Ctx<'_>,
+) -> Option<Status> {
+    let root = legacy_root?;
+    if fleet.closed_by_user
+        || !fleet.has_jobs()
+        || fleet.library_move.is_some()
+        || !matches!(fleet.rule_state(), RuleState::None)
+    {
+        tracing::debug!("cycling waits: the wallpaper is closed, held by a rule or the library moves");
+        return None;
+    }
+    let input = {
+        let settings = host.settings();
+        let scan = match library::scan(&settings.library_location(root), &app_version()) {
+            Ok(scan) => scan,
+            Err(error) => {
+                tracing::warn!(%error, "cycling cannot read the library");
+                return None;
+            }
+        };
+        cycling::CycleInput {
+            themes: cycling::library_order(
+                scan.themes,
+                PLAYABLE,
+                settings.portal.library_sort_mode,
+                settings.portal.library_sort_kind,
+                i18n::locale(),
+            ),
+            exclusion: settings.cycling.exclusion.clone(),
+            mode: settings.cycling.transition_type,
+            scope: settings.cycling.monitor_type,
+            display_type: settings.engine.display_screen_type,
+            selected: settings.library.selected.clone(),
+            monitors: fleet
+                .targets
+                .iter()
+                .map(|(id, folder)| (id.clone(), folder.clone()))
+                .collect(),
+            target: placement::target_monitor(&fleet.connected, &settings.engine.screen_device)
+                .map(|monitor| monitor.id.clone())
+                .unwrap_or_default(),
+        }
+    };
+    if !cycling::can_cycle(&input) {
+        tracing::info!("cycling has nothing to change");
+        return None;
+    }
+    let mut status = None;
+    for change in cycling::next_assignments(&input, &mut cycling::random_below).changes {
+        let monitor = change.monitor.as_deref().unwrap_or("all");
+        let done = handle_use_on(
+            &change.folder,
+            change.monitor.as_deref(),
+            host,
+            fleet,
+            legacy_root,
+            platform,
+            ctx,
+        );
+        if matches!(done.outcome, UseOutcome::Applied) {
+            tracing::info!(monitor, theme = %change.folder, "cycling changed");
+            if done.status.is_some() {
+                status = done.status;
+            }
+        } else {
+            tracing::info!(monitor, theme = %change.folder, outcome = ?done.outcome, "cycling could not change");
+        }
+    }
+    status
 }
 
 /// The folder a finished store install asks Auto Start (`Engine.StoreStart`) to apply: the new folder of a

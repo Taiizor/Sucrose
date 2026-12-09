@@ -12,9 +12,9 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sucrose_core::settings::{
-    Backdrop, DisplayScreenType, EngineType, FullScreenScope, GpuPreference, InputModuleType, InputType, PauseKind,
-    PerformanceType, ScreenArea, ScreenModeType, SortKind, SortMode, Stretch, ThemeMode, TransitionCycleType,
-    UpdateAutoType, UpdateChannelType, UpdateExtensionType, UpdateModuleType, UpdateServerType,
+    Backdrop, CycleMonitorType, DisplayScreenType, EngineType, FullScreenScope, GpuPreference, InputModuleType,
+    InputType, PauseKind, PerformanceType, ScreenArea, ScreenModeType, SortKind, SortMode, Stretch, ThemeMode,
+    TransitionCycleType, UpdateAutoType, UpdateChannelType, UpdateExtensionType, UpdateModuleType, UpdateServerType,
 };
 
 /// The `General.UserAgent` default of the C# app.
@@ -488,6 +488,9 @@ pub struct Cycling {
     /// The order in which cycling picks the next theme (`TransitionType`).
     #[serde(rename = "TransitionType")]
     pub transition_type: TransitionCycleType,
+    /// How several monitors are treated (`MonitorType`, new in the Rust app, D-20).
+    #[serde(rename = "MonitorType")]
+    pub monitor_type: CycleMonitorType,
     /// Keys of the section this build does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -708,6 +711,7 @@ impl Default for Cycling {
             exclusion: Vec::new(),
             active: false,
             transition_type: TransitionCycleType::default(),
+            monitor_type: CycleMonitorType::default(),
             extra: Map::new(),
         }
     }
@@ -961,6 +965,11 @@ impl Settings {
                     "TransitionType",
                     TransitionCycleType::default(),
                     TransitionCycleType::from_legacy_name,
+                ),
+                monitor_type: cycling.name(
+                    "MonitorType",
+                    CycleMonitorType::default(),
+                    CycleMonitorType::from_legacy_name,
                 ),
                 extra: cycling.rest(),
             },
@@ -1532,6 +1541,30 @@ mod tests {
         assert_eq!(value["Update"]["AutoType"], "SemiSilent");
         assert_eq!(value["Update"]["Time"], MIN_DATE_TIME);
         assert!(value["Cycling"].get("PassingTime").is_none());
+    }
+
+    #[test]
+    fn cycling_monitor_type_reads_own_by_default_and_keeps_its_value() {
+        let missing = Settings::from_slice(br#"{"Cycling":{"Active":true}}"#).unwrap();
+        assert_eq!(missing.cycling.monitor_type, CycleMonitorType::Own);
+        assert!(!missing.cycling.extra.contains_key("MonitorType"));
+
+        for (name, expected) in [
+            ("Own", CycleMonitorType::Own),
+            ("Same", CycleMonitorType::Same),
+            ("Target", CycleMonitorType::Target),
+        ] {
+            let text = format!(r#"{{"Cycling":{{"MonitorType":"{name}"}}}}"#);
+            let read = Settings::from_slice(text.as_bytes()).unwrap();
+            assert_eq!(read.cycling.monitor_type, expected);
+            let written = serde_json::to_value(&read).unwrap();
+            assert_eq!(written["Cycling"]["MonitorType"], name);
+        }
+
+        let unknown = Settings::from_slice(br#"{"Cycling":{"MonitorType":"Everywhere"}}"#).unwrap();
+        assert_eq!(unknown.cycling.monitor_type, CycleMonitorType::Own);
+        let default = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(default["Cycling"]["MonitorType"], "Own");
     }
 
     #[test]

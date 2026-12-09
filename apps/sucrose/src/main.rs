@@ -11,6 +11,7 @@
 
 mod analytic;
 mod crash;
+mod cycling;
 mod data_hub;
 mod engines;
 mod fullscreen;
