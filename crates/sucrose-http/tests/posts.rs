@@ -19,12 +19,13 @@ use std::{
 };
 
 use fake_server::{FakeServer, Recorded, Route};
+use md5::{Digest, Md5};
 use serde_json::Value;
 use sucrose_http::{
     Client, ErrorKind, HttpError, is_valid_user_agent,
     soferity::{
         DownloadPostError, DownloadTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES, ZERO_GUID,
-        check_report, check_upload, identity_guid, post_download, post_report, post_search, post_upload,
+        check_report, check_upload, post_download, post_report, post_search, post_upload,
     },
 };
 
@@ -117,13 +118,37 @@ const LIMITS: [(&str, usize); 5] = [
     ("WallpaperAppVersion", 15),
 ];
 
+/// The legacy GUID of one text: the MD5 of its UTF-8 bytes read as a .NET `Guid` (the first three groups little-endian), in the "D"
+/// form, lower case. Test only (D-43): the app no longer derives an identity; 05-59 proves the crash-report AppIds with this.
+fn md5_guid(text: &str) -> String {
+    let digest = Md5::digest(text.as_bytes());
+    let mut bytes: [u8; 16] = digest.into();
+    bytes[0..4].reverse();
+    bytes[4..6].reverse();
+    bytes[6..8].reverse();
+    let hex = |range: std::ops::Range<usize>| {
+        bytes[range]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex(0..4),
+        hex(4..6),
+        hex(6..8),
+        hex(8..10),
+        hex(10..16)
+    )
+}
+
 #[test]
-fn identity_guid_equals_the_dotnet_guid_of_the_md5_of_the_text() {
+fn md5_guid_equals_the_dotnet_guid_of_the_md5_of_the_text() {
     // python3 -I -c 'import hashlib,uuid; print(uuid.UUID(bytes_le=hashlib.md5(b"a-b-c").digest()))'
-    assert_eq!(identity_guid("a", "b", "c"), GUID);
+    assert_eq!(md5_guid("a-b-c"), GUID);
     // python3 -I -c 'import hashlib,uuid; print(uuid.UUID(bytes_le=hashlib.md5("\u00fc-\u00e9-S".encode()).digest()))'
     assert_eq!(
-        identity_guid("\u{fc}", "\u{e9}", "S"),
+        md5_guid("\u{fc}-\u{e9}-S"),
         "d4b26119-41fe-0343-20d5-b82a6388aaea",
         "the text is hashed as UTF-8"
     );

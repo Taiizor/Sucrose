@@ -31,7 +31,7 @@ use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -111,21 +111,21 @@ pub trait StoreFetch: Sync {
         progress: &mut dyn FnMut(u8),
     ) -> Result<u64, InstallError>;
 
-    /// Sends the legacy Download post of an install with the identity of this computer and returns the status the server answered.
+    /// Sends the legacy Download post of an install with the installation ID `identity` (D-43) and returns the status the server answered.
     /// The caller has checked the setting; this only sends.
-    fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError>;
+    fn post_download(&self, payload: &DownloadTelemetry, identity: &str) -> Result<u16, DownloadPostError>;
 
     /// Sends the legacy Search post of a settled search with the installation ID `identity` (D-43) and returns the status the server
     /// answered. The caller has checked the setting and the payload; this only sends.
     fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError>;
 
-    /// Asks the server whether this identity may report now (the legacy check) and returns the status it answered. Only a person's
+    /// Asks the server whether the installation ID `identity` may report now (the legacy check) and returns the status it answered. Only a person's
     /// click on Send Report reaches this: the check creates the identity's record on the server.
-    fn check_report(&self) -> Result<u16, ReportPostError>;
+    fn check_report(&self, identity: &str) -> Result<u16, ReportPostError>;
 
-    /// Sends the legacy report with the identity of this computer and returns the status the server answered. The caller has
+    /// Sends the legacy report with the installation ID `identity` (D-43) and returns the status the server answered. The caller has
     /// checked the payload; this only sends.
-    fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError>;
+    fn post_report(&self, payload: &ReportPayload, identity: &str) -> Result<u16, ReportPostError>;
 }
 
 /// The settings a store job reads when it starts.
@@ -197,8 +197,8 @@ struct State {
 struct InstallRequest {
     card: StoreCardRef,
     library: PathBuf,
-    /// `General.TelemetryData` when the click was accepted.
-    telemetry: bool,
+    /// The settings the click was accepted with: the consent gate and the installation ID of its Download post (D-42, D-43).
+    params: StoreParams,
 }
 
 /// A Search post that waits for its turn, with the installation ID of the request that queued it.
@@ -213,6 +213,9 @@ struct ReportRequest {
     reason: ReportReasonView,
     email: String,
     notes: String,
+    /// `General.InstallationId` when the click was accepted. A report is the person's own action, so it is not gated by the
+    /// consent answer (D-42).
+    identity: String,
 }
 
 struct Shared {
@@ -368,12 +371,11 @@ impl StoreWorker {
                 });
                 return;
             }
-            let telemetry = params.telemetry;
-            state.params = params;
+            state.params = params.clone();
             state.installs.push_back(InstallRequest {
                 card: card.clone(),
                 library,
-                telemetry,
+                params,
             });
             if self.ensure_running(&mut state) {
                 None
@@ -458,6 +460,7 @@ impl StoreWorker {
                 tracing::info!(reason = "another report is on its way", "report refused");
                 return;
             }
+            let identity = params.identity.clone();
             state.params = params;
             state.reporting = true;
             state.report = Some(ReportRequest {
@@ -465,6 +468,7 @@ impl StoreWorker {
                 reason,
                 email,
                 notes,
+                identity,
             });
             if self.ensure_running(&mut state) {
                 false
@@ -824,7 +828,7 @@ fn run_install(fetch: &dyn StoreFetch, shown: Option<IndexKind>, request: &Insta
                 &request.library,
                 card,
                 &wallpaper,
-                request.telemetry,
+                &request.params,
                 &mut progress,
             )
         }
@@ -936,8 +940,8 @@ fn remove_staging(download: &Path, staging: &Path) {
 ///
 /// 1. a theme whose cached `SucroseInfo.json` says it needs a newer app is refused before any request;
 /// 2. a key of 25 letters and digits that no library folder, `<key>.tmp` or download folder uses is picked;
-/// 3. with `telemetry` on (`General.TelemetryData`) the Download post is sent, once, before the first listing request; with it
-///    off nothing is built or sent. The post's result is logged and never changes the install;
+/// 3. with `params.telemetry` on (the answered consent and `General.TelemetryData`, [`privacy::may_send_statistics`]) the Download post
+///    is sent with the installation ID, once, before the first listing request; with it off nothing is built or sent. The post's result is logged and never changes the install;
 /// 4. the files are downloaded into `Temporary/<key>`, copied into `<library>/<key>.tmp` and checked with the library's own
 ///    rules (a staged theme that needs a newer app is refused too);
 /// 5. `SucroseStore.json` is written last, and the folder is renamed to `<key>`.
@@ -949,7 +953,7 @@ pub fn install_theme(
     library: &Path,
     card: &StoreCardRef,
     wallpaper: &WallpaperEntry,
-    telemetry: bool,
+    params: &StoreParams,
     progress: &mut dyn FnMut(u8),
 ) -> Result<String, StoreInstallFailure> {
     let fail = |failure: StoreInstallFailure| {
@@ -976,10 +980,12 @@ pub fn install_theme(
             || temporary.join(key).exists()
     });
     tracing::info!(key = %key, "store install started");
-    if telemetry {
-        send_download(fetch, wallpaper, info.as_ref());
-    } else {
+    if params.telemetry {
+        send_download(fetch, wallpaper, info.as_ref(), &params.identity);
+    } else if params.consent_answered {
         tracing::info!(telemetry = "off", "download post skipped");
+    } else {
+        tracing::info!(consent = "unanswered", "download post skipped");
     }
     let download = temporary.join(&key);
     let staging = library.join(format!("{key}{STAGING_SUFFIX}"));
@@ -1060,7 +1066,7 @@ fn run_report(
         return ReportStateView::Failed { status: None };
     }
     say(ReportStateView::Checking);
-    match fetch.check_report() {
+    match fetch.check_report(&request.identity) {
         Ok(status) => tracing::info!(status, "report check"),
         Err(DownloadPostError::NotSent(reason)) => {
             tracing::info!(reason, "report check not made");
@@ -1085,7 +1091,7 @@ fn run_report(
         }
     }
     say(ReportStateView::Sending);
-    match fetch.post_report(&payload) {
+    match fetch.post_report(&payload, &request.identity) {
         Ok(status) => {
             tracing::info!(status, "report sent");
             ReportStateView::Sent
@@ -1111,8 +1117,8 @@ fn run_report(
 
 /// Builds and sends the Download post and logs how it went: never the identity, never a path, and the install goes on whatever
 /// the result.
-fn send_download(fetch: &dyn StoreFetch, wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>) {
-    match fetch.post_download(&download_payload(wallpaper, info)) {
+fn send_download(fetch: &dyn StoreFetch, wallpaper: &WallpaperEntry, info: Option<&SucroseInfo>, identity: &str) {
+    match fetch.post_download(&download_payload(wallpaper, info), identity) {
         Ok(status) => tracing::info!(status, "download post sent"),
         Err(DownloadPostError::NotSent(reason)) => tracing::info!(reason, "download post not sent"),
         Err(DownloadPostError::Http(HttpError::Status(status))) => tracing::info!(status, "download post refused"),
@@ -1145,25 +1151,6 @@ fn send_search(fetch: &dyn StoreFetch, job: &SearchJob) {
         Err(SearchPostError::Http(HttpError::Status(status))) => tracing::info!(status, "search post refused"),
         Err(SearchPostError::Http(error)) => tracing::info!(kind = ?error.kind(), "search post failed"),
     }
-}
-
-/// The identity GUID of this computer (legacy: MD5 of user name, model and SID), worked out once per process. `None` on an OS
-/// that has no identity inputs yet (macOS and Linux until Phases 6 and 7): nothing is sent there. The three inputs are dropped
-/// at once; only the GUID is kept, and it is never logged.
-pub(crate) fn machine_guid() -> Option<&'static str> {
-    static GUID: OnceLock<Option<String>> = OnceLock::new();
-    GUID.get_or_init(|| match sucrose_sysinfo::identity::identity_inputs() {
-        Ok(inputs) => Some(soferity::identity_guid(
-            &inputs.user_name,
-            &inputs.model,
-            &inputs.identifier,
-        )),
-        Err(error) => {
-            tracing::info!(%error, "this OS has no identity for the download post");
-            None
-        }
-    })
-    .as_deref()
 }
 
 /// The steps of an install that leave something behind when they fail: download, copy, check, mark, rename.
@@ -1413,23 +1400,20 @@ impl StoreFetch for SystemStore {
         )
     }
 
-    fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
-        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
-        soferity::post_download(&self.client, SOFERITY, guid, payload)
+    fn post_download(&self, payload: &DownloadTelemetry, identity: &str) -> Result<u16, DownloadPostError> {
+        soferity::post_download(&self.client, SOFERITY, identity, payload)
     }
 
     fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError> {
         soferity::post_search(&self.client, SOFERITY, identity, payload)
     }
 
-    fn check_report(&self) -> Result<u16, ReportPostError> {
-        let guid = machine_guid().ok_or(ReportPostError::NotSent("identity"))?;
-        soferity::check_report(&self.client, SOFERITY, guid)
+    fn check_report(&self, identity: &str) -> Result<u16, ReportPostError> {
+        soferity::check_report(&self.client, SOFERITY, identity)
     }
 
-    fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError> {
-        let guid = machine_guid().ok_or(ReportPostError::NotSent("identity"))?;
-        soferity::post_report(&self.client, SOFERITY, guid, payload)
+    fn post_report(&self, payload: &ReportPayload, identity: &str) -> Result<u16, ReportPostError> {
+        soferity::post_report(&self.client, SOFERITY, identity, payload)
     }
 }
 
@@ -1472,6 +1456,8 @@ mod tests {
         searches: Mutex<Vec<SearchTelemetry>>,
         /// The identity each of those Search posts was given.
         search_identities: Mutex<Vec<String>>,
+        /// The identity of every report check and report post, in order.
+        report_identities: Mutex<Vec<String>>,
         /// The card info the fake serves (none unless a test sets it).
         info: Mutex<Option<SucroseInfo>>,
         /// How many report checks were made and the reports the fake was asked to send.
@@ -1603,7 +1589,7 @@ mod tests {
             result
         }
 
-        fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
+        fn post_download(&self, payload: &DownloadTelemetry, _identity: &str) -> Result<u16, DownloadPostError> {
             self.counters
                 .posts
                 .lock()
@@ -1622,7 +1608,12 @@ mod tests {
             Ok(200)
         }
 
-        fn check_report(&self) -> Result<u16, ReportPostError> {
+        fn check_report(&self, identity: &str) -> Result<u16, ReportPostError> {
+            self.counters
+                .report_identities
+                .lock()
+                .expect("identities")
+                .push(identity.to_owned());
             self.counters.report_checks.fetch_add(1, Ordering::SeqCst);
             let gate = self.counters.report_gate.lock().expect("gate").clone();
             if let Some(gate) = gate {
@@ -1641,7 +1632,12 @@ mod tests {
             answer.unwrap_or(Ok(200))
         }
 
-        fn post_report(&self, payload: &ReportPayload) -> Result<u16, ReportPostError> {
+        fn post_report(&self, payload: &ReportPayload, identity: &str) -> Result<u16, ReportPostError> {
+            self.counters
+                .report_identities
+                .lock()
+                .expect("identities")
+                .push(identity.to_owned());
             self.counters.reports.lock().expect("reports").push(payload.clone());
             let answer = self.counters.report_post.lock().expect("post").clone();
             answer.unwrap_or(Ok(200))
@@ -2122,6 +2118,8 @@ mod tests {
         steps: Mutex<Vec<&'static str>>,
         /// The Download posts the stub was asked to send.
         posts: Mutex<Vec<DownloadTelemetry>>,
+        /// The identity each of those posts was given.
+        post_identities: Mutex<Vec<String>>,
         /// What the stub answers to a post.
         post_answer: Result<u16, DownloadPostError>,
     }
@@ -2138,6 +2136,7 @@ mod tests {
                 calls: AtomicU32::new(0),
                 steps: Mutex::new(Vec::new()),
                 posts: Mutex::new(Vec::new()),
+                post_identities: Mutex::new(Vec::new()),
                 post_answer: Ok(200),
             }
         }
@@ -2188,8 +2187,12 @@ mod tests {
             (self.download)(dest, progress)
         }
 
-        fn post_download(&self, payload: &DownloadTelemetry) -> Result<u16, DownloadPostError> {
+        fn post_download(&self, payload: &DownloadTelemetry, identity: &str) -> Result<u16, DownloadPostError> {
             self.steps.lock().expect("steps").push("post");
+            self.post_identities
+                .lock()
+                .expect("identities")
+                .push(identity.to_owned());
             self.posts.lock().expect("posts").push(payload.clone());
             self.post_answer.clone()
         }
@@ -2198,11 +2201,11 @@ mod tests {
             Err(SearchPostError::NotSent("identity"))
         }
 
-        fn check_report(&self) -> Result<u16, ReportPostError> {
+        fn check_report(&self, _identity: &str) -> Result<u16, ReportPostError> {
             Err(ReportPostError::NotSent("identity"))
         }
 
-        fn post_report(&self, _payload: &ReportPayload) -> Result<u16, ReportPostError> {
+        fn post_report(&self, _payload: &ReportPayload, _identity: &str) -> Result<u16, ReportPostError> {
             Err(ReportPostError::NotSent("identity"))
         }
     }
@@ -2212,14 +2215,56 @@ mod tests {
     }
 
     fn install_with_telemetry(stub: &Stub, scratch: &Scratch, telemetry: bool) -> Result<String, StoreInstallFailure> {
+        let params = if telemetry { params_with_telemetry() } else { params() };
+        install_with_params(stub, scratch, &params)
+    }
+
+    fn install_with_params(
+        stub: &Stub,
+        scratch: &Scratch,
+        params: &StoreParams,
+    ) -> Result<String, StoreInstallFailure> {
         install_theme(
             stub,
             &scratch.library(),
             &card(),
             &wallpaper("k0".to_owned()),
-            telemetry,
+            params,
             &mut |_| {},
         )
+    }
+
+    #[test]
+    fn the_download_post_needs_the_answer_and_carries_the_installation_id() {
+        // The answer is missing: no post, whatever the switch says.
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        let unanswered = StoreParams {
+            telemetry: false,
+            consent_answered: false,
+            ..params()
+        };
+        assert!(install_with_params(&stub, &scratch, &unanswered).is_ok());
+        assert!(
+            stub.posts.lock().expect("posts").is_empty(),
+            "no Download post before the consent answer"
+        );
+
+        // Answered with the switch on: one post, with the ID of the request.
+        let scratch = Scratch::new();
+        let stub = Stub::new(&scratch, |dest| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+        assert!(install_with_params(&stub, &scratch, &params_with_telemetry()).is_ok());
+        assert_eq!(stub.posts.lock().expect("posts").len(), 1);
+        assert_eq!(
+            stub.post_identities.lock().expect("identities").as_slice(),
+            [TEST_ID.to_owned()]
+        );
     }
 
     /// Nothing of the install is left: no staging folder in the library, no download folder.
@@ -2248,7 +2293,7 @@ mod tests {
             &scratch.library(),
             &card(),
             &wallpaper("k0".to_owned()),
-            false,
+            &params(),
             &mut |percent| percents.push(percent),
         )
         .expect("the install works");
@@ -2749,13 +2794,35 @@ mod tests {
     );
 
     fn report_request(rig: &Rig, reason: ReportReasonView, notes: &str) {
+        report_request_with(rig, reason, notes, params());
+    }
+
+    fn report_request_with(rig: &Rig, reason: ReportReasonView, notes: &str, params: StoreParams) {
         rig.worker.report(
             card(),
             reason,
             "someone@example.com".to_owned(),
             notes.to_owned(),
-            params(),
+            params,
         );
+    }
+
+    #[test]
+    fn a_report_is_sent_with_the_installation_id_whatever_the_answer() {
+        let rig = rig(Duration::from_secs(30), None, 1);
+        *rig.counters.info.lock().expect("info") = Some(theme_info());
+
+        // The consent is unanswered: a report is the person's own click, so it still goes, with the ID.
+        report_request_with(&rig, ReportReasonView::Spam, "Spam.", params_unanswered());
+        let states = wait_for_report_states(&rig, 3);
+
+        assert_eq!(states.last(), Some(&ReportStateView::Sent));
+        assert_eq!(
+            rig.counters.report_identities.lock().expect("identities").as_slice(),
+            [TEST_ID.to_owned(), TEST_ID.to_owned()],
+            "the check and the post carry the ID"
+        );
+        rig.worker.stop();
     }
 
     /// The report states the Portal was told so far, in order.
@@ -2944,19 +3011,6 @@ mod tests {
         wait_for_report_states(&rig, 6);
         assert_eq!(rig.counters.reports.lock().expect("reports").len(), 2);
         rig.worker.stop();
-    }
-
-    /// Prints the identity GUID of this computer for the one comparison with .NET (plan 05-27 Task 1): the line goes into the
-    /// test's own log under target/, never anywhere else.
-    #[test]
-    #[ignore = "prints the identity of the maintainer's computer; run only by the plan's verify, whose log stays under target/"]
-    #[allow(
-        clippy::print_stdout,
-        reason = "the line is read from the test's own log under target/ for the comparison with .NET"
-    )]
-    fn store_ops_identity_of_this_machine_prints_its_guid() {
-        let guid = machine_guid().expect("this OS has identity inputs");
-        println!("identity guid={guid}");
     }
 
     #[test]

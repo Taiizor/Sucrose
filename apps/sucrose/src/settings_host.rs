@@ -459,6 +459,12 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::StorePagination(value) => settings.portal.store_pagination = *value,
         SettingChange::DeleteConfirm(value) => settings.library.delete_confirm = *value,
         SettingChange::LibraryStart(value) => settings.engine.library_start = *value,
+        // Both switches and the answer in one write (D-42): the Portal never leaves one stored without the other.
+        SettingChange::DataConsent { telemetry, exception } => {
+            settings.general.telemetry_data = *telemetry;
+            settings.general.exception_data = *exception;
+            settings.general.consent_answered = true;
+        }
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -583,6 +589,10 @@ fn view_of(settings: &Settings) -> PortalSettings {
         store_start: settings.engine.store_start,
         delete_confirm: settings.library.delete_confirm,
         library_start: settings.engine.library_start,
+        telemetry_data: settings.general.telemetry_data,
+        exception_data: settings.general.exception_data,
+        consent_answered: settings.general.consent_answered,
+        installation_id: settings.general.installation_id.clone(),
     }
 }
 
@@ -735,6 +745,52 @@ mod tests {
         ] {
             assert_eq!(validate(change.clone()), Ok(change));
         }
+    }
+
+    #[test]
+    fn the_consent_answer_stores_both_switches_and_the_answer_at_once() {
+        let scratch = Scratch::new("consent-answer");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert!(!shown.telemetry_data && !shown.exception_data && !shown.consent_answered);
+
+        let change = SettingChange::DataConsent {
+            telemetry: true,
+            exception: false,
+        };
+        assert_eq!(host.apply(change.clone()), Ok(change));
+
+        let shown = host.view();
+        assert!(shown.telemetry_data && !shown.exception_data && shown.consent_answered);
+        // The same answer again changes nothing and keeps one answer.
+        let again = SettingChange::DataConsent {
+            telemetry: true,
+            exception: false,
+        };
+        assert_eq!(host.apply(again.clone()), Ok(again));
+        assert_eq!(host.view(), shown);
+        // What is on disk is the same: a second open reads it back.
+        drop(host);
+        let (reopened, _) = SettingsHost::open(&scratch.0, None);
+        assert_eq!(reopened.view(), shown);
+        assert!(crate::privacy::may_send_statistics(reopened.settings()));
+        assert!(!crate::privacy::may_write_reports(reopened.settings()));
+    }
+
+    #[test]
+    fn a_new_installation_id_replaces_the_old_one() {
+        let scratch = Scratch::new("new-installation-id");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let outcome = crate::privacy::replace_installation_id(&mut host);
+        let first = outcome.expect("the first ID is stored");
+        assert_eq!(host.view().installation_id, first);
+
+        let second = crate::privacy::replace_installation_id(&mut host).expect("a new ID is stored");
+
+        assert_ne!(first, second, "the ID changes only through a new request");
+        assert_eq!(host.view().installation_id, second);
+        let (reopened, _) = SettingsHost::open(&scratch.0, None);
+        assert_eq!(reopened.view().installation_id, second, "and it is saved");
     }
 
     #[test]

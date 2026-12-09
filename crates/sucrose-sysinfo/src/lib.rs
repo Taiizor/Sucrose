@@ -11,7 +11,6 @@
 mod audio;
 mod date;
 mod graphic;
-pub mod identity;
 mod media;
 mod memory;
 mod network;

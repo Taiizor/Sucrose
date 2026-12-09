@@ -53,7 +53,6 @@ use sucrose_store::{SOFERITY, install::install_key};
 use crate::{
     library_ops::{Trash, copy_tree_cancellable},
     service::properties::{PropertiesKind, copy_path},
-    store_ops::machine_guid,
     theme_preview::{self, PreviewError, PreviewOutcome},
 };
 
@@ -150,6 +149,9 @@ enum ThemeJob {
         library: PathBuf,
         /// `General.UserAgent`, read when the request was accepted.
         user_agent: String,
+        /// `General.InstallationId`, read when the request was accepted (D-43). A publish is the person's own action, so the
+        /// consent answer does not gate it (D-42).
+        identity: String,
         /// Set by [`ThemeWorker::cancel_publish`]: Stop Upload.
         cancel: Arc<AtomicBool>,
     },
@@ -242,7 +244,9 @@ impl ThemeWorker {
             report,
             shell: Arc::new(os_shell),
             publisher: Arc::new(Publisher {
-                uploader: Box::new(|user_agent: &str| Box::new(SystemUploader::new(user_agent)) as Box<dyn Uploader>),
+                uploader: Box::new(|user_agent: &str, identity: &str| {
+                    Box::new(SystemUploader::new(user_agent, identity)) as Box<dyn Uploader>
+                }),
                 temp: std::env::temp_dir(),
             }),
             idle,
@@ -341,10 +345,10 @@ impl ThemeWorker {
     }
 
     /// Queues the publish of the theme `folder` of `library` in the store category `category` ([`publish`]); the answers are
-    /// [`PortalEvent::Publish`]. `user_agent` is `General.UserAgent`. One publish runs at a time: a request while one waits or runs is
+    /// [`PortalEvent::Publish`]. `user_agent` is `General.UserAgent` and `identity` the installation ID, both read when the request is accepted. One publish runs at a time: a request while one waits or runs is
     /// refused and logged, and answers nothing (the stages on their way belong to the first one). A full queue or a thread that
     /// cannot start answers [`PublishStageView::Failed`] at once; a worker that is closing answers nothing.
-    pub fn publish(&self, folder: String, category: String, library: PathBuf, user_agent: String) {
+    pub fn publish(&self, folder: String, category: String, library: PathBuf, user_agent: String, identity: String) {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut state = lock(&self.shared);
@@ -362,6 +366,7 @@ impl ThemeWorker {
             category,
             library,
             user_agent,
+            identity,
             cancel,
         };
         match self.queue(job) {
@@ -549,9 +554,10 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                 category,
                 library,
                 user_agent,
+                identity,
                 cancel,
             } => {
-                let uploader = (publisher.uploader)(&user_agent);
+                let uploader = (publisher.uploader)(&user_agent, &identity);
                 let say = |stage: PublishStageView| report(PortalEvent::Publish(stage));
                 // A panic in one publish answers failed and does not end the worker or leave the dialog waiting; the temporary
                 // archive is deleted while the stack unwinds.
@@ -829,8 +835,8 @@ pub trait Uploader: Send {
     ) -> Result<u16, UploadError>;
 }
 
-/// How the worker makes an [`Uploader`] for one publish; the argument is `General.UserAgent`.
-type UploaderFactory = dyn Fn(&str) -> Box<dyn Uploader> + Send + Sync;
+/// How the worker makes an [`Uploader`] for one publish; the arguments are `General.UserAgent` and the installation ID.
+type UploaderFactory = dyn Fn(&str, &str) -> Box<dyn Uploader> + Send + Sync;
 
 /// What a publish needs besides the library: its way to the server and the folder of the temporary archive.
 struct Publisher {
@@ -838,23 +844,24 @@ struct Publisher {
     temp: PathBuf,
 }
 
-/// The real server: one HTTP client of `sucrose-http` and the identity of this computer ([`machine_guid`], never logged).
+/// The real server: one HTTP client of `sucrose-http` and the installation ID of the request (D-43, never logged).
 struct SystemUploader {
     client: Client,
+    identity: String,
 }
 
 impl SystemUploader {
-    fn new(user_agent: &str) -> Self {
+    fn new(user_agent: &str, identity: &str) -> Self {
         Self {
             client: Client::new(Some(user_agent)),
+            identity: identity.to_owned(),
         }
     }
 }
 
 impl Uploader for SystemUploader {
     fn check(&self) -> Result<u16, UploadError> {
-        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
-        soferity::check_upload(&self.client, SOFERITY, guid)
+        soferity::check_upload(&self.client, SOFERITY, &self.identity)
     }
 
     fn upload(
@@ -865,11 +872,10 @@ impl Uploader for SystemUploader {
         cancel: &AtomicBool,
         progress: Progress<'_>,
     ) -> Result<u16, UploadError> {
-        let guid = machine_guid().ok_or(DownloadPostError::NotSent("identity"))?;
         soferity::post_upload(
             &self.client,
             SOFERITY,
-            guid,
+            &self.identity,
             category,
             &app_version().to_string(),
             file_name,
@@ -4381,6 +4387,46 @@ mod tests {
     }
 
     #[test]
+    fn a_publish_uses_the_installation_id_whatever_the_answer() {
+        let scratch = Scratch::new("publish-identity");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        let temp = scratch.path("Temp");
+        fs::create_dir_all(&temp).expect("the temp folder");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let identities = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&identities);
+        let worker = ThemeWorker::new(
+            Arc::new(FakeBin::new(&scratch, false)),
+            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+        )
+        .with_publisher(
+            Box::new(move |_, identity| {
+                recorded.lock().expect("identities").push(identity.to_owned());
+                Box::new(FakeUploader::accepting().0)
+            }),
+            temp,
+        );
+
+        // The worker knows no consent answer: a publish is the person's own click (D-42) and goes with the ID it was given.
+        let id = "4f2a9c1e-7b3d-4a68-8e15-0c9d2b7a6f31";
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library,
+            String::new(),
+            id.to_owned(),
+        );
+        wait_until("the publish to end", || {
+            seen.lock().expect("readable").last() == Some(&PortalEvent::Publish(PublishStageView::Done))
+        });
+
+        assert_eq!(identities.lock().expect("identities").as_slice(), [id.to_owned()]);
+        worker.stop();
+    }
+
+    #[test]
     fn theme_ops_publish_cancel_reports_cancelled() {
         let scratch = Scratch::new("publish-cancel");
         let library = scratch.path("Library");
@@ -4394,7 +4440,7 @@ mod tests {
             Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
         )
         .with_publisher(
-            Box::new(|_| {
+            Box::new(|_, _| {
                 let (mut uploader, _) = FakeUploader::accepting();
                 uploader.hold = true;
                 Box::new(uploader)
@@ -4402,7 +4448,13 @@ mod tests {
             temp.clone(),
         );
 
-        worker.publish("Rain".to_owned(), "Anime".to_owned(), library, String::new());
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library,
+            String::new(),
+            String::new(),
+        );
         wait_until("the upload to start", || {
             seen.lock()
                 .expect("readable")
@@ -4433,7 +4485,7 @@ mod tests {
             Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
         )
         .with_publisher(
-            Box::new(move |_| {
+            Box::new(move |_, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 let (mut uploader, _) = FakeUploader::accepting();
                 uploader.hold = true;
@@ -4442,15 +4494,33 @@ mod tests {
             temp.clone(),
         );
 
-        worker.publish("Rain".to_owned(), "Anime".to_owned(), library.clone(), String::new());
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library.clone(),
+            String::new(),
+            String::new(),
+        );
         // Refused while the first waits or runs: the same theme, or another one.
-        worker.publish("Rain".to_owned(), "Anime".to_owned(), library.clone(), String::new());
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library.clone(),
+            String::new(),
+            String::new(),
+        );
         wait_until("the upload to start", || {
             seen.lock()
                 .expect("readable")
                 .contains(&PortalEvent::Publish(PublishStageView::Uploading { percent: 0 }))
         });
-        worker.publish("Other".to_owned(), "Sky".to_owned(), library.clone(), String::new());
+        worker.publish(
+            "Other".to_owned(),
+            "Sky".to_owned(),
+            library.clone(),
+            String::new(),
+            String::new(),
+        );
         worker.cancel_publish();
         wait_until("the end", || {
             seen.lock().expect("readable").last() == Some(&PortalEvent::Publish(PublishStageView::Cancelled))
@@ -4473,7 +4543,13 @@ mod tests {
         );
 
         // After it ended, a publish is taken again.
-        worker.publish("Rain".to_owned(), "Anime".to_owned(), library, String::new());
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library,
+            String::new(),
+            String::new(),
+        );
         wait_until("the second run", || made.load(Ordering::SeqCst) == 2);
         worker.cancel_publish();
         wait_until("the second end", || {

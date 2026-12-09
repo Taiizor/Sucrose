@@ -1,15 +1,12 @@
-//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, STOR-05, D-32): the legacy identity, the Download post of a
-//! store install, the Search post of a settled search and the check and the post of a theme report. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
+//! The writes of the Soferity API that the product sends (SVC-06, STOR-01, STOR-05, D-32, D-43): the Download post of a store
+//! install, the Search post of a settled search and the check and the post of a theme report. Everything goes through [`Client`], so https only, the User-Agent the server checks and a byte cap hold here too.
 //!
-//! The identity is the legacy one so the server's statistics continue: MD5 of the UTF-8 text `<user name>-<model>-<SID>`, read
-//! as a .NET `Guid` (the first three groups little-endian) and written in the "D" form in lower case. MD5 is the pure Rust
-//! `md-5` crate, which does not use the operating system's crypto API: the legacy `Unique.Generate` fell back to the first 16
-//! bytes of SHA-256 only when the OS refused MD5 under a FIPS policy, and no policy can refuse this one, so there is no fallback
-//! and the GUID equals the C# one wherever the C# MD5 ran. The three inputs never leave the process; only the GUID is sent.
+//! The identity every call carries is the random installation ID of the settings (`General.InstallationId`, D-43): a GUID in the "D"
+//! form that nothing on the computer is derived into. The server refuses the all-zero GUID and a text that is not a GUID, and so
+//! does every function here before it sends anything.
 
 use std::{path::Path, sync::atomic::AtomicBool};
 
-use md5::{Digest, Md5};
 use serde::Serialize;
 
 use crate::{Client, HttpError, Progress, percent_encode};
@@ -19,31 +16,6 @@ pub const ZERO_GUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// The most bytes of the server's answer to a post that are read; the answer is a short status text.
 const ANSWER_CAP: u64 = 64 * 1024;
-
-/// The legacy identity GUID of the three inputs: lower case, "D" form (`8-4-4-4-12`).
-#[must_use]
-pub fn identity_guid(user_name: &str, model: &str, identifier: &str) -> String {
-    let digest = Md5::digest(format!("{user_name}-{model}-{identifier}").as_bytes());
-    let mut bytes: [u8; 16] = digest.into();
-    // new Guid(byte[]): the first int and the next two shorts are little-endian, the last eight bytes as they are.
-    bytes[0..4].reverse();
-    bytes[4..6].reverse();
-    bytes[6..8].reverse();
-    let hex = |range: std::ops::Range<usize>| {
-        bytes[range]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    format!(
-        "{}-{}-{}-{}-{}",
-        hex(0..4),
-        hex(4..6),
-        hex(6..8),
-        hex(8..10),
-        hex(10..16)
-    )
-}
 
 /// Whether `text` is a GUID in the "D" form (so it is safe in an address).
 #[must_use]

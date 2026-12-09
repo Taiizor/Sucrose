@@ -58,7 +58,7 @@ interprocess = "2.4.9"
 # JPEG decoding with DCT scaling (a thumbnail never exists at full size); default features off drops rayon.
 jpeg-decoder = { version = "0.3.2", default-features = false }
 libloading = "0.9.1"
-# D-32: the legacy MD5-GUID identity of the Soferity posts. Pure Rust, so no FIPS policy can refuse it and no SHA-256 fallback is ported (docs/FEATURES.md); already in Cargo.lock (RustCrypto, through oo7), approved in 05-CONTEXT D-01 "Planner confirmations" item 3.
+# Test only: the legacy MD5-GUID of a text, which proves the crash-report AppIds (05-59); D-43 removed the MD5 identity. Pure Rust and already in Cargo.lock (RustCrypto, through oo7), approved in 05-CONTEXT D-01 "Planner confirmations" item 3.
 md-5 = "0.10.6"
 # Decodes request paths once in the web origin resolver (D-14, SEC-02); the same crate the url crate uses.
 percent-encoding = "2.3.2"

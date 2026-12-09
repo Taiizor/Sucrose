@@ -3278,6 +3278,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 category,
                                                 host.settings().library_location(root),
                                                 host.settings().general.user_agent.clone(),
+                                                host.settings().general.installation_id.clone(),
                                             );
                                         }
                                         (None, None) => {}
@@ -3287,6 +3288,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // Stop Upload: the theme worker stops the publish that runs or waits; one that ended is left as it is.
                                     themes.cancel_publish();
                                 }
+                                // Make New ID (D-43): the service stores a new random ID and every Portal sees the new view. The ID
+                                // is never logged; the next request of the store or theme worker reads it from the settings.
+                                PortalRequest::NewInstallationId => match privacy::replace_installation_id(&mut host) {
+                                    Ok(_) => {
+                                        tracing::info!("installation id replaced");
+                                        portals.send(PortalEvent::Settings(host.view()));
+                                    }
+                                    Err(reason) => tracing::warn!(reason, "the installation ID was not replaced"),
+                                },
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();

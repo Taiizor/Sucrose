@@ -23,7 +23,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 16;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 17;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -339,6 +339,10 @@ pub enum PortalRequest {
     /// temporary archive is deleted. A publish that already ended is not affected and nothing is answered. Appended after
     /// [`PortalRequest::PublishTheme`].
     CancelPublish,
+    /// Make a new random installation ID (Round D, D-43): the service stores it as `General.InstallationId` and tells the Portal
+    /// with [`PortalEvent::Settings`]; the old ID is gone and the next request carries the new one. Appended
+    /// after [`PortalRequest::CancelPublish`].
+    NewInstallationId,
 }
 
 /// What the Edit Theme dialog saves: the fields the legacy edit dialog changed. Every other field of the theme's description stays
@@ -516,6 +520,7 @@ impl PortalRequest {
             Self::ExportTheme { .. } => "ExportTheme",
             Self::PublishTheme { .. } => "PublishTheme",
             Self::CancelPublish => "CancelPublish",
+            Self::NewInstallationId => "NewInstallationId",
         }
     }
 }
@@ -750,6 +755,10 @@ pub enum PortalEvent {
     /// The progress and the end of a [`PortalRequest::PublishTheme`] (Round C, THEM-05): one event for each step the service enters and
     /// one for how it ended, in the order of [`PublishStageView`]. Appended after [`PortalEvent::ExportResult`].
     Publish(PublishStageView),
+    /// The whole settings view after the service changed settings on its own (Round D): a new installation ID
+    /// ([`PortalRequest::NewInstallationId`], D-43) is the first. The Portal replaces the view it shows. Appended after
+    /// [`PortalEvent::Publish`].
+    Settings(PortalSettings),
 }
 
 /// How a [`PortalRequest::ExportTheme`] ended.
@@ -1395,6 +1404,16 @@ pub enum SettingChange {
     /// Whether a created theme becomes the wallpaper where Use would put it (`Engine.LibraryStart`, Auto Start of the
     /// created theme; Round C, THEM-01): read when a create finishes. Appended after [`SettingChange::DeleteConfirm`].
     LibraryStart(bool),
+    /// The person's answer to the data consent question (Round D, D-42): the two data switches and the answer in one write, so
+    /// there is no moment with one of them stored and not the other. `telemetry` is `General.TelemetryData` (Share Usage
+    /// Statistics) and `exception` is `General.ExceptionData` (Share Error Reports); `General.ConsentAnswered` becomes true. Appended
+    /// after [`SettingChange::LibraryStart`].
+    DataConsent {
+        /// Whether usage statistics may be posted.
+        telemetry: bool,
+        /// Whether crash reports may be written and sent.
+        exception: bool,
+    },
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -1641,6 +1660,18 @@ pub struct PortalSettings {
     /// Whether a created theme becomes the wallpaper where Use would put it (`Engine.LibraryStart`). Appended after
     /// `delete_confirm`; `SettingChange::LibraryStart` changes it.
     pub library_start: bool,
+    /// Whether usage statistics may be posted (`General.TelemetryData`, Share Usage Statistics; D-42). Appended after
+    /// `library_start`; `SettingChange::DataConsent` changes it.
+    pub telemetry_data: bool,
+    /// Whether crash reports may be written and sent (`General.ExceptionData`, Share Error Reports; D-42). Appended after
+    /// `telemetry_data`; `SettingChange::DataConsent` changes it.
+    pub exception_data: bool,
+    /// Whether the person has answered the data consent question (`General.ConsentAnswered`; D-42). Appended after
+    /// `exception_data`; `SettingChange::DataConsent` sets it.
+    pub consent_answered: bool,
+    /// The random installation ID the posts carry (`General.InstallationId`; D-43), shown on the Other page and copied on
+    /// request. Appended after `consent_answered`; `PortalRequest::NewInstallationId` changes it.
+    pub installation_id: String,
 }
 
 impl Default for PortalSettings {
@@ -1702,6 +1733,10 @@ impl Default for PortalSettings {
             store_start: true,
             delete_confirm: true,
             library_start: true,
+            telemetry_data: false,
+            exception_data: false,
+            consent_answered: false,
+            installation_id: String::new(),
         }
     }
 }
@@ -1762,6 +1797,11 @@ impl PortalSettings {
             SettingChange::StorePagination(value) => self.store_pagination = *value,
             SettingChange::DeleteConfirm(value) => self.delete_confirm = *value,
             SettingChange::LibraryStart(value) => self.library_start = *value,
+            SettingChange::DataConsent { telemetry, exception } => {
+                self.telemetry_data = *telemetry;
+                self.exception_data = *exception;
+                self.consent_answered = true;
+            }
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -2026,8 +2066,8 @@ mod tests {
     }
 
     #[test]
-    fn portal_protocol_version_is_16() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 16);
+    fn portal_protocol_version_is_17() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 17);
     }
 
     #[test]
@@ -2480,6 +2520,7 @@ mod tests {
                 category: String::new(),
             },
             PortalRequest::CancelPublish,
+            PortalRequest::NewInstallationId,
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
@@ -2620,6 +2661,7 @@ mod tests {
                 outcome: ExportOutcome::Premium,
             },
             PortalEvent::Publish(PublishStageView::Preparing),
+            PortalEvent::Settings(view()),
         ];
         for (expected, event) in events.iter().enumerate() {
             assert_eq!(usize::from(index(event)), expected, "{event:?}");
@@ -2855,6 +2897,10 @@ mod tests {
             SettingChange::StorePagination(0),
             SettingChange::DeleteConfirm(false),
             SettingChange::LibraryStart(false),
+            SettingChange::DataConsent {
+                telemetry: false,
+                exception: false,
+            },
         ];
         for (expected, change) in changes.iter().enumerate() {
             assert_eq!(usize::from(index(change)), expected, "{change:?}");
@@ -3805,6 +3851,44 @@ mod tests {
         for (expected, reason) in ReportReasonView::ALL.iter().enumerate() {
             assert_eq!(usize::from(index(reason)), expected, "{reason:?}");
         }
+    }
+
+    #[test]
+    fn round_d_privacy_messages_round_trip() {
+        let id = "4f2a9c1e-7b3d-4a68-8e15-0c9d2b7a6f31";
+        let answer = SettingChange::DataConsent {
+            telemetry: true,
+            exception: false,
+        };
+        let request = PortalRequest::Change(answer.clone());
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "Change");
+        let new_id = PortalRequest::NewInstallationId;
+        let bytes = postcard::to_stdvec(&new_id).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), new_id);
+        assert_eq!(new_id.kind(), "NewInstallationId");
+
+        // The answer changes the two switches and the answer of the view and nothing else.
+        let mut shown = PortalSettings {
+            installation_id: id.to_owned(),
+            ..PortalSettings::default()
+        };
+        assert!(!shown.consent_answered && !shown.telemetry_data && !shown.exception_data);
+        shown.apply(&answer);
+        assert_eq!(
+            shown,
+            PortalSettings {
+                telemetry_data: true,
+                exception_data: false,
+                consent_answered: true,
+                installation_id: id.to_owned(),
+                ..PortalSettings::default()
+            }
+        );
+        // The settings view with the new fields survives the wire.
+        let bytes = postcard::to_stdvec(&shown).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalSettings>(&bytes).expect("decode"), shown);
     }
 
     #[test]

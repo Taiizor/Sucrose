@@ -13,6 +13,8 @@ use std::{
 use sucrose_config::{model::Settings, store::LoadOutcome};
 use sucrose_http::soferity::{ZERO_GUID, is_guid_text};
 
+use crate::settings_host::SettingsHost;
+
 /// What [`settle_at_start`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartFix {
@@ -66,6 +68,19 @@ pub fn settle_at_start(settings: &mut Settings, outcome: LoadOutcome) -> StartFi
         id_created,
         answered_from_classic,
     }
+}
+
+/// Replaces the installation ID with a new random one and returns it (`PortalRequest::NewInstallationId`, D-43). The old ID is gone;
+/// the next request reads the new one. When the settings cannot be saved the old ID stays and the error is the sentence for the log.
+///
+/// # Errors
+///
+/// The sentence of the failed save.
+pub fn replace_installation_id(host: &mut SettingsHost) -> Result<String, String> {
+    let id = new_installation_id();
+    let stored = id.clone();
+    host.update(move |settings| settings.general.installation_id = stored)?;
+    Ok(id)
 }
 
 /// Whether `text` can be kept as an installation ID: a GUID in the "D" form, lower case, not all zero.

@@ -1007,6 +1007,11 @@ impl PortalApp {
                     let library = self.library.clone();
                     library.update(cx, |library, cx| library.on_export_result(&folder, outcome, window, cx));
                 }
+                // The service changed settings on its own (a new installation ID, D-43): the view it shows is replaced. The pages
+                // that show the new fields (Round D, 05-56) read it from here.
+                PortalEvent::Settings(settings) => {
+                    self.settings = Some(settings);
+                }
                 // The stages of a publish go to the open Theme Sharing dialog (THEM-05).
                 PortalEvent::Publish(stage) => {
                     tracing::debug!(?stage, "the service sent a publish stage");
