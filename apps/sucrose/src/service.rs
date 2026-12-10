@@ -1635,13 +1635,16 @@ fn rule_tooltip(action: PerformanceType, condition: RuleCondition) -> String {
 }
 
 /// The tooltip the tray shows: the rule that holds the wallpaper, else the status.
-/// While a notice waits (SVC-05, D-31) its line follows after " · ", unless both would not fit: the rule line is never cut for it.
+/// While a notice waits (SVC-05, D-31) its line follows after " · ": the rule line is never cut for it, a status line is cut
+/// so the notice line is whole (`notices::tooltip_with_notice`).
 fn tray_tooltip(status: &Status, rule: ActiveRule) -> String {
-    let base = match rule {
-        Some((condition, action)) => rule_tooltip(action, condition),
-        None => status.tooltip(),
-    };
-    notices::tooltip_with_notice(&base, notices::shown_line().as_deref())
+    let notice = notices::shown_line();
+    match rule {
+        Some((condition, action)) => {
+            notices::tooltip_with_notice(notices::Lead::Rule(&rule_tooltip(action, condition)), notice.as_deref())
+        }
+        None => notices::tooltip_with_notice(notices::Lead::Status(&status.tooltip()), notice.as_deref()),
+    }
 }
 
 /// The icon the tray shows: grey while a rule holds the wallpaper.
@@ -13595,6 +13598,147 @@ mod tests {
             )
         );
         assert_ne!(before.1, after.1, "the rule line follows the language");
+    }
+
+    #[test]
+    fn the_r9_tooltip_in_turkish_carries_the_service_notice() {
+        struct English;
+        impl Drop for English {
+            fn drop(&mut self) {
+                i18n::apply(sucrose_core::language::ENGLISH, sucrose_core::language::Source::Default);
+            }
+        }
+        let _english = English;
+        let turkish = sucrose_core::language::Language::from_code("TR").expect("Turkish is one of the 25");
+        i18n::apply(turkish, sucrose_core::language::Source::Settings);
+        // 05-75 R9: the service was ended by the user, the next start found the marker, and no wallpaper could start
+        // because the selected theme's folder was gone (the gate's sentence has no key and stays English).
+        let notices = Notices::new(Some(notices::ServiceNotice { report_saved: false }));
+        let waiting = Status::NoWallpaper {
+            reason: "The folder of the selected theme gif-anim does not exist.".to_owned(),
+        };
+        let shown = tray_tooltip(&waiting, None);
+        let notice = i18n::tr("Portal.TrayIcon.ServiceNotice");
+        assert!(
+            shown.ends_with(&format!(" · {notice}")),
+            "the whole notice line is shown: {shown}"
+        );
+        assert!(shown.starts_with("Sucrose — duvar kağıdı yok: The folder"), "{shown}");
+        assert!(shown.encode_utf16().count() <= sucrose_platform::icon::MAX_TOOLTIP_UNITS);
+        assert_eq!(
+            sucrose_platform::truncate_tooltip(&shown),
+            shown,
+            "the notification area keeps all of it"
+        );
+        // The maintainer's check of the fix: a fixture theme plays in Turkish while the notice waits.
+        let playing = Status::Playing {
+            title: "Animation fixture (gif-anim)".to_owned(),
+            fallback: None,
+        };
+        assert_eq!(
+            tray_tooltip(&starting(), None),
+            "Sucrose Wallpaper Engine · Sucrose bir sorundan sonra yeniden başlatıldı. Bildirimi okumak için Sucrose'yi açın."
+        );
+        assert_eq!(
+            tray_tooltip(&playing, None),
+            "Sucrose — Animation fixture (gif-anim)… · Sucrose bir sorundan sonra yeniden başlatıldı. Bildirimi okumak için \
+             Sucrose'yi açın."
+        );
+        // Dismiss Notice: the line goes and the status line is whole again.
+        let mut notices = notices;
+        assert!(notices.dismiss(sucrose_ipc::portal::NoticeKindView::Service));
+        assert_eq!(tray_tooltip(&waiting, None), waiting.tooltip());
+        assert_eq!(
+            tray_tooltip(&playing, None),
+            "Sucrose — Animation fixture (gif-anim) oynatılıyor"
+        );
+    }
+
+    #[test]
+    fn the_notice_line_reaches_the_tray_tooltip_in_every_language() {
+        struct English;
+        impl Drop for English {
+            fn drop(&mut self) {
+                i18n::apply(sucrose_core::language::ENGLISH, sucrose_core::language::Source::Default);
+            }
+        }
+        let _english = English;
+        let limit = sucrose_platform::icon::MAX_TOOLTIP_UNITS;
+        let units = |text: &str| text.encode_utf16().count();
+        // The status lines a wallpaper can have: the shortest (starting), a real title, the R9 line with a gate sentence, a
+        // failure longer than the limit, and a monitor whose restart budget is spent.
+        let statuses = [
+            starting(),
+            Status::Playing {
+                title: "Animation fixture (gif-anim)".to_owned(),
+                fallback: None,
+            },
+            Status::NoWallpaper {
+                reason: "The folder of the selected theme gif-anim does not exist.".to_owned(),
+            },
+            Status::Failed {
+                reason: "libmpv could not open the file ".repeat(10),
+                hint: CHECK_THE_LOG.to_owned(),
+            },
+            Status::RendererStopped {
+                monitor: "DISPLAY1".to_owned(),
+                reason: "the renderer crashed 3 times in 60 s".to_owned(),
+            },
+        ];
+        for language in sucrose_core::language::ALL {
+            i18n::apply(language, sucrose_core::language::Source::Settings);
+            let code = language.locale();
+            for service in [true, false] {
+                // The tray reads the line of the notices made last on this thread (`notices::shown_line`).
+                let mut pending = Notices::new(service.then_some(notices::ServiceNotice { report_saved: false }));
+                if !service {
+                    pending.add_renderer(0, "DISPLAY1");
+                }
+                let notice = notices::shown_line().expect("a pending notice has a line");
+                let tail = format!(" · {notice}");
+                for status in &statuses {
+                    let shown = tray_tooltip(status, None);
+                    assert!(units(&shown) <= limit, "{code}: {shown}");
+                    assert_eq!(
+                        sucrose_platform::truncate_tooltip(&shown),
+                        shown,
+                        "{code}: the OS keeps all of it"
+                    );
+                    // The notice line is whole; the status line is whole or its start with an ellipsis.
+                    let lead = shown
+                        .strip_suffix(&tail)
+                        .unwrap_or_else(|| panic!("{code}: the notice line is not whole: {shown}"));
+                    let line = status.tooltip();
+                    assert!(
+                        lead == line || lead.strip_suffix('…').is_some_and(|start| line.starts_with(start)),
+                        "{code}: {lead}"
+                    );
+                    assert!(units(lead) >= 20, "{code}: the status keeps its start: {shown}");
+                }
+                for condition in RuleCondition::ORDER {
+                    for action in [PerformanceType::Pause, PerformanceType::Close] {
+                        let line = rule_tooltip(action, condition);
+                        let shown = tray_tooltip(&statuses[1], Some((condition, action)));
+                        assert!(units(&shown) <= limit, "{code}: {shown}");
+                        assert_eq!(sucrose_platform::truncate_tooltip(&shown), shown, "{code}");
+                        // The rule line is whole; the notice line is whole or, beside a long rule, cut by at most a quarter.
+                        let rest = shown
+                            .strip_prefix(&format!("{line} · "))
+                            .unwrap_or_else(|| panic!("{code}: the rule line is not whole: {shown}"));
+                        assert!(
+                            rest == notice.as_str()
+                                || rest.strip_suffix('…').is_some_and(
+                                    |start| notice.starts_with(start) && units(start) * 4 >= units(&notice) * 3
+                                ),
+                            "{code}: {shown}"
+                        );
+                        if ["tr", "en"].contains(&code) {
+                            assert_eq!(rest, notice.as_str(), "{code}: the notice is whole beside every rule");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
