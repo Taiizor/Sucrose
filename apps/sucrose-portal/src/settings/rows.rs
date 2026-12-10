@@ -21,7 +21,7 @@ pub enum Page {
     Performance,
     /// The Wallpaper page.
     Wallpaper,
-    /// The System page: action buttons only, it gets its tab in Round D.
+    /// The System page: action buttons only; its tab came with Round D (05-69).
     System,
     /// The Other page.
     Other,
@@ -48,8 +48,9 @@ impl Page {
             Self::Personal => Some(SettingsTab::Personal),
             Self::Performance => Some(SettingsTab::Performance),
             Self::Wallpaper => Some(SettingsTab::Wallpaper),
+            Self::System => Some(SettingsTab::System),
             Self::Other => Some(SettingsTab::Other),
-            Self::System | Self::Donate => None,
+            Self::Donate => None,
         }
     }
 }
@@ -816,7 +817,8 @@ pub fn registered(page: Page) -> Option<&'static [&'static str]> {
         Page::Performance => Some(super::performance::KEYS),
         Page::Wallpaper => Some(super::wallpaper::KEYS),
         Page::Other => Some(super::other::KEYS),
-        Page::System | Page::Donate => None,
+        Page::System => Some(super::system::KEYS),
+        Page::Donate => None,
     }
 }
 
@@ -900,6 +902,7 @@ mod tests {
             other::OtherPage,
             performance::PerformancePage,
             personal::PersonalPage,
+            system::SystemPage,
             wallpaper::{self, WallpaperPage},
         },
     };
@@ -912,7 +915,8 @@ mod tests {
             Page::Performance => Some(include_str!("performance.rs")),
             Page::Wallpaper => Some(include_str!("wallpaper.rs")),
             Page::Other => Some(include_str!("other.rs")),
-            Page::System | Page::Donate => None,
+            Page::System => Some(include_str!("system.rs")),
+            Page::Donate => None,
         }
     }
 
@@ -1105,8 +1109,14 @@ mod tests {
                 "{page:?}: a tab with no row to show"
             );
         }
-        assert_eq!(Page::System.tab(), None, "the System page has no tab in Round A");
+        // The System page has its tab since 05-69; its rows are a later round's until the last of them lands (05-70).
+        assert_eq!(Page::System.tab(), Some(super::SettingsTab::System));
         assert!(built(Page::System).is_empty());
+        assert_eq!(
+            registered(Page::System).unwrap_or_default().len(),
+            4,
+            "Log Files, Clear Cache, Clear Store and Clear Library; Backup and Reset follow in 05-70"
+        );
         assert!(built(Page::Donate).is_empty());
     }
 
@@ -1191,8 +1201,8 @@ mod tests {
         let rust = include_str!("../../locales/sucrose.en.yml");
         let mut missing = Vec::new();
         for spec in SETTING_ROWS {
-            // The strings of the System page arrive with Round D and the Donate page is not ported.
-            if matches!(spec.page, Page::System | Page::Donate) {
+            // The Donate page is not ported.
+            if spec.page == Page::Donate {
                 continue;
             }
             let entry = format!("\"{}\":", spec.key);
@@ -1303,5 +1313,19 @@ mod tests {
             page.load(settings, window, cx);
         });
         assert_drawn(Page::Other, &log);
+    }
+
+    #[gpui_kit::test]
+    fn setting_rows_the_system_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
+        // The four rows of 05-69 are drawn once the service reported the settings; Backup Settings and Reset Settings follow in 05-70.
+        let log = frame_of(
+            cx,
+            |link, _, cx| SystemPage::new(link, cx),
+            |page, _, _, cx| {
+                page.set_connected(true, cx);
+                page.load(cx);
+            },
+        );
+        assert_drawn(Page::System, &log);
     }
 }
