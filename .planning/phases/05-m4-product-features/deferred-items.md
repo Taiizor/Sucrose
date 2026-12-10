@@ -1,5 +1,6 @@
 ## Deferred Items
 
 - Flaky test `service::tests::the_cycling_input_comes_from_the_library_and_the_monitors_and_is_kept_until_the_library_changes` (apps/sucrose/src/service.rs)
-  status: open
+  status: resolved
   **What:** found by plan 05-70; failed once in `cargo xtask ci` and in 2 of 5 reruns alone, passed in a full workspace run. After a third theme folder is added the cycling input still lists two themes (`["main", "other"]` instead of three), so the cycling cache did not notice the new folder, probably because the library folder's modified time did not change within the filesystem's resolution. 05-70 touched nothing in apps/sucrose.
+  **Resolution:** fixed in b0ad7c4f (debug session `.planning/debug/resolved/cycling-cache-misses-theme.md`). The cache kept its list while the library folder's own modified time stayed the same; NTFS gives changes close together the same time, and files written inside a theme folder never move it. `cycling::ThemeCache` now keys on the library's entries (names, each folder's own modified time, each SucroseInfo.json's modified time; staging folders skipped). The test pins the library folder's time and fails without the fix every time; 60 of 60 loop runs and 5 of 5 `cargo test -p sucrose --bin sucrose` runs are green.
