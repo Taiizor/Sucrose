@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Mod Ecran Complet"
 "Service.Condition.ScreenSaver": "Protecție Ecran"
 "Service.Condition.BatterySaver": "Mod Economisire Baterie"
+"Portal.TrayIcon.ServiceNotice": "Sucrose a repornit după o problemă. Deschideți Sucrose pentru a citi notificarea."
+"Portal.TrayIcon.RendererNotice": "Oprit: %{monitor} s-a blocat în mod repetat"

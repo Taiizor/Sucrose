@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Полноэкранный режим"
 "Service.Condition.ScreenSaver": "Заставка"
 "Service.Condition.BatterySaver": "Экономия батареи"
+"Portal.TrayIcon.ServiceNotice": "Sucrose перезапустилось после сбоя. Откройте Sucrose, чтобы прочитать уведомление."
+"Portal.TrayIcon.RendererNotice": "Остановлено: на %{monitor} повторяются сбои"

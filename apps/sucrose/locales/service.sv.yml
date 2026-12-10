@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Helskärmsläge"
 "Service.Condition.ScreenSaver": "Skärmsläckare"
 "Service.Condition.BatterySaver": "Strömsparläge"
+"Portal.TrayIcon.ServiceNotice": "Sucrose startades om efter ett problem. Öppna Sucrose för att läsa meddelandet."
+"Portal.TrayIcon.RendererNotice": "Stoppad: %{monitor} kraschade upprepade gånger"
