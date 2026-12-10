@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "Afspiller med %{playing} (%{configured} er ikke tilgængelig)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Sucrose kunne ikke åbne sit vindue"
+"Portal.TrayIcon.ServiceNotice": "Sucrose blev genstartet efter et problem. Åbn Sucrose for at læse beskeden."
+"Portal.TrayIcon.RendererNotice": "Stoppet: %{monitor} gik gentagne gange ned"
 "Service.Reason.NoMonitor": "operativsystemet rapporterer ingen skærm"
 "Service.Reason.NothingPlaced": "ingen tilsluttet skærm har fået tildelt et tapet"
 "Service.Reason.WallpaperRemoved": "tapetet blev fjernet"

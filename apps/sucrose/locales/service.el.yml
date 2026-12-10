@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "Αναπαράγεται με %{playing} (το %{configured} δεν είναι διαθέσιμο)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Το Sucrose δεν μπόρεσε να ανοίξει το παράθυρό του"
+"Portal.TrayIcon.ServiceNotice": "Το Sucrose επανεκκινήθηκε μετά από πρόβλημα. Ανοίξτε το Sucrose για να διαβάσετε την ειδοποίηση."
+"Portal.TrayIcon.RendererNotice": "Σταμάτησε: επαναλαμβανόμενη κατάρρευση (%{monitor})"
 "Service.Reason.NoMonitor": "το λειτουργικό σύστημα δεν αναφέρει καμία οθόνη"
 "Service.Reason.NothingPlaced": "σε καμία συνδεδεμένη οθόνη δεν έχει ανατεθεί ταπετσαρία"
 "Service.Reason.WallpaperRemoved": "η ταπετσαρία αφαιρέθηκε"

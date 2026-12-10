@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "Wiedergabe: %{playing} (%{configured} ist nicht verfügbar)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Sucrose konnte sein Fenster nicht öffnen"
+"Portal.TrayIcon.ServiceNotice": "Sucrose wurde nach einem Problem neu gestartet. Öffnen Sie Sucrose, um den Hinweis zu lesen."
+"Portal.TrayIcon.RendererNotice": "Angehalten: %{monitor} ist wiederholt abgestürzt"
 "Service.Reason.NoMonitor": "das Betriebssystem meldet keinen Bildschirm"
 "Service.Reason.NothingPlaced": "keinem verbundenen Bildschirm ist ein Hintergrund zugewiesen"
 "Service.Reason.WallpaperRemoved": "der Hintergrund wurde entfernt"
