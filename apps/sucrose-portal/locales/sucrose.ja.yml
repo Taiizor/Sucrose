@@ -439,7 +439,7 @@
 "Portal.SystemSettingPage.Restore.Confirm.Body": "現在の設定とカスタマイズは、バックアップ %{name} に置き換えられます。壁紙は再起動します。"
 "Portal.SystemSettingPage.Restore.Keep": "現在の設定を残す"
 "Portal.SystemSettingPage.Reset.Confirm.Title": "すべての設定をリセットしますか?"
-"Portal.SystemSettingPage.Reset.Confirm.Body": "Sucrose はすべての設定を既定値に戻して再起動します。テーマとカスタマイズには影響しません。以前の設定は %{file} として保存され、クラシック アプリの設定は再度インポートされません。"
+"Portal.SystemSettingPage.Reset.Confirm.Body": "Sucrose はすべての設定をデフォルトに戻して再起動します。テーマとカスタマイズには影響しません。以前の設定は %{file} として保存され、クラシック アプリの設定は再度インポートされません。"
 "Portal.SystemSettingPage.Reset.Keep": "設定を残す"
 "Portal.SystemSettingPage.Unusable": "このバックアップは使用できません: %{reason}。別のバックアップを選択してください。"
 "Portal.SystemSettingPage.Unusable.Newer": "新しいバージョンの Sucrose で作成されています"
