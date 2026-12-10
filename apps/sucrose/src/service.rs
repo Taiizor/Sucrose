@@ -12700,10 +12700,69 @@ mod tests {
         assert!(tray_menu::can_change(true, &input));
         assert!(!tray_menu::can_change(false, &input), "cycling off: no item");
 
-        // A theme the library gets later is seen without anything telling the cache.
+        // A theme the library gets later is seen without anything telling the cache, also when it comes within one clock
+        // step of the last change and the library folder keeps its modified time.
+        let library = dir.join("Library");
+        let before = cycling::tests::modified(&library);
         cyclable("third");
+        cycling::tests::set_modified(&library, before);
         let input = cycle_input(&host, &fleet, Some(&dir), &mut cache).expect("a library folder");
         assert_eq!(sorted(&input), ["main", "other", "third"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_cycling_input_sees_a_theme_filled_after_its_folder_appeared_and_a_description_edited_in_place() {
+        let (fleet, _renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "other")], &both_monitors(), "cycle-input-later");
+        let library = dir.join("Library");
+        let info = |version: &str| {
+            format!(
+                r#"{{"AppVersion":"{version}","Version":"1.0.0.0","Title":"Same","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"video.mp4"}}"#
+            )
+        };
+        // The theme's files, then its description (the order an archive or a copy may take).
+        let fill = |folder: &str| {
+            let theme = library.join(folder);
+            for file in ["video.mp4", "th.jpg", "pv.gif"] {
+                std::fs::write(theme.join(file), b"x").expect("a theme file is written");
+            }
+            std::fs::write(theme.join("SucroseInfo.json"), info("1.0.0.0")).expect("the info file is written");
+        };
+        for folder in ["main", "other"] {
+            std::fs::create_dir_all(library.join(folder)).expect("the theme folder is made");
+            fill(folder);
+        }
+        let mut cache = cycling::ThemeCache::default();
+        let mut themes = || {
+            let mut themes = cycle_input(&host, &fleet, Some(&dir), &mut cache)
+                .expect("a library folder")
+                .themes;
+            themes.sort();
+            themes
+        };
+        assert_eq!(themes(), ["main", "other"]);
+
+        // An import or a copy that makes the folder first and fills it afterwards: nothing written inside the folder moves
+        // the library folder's time.
+        std::fs::create_dir(library.join("later")).expect("an empty folder is made");
+        assert_eq!(themes(), ["main", "other"], "an empty folder is no theme");
+        fill("later");
+        assert_eq!(themes(), ["later", "main", "other"], "the filled folder is a theme");
+
+        // SucroseInfo.json edited in place: only its own time moves, by one clock step here.
+        let other = library.join("other").join("SucroseInfo.json");
+        let time = cycling::tests::modified(&other);
+        std::fs::write(&other, info("99.0.0.0")).expect("the info file is edited");
+        cycling::tests::set_modified(&other, time + Duration::from_secs(1));
+        assert_eq!(
+            themes(),
+            ["later", "main"],
+            "a theme that needs a newer app is no candidate"
+        );
+        std::fs::write(&other, info("1.0.0.0")).expect("the edit is undone");
+        cycling::tests::set_modified(&other, time + Duration::from_secs(2));
+        assert_eq!(themes(), ["later", "main", "other"], "compatible again");
         let _ = std::fs::remove_dir_all(dir);
     }
 

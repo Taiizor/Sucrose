@@ -11,12 +11,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use std::{path::PathBuf, time::SystemTime};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use sucrose_core::{
-    library::{Compatibility, LibraryTheme, sort},
+    library::{Compatibility, LibraryTheme, is_staging, sort},
     settings::{CycleMonitorType, DisplayScreenType, RuleCondition, SortKind, SortMode, TransitionCycleType},
-    theme::WallpaperType,
+    theme::{INFO_FILE, WallpaperType},
 };
 pub use sucrose_ipc::portal::CyclingView;
 
@@ -209,16 +213,52 @@ pub fn library_order(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ThemeKey {
     location: PathBuf,
-    /// When the library folder last changed (a theme folder added, removed or renamed); `None` when the OS says nothing.
-    modified: Option<SystemTime>,
+    /// What the library held, by [`library_stamp`]; `None` when it could not be listed.
+    entries: Option<Vec<EntryStamp>>,
     mode: SortMode,
     kind: SortKind,
     locale: String,
 }
 
+/// One entry of the library as the scan sees it, without opening a theme's files: its name, when the entry itself last
+/// changed (for a theme folder: a file added, removed or renamed inside it) and when its SucroseInfo.json last changed
+/// (`None` while there is none). The description decides compatibility and holds the title the sort reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntryStamp {
+    name: OsString,
+    modified: Option<SystemTime>,
+    info: Option<SystemTime>,
+}
+
+/// The stamps of the entries of the library in `location` that the scan looks at (staging folders are skipped, as the scan
+/// skips them), in name order; `None` when the folder cannot be listed. The library folder's own modified time is not enough:
+/// the file system gives two changes close together the same time, and a write inside a theme folder never moves it. The
+/// times are read from each item itself: on Windows the copy that a folder listing returns is updated late.
+fn library_stamp(location: &Path) -> Option<Vec<EntryStamp>> {
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+    let mut stamps = Vec::new();
+    for entry in std::fs::read_dir(location).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if is_staging(&name.to_string_lossy()) {
+            continue;
+        }
+        let path = entry.path();
+        stamps.push(EntryStamp {
+            modified: modified(&path),
+            info: modified(&path.join(INFO_FILE)),
+            name,
+        });
+    }
+    stamps.sort_by(|left, right| left.name.cmp(&right.name));
+    Some(stamps)
+}
+
 /// The folders cycling may pick from, kept between two events. The tray menu and the Portal's cycling view are made after
-/// every loop event and must not scan the library each time on the loop thread (D-012), so the list is kept until the library
-/// folder, the sort or the language change, or until [`ThemeCache::invalidate`].
+/// every loop event and must not run the compatibility check of every theme each time on the loop thread (D-012), so the list
+/// is kept until an entry of the library (see [`library_stamp`]), the sort or the language change, or until
+/// [`ThemeCache::invalidate`]. Telling whether the library changed costs one listing of the folder and two metadata reads
+/// per theme; no theme file is opened.
 #[derive(Debug, Default)]
 pub struct ThemeCache {
     kept: Option<(ThemeKey, Vec<String>)>,
@@ -234,7 +274,7 @@ impl ThemeCache {
     /// for changed, else `scan`'s answer, which is kept.
     pub fn themes(
         &mut self,
-        location: &std::path::Path,
+        location: &Path,
         mode: SortMode,
         kind: SortKind,
         locale: &str,
@@ -242,7 +282,7 @@ impl ThemeCache {
     ) -> &[String] {
         let key = ThemeKey {
             location: location.to_owned(),
-            modified: std::fs::metadata(location).and_then(|meta| meta.modified()).ok(),
+            entries: library_stamp(location),
             mode,
             kind,
             locale: locale.to_owned(),
@@ -439,7 +479,7 @@ pub fn view_key(epoch: u64, view: &CyclingView) -> ViewKey {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         fs,
         path::PathBuf,
@@ -694,17 +734,51 @@ mod tests {
         }
     }
 
+    /// The SucroseInfo.json of a video theme with the title "Same"; `app_version` is the version it was made for.
+    fn theme_info(app_version: &str) -> String {
+        format!(
+            r#"{{"AppVersion":"{app_version}","Version":"1.0.0.0","Title":"Same","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}}"#
+        )
+    }
+
     /// A video theme with the title "Same" in the folder `name` of `library`; `app_version` is the version it was made for.
     fn write_theme(library: &std::path::Path, name: &str, app_version: &str) {
         let dir = library.join(name);
         fs::create_dir_all(&dir).expect("the theme folder");
-        let info = format!(
-            r#"{{"AppVersion":"{app_version}","Version":"1.0.0.0","Title":"Same","Thumbnail":"th.jpg","Preview":"pv.gif","Type":3,"Source":"v.mp4"}}"#
-        );
-        fs::write(dir.join("SucroseInfo.json"), info).expect("info");
+        fs::write(dir.join("SucroseInfo.json"), theme_info(app_version)).expect("info");
         for file in ["th.jpg", "pv.gif", "v.mp4"] {
             fs::write(dir.join(file), b"x").expect("file");
         }
+    }
+
+    /// Sets the modified time of a file or a folder. A test makes the file system's clock explicit with it: the time a change
+    /// left unmoved (two changes within one step of the clock) or moved by one step.
+    pub(crate) fn set_modified(path: &std::path::Path, time: SystemTime) {
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS opens a folder.
+            options.custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        {
+            if path.is_dir() {
+                options.write(false).read(true);
+            }
+        }
+        options
+            .open(path)
+            .and_then(|file| file.set_modified(time))
+            .expect("the modified time is set");
+    }
+
+    /// The modified time of a file or a folder, read from the item itself.
+    pub(crate) fn modified(path: &std::path::Path) -> SystemTime {
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .expect("a modified time")
     }
 
     #[test]
@@ -1002,6 +1076,100 @@ mod tests {
         cache.invalidate();
         cache.themes(&scratch.0, SortMode::Name, SortKind::Descending, "tr", scan);
         assert_eq!(scans.get(), 4, "forgotten");
+    }
+
+    #[test]
+    fn a_theme_added_filled_edited_or_removed_is_seen_even_when_the_library_folder_keeps_its_time() {
+        let scratch = Scratch::new();
+        let library = scratch.0.as_path();
+        let app = LegacyVersion::parse("1.0.0.0").expect("a version");
+        let scans = std::cell::Cell::new(0_u32);
+        let mut cache = ThemeCache::default();
+        let mut look = || {
+            cache
+                .themes(library, SortMode::Name, SortKind::Ascending, "en", || {
+                    scans.set(scans.get() + 1);
+                    let found = scan(library, &app).expect("the library scans");
+                    library_order(
+                        found.themes,
+                        &[WallpaperType::Video],
+                        SortMode::Name,
+                        SortKind::Ascending,
+                        "en",
+                    )
+                })
+                .to_vec()
+        };
+        let step = Duration::from_secs(1);
+
+        write_theme(library, "a", "1.0.0.0");
+        assert_eq!(look(), ["a"]);
+        assert_eq!(look(), ["a"]);
+        assert_eq!(scans.get(), 1, "kept while nothing changed");
+
+        // A theme added within one clock step of the last change: the library folder keeps its time.
+        let before = modified(library);
+        write_theme(library, "b", "1.0.0.0");
+        set_modified(library, before);
+        assert_eq!(look(), ["a", "b"], "the new folder is seen by its name");
+
+        // A folder made first and filled afterwards (an import or a copy into the final folder): what is written inside it
+        // never moves the library folder's time.
+        fs::create_dir(library.join("c")).expect("an empty folder");
+        assert_eq!(look(), ["a", "b"], "an empty folder is no theme");
+        write_theme(library, "c", "1.0.0.0");
+        assert_eq!(look(), ["a", "b", "c"], "its description appeared");
+
+        // The description first, the pictures and the video later: only the theme folder's own time moves.
+        let d = library.join("d");
+        fs::create_dir(&d).expect("a folder");
+        fs::write(d.join("SucroseInfo.json"), theme_info("1.0.0.0")).expect("info");
+        assert_eq!(
+            look(),
+            ["a", "b", "c"],
+            "a description without its files is no theme yet"
+        );
+        let before = modified(&d);
+        for file in ["th.jpg", "pv.gif", "v.mp4"] {
+            fs::write(d.join(file), b"x").expect("file");
+        }
+        set_modified(&d, before + step);
+        assert_eq!(look(), ["a", "b", "c", "d"], "its files arrived");
+
+        // The description edited in place: no folder changes, only the file's own time moves.
+        let info = library.join("a").join("SucroseInfo.json");
+        let (folder_time, info_time) = (modified(&library.join("a")), modified(&info));
+        fs::write(&info, theme_info("99.0.0.0")).expect("an edit");
+        set_modified(&library.join("a"), folder_time);
+        set_modified(&info, info_time + step);
+        assert_eq!(
+            look(),
+            ["b", "c", "d"],
+            "a theme that needs a newer app is no candidate"
+        );
+        fs::write(&info, theme_info("1.0.0.0")).expect("the edit undone");
+        set_modified(&info, info_time + step * 2);
+        assert_eq!(look(), ["a", "b", "c", "d"], "compatible again");
+
+        // A theme removed within one clock step of the last change.
+        let before = modified(library);
+        fs::remove_dir_all(library.join("b")).expect("a theme is removed");
+        set_modified(library, before);
+        assert_eq!(look(), ["a", "c", "d"], "the removed folder is missed by its name");
+
+        // A theme renamed within one clock step of the last change: the folder keeps its own times.
+        let before = modified(library);
+        fs::rename(library.join("c"), library.join("c2")).expect("a theme is renamed");
+        set_modified(library, before);
+        assert_eq!(look(), ["a", "c2", "d"], "the renamed folder is seen by its new name");
+
+        // A staging folder is skipped by the scan, so filling it is no reason to scan again.
+        let scanned = scans.get();
+        write_theme(library, "e.tmp", "1.0.0.0");
+        fs::write(library.join("e.tmp").join("more.bin"), b"x").expect("file");
+        assert_eq!(look(), ["a", "c2", "d"]);
+        assert_eq!(look(), ["a", "c2", "d"]);
+        assert_eq!(scans.get(), scanned, "nothing the scan looks at changed");
     }
 
     #[test]
