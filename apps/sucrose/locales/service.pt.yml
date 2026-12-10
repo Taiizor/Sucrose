@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Modo de Tela Cheia"
 "Service.Condition.ScreenSaver": "Protetor de Tela"
 "Service.Condition.BatterySaver": "Modo Economia de Bateria"
+"Portal.TrayIcon.RendererNotice": "Interrompido: %{monitor} travou repetidamente"
+"Portal.TrayIcon.ServiceNotice": "O Sucrose foi reiniciado após um problema. Abra o Sucrose para ler o aviso."

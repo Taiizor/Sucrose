@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Volledig schermmodus"
 "Service.Condition.ScreenSaver": "Schermbeveiliging"
 "Service.Condition.BatterySaver": "Energiespaarstand"
+"Portal.TrayIcon.RendererNotice": "Gestopt: %{monitor} is herhaaldelijk gecrasht"
+"Portal.TrayIcon.ServiceNotice": "Sucrose is na een probleem opnieuw gestart. Open Sucrose om de melding te lezen."

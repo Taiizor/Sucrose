@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Tryb Pełnoekranowy"
 "Service.Condition.ScreenSaver": "Wygaszacz Ekranu"
 "Service.Condition.BatterySaver": "Tryb Oszczędzania Baterii"
+"Portal.TrayIcon.RendererNotice": "Zatrzymano: wielokrotne awarie na %{monitor}"
+"Portal.TrayIcon.ServiceNotice": "Aplikacja Sucrose uruchomiła się ponownie po problemie. Otwórz Sucrose, aby przeczytać powiadomienie."
