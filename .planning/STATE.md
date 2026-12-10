@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-73-PLAN.md
-last_updated: "2026-12-10T13:56:52.165Z"
+stopped_at: Completed 05-74-PLAN.md
+last_updated: "2026-12-10T14:16:53.056Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: 16307eed8aa925a3f5e3bb0416a3f482f1dcb5d6
+state_head: 4d0b963f42d1f25c6738073f6b7b9f1827627001
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 243
+  completed_plans: 244
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 74 of 75
+Plan: 75 of 75
 Status: Ready to execute
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -299,6 +299,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P71 | 11 min | 2 tasks | 14 files |
 | Phase 05 P72 | 15 min | 2 tasks | 14 files |
 | Phase 5 P73 | 14 min | 2 tasks | 14 files |
+| Phase 05 P74 | 14 min | 2 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -674,6 +675,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-70: the reason of an unusable backup is localized by mapping the six fixed service sentences to Portal.SystemSettingPage.Unusable.* keys, guarded by a source-scan test; a Settings event reloads the library with update_settings, not load
 - [Phase 05]: 05-72: ES, FR, IT keep the SI time units h, min, s (same-as-english); HI, ID, JA use their own short units
 - [Phase 5]: 05-73: KO, MS, NB, NL, PL, PT reuse each language's own Rust-only and legacy terms (PL motyw, PT o Sucrose, NL herstellen vs opnieuw instellen); units equal to English are same-as-english
+- [Phase 05]: 05-74: Swedish tells Restore (Återställ inställningar) from Reset (Nollställ inställningar) because the legacy reset row already uses Återställ
 
 ### Pending Todos
 
@@ -769,6 +771,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T13:56:36.946Z
-Stopped at: Completed 05-73-PLAN.md
+Last session: 2026-12-10T14:16:37.475Z
+Stopped at: Completed 05-74-PLAN.md
 Resume file: None
