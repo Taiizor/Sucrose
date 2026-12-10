@@ -2,11 +2,11 @@
 gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
-status: verifying
+status: executing
 stopped_at: Completed 05-75-PLAN.md
 last_updated: "2026-12-10T15:43:18.657Z"
-last_activity: 2026-12-09
-last_activity_desc: Phase 5 execution started
+last_activity: 2026-12-10
+last_activity_desc: Round D executed (05-55..05-75); next is /gsd-debug for the Round D findings, /gsd-verify-work 5, then Round E planning
 state_head: c2fa41c002ba6e07c4b7a6498313e5ca27974908
 progress:
   total_phases: 8
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 75 of 75
-Status: Phase complete — ready for verification
-Last activity: 2026-12-09 — Phase 5 execution started
-Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
+Phase: 5 (M4 — Product features) — EXECUTING (Rounds A–D executed; Rounds E–F not planned yet)
+Plan: 75 of 75 planned plans executed (Round D, 05-55..05-75, executed 2026-12-09/10)
+Status: Round D (services) executed. 05-75 marked SVC-01, SVC-02, SVC-07 and LIB-05 Complete; SVC-08 is case 2 (R7: after a classic restore Library.Location was empty; under SUCROSE_DATA_DIR an empty location resolves to the real legacy library, apps/sucrose/src/backup.rs migrate(folder, data_dir) vs legacy_data_dir()); SVC-05 and SVC-06 stay case 2 for the real-server acceptance (no real Soferity write in Round D), SVC-05 also for the R9 tray tooltip and the G1 double panic; TRAY-02 and UI-04 stay partial until Round E. Turkish Portal review cleared ("Türkçe tamam"); the service's two tray notice keys keep their TR marks. PRIVACY_POLICY.md placeholders deferred by the maintainer ("sonra", D-45). Phase verification waits for Round F (05-CONTEXT D-01)
+Last activity: 2026-12-10 - Round D executed with `/gsd-execute-phase 5` (21 plans, a debug fix of 05-64's cycling cache b0ad7c4f, the Linux/macOS CI test fix e42e257c; last gate 3879 passed, 0 failed)
+Next step: The maintainer pushes develop-rust (CI has been red on Linux/macOS since 05-70; e42e257c fixes the test). Then `/gsd-debug` for the Round D findings in 05-75-SUMMARY "Open findings for /gsd-verify-work": the classic-restore library location (SVC-08), the missing tray tooltip notice line (R9, likely the 128-character tooltip limit), the crash-test panic logged twice (G1, a panic that cannot unwind inside a GPUI callback); the maintainer decides whether Clear Cache may delete crash reports still waiting in Cache/Report (05-68). Then `/gsd-verify-work 5` (SVC-08 re-run of R7, SVC-05/SVC-06 real-server part, the privacy texts), then `/gsd-plan-phase 5` → Round E. Still open: the two Round C test uploads on the server (the maintainer deletes them), the powercfg carry-over decision (05-18 A10) and DESK-10 S1 (D-055, Round F's first step).
 
 Progress: [█████░░░░░] 50%
 
