@@ -11,7 +11,6 @@ use common::{
 use serde_json::{Value, json};
 use sucrose_core::{
     library::scan,
-    paths::legacy_data_dir,
     settings::{
         DisplayScreenType, EngineType, FullScreenAction, PauseKind, RuleCondition, ScreenArea, Stretch, ThemeMode,
     },
@@ -2541,7 +2540,7 @@ fn use_switches_between_video_themes() {
     };
 
     let location = if settings.library_location.is_empty() {
-        legacy_data_dir().expect("the OS reports a data folder").join("Library")
+        PathBuf::from(&data_dir).join("Library")
     } else {
         PathBuf::from(&settings.library_location)
     };
@@ -6507,4 +6506,134 @@ fn system_backup_reset_and_restore_round_trip() {
     assert!(!converted.consent_answered);
     common::wait_for_service_log(&service, "settings restored", 10);
     common::wait_for_service_log(&service, "settings reset", 10);
+}
+
+/// Sends `CyclingExclude { folder, excluded: true }` and returns whether the service took it. The service takes it only when
+/// `folder` is a folder of the library it resolves from its settings (`check_in_library` only asks `is_dir`), so the answer
+/// tells which library the service uses without writing anything in it.
+fn exclude_from_cycling(portal: &mut PortalClient, folder: &str) -> Result<(), String> {
+    portal.request(&PortalRequest::Change(SettingChange::CyclingExclude {
+        folder: folder.to_owned(),
+        excluded: true,
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        match portal.next_event() {
+            Some(PortalEvent::Changed(SettingChange::CyclingExclude { folder: taken, .. })) if taken == folder => {
+                return Ok(());
+            }
+            Some(PortalEvent::Rejected {
+                change: SettingChange::CyclingExclude { .. },
+                reason,
+            }) => return Err(reason),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    panic!("no answer to the exclusion of {folder}");
+}
+
+/// Debug classic-restore-library-empty (05-75 R7, 05-67 reset note): a restore or a reset stores an empty library location, which
+/// means the `Library` folder of the data folder the service runs on. Under `SUCROSE_DATA_DIR` that is the scratch library, never
+/// the real `%APPDATA%\Sucrose\Library`: a theme folder that exists only in the scratch library must stay a library folder after a
+/// classic restore (whose `Library.json` names the scratch library, as in R7, or names none), a reset and a zip restore.
+#[test]
+fn a_restore_or_a_reset_keeps_the_library_of_the_data_folder() {
+    const NAME: &str = "a_restore_or_a_reset_keeps_the_library_of_the_data_folder";
+    if !service_runs(NAME) {
+        return;
+    }
+    // A name no real library holds: only the scratch library has it.
+    const FOLDER: &str = "scratch-only-theme-classic-restore-library-empty";
+    let service = TestService::start(NAME, &json!({}));
+    let library = service.dir.join("Library");
+    std::fs::create_dir_all(library.join(FOLDER)).expect("a theme folder in the scratch library");
+    let (mut portal, welcome) = PortalClient::hello(&service, None);
+    assert!(matches!(welcome, PortalEvent::Welcome { .. }), "{welcome:?}");
+    assert_eq!(
+        exclude_from_cycling(&mut portal, FOLDER),
+        Ok(()),
+        "the harness names the scratch library"
+    );
+
+    // A classic folder whose Library.json names the scratch library (the R7 folder): stored as the default, the empty location.
+    let classic = service.dir.join("classic-names-the-scratch-library");
+    std::fs::create_dir_all(&classic).expect("a classic folder");
+    std::fs::write(
+        classic.join("Library.json"),
+        json!({ "Properties": { "Location": library.to_string_lossy() } }).to_string(),
+    )
+    .expect("a classic file");
+    let (view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(classic.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(
+        view.library_location, "",
+        "the default library is stored as the empty location"
+    );
+    assert_eq!(
+        exclude_from_cycling(&mut portal, FOLDER),
+        Ok(()),
+        "after a classic restore the service uses the scratch library"
+    );
+
+    // A classic folder with no location at all (a C# install that never moved its library).
+    let bare = service.dir.join("classic-without-a-location");
+    std::fs::create_dir_all(&bare).expect("a classic folder");
+    std::fs::write(bare.join("Library.json"), json!({ "Properties": {} }).to_string()).expect("a classic file");
+    let (view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(bare.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(view.library_location, "");
+    assert_eq!(
+        exclude_from_cycling(&mut portal, FOLDER),
+        Ok(()),
+        "after a classic restore without a location the service uses the scratch library"
+    );
+
+    // Reset: the defaults, so the empty location.
+    let (view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::ResetSettings,
+        SystemActionView::Reset,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(view.library_location, "");
+    assert_eq!(
+        exclude_from_cycling(&mut portal, FOLDER),
+        Ok(()),
+        "after a reset the service uses the scratch library"
+    );
+
+    // A zip backup of those reset settings, restored: the empty location again.
+    let backup = service.dir.join("reset-backup.zip");
+    let answer = system_answer(
+        &mut portal,
+        &PortalRequest::BackUpSettings {
+            path: backup.to_string_lossy().into_owned(),
+        },
+    );
+    assert!(matches!(answer.outcome, SystemOutcomeView::Done { .. }), "{answer:?}");
+    let (view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::RestoreSettings(RestoreSourceView::Zip(backup.to_string_lossy().into_owned())),
+        SystemActionView::Restore,
+        true,
+    );
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(view.library_location, "");
+    assert_eq!(
+        exclude_from_cycling(&mut portal, FOLDER),
+        Ok(()),
+        "after a zip restore the service uses the scratch library"
+    );
 }

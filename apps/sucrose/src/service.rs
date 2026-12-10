@@ -16,7 +16,7 @@ pub(crate) mod properties;
 use anyhow::Context as _;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use sucrose_config::{
-    migrate::migrate,
+    migrate::{keep_legacy_library, migrate},
     model::{Engine, Settings, Warehouse},
     store::LoadOutcome,
 };
@@ -25,8 +25,8 @@ use sucrose_core::{
     compatible::DataGroup,
     library,
     paths::{
-        legacy_data_dir, legacy_properties_cache_dir, legacy_setting_dir, properties_cache_dir, properties_dir,
-        setting_dir,
+        data_dir, legacy_data_dir, legacy_properties_cache_dir, legacy_setting_dir, properties_cache_dir,
+        properties_dir, setting_dir,
     },
     theme::{SelectedTheme, ThemeRejection, ThemeSource, WallpaperType, check_selected},
     version::app_version,
@@ -387,11 +387,11 @@ fn follow_os_picture(
     driver: &mut OsPicture,
     host: &mut SettingsHost,
     fleet: &Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     notifier: &Notifier,
     quitting: bool,
 ) {
-    let (Some(root), Some(cache)) = (legacy_root, sucrose_core::paths::cache_dir()) else {
+    let (Some(root), Some(cache)) = (data_root, sucrose_core::paths::cache_dir()) else {
         return;
     };
     let settings = host.settings();
@@ -857,7 +857,7 @@ fn resume_after_move(quitting: bool) -> bool {
 struct MoveEnv<'a> {
     host: &'a mut SettingsHost,
     fleet: &'a mut Fleet,
-    legacy_root: Option<&'a Path>,
+    data_root: Option<&'a Path>,
     ctx: &'a Ctx<'a>,
     notifier: &'a Notifier,
     timers: &'a LoopTimers,
@@ -891,7 +891,7 @@ impl MoveEnv<'_> {
         if self.fleet.library_move.is_some() || maintenance_running {
             return Err(MoveOutcome::Refused(MoveRefusal::Busy));
         }
-        let Some(root) = self.legacy_root else {
+        let Some(root) = self.data_root else {
             return Err(MoveOutcome::Failed {
                 reason: LIBRARY_UNAVAILABLE.to_owned(),
             });
@@ -1010,7 +1010,7 @@ impl MoveEnv<'_> {
                 reason: WALLPAPER_REMOVED.to_owned(),
             })
         } else {
-            resume_wallpaper(self.host, self.fleet, self.legacy_root, &closed, self.ctx)
+            resume_wallpaper(self.host, self.fleet, self.data_root, &closed, self.ctx)
         };
         if library {
             // The selection and the assignments changed: every Portal sees the whole view.
@@ -1170,7 +1170,7 @@ impl MoveEnv<'_> {
             .map(|flow| flow.closed)
             .unwrap_or_default();
         let status = if resume_after_move(self.quitting) {
-            resume_wallpaper(self.host, self.fleet, self.legacy_root, &closed, self.ctx)
+            resume_wallpaper(self.host, self.fleet, self.data_root, &closed, self.ctx)
         } else {
             // The renderers are being closed for good: nothing is kept for later and nothing starts.
             self.fleet.pending_snapshot = None;
@@ -1237,11 +1237,11 @@ fn close_for_move(fleet: &mut Fleet, ctx: &Ctx<'_>) -> Vec<u8> {
 fn resume_wallpaper(
     host: &SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     closed: &[u8],
     ctx: &Ctx<'_>,
 ) -> Option<Status> {
-    let root = legacy_root?;
+    let root = data_root?;
     let gate = selected_job(host.settings(), root, &fleet.engines);
     for slot in closed {
         fleet.rule_closed.want_back(*slot);
@@ -1304,15 +1304,9 @@ fn settle_move(
 }
 
 /// The job for the theme the settings select, in the library the settings name.
-fn selected_job(settings: &Settings, legacy_root: &Path, engines: &EngineReport) -> Result<Job, ThemeRejection> {
+fn selected_job(settings: &Settings, data_root: &Path, engines: &EngineReport) -> Result<Job, ThemeRejection> {
     let folder = &settings.library.selected;
-    check_selected(
-        &settings.library_location(legacy_root),
-        folder,
-        &app_version(),
-        PLAYABLE,
-    )
-    .and_then(|theme| {
+    check_selected(&settings.library_location(data_root), folder, &app_version(), PLAYABLE).and_then(|theme| {
         job_for(
             &theme,
             &settings.engine,
@@ -2243,8 +2237,8 @@ impl TrayMemo {
 
     /// Whether the library holds a theme Open Wallpaper can start: it exists and its version is one the app can use
     /// (the legacy rule of the item).
-    fn startable(&mut self, host: &SettingsHost, fleet: &Fleet, legacy_root: Option<&Path>) -> bool {
-        self.startable_by(host, fleet, legacy_root, |location, folder| {
+    fn startable(&mut self, host: &SettingsHost, fleet: &Fleet, data_root: Option<&Path>) -> bool {
+        self.startable_by(host, fleet, data_root, |location, folder| {
             check_selected(location, folder, &app_version(), PLAYABLE).is_ok()
         })
     }
@@ -2255,11 +2249,11 @@ impl TrayMemo {
         &mut self,
         host: &SettingsHost,
         fleet: &Fleet,
-        legacy_root: Option<&Path>,
+        data_root: Option<&Path>,
         gate: impl Fn(&Path, &str) -> bool,
     ) -> bool {
         let folders = open_candidates(host, fleet);
-        let Some(root) = legacy_root.filter(|_| !folders.is_empty()) else {
+        let Some(root) = data_root.filter(|_| !folders.is_empty()) else {
             return false;
         };
         let location = host.settings().library_location(root);
@@ -2371,14 +2365,14 @@ fn tray_state(
     supervisor: &Supervisor,
     portal_running: bool,
     memo: &mut TrayMemo,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
 ) -> TrayState {
     let running = running_wallpapers(fleet, &supervisor.slots());
-    let startable_selected = running.is_empty() && memo.startable(host, fleet, legacy_root);
+    let startable_selected = running.is_empty() && memo.startable(host, fleet, data_root);
     // Change Wallpaper: the library is looked at only while cycling is on and a wallpaper runs (D-008).
     let can_change = !running.is_empty()
         && host.settings().cycling.active
-        && cycle_input(host, fleet, legacy_root, &mut memo.cycle_themes)
+        && cycle_input(host, fleet, data_root, &mut memo.cycle_themes)
             .is_some_and(|input| tray_menu::can_change(true, &input));
     TrayState {
         running,
@@ -2648,17 +2642,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         .context("cannot start the accept thread")?;
 
     let tray_proxy = event_loop.proxy();
+    // The data folder the service runs on (`SUCROSE_DATA_DIR` when set): an empty library location means its `Library` folder.
+    let data_root = data_dir();
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
-    let legacy_root = legacy_data_dir();
     let mut tray_memo = TrayMemo::default();
-    let first_menu = tray_state(
-        &host,
-        &fleet,
-        &supervisor,
-        false,
-        &mut tray_memo,
-        legacy_root.as_deref(),
-    );
+    let first_menu = tray_state(&host, &fleet, &supervisor, false, &mut tray_memo, data_root.as_deref());
     let mut tray = build_tray(
         plan.app_visible,
         &status,
@@ -3129,7 +3117,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // One request at a time on this thread: the last change wins, and the Portal
                                     // only shows what comes back as Changed.
                                     // Add to Cycle takes only a theme folder of the library (T-05-135).
-                                    let in_library = legacy_root.as_deref().map_or(Ok(()), |root| {
+                                    let in_library = data_root.as_deref().map_or(Ok(()), |root| {
                                         check_in_library(&host.settings().library_location(root), &change)
                                     });
                                     match in_library.and_then(|()| host.apply(change.clone())) {
@@ -3147,7 +3135,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                             &supervisor,
                                                             portals.main_window_open(),
                                                             &mut tray_memo,
-                                                            legacy_root.as_deref(),
+                                                            data_root.as_deref(),
                                                         );
                                                         tray = build_tray(
                                                             true,
@@ -3187,7 +3175,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                     kind,
                                                     &host,
                                                     &mut fleet,
-                                                    legacy_root.as_deref(),
+                                                    data_root.as_deref(),
                                                     &renderers,
                                                 );
                                                 last_engines = None;
@@ -3286,7 +3274,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         &folder,
                                         &mut host,
                                         &mut fleet,
-                                        legacy_root.as_deref(),
+                                        data_root.as_deref(),
                                         platform.as_ref(),
                                         &Ctx {
                                             supervisor: &supervisor,
@@ -3394,7 +3382,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::StoreInstall { card } => {
                                     // The library folder is read from the settings now, so a move of the library that
                                     // happens later does not change where this install goes.
-                                    let library = legacy_root
+                                    let library = data_root
                                         .as_deref()
                                         .map(|root| host.settings().library_location(root));
                                     match (take_preview(card.clone()), library) {
@@ -3471,12 +3459,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         Some((DeleteOutcome::Failed, "the library is being moved"))
                                     } else if theme_is_playing(&fleet, &supervisor.slots(), &folder) {
                                         Some((DeleteOutcome::Playing, "playing"))
-                                    } else if legacy_root.is_none() {
+                                    } else if data_root.is_none() {
                                         Some((DeleteOutcome::Failed, "no library"))
                                     } else {
                                         None
                                     };
-                                    match (refusal, legacy_root.as_deref()) {
+                                    match (refusal, data_root.as_deref()) {
                                         (Some((outcome, reason)), _) => {
                                             tracing::info!(%folder, reason, "theme delete refused");
                                             portals.send(PortalEvent::ThemeDeleted { folder, outcome });
@@ -3508,7 +3496,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         );
                                         paths.truncate(MAX_IMPORT_FILES);
                                     }
-                                    match legacy_root.as_deref() {
+                                    match data_root.as_deref() {
                                         Some(root) if fleet.library_move.is_none() => {
                                             themes.import(paths, host.settings().library_location(root));
                                         }
@@ -3520,7 +3508,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         }
                                     }
                                 }
-                                PortalRequest::CreateTheme(view) => match legacy_root.as_deref() {
+                                PortalRequest::CreateTheme(view) => match data_root.as_deref() {
                                     Some(root) if fleet.library_move.is_none() => {
                                         themes.create(view, host.settings().library_location(root));
                                     }
@@ -3537,12 +3525,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         Some((SaveOutcome::Missing, "not a library folder"))
                                     } else if fleet.library_move.is_some() {
                                         Some((SaveOutcome::Failed, "the library is being moved"))
-                                    } else if legacy_root.is_none() {
+                                    } else if data_root.is_none() {
                                         Some((SaveOutcome::Failed, "no library"))
                                     } else {
                                         None
                                     };
-                                    match (refusal, legacy_root.as_deref()) {
+                                    match (refusal, data_root.as_deref()) {
                                         (Some((outcome, reason)), _) => {
                                             tracing::info!(%folder, reason, "theme save refused");
                                             portals.send(PortalEvent::ThemeSaved { folder, outcome });
@@ -3560,12 +3548,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         Some("not a library folder")
                                     } else if destination.len() > MAX_PATH_TEXT || !Path::new(&destination).is_absolute() {
                                         Some("the destination is not an absolute path")
-                                    } else if legacy_root.is_none() {
+                                    } else if data_root.is_none() {
                                         Some("no library")
                                     } else {
                                         None
                                     };
-                                    match (refusal, legacy_root.as_deref()) {
+                                    match (refusal, data_root.as_deref()) {
                                         (Some(reason), _) => {
                                             tracing::info!(%folder, reason, "theme export refused");
                                             portals.send(PortalEvent::ExportResult {
@@ -3585,12 +3573,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // folder (a random key) are logged; the worker checks the category and the theme's marks.
                                     let refusal = if !theme_ops::is_library_folder(&folder) {
                                         Some("not a library folder")
-                                    } else if legacy_root.is_none() {
+                                    } else if data_root.is_none() {
                                         Some("no library")
                                     } else {
                                         None
                                     };
-                                    match (refusal, legacy_root.as_deref()) {
+                                    match (refusal, data_root.as_deref()) {
                                         (Some(reason), _) => {
                                             tracing::info!(%folder, reason, "theme publish refused");
                                             portals.send(PortalEvent::Publish(PublishStageView::Failed { status: None }));
@@ -3688,7 +3676,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         MoveEnv {
                                     host: &mut host,
                                     fleet: &mut fleet,
-                                    legacy_root: legacy_root.as_deref(),
+                                    data_root: data_root.as_deref(),
                                     ctx: &Ctx {
                                         supervisor: &supervisor,
                                         renderers: &renderers,
@@ -3722,7 +3710,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // recycle bin with its property copies. The Portal asked the person first.
                                 PortalRequest::ClearLibrary => {
                                     let action = SystemActionView::ClearLibrary;
-                                    let library = legacy_root
+                                    let library = data_root
                                         .as_deref()
                                         .map(|root| host.settings().library_location(root))
                                         .filter(|library| {
@@ -3737,7 +3725,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         MoveEnv {
                                     host: &mut host,
                                     fleet: &mut fleet,
-                                    legacy_root: legacy_root.as_deref(),
+                                    data_root: data_root.as_deref(),
                                     ctx: &Ctx {
                                         supervisor: &supervisor,
                                         renderers: &renderers,
@@ -3761,7 +3749,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // The sizes of the System page: a sizes job that is queued or running answers this request too, and a
                                 // request that cannot be queued is not answered (the Portal asks again in 3 s).
                                 PortalRequest::GetSystemSizes => {
-                                    let library = legacy_root
+                                    let library = data_root
                                         .as_deref()
                                         .map(|root| host.settings().library_location(root));
                                     system.queue(system_ops::sizes_job(
@@ -3786,7 +3774,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             portals.send(PortalEvent::LibraryMaintained(NOTHING_MAINTAINED));
                                         }
                                         MaintenanceDecision::Start => {
-                                            if let Some(root) = legacy_root.as_deref() {
+                                            if let Some(root) = data_root.as_deref() {
                                                 let input = MaintainInput::from_settings(host.settings(), root);
                                                 if start_library_ops(input, &notifier) {
                                                     library_job = true;
@@ -3803,7 +3791,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     let mut env = MoveEnv {
                                         host: &mut host,
                                         fleet: &mut fleet,
-                                        legacy_root: legacy_root.as_deref(),
+                                        data_root: data_root.as_deref(),
                                         ctx: &Ctx {
                                             supervisor: &supervisor,
                                             renderers: &renderers,
@@ -3899,7 +3887,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 fleet: &mut fleet,
                                                 running: &supervisor.slots(),
                                                 renderers: &renderers,
-                                                legacy_root: legacy_root.as_deref(),
+                                                data_root: data_root.as_deref(),
                                                 notifier: &notifier,
                                             },
                                             &mut portals,
@@ -3917,7 +3905,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         &engines,
                                         &host,
                                         &mut fleet,
-                                        legacy_root.as_deref(),
+                                        data_root.as_deref(),
                                         &renderers,
                                     ) {
                                         Ok(closed) => tracing::info!(
@@ -3974,7 +3962,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             event,
                             &mut host,
                             &mut fleet,
-                            legacy_root.as_deref(),
+                            data_root.as_deref(),
                             platform.as_ref(),
                             &Ctx {
                                 supervisor: &supervisor,
@@ -4005,7 +3993,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     let progress = MoveEnv {
                                         host: &mut host,
                                         fleet: &mut fleet,
-                                        legacy_root: legacy_root.as_deref(),
+                                        data_root: data_root.as_deref(),
                                         ctx: &Ctx {
                                             supervisor: &supervisor,
                                             renderers: &renderers,
@@ -4078,7 +4066,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                     &supervisor,
                                                     portals.main_window_open(),
                                                     &mut tray_memo,
-                                                    legacy_root.as_deref(),
+                                                    data_root.as_deref(),
                                                 );
                                                 tray = build_tray(
                                                     true,
@@ -4116,7 +4104,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             renderers: &renderers,
                                         };
                                         let selected = host.settings().library.selected.clone();
-                                        let installed = legacy_root.as_deref().is_some_and(|root| {
+                                        let installed = data_root.as_deref().is_some_and(|root| {
                                             host.settings().library_location(root).join(&selected).is_dir()
                                         });
                                         if !selected.is_empty() && selected != selected_before && installed {
@@ -4124,7 +4112,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 &selected,
                                                 &mut host,
                                                 &mut fleet,
-                                                legacy_root.as_deref(),
+                                                data_root.as_deref(),
                                                 platform.as_ref(),
                                                 &ctx,
                                             );
@@ -4135,7 +4123,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                                 }
                                             }
                                         } else {
-                                            match reload_wallpapers(&host, &mut fleet, legacy_root.as_deref(), &renderers) {
+                                            match reload_wallpapers(&host, &mut fleet, data_root.as_deref(), &renderers) {
                                                 Ok(closed) => tracing::info!(renderers = closed, "the wallpapers restart on the new settings"),
                                                 Err(reason) => tracing::warn!(%reason, "the wallpapers could not be reloaded"),
                                             }
@@ -4186,7 +4174,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             event,
                             &mut host,
                             &mut fleet,
-                            legacy_root.as_deref(),
+                            data_root.as_deref(),
                             platform.as_ref(),
                             &Ctx {
                                 supervisor: &supervisor,
@@ -4233,7 +4221,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         let progress = MoveEnv {
                             host: &mut host,
                             fleet: &mut fleet,
-                            legacy_root: legacy_root.as_deref(),
+                            data_root: data_root.as_deref(),
                             ctx: &Ctx {
                                 supervisor: &supervisor,
                                 renderers: &renderers,
@@ -4265,7 +4253,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     fleet: &mut fleet,
                                     running: &supervisor.slots(),
                                     renderers: &renderers,
-                                    legacy_root: legacy_root.as_deref(),
+                                    data_root: data_root.as_deref(),
                                     notifier: &notifier,
                                 },
                                 &mut portals,
@@ -4323,7 +4311,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 fleet: &mut fleet,
                                 running: &supervisor.slots(),
                                 renderers: &renderers,
-                                legacy_root: legacy_root.as_deref(),
+                                data_root: data_root.as_deref(),
                                 notifier: &notifier,
                             },
                             &mut portals,
@@ -4433,7 +4421,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             &supervisor,
                             portals.main_window_open(),
                             &mut tray_memo,
-                            legacy_root.as_deref(),
+                            data_root.as_deref(),
                         );
                         let command = tray_menu::route(action, &menu);
                         if quitting {
@@ -4488,7 +4476,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     tray_memo.invalidate();
                                 }
                                 TrayCommand::Reload(monitors) => {
-                                    match reload_wallpapers(&host, &mut fleet, legacy_root.as_deref(), &renderers) {
+                                    match reload_wallpapers(&host, &mut fleet, data_root.as_deref(), &renderers) {
                                         Ok(closed) => tracing::info!(
                                             monitors = monitors.len(),
                                             renderers = closed,
@@ -4508,7 +4496,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             &timers,
                                             &mut host,
                                             &mut fleet,
-                                            legacy_root.as_deref(),
+                                            data_root.as_deref(),
                                             platform.as_ref(),
                                             &Ctx {
                                                 supervisor: &supervisor,
@@ -4534,7 +4522,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         open_wallpapers(
                                             &host,
                                             &mut fleet,
-                                            legacy_root.as_deref(),
+                                            data_root.as_deref(),
                                             platform.as_ref(),
                                             &ctx,
                                         )
@@ -4547,7 +4535,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             &selected,
                                             &mut host,
                                             &mut fleet,
-                                            legacy_root.as_deref(),
+                                            data_root.as_deref(),
                                             platform.as_ref(),
                                             &ctx,
                                         );
@@ -4612,7 +4600,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 &supervisor,
                                 portals.main_window_open(),
                                 &mut tray_memo,
-                                legacy_root.as_deref(),
+                                data_root.as_deref(),
                             );
                             tray = build_tray(true, &status, fleet.rule(), &menu, &mut tray_memo, &notifier);
                         }
@@ -4650,7 +4638,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             let progress = MoveEnv {
                 host: &mut host,
                 fleet: &mut fleet,
-                legacy_root: legacy_root.as_deref(),
+                data_root: data_root.as_deref(),
                 ctx: &Ctx {
                     supervisor: &supervisor,
                     renderers: &renderers,
@@ -4863,7 +4851,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     &timers,
                     &mut host,
                     &mut fleet,
-                    legacy_root.as_deref(),
+                    data_root.as_deref(),
                     platform.as_ref(),
                     &Ctx {
                         supervisor: &supervisor,
@@ -5014,7 +5002,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 &supervisor,
                 portals.main_window_open(),
                 &mut tray_memo,
-                legacy_root.as_deref(),
+                data_root.as_deref(),
             );
             refresh_tray(tray.as_mut(), &mut tray_memo, &menu);
         }
@@ -5057,7 +5045,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         }
         // The Portal is told where cycling is, when it changed (D-008: nothing is looked at while no Portal runs).
         if portals.registered_pid().is_some()
-            && let Some(input) = cycle_input(&host, &fleet, legacy_root.as_deref(), &mut tray_memo.cycle_themes)
+            && let Some(input) = cycle_input(&host, &fleet, data_root.as_deref(), &mut tray_memo.cycle_themes)
         {
             let rule = fleet.rule().map(|(condition, _)| condition);
             publish_cycling(
@@ -5076,7 +5064,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         crash::follow(host.settings());
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
-        follow_os_picture(&mut os_picture, &mut host, &fleet, legacy_root.as_deref(), &notifier, quitting);
+        follow_os_picture(&mut os_picture, &mut host, &fleet, data_root.as_deref(), &notifier, quitting);
         // The shutdown worker is let go as soon as no job of the Windows picture runs: at once when nothing was to put back.
         if !os_picture.busy() {
             os_picture_exit = None;
@@ -5104,7 +5092,7 @@ struct PropertyEnv<'a> {
     /// The slots with a running renderer.
     running: &'a [u8],
     renderers: &'a SharedRenderers,
-    legacy_root: Option<&'a Path>,
+    data_root: Option<&'a Path>,
     /// Where a worker reports a finished file copy.
     notifier: &'a Notifier,
 }
@@ -5167,7 +5155,7 @@ fn resolve_properties(
     folder: &str,
     env: &PropertyEnv<'_>,
 ) -> Result<(PathBuf, properties::PropertiesKind), PropertiesFailure> {
-    let root = env.legacy_root.ok_or(PropertiesFailure::Unreadable)?;
+    let root = env.data_root.ok_or(PropertiesFailure::Unreadable)?;
     let theme = check_selected(
         &env.host.settings().library_location(root),
         folder,
@@ -5324,7 +5312,7 @@ fn delete_property_copy(
     };
     // The renderers close and come back on the new copy: the job is built again, which also reads the settings as saved now.
     if env.fleet.jobs.contains_key(folder)
-        && let Some(root) = env.legacy_root
+        && let Some(root) = env.data_root
     {
         let settings = env.host.settings();
         let job = plan_for(
@@ -7797,11 +7785,11 @@ fn handle_use(
     folder: &str,
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&std::path::Path>,
+    data_root: Option<&std::path::Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> UseDone {
-    handle_use_on(folder, None, host, fleet, legacy_root, platform, ctx)
+    handle_use_on(folder, None, host, fleet, data_root, platform, ctx)
 }
 
 /// [`handle_use`] for a named monitor: in Per display `monitor` (a monitor id) replaces the Display Preferences target, so
@@ -7812,11 +7800,11 @@ fn handle_use_on(
     monitor: Option<&str>,
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&std::path::Path>,
+    data_root: Option<&std::path::Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> UseDone {
-    let Some(root) = legacy_root else {
+    let Some(root) = data_root else {
         return UseDone::refused(UseRefusal::Unavailable);
     };
     let per_display = host.settings().engine.display_screen_type == DisplayScreenType::PerDisplay;
@@ -8039,10 +8027,10 @@ fn cycle_input_from(settings: &Settings, fleet: &Fleet, themes: Vec<String>) -> 
 fn cycle_input(
     host: &SettingsHost,
     fleet: &Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     cache: &mut cycling::ThemeCache,
 ) -> Option<cycling::CycleInput> {
-    let root = legacy_root?;
+    let root = data_root?;
     let settings = host.settings();
     let themes = cache
         .themes(
@@ -8070,7 +8058,7 @@ fn change_wallpaper_now(
     timers: &LoopTimers,
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
     status: &mut Status,
@@ -8082,7 +8070,7 @@ fn change_wallpaper_now(
         return;
     }
     run_timers(timers, cycling.restart(now).into_iter().collect());
-    if let Some(next) = cycle_wallpaper(host, fleet, legacy_root, platform, ctx) {
+    if let Some(next) = cycle_wallpaper(host, fleet, data_root, platform, ctx) {
         *status = next;
         tracing::info!(status = %status.text(), "wallpaper status");
         if let Some(tray) = tray {
@@ -8098,11 +8086,11 @@ fn change_wallpaper_now(
 fn cycle_wallpaper(
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&std::path::Path>,
+    data_root: Option<&std::path::Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> Option<Status> {
-    let root = legacy_root?;
+    let root = data_root?;
     if fleet.closed_by_user
         || !fleet.has_jobs()
         || fleet.library_move.is_some()
@@ -8134,7 +8122,7 @@ fn cycle_wallpaper(
             change.monitor.as_deref(),
             host,
             fleet,
-            legacy_root,
+            data_root,
             platform,
             ctx,
         );
@@ -8182,7 +8170,7 @@ fn store_auto_start(
     event: PortalEvent,
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&std::path::Path>,
+    data_root: Option<&std::path::Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> (PortalEvent, Option<Status>) {
@@ -8192,7 +8180,7 @@ fn store_auto_start(
     let PortalEvent::StoreInstall { card, .. } = event else {
         return (event, None);
     };
-    let done = handle_use(&folder, host, fleet, legacy_root, platform, ctx);
+    let done = handle_use(&folder, host, fleet, data_root, platform, ctx);
     (store_start_answer(card, folder, &done.outcome), done.status)
 }
 
@@ -8225,14 +8213,14 @@ fn create_auto_start(
     event: PortalEvent,
     host: &mut SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&std::path::Path>,
+    data_root: Option<&std::path::Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> (PortalEvent, Option<Status>) {
     let Some(folder) = create_start_folder(&event, host.settings().engine.library_start).map(str::to_owned) else {
         return (event, None);
     };
-    let done = handle_use(&folder, host, fleet, legacy_root, platform, ctx);
+    let done = handle_use(&folder, host, fleet, data_root, platform, ctx);
     (create_start_answer(folder, &done.outcome), done.status)
 }
 
@@ -8481,7 +8469,7 @@ fn restart_wallpapers(
     engines: &[EngineType],
     host: &SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     renderers: &SharedRenderers,
 ) -> Result<usize, String> {
     let affected: Vec<String> = fleet
@@ -8496,7 +8484,7 @@ fn restart_wallpapers(
     if fleet.library_move.is_some() {
         return Err(RESTART_BUSY.to_owned());
     }
-    let Some(root) = legacy_root else {
+    let Some(root) = data_root else {
         return Err("the library folder cannot be found".to_owned());
     };
     let settings = host.settings();
@@ -8904,7 +8892,9 @@ impl Fleet {
 /// Opens the settings file (migrating the legacy files read-only the first time, D-03), logs what the service will
 /// use and returns what they lead to and the settings host that owns the file.
 fn plan_wallpapers(engines: &EngineReport) -> (Plan, SettingsHost) {
-    let (Some(root), Some(legacy_setting)) = (legacy_data_dir(), legacy_setting_dir()) else {
+    let (Some(legacy_root), Some(legacy_setting), Some(data_root)) =
+        (legacy_data_dir(), legacy_setting_dir(), data_dir())
+    else {
         tracing::warn!("the OS reports no config folder, so the settings cannot be found");
         let plan = Plan {
             job: None,
@@ -8920,16 +8910,18 @@ fn plan_wallpapers(engines: &EngineReport) -> (Plan, SettingsHost) {
         };
         return (plan, SettingsHost::unsaved(Settings::default()));
     };
-    let host = load_settings(&root, &legacy_setting);
-    (plan_from(host.settings(), &root, engines), host)
+    let host = load_settings(&legacy_root, &legacy_setting, &data_root);
+    (plan_from(host.settings(), &data_root, engines), host)
 }
 
 /// Opens the settings host. When the folder cannot be opened or written the legacy files are still migrated, in
-/// memory only, so the wallpaper plays.
-fn load_settings(root: &std::path::Path, legacy_setting: &std::path::Path) -> SettingsHost {
+/// memory only, so the wallpaper plays. The migration reads the C# folder `legacy_root`; the settings belong to the data folder
+/// `data_root`.
+fn load_settings(legacy_root: &Path, legacy_setting: &Path, data_root: &Path) -> SettingsHost {
     let Some(dir) = setting_dir() else {
         tracing::error!("the OS reports no config folder; using the legacy settings without saving");
-        let mut settings = migrate(legacy_setting, root);
+        let mut settings = migrate(legacy_setting, legacy_root);
+        keep_legacy_library(&mut settings, legacy_root, data_root);
         // Nothing is saved here, so the ID lasts for this run only.
         let fix = privacy::settle_at_start(&mut settings, LoadOutcome::Migrated);
         log_privacy_fix(fix);
@@ -8937,7 +8929,8 @@ fn load_settings(root: &std::path::Path, legacy_setting: &std::path::Path) -> Se
         log_settings(host.settings(), &"Unsaved");
         return host;
     };
-    let (mut host, outcome) = SettingsHost::open(&dir, Some((legacy_setting, root)));
+    let (mut host, outcome) = SettingsHost::open(&dir, Some((legacy_setting, legacy_root)));
+    settle_library(&mut host, outcome, legacy_root, data_root);
     settle_privacy(&mut host, outcome);
     if host.persists() {
         log_settings(host.settings(), &outcome);
@@ -8945,6 +8938,23 @@ fn load_settings(root: &std::path::Path, legacy_setting: &std::path::Path) -> Se
         log_settings(host.settings(), &"Unsaved");
     }
     host
+}
+
+/// After a migration from the C# data folder into another data folder (`SUCROSE_DATA_DIR`), stores the C# default library by its
+/// path ([`keep_legacy_library`]): an empty location means the library of the data folder the service runs on.
+fn settle_library(host: &mut SettingsHost, outcome: LoadOutcome, legacy_root: &Path, data_root: &Path) {
+    if outcome != LoadOutcome::Migrated {
+        return;
+    }
+    let mut probe = host.settings().clone();
+    if !keep_legacy_library(&mut probe, legacy_root, data_root) {
+        return;
+    }
+    if host.update(|settings| *settings = probe).is_err() {
+        tracing::warn!("the C# library location could not be saved; the library of the data folder is used");
+    } else {
+        tracing::info!("the C# library is kept by its path, the data folder is another folder");
+    }
 }
 
 /// Creates the installation ID and decides whether a migrated C# file answered the consent question (D-42, D-43). It runs once,
@@ -8990,9 +9000,10 @@ fn log_settings(settings: &Settings, outcome: &dyn std::fmt::Debug) {
     );
 }
 
-/// What the settings and the selected theme lead to; `legacy_root` is the C# data folder, the default library location.
-fn plan_from(settings: &Settings, legacy_root: &std::path::Path, engines: &EngineReport) -> Plan {
-    let location = settings.library_location(legacy_root);
+/// What the settings and the selected theme lead to; `data_root` is the data folder, whose `Library` folder an empty location
+/// means.
+fn plan_from(settings: &Settings, data_root: &std::path::Path, engines: &EngineReport) -> Plan {
+    let location = settings.library_location(data_root);
     let (job, status) = match plan_for(
         &location,
         &settings.library.selected,
@@ -9013,7 +9024,7 @@ fn plan_from(settings: &Settings, legacy_root: &std::path::Path, engines: &Engin
     };
     Plan {
         job,
-        others: other_jobs(settings, legacy_root, engines),
+        others: other_jobs(settings, data_root, engines),
         status,
         app_visible: settings.general.app_visible,
         selected_exists: !settings.library.selected.is_empty() && location.join(&settings.library.selected).is_dir(),
@@ -9025,8 +9036,8 @@ fn plan_from(settings: &Settings, legacy_root: &std::path::Path, engines: &Engin
 
 /// The jobs of the themes the display assignments name besides the selected one, by folder name. A theme the gate
 /// refuses is logged and has no job: its monitors get no renderer.
-fn other_jobs(settings: &Settings, legacy_root: &Path, engines: &EngineReport) -> BTreeMap<String, Job> {
-    let location = settings.library_location(legacy_root);
+fn other_jobs(settings: &Settings, data_root: &Path, engines: &EngineReport) -> BTreeMap<String, Job> {
+    let location = settings.library_location(data_root);
     let mut jobs = BTreeMap::new();
     for theme in placement::themes(&Placement::from_settings(settings)) {
         if theme == settings.library.selected {
@@ -9119,8 +9130,8 @@ fn close_wallpapers(monitors: &[String], fleet: &mut Fleet, ctx: &Ctx<'_>) -> Op
 /// Builds the fleet's jobs again from the settings as saved now, through the gate, as a start of Sucrose builds them:
 /// the job of the selected theme and those of the other themes the placement names. Only for a fleet without a
 /// renderer. Returns the status a start shows.
-fn rebuild_jobs(settings: &Settings, fleet: &mut Fleet, legacy_root: &Path) -> Status {
-    let plan = plan_from(settings, legacy_root, &fleet.engines);
+fn rebuild_jobs(settings: &Settings, fleet: &mut Fleet, data_root: &Path) -> Status {
+    let plan = plan_from(settings, data_root, &fleet.engines);
     fleet.jobs.clear();
     fleet.fallbacks.clear();
     for job in plan.job.into_iter().chain(plan.others.into_values()) {
@@ -9137,11 +9148,11 @@ fn rebuild_jobs(settings: &Settings, fleet: &mut Fleet, legacy_root: &Path) -> S
 fn open_wallpapers(
     host: &SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     platform: &dyn sucrose_platform::Platform,
     ctx: &Ctx<'_>,
 ) -> Option<Status> {
-    let root = legacy_root?;
+    let root = data_root?;
     if fleet.library_move.is_some() {
         tracing::info!("Open Wallpaper ignored: the library is being moved");
         return None;
@@ -9196,11 +9207,11 @@ fn open_wallpapers(
 fn reload_wallpapers(
     host: &SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     renderers: &SharedRenderers,
 ) -> Result<usize, String> {
     let engines: Vec<EngineType> = fleet.jobs.values().map(|job| job.engine).collect();
-    restart_wallpapers(&engines, host, fleet, legacy_root, renderers)
+    restart_wallpapers(&engines, host, fleet, data_root, renderers)
 }
 
 /// The wallpaper type whose engine `change` sets, `None` for every other setting.
@@ -9255,7 +9266,7 @@ fn restart_for_engine(
     kind: WallpaperType,
     host: &SettingsHost,
     fleet: &mut Fleet,
-    legacy_root: Option<&Path>,
+    data_root: Option<&Path>,
     renderers: &SharedRenderers,
 ) -> bool {
     let affected: Vec<String> = fleet
@@ -9267,7 +9278,7 @@ fn restart_for_engine(
     if affected.is_empty() {
         return false;
     }
-    let Some(root) = legacy_root else {
+    let Some(root) = data_root else {
         return false;
     };
     let settings = host.settings();
@@ -9483,6 +9494,73 @@ mod tests {
             playing: EngineId::Cef,
             reason: "this build of Sucrose does not play this wallpaper with WebView2".to_owned(),
         }
+    }
+
+    /// Marks the child run of [`a_first_start_into_another_data_folder_keeps_the_csharp_library`]; its value is the fake C#
+    /// data folder.
+    const FIRST_START_CHILD: &str = "SUCROSE_FIRST_START_LIBRARY_TEST_CHILD";
+
+    /// The child half of [`a_first_start_into_another_data_folder_keeps_the_csharp_library`]: started with `SUCROSE_DATA_DIR` set,
+    /// it opens the settings as the service's start does, migrating a fake C# folder whose `Library.json` names no location;
+    /// without the marker (every normal run) it does nothing.
+    #[test]
+    fn child_entry_of_the_first_start_library_test() {
+        let Ok(legacy) = std::env::var(FIRST_START_CHILD) else {
+            return;
+        };
+        let legacy_root = std::path::PathBuf::from(legacy);
+        let data_root = data_dir().expect("SUCROSE_DATA_DIR is set");
+        assert_ne!(legacy_root, data_root);
+
+        let host = load_settings(&legacy_root, &legacy_root.join("Setting"), &data_root);
+
+        let kept = legacy_root.join("Library");
+        assert_eq!(
+            host.settings().library_location(&data_root),
+            kept,
+            "the C# library is kept"
+        );
+        assert_eq!(host.settings().library.selected, "Some Theme");
+        let file = std::fs::read(data_root.join("Setting").join("Sucrose.json")).expect("the migrated file is saved");
+        let stored: serde_json::Value = serde_json::from_slice(&file).expect("the file parses");
+        assert_eq!(
+            stored["Library"]["Location"],
+            kept.to_string_lossy().as_ref(),
+            "stored by its path"
+        );
+    }
+
+    /// Debug classic-restore-library-empty: an empty location means the library of the data folder, so a first start under
+    /// `SUCROSE_DATA_DIR` that migrates the C# settings stores the C# default library by its path and keeps using it, as before
+    /// the fix. `SUCROSE_DATA_DIR` is process-wide, so a child run of this binary has it.
+    #[test]
+    fn a_first_start_into_another_data_folder_keeps_the_csharp_library() {
+        let base = std::env::temp_dir().join(format!("sucrose-first-start-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join("legacy");
+        std::fs::create_dir_all(legacy.join("Setting")).expect("a fake C# setting folder");
+        std::fs::write(
+            legacy.join("Setting").join("Library.json"),
+            "{\"Properties\": {\"Selected\": \"Some Theme\"}}",
+        )
+        .expect("a fake C# file");
+        let exe = std::env::current_exe().expect("the test binary");
+
+        let output = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "service::tests::child_entry_of_the_first_start_library_test",
+                "--test-threads=1",
+            ])
+            .env(FIRST_START_CHILD, &legacy)
+            .env(sucrose_core::paths::DATA_DIR_ENV, base.join("data"))
+            .output()
+            .expect("the child runs");
+
+        let _ = std::fs::remove_dir_all(&base);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "the child test ran: {stdout}");
     }
 
     #[test]

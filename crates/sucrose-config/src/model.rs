@@ -784,10 +784,12 @@ impl Settings {
         Ok(bytes)
     }
 
-    /// The folder that contains the theme folders: the configured one, or `<legacy_root>/Library` when it is empty.
-    pub fn library_location(&self, legacy_root: &Path) -> PathBuf {
+    /// The folder that contains the theme folders: the configured one, or `<data_root>/Library` when it is empty. `data_root`
+    /// is the data folder the settings belong to (`paths::data_dir`, which follows `SUCROSE_DATA_DIR`), as the C# app's default
+    /// library is the `Library` folder of its own data folder.
+    pub fn library_location(&self, data_root: &Path) -> PathBuf {
         if self.library.location.is_empty() {
-            legacy_root.join("Library")
+            data_root.join("Library")
         } else {
             PathBuf::from(&self.library.location)
         }

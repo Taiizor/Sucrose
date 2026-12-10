@@ -137,8 +137,9 @@ pub fn migrate(legacy_setting_dir: &Path, legacy_root: &Path) -> Settings {
     let backgroundog = BackgroundogSettings::from_properties(backgroundog_file);
     let mut settings = Settings::default();
 
-    // The default location stays empty (it means the legacy default), so the file does not pin a path that was never
-    // chosen.
+    // The default location stays empty (it means the `Library` folder of the data folder the settings belong to), so the
+    // file does not pin a path that was never chosen. A migration into another data folder than `legacy_root` keeps the C#
+    // library with [`keep_legacy_library`].
     let location = LibrarySettings::from_properties(library, legacy_root);
     if location.location != legacy_root.join("Library") {
         settings.library.location = location.location.to_string_lossy().into_owned();
@@ -245,6 +246,19 @@ pub fn migrate(legacy_setting_dir: &Path, legacy_root: &Path) -> Settings {
         "settings migrated"
     );
     settings
+}
+
+/// Keeps the C# library in settings that [`migrate`] made from the C# data folder `legacy_root` for the data folder
+/// `data_root`. An empty location means the `Library` folder of the data folder the settings belong to; when that is another
+/// folder than the C# one (`SUCROSE_DATA_DIR`), the C# default library (`<legacy_root>/Library`) is stored by its path so the
+/// migrated settings still use it. Nothing changes when both are the same folder (a normal install) or a location is set.
+/// Returns whether the settings changed.
+pub fn keep_legacy_library(settings: &mut Settings, legacy_root: &Path, data_root: &Path) -> bool {
+    if !settings.library.location.is_empty() || legacy_root == data_root {
+        return false;
+    }
+    settings.library.location = legacy_root.join("Library").to_string_lossy().into_owned();
+    true
 }
 
 /// The properties of one of the [`MIGRATED_FILES`] after they were all read.
@@ -415,6 +429,32 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    #[test]
+    fn a_migration_into_another_data_folder_keeps_the_csharp_library_by_its_path() {
+        let legacy = Path::new("legacy");
+        let mut settings = migrate(&fixtures().join("nothing"), legacy);
+        assert_eq!(settings.library.location, "", "the C# default is stored as the default");
+
+        assert!(keep_legacy_library(&mut settings, legacy, Path::new("scratch")));
+
+        assert_eq!(settings.library_location(Path::new("scratch")), legacy.join("Library"));
+        assert!(
+            !keep_legacy_library(&mut settings, legacy, Path::new("scratch")),
+            "a set location stays"
+        );
+    }
+
+    #[test]
+    fn a_migration_into_the_csharp_data_folder_keeps_the_empty_default() {
+        let legacy = Path::new("legacy");
+        let mut settings = migrate(&fixtures().join("nothing"), legacy);
+
+        assert!(!keep_legacy_library(&mut settings, legacy, legacy));
+
+        assert_eq!(settings.library.location, "");
+        assert_eq!(settings.library_location(legacy), legacy.join("Library"));
     }
 
     #[test]

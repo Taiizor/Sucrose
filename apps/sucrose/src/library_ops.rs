@@ -42,10 +42,11 @@ pub trait Trash {
 }
 
 impl MaintainInput {
-    /// What the settings say about the library, with the showcase folder of this data folder.
-    pub fn from_settings(settings: &Settings, legacy_root: &Path) -> Self {
+    /// What the settings say about the library, with the showcase folder of this data folder (`data_root`, whose `Library`
+    /// folder an empty location means).
+    pub fn from_settings(settings: &Settings, data_root: &Path) -> Self {
         Self {
-            location: settings.library_location(legacy_root),
+            location: settings.library_location(data_root),
             showcase: paths::showcase_dir(),
             copied: settings.warehouse.showcase.clone(),
             delete_corrupt: settings.library.delete_corrupt,

@@ -119,11 +119,9 @@ pub fn location_of(settings: &PortalSettings) -> PathBuf {
 
 impl LibrarySettings {
     fn from_portal(settings: &PortalSettings) -> Self {
-        // An empty location is the default folder of the classic app's data folder (the service resolves it the same way).
+        // An empty location is the `Library` folder of the data folder (`SUCROSE_DATA_DIR` when set), as the service resolves it.
         let location = if settings.library_location.is_empty() {
-            paths::legacy_data_dir()
-                .map(|root| root.join("Library"))
-                .unwrap_or_default()
+            paths::data_dir().map(|root| root.join("Library")).unwrap_or_default()
         } else {
             PathBuf::from(&settings.library_location)
         };
@@ -1534,6 +1532,43 @@ mod tests {
     fn image() -> Arc<RenderImage> {
         let frame = image::Frame::new(image::ImageBuffer::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])));
         Arc::new(RenderImage::new(vec![frame]))
+    }
+
+    /// Marks the child run of [`an_empty_location_is_the_library_of_the_data_folder`]; its value is the data folder it was given.
+    const LOCATION_CHILD: &str = "SUCROSE_LIBRARY_LOCATION_TEST_CHILD";
+
+    /// The child half of [`an_empty_location_is_the_library_of_the_data_folder`]: started with `SUCROSE_DATA_DIR` set, an empty
+    /// location is that folder's `Library`; without the marker (every normal run) it does nothing.
+    #[test]
+    fn child_entry_of_the_library_location_test() {
+        let Ok(data) = std::env::var(LOCATION_CHILD) else {
+            return;
+        };
+        let settings = sucrose_ipc::portal::PortalSettings::default();
+        assert_eq!(settings.library_location, "");
+        assert_eq!(super::location_of(&settings), PathBuf::from(data).join("Library"));
+    }
+
+    /// Debug classic-restore-library-empty: the Portal resolves an empty location as the service does, against the data folder
+    /// (`SUCROSE_DATA_DIR` when set), never the real C# folder. The variable is process-wide, so a child run of this binary has it.
+    #[test]
+    fn an_empty_location_is_the_library_of_the_data_folder() {
+        let exe = std::env::current_exe().expect("the test binary");
+        // Never created or read: `location_of` only builds the path.
+        let data = std::env::temp_dir().join("sucrose-library-location-child");
+        let output = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "library::tests::child_entry_of_the_library_location_test",
+                "--test-threads=1",
+            ])
+            .env(LOCATION_CHILD, &data)
+            .env(sucrose_core::paths::DATA_DIR_ENV, &data)
+            .output()
+            .expect("the child runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "the child test ran: {stdout}");
     }
 
     #[test]
