@@ -282,7 +282,7 @@ fn import_item(connected: bool, link: ServiceLink) -> PopupMenuItem {
 }
 
 impl Header {
-    /// The row of the settings mode (UI-SPEC E4): Back, then the General, Personal, Performance, Wallpaper and Other tabs; no search, no actions.
+    /// The row of the settings mode (UI-SPEC E4): Back, then the General, Personal, Performance, Wallpaper, System and Other tabs; no search, no actions.
     fn settings_row(&self, tab: SettingsTab, cx: &mut Context<Self>) -> AnyElement {
         let back_tip = tr("Portal.MainWindow.MenuBackTip");
         let header = cx.entity();
@@ -314,6 +314,7 @@ impl Header {
                     .child(Tab::new().label(tr("Portal.MainWindow.MenuPersonal")))
                     .child(Tab::new().label(tr("Portal.MainWindow.MenuPerformance")))
                     .child(Tab::new().label(tr("Portal.MainWindow.MenuWallpaper")))
+                    .child(Tab::new().label(tr("Portal.MainWindow.MenuSystem")))
                     .child(Tab::new().label(tr("Portal.MainWindow.MenuOther"))),
             )
             .into_any_element()

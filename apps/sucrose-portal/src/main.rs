@@ -56,8 +56,8 @@ struct Args {
 }
 
 /// Reads the arguments (without the program name). Only `--no-focus`, `--editor-only`, `--crash`, `GeneralSetting`, `SystemSetting`,
-/// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens General
-/// too until the System page exists (UI-03). `--editor-only` comes alone: with a page it contradicts itself, and the later
+/// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens the System
+/// page (UI-03, 05-69). `--editor-only` comes alone: with a page it contradicts itself, and the later
 /// show of the window takes the focus, which `--no-focus` forbids.
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut page = None;
@@ -69,7 +69,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--no-focus" if !no_focus => no_focus = true,
             "--editor-only" if !editor_only => editor_only = true,
             "--crash" if !crash => crash = true,
-            "GeneralSetting" | "SystemSetting" if page.is_none() => page = Some(PortalPage::General),
+            "GeneralSetting" if page.is_none() => page = Some(PortalPage::General),
+            "SystemSetting" if page.is_none() => page = Some(PortalPage::System),
             "PerformanceSetting" if page.is_none() => page = Some(PortalPage::Performance),
             "WallpaperSetting" if page.is_none() => page = Some(PortalPage::Wallpaper),
             "OtherSetting" if page.is_none() => page = Some(PortalPage::Other),
@@ -265,17 +266,20 @@ mod tests {
     }
 
     #[test]
-    fn general_and_system_setting_both_open_general() {
-        for page in ["GeneralSetting", "SystemSetting"] {
+    fn general_setting_opens_general_and_system_setting_opens_the_system_page() {
+        for (word, page) in [
+            ("GeneralSetting", PortalPage::General),
+            ("SystemSetting", PortalPage::System),
+        ] {
             assert_eq!(
-                parse_args(&args(&[page])),
+                parse_args(&args(&[word])),
                 Ok(Args {
-                    page: PortalPage::General,
+                    page,
                     no_focus: false,
                     editor_only: false,
                     crash: false,
                 }),
-                "{page}"
+                "{word}"
             );
         }
     }

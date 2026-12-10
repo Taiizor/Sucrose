@@ -38,6 +38,7 @@ use crate::{
         other::OtherPage,
         performance::PerformancePage,
         personal::PersonalPage,
+        system::SystemPage,
         wallpaper::{WallpaperPage, engine_install_action, engine_label_key},
     },
     status_bar::StatusBar,
@@ -108,6 +109,8 @@ pub struct PortalApp {
     pub performance: Entity<PerformancePage>,
     /// The Wallpaper settings page.
     pub wallpaper: Entity<WallpaperPage>,
+    /// The System settings page (the log bundle and the clears).
+    pub system: Entity<SystemPage>,
     /// The Other settings page.
     pub other: Entity<OtherPage>,
     /// The status bar at the bottom: build, memory of the Sucrose processes, quote and copyright.
@@ -264,6 +267,14 @@ impl PortalApp {
             let link = link.clone();
             |cx| WallpaperPage::new(link, window, cx)
         });
+        let system = cx.new({
+            let link = link.clone();
+            |cx| SystemPage::new(link, cx)
+        });
+        // A Portal opened on the System page starts its size requests once it can ask.
+        system.update(cx, |page, cx| {
+            page.set_shown(mode == Mode::Settings(SettingsTab::System), cx)
+        });
         let other = cx.new({
             let link = link.clone();
             |cx| OtherPage::new(link, window, cx)
@@ -346,6 +357,7 @@ impl PortalApp {
             personal,
             performance,
             wallpaper,
+            system,
             other,
             status_bar,
             _events: task,
@@ -472,6 +484,10 @@ impl PortalApp {
         }
         self.mode = mode;
         self.sync_store(cx);
+        // The System page asks for its sizes every 3 s only while it is the page on screen.
+        self.system.update(cx, |page, cx| {
+            page.set_shown(mode == Mode::Settings(SettingsTab::System), cx)
+        });
         self.header.update(cx, |header, cx| header.set_mode(mode, cx));
         // The General page reads the start entries each time it opens (D-08).
         if mode == Mode::Settings(SettingsTab::General) {
@@ -516,6 +532,8 @@ impl PortalApp {
             Mode::Settings(SettingsTab::General) => self.general.read(cx).field_focused(window, cx),
             Mode::Settings(SettingsTab::Performance) => self.performance.read(cx).field_focused(window, cx),
             Mode::Settings(SettingsTab::Wallpaper) => self.wallpaper.read(cx).field_focused(window, cx),
+            // The System page has no field: Escape always goes back.
+            Mode::Settings(SettingsTab::System) => false,
             Mode::Settings(SettingsTab::Other) => self.other.read(cx).field_focused(window, cx),
             Mode::Library => false,
         }
@@ -598,6 +616,7 @@ impl PortalApp {
         self.personal.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.performance.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.wallpaper.update(cx, |page, cx| page.rebuild_labels(window, cx));
+        self.system.update(cx, |page, cx| page.rebuild_labels(cx));
         self.other.update(cx, |page, cx| page.rebuild_labels(cx));
     }
 
@@ -690,6 +709,7 @@ impl PortalApp {
         self.performance
             .update(cx, |page, cx| page.set_connected(connected, cx));
         self.wallpaper.update(cx, |page, cx| page.set_connected(connected, cx));
+        self.system.update(cx, |page, cx| page.set_connected(connected, cx));
         self.other.update(cx, |page, cx| page.set_connected(connected, cx));
         if !connected {
             // An import that waits for the service stops waiting: no answer comes any more.
@@ -736,6 +756,7 @@ impl PortalApp {
                         page.load(&settings, window, cx);
                         page.set_runtime(&runtime, window, cx);
                     });
+                    self.system.update(cx, |page, cx| page.load(cx));
                     // What the crash dialog will need if the Portal panics now (SVC-05, D-31).
                     crate::crash::update_context(&settings);
                     self.settings = Some(settings);
@@ -1053,13 +1074,15 @@ impl PortalApp {
                         .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
                     self.settings = Some(settings);
                 }
-                // How a System job ended (the log bundle, Clear Logs): the System page of 05-70 shows it; until then it is only logged.
+                // How a System job ended: the System page ends its Working state and says so in a toast (SVC-07, SVC-08).
                 PortalEvent::System(result) => {
                     tracing::debug!(action = ?result.action, outcome = ?result.outcome, "the service sent a system result");
+                    self.system.update(cx, |page, cx| page.on_result(&result, window, cx));
                 }
-                // The folder sizes of the System page (SVC-08): the page of 05-69 and 05-70 shows them; until then they are only logged.
+                // The folder sizes of the System page (SVC-08): its hints and its clears follow them.
                 PortalEvent::SystemSizes(sizes) => {
                     tracing::trace!(?sizes, "the service sent the system sizes");
+                    self.system.update(cx, |page, cx| page.on_sizes(sizes, cx));
                 }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {
@@ -1257,6 +1280,7 @@ impl Render for PortalApp {
                     Mode::Settings(SettingsTab::General) => self.general.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Performance) => self.performance.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Wallpaper) => self.wallpaper.clone().into_any_element(),
+                    Mode::Settings(SettingsTab::System) => self.system.clone().into_any_element(),
                     Mode::Settings(SettingsTab::Other) => self.other.clone().into_any_element(),
                 }))
                 .child(self.status_bar.clone()),

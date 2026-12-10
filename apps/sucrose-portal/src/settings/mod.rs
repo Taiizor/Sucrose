@@ -8,6 +8,7 @@ pub mod personal;
 pub mod row;
 #[cfg(test)]
 pub mod rows;
+pub mod system;
 pub mod wallpaper;
 
 use gpui_kit::component::{StyledExt as _, v_flex};
@@ -25,17 +26,20 @@ pub enum SettingsTab {
     Performance,
     /// The Wallpaper page.
     Wallpaper,
+    /// The System page (the log bundle and the clears), between Wallpaper and Other (legacy `MenuSystem`).
+    System,
     /// The Other page.
     Other,
 }
 
 impl SettingsTab {
-    /// Every tab in the order of the header (the legacy order: General, Personal, Performance, Wallpaper, Other).
-    pub const ALL: [Self; 5] = [
+    /// Every tab in the order of the header (the legacy order: General, Personal, Performance, Wallpaper, System, Other).
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Personal,
         Self::Performance,
         Self::Wallpaper,
+        Self::System,
         Self::Other,
     ];
 
@@ -68,6 +72,7 @@ impl Mode {
             PortalPage::Personal => Self::Settings(SettingsTab::Personal),
             PortalPage::Performance => Self::Settings(SettingsTab::Performance),
             PortalPage::Wallpaper => Self::Settings(SettingsTab::Wallpaper),
+            PortalPage::System => Self::Settings(SettingsTab::System),
             PortalPage::Other => Self::Settings(SettingsTab::Other),
         }
     }
@@ -151,6 +156,7 @@ mod tests {
                 SettingsTab::Personal,
                 SettingsTab::Performance,
                 SettingsTab::Wallpaper,
+                SettingsTab::System,
                 SettingsTab::Other
             ]
         );
@@ -159,6 +165,28 @@ mod tests {
             assert_eq!(SettingsTab::at(index), tab);
         }
         assert_eq!(SettingsTab::at(9), SettingsTab::General);
+    }
+
+    #[test]
+    fn system_tab_sits_between_wallpaper_and_other_and_system_setting_opens_it() {
+        let at = |tab: SettingsTab| SettingsTab::ALL.iter().position(|known| *known == tab);
+        assert_eq!(
+            at(SettingsTab::System),
+            Some(at(SettingsTab::Wallpaper).unwrap_or(0) + 1)
+        );
+        assert_eq!(at(SettingsTab::Other), Some(at(SettingsTab::System).unwrap_or(0) + 1));
+        assert_eq!(Mode::from_page(PortalPage::System), Mode::Settings(SettingsTab::System));
+        // The argument the service passes opens the same page (the Portal parses it in main.rs, the service builds it from the enum).
+        assert_eq!(
+            Mode::Settings(SettingsTab::System).enter_settings(),
+            Mode::Settings(SettingsTab::System)
+        );
+    }
+
+    #[test]
+    fn settings_system_page_is_asked_for_like_the_others() {
+        assert_eq!(Mode::from_page(PortalPage::System), Mode::Settings(SettingsTab::System));
+        assert_eq!(SettingsTab::at(SettingsTab::System.index()), SettingsTab::System);
     }
 
     #[test]

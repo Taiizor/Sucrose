@@ -81,6 +81,8 @@ const PREFIXES: &[&str] = &[
     // The Wallpaper Cycling dialog (Round D, SVC-01): the legacy rows plus the Rust-only keys of the same prefix.
     "Portal.WallpaperCycling.",
     "Portal.OtherSettingPage.",
+    // The System page (Round D, SVC-07, SVC-08): the legacy rows and descriptions plus the Rust-only keys of the same prefix.
+    "Portal.SystemSettingPage.",
     "Portal.Area.",
     "Portal.Enum.",
     "Portal.Quoting",
@@ -157,6 +159,19 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.ThemeShare.ThemePublish.Upload.Errored",
     // The cycle list button reads Reset Cycle List (UI-SPEC forced-generic rule).
     "Portal.WallpaperCycling.List.Reset",
+    // The System page names each button for what it does (Create Log Bundle, Clear Logs, Clear Cache, Clear Store Cache, Clear
+    // Library, Back Up Settings, Restore Settings, Reset Settings) and its access warning says where to go next (UI-SPEC "System
+    // page"; the copy wins over the legacy "You dont have permission...").
+    "Portal.SystemSettingPage.LogTemporary.Create",
+    "Portal.SystemSettingPage.LogTemporary.Delete",
+    "Portal.SystemSettingPage.CacheTemporary.Start",
+    "Portal.SystemSettingPage.StoreTemporary.Start",
+    "Portal.SystemSettingPage.LibraryTemporary.Start",
+    "Portal.SystemSettingPage.SettingBackup.Export",
+    "Portal.SystemSettingPage.SettingBackup.Import",
+    "Portal.SystemSettingPage.SettingReset.Start",
+    "Portal.SystemSettingPage.Access.Close",
+    "Portal.SystemSettingPage.Access.Message",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -1468,6 +1483,8 @@ mod tests {
         "Portal.WallpaperCycling.",
         // 05-66: the hint under the Discord rows of the Other page (its row titles are legacy keys and come translated).
         "Portal.OtherSettingPage.DiscordHook.Hint",
+        // 05-69: the System page (its legacy keys come translated; the reworded ones and the Rust-only ones do not).
+        "Portal.SystemSettingPage.",
     ];
 
     /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).

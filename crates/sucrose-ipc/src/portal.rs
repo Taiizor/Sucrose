@@ -53,6 +53,8 @@ pub enum PortalPage {
     Other,
     /// The performance rules (`PerformanceSetting`, PERF-01). Appended after [`PortalPage::Other`].
     Performance,
+    /// The System page (`SystemSetting`, UI-04 Round D part): the log bundle and the clears. Appended after [`PortalPage::Performance`].
+    System,
 }
 
 /// What a launcher asks of the service (the first message of a connection that is neither a renderer nor a Portal).
@@ -3217,10 +3219,11 @@ mod tests {
                 PortalPage::Personal,
                 PortalPage::Wallpaper,
                 PortalPage::Other,
-                PortalPage::Performance
+                PortalPage::Performance,
+                PortalPage::System
             ]
             .map(|page| index(&page)),
-            [0, 1, 2, 3, 4, 5]
+            [0, 1, 2, 3, 4, 5, 6]
         );
         assert_eq!(
             [RuleState::None, RuleState::Paused, RuleState::Closed].map(|state| index(&state)),
@@ -4313,6 +4316,21 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn round_d_system_page_round_trip() {
+        let launch = Launch::OpenPortal {
+            page: Some(PortalPage::System),
+        };
+        let bytes = postcard::to_stdvec(&launch).expect("encode");
+        assert_eq!(postcard::from_bytes::<Launch>(&bytes).expect("decode"), launch);
+        let bytes = postcard::to_stdvec(&PortalPage::System).expect("encode");
+        assert_eq!(
+            postcard::from_bytes::<PortalPage>(&bytes).expect("decode"),
+            PortalPage::System
+        );
+        assert_eq!(index(&PortalPage::System), 6, "appended after Performance");
     }
 
     #[test]
