@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Modo Pantalla Completa"
 "Service.Condition.ScreenSaver": "Protector de Pantalla"
 "Service.Condition.BatterySaver": "Ahorro de Batería"
+"Portal.TrayIcon.RendererNotice": "Detenido: %{monitor} falló repetidamente"
+"Portal.TrayIcon.ServiceNotice": "Sucrose se reinició tras un problema. Abra Sucrose para leer el aviso."

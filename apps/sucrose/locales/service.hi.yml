@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "पूर्णस्क्रीन मोड"
 "Service.Condition.ScreenSaver": "स्क्रीन सेवर"
 "Service.Condition.BatterySaver": "बैटरी बचाने वाला"
+"Portal.TrayIcon.RendererNotice": "बंद किया गया: %{monitor} बार-बार क्रैश हुआ"
+"Portal.TrayIcon.ServiceNotice": "किसी समस्या के बाद Sucrose फिर से शुरू हुआ। सूचना पढ़ने के लिए Sucrose खोलें।"

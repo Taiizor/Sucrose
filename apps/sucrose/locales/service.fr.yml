@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Mode Plein Écran"
 "Service.Condition.ScreenSaver": "Économiseur d'Écran"
 "Service.Condition.BatterySaver": "Économie de Batterie"
+"Portal.TrayIcon.RendererNotice": "Arrêté : %{monitor} a planté à plusieurs reprises"
+"Portal.TrayIcon.ServiceNotice": "Sucrose a redémarré après un problème. Ouvrez Sucrose pour lire l'avis."
