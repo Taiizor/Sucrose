@@ -1114,8 +1114,8 @@ mod tests {
         assert!(built(Page::System).is_empty());
         assert_eq!(
             registered(Page::System).unwrap_or_default().len(),
-            4,
-            "Log Files, Clear Cache, Clear Store and Clear Library; Backup and Reset follow in 05-70"
+            6,
+            "Log Files, Clear Cache, Clear Store, Clear Library, Backup Settings and Reset Settings"
         );
         assert!(built(Page::Donate).is_empty());
     }

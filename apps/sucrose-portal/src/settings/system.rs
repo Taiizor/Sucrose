@@ -1,26 +1,33 @@
 //! The System page (UI-SPEC "System page (Round D)", SVC-07, SVC-08): Log Files with Create Log Bundle and Clear Logs, Clear Cache,
-//! Clear Store (Clear Store Cache) and Clear Library. The Backup Settings and Reset Settings rows follow in 05-70.
+//! Clear Store (Clear Store Cache), Clear Library, Backup Settings (Back Up Settings and the Restore Settings menu) and Reset
+//! Settings.
 //!
 //! The page shows only what the service reported. While it is the page on screen it asks for the folder sizes every
 //! [`SIZES_EVERY`] (the legacy timer) and stops when it is hidden. A clear asks its question first and sends its request
 //! only from the button that names the action; Create Log Bundle asks the OS where to save the zip (off the UI thread) and sends
 //! the path the person chose, which is never logged. While one action runs its button shows a Spinner and Working, and every other
 //! button of the page is disabled.
+//!
+//! Restore Settings is a small menu: a backup zip (a file picker) or a classic backup folder (a folder picker). The picked path asks
+//! its question, and only the Restore Settings button of that question sends the request; Reset Settings asks its question first
+//! as well (D-28, D-29). Back Up Settings opens the save dialog like Create Log Bundle.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
+    menu::{DropdownMenu as _, PopupMenuItem},
     skeleton::Skeleton,
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::*;
 use sucrose_ipc::portal::{
-    PortalRequest, SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView,
+    PortalRequest, RestoreSourceView, SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView,
+    SystemSizesView,
 };
 
 use super::row::{ControlState, SettingRow, control_state};
@@ -55,10 +62,16 @@ pub enum Action {
     ClearStore,
     /// Clear Library.
     ClearLibrary,
+    /// Back Up Settings: a zip of the settings and the customizations at a path the person chose.
+    Backup,
+    /// Restore Settings: from a backup zip or a classic backup folder the person picked.
+    Restore,
+    /// Reset Settings.
+    Reset,
 }
 
 impl Action {
-    /// The action the service's answer names; the actions of 05-70 (backup, restore, reset) are not this page's yet.
+    /// The action the service's answer names.
     pub fn from_view(view: SystemActionView) -> Option<Self> {
         match view {
             SystemActionView::LogBundle => Some(Self::LogBundle),
@@ -66,7 +79,9 @@ impl Action {
             SystemActionView::ClearCache => Some(Self::ClearCache),
             SystemActionView::ClearStore => Some(Self::ClearStore),
             SystemActionView::ClearLibrary => Some(Self::ClearLibrary),
-            SystemActionView::Backup | SystemActionView::Restore | SystemActionView::Reset => None,
+            SystemActionView::Backup => Some(Self::Backup),
+            SystemActionView::Restore => Some(Self::Restore),
+            SystemActionView::Reset => Some(Self::Reset),
         }
     }
 
@@ -78,6 +93,9 @@ impl Action {
             Self::ClearCache => "Portal.SystemSettingPage.CacheTemporary.Start",
             Self::ClearStore => "Portal.SystemSettingPage.StoreTemporary.Start",
             Self::ClearLibrary => "Portal.SystemSettingPage.LibraryTemporary.Start",
+            Self::Backup => "Portal.SystemSettingPage.SettingBackup.Export",
+            Self::Restore => "Portal.SystemSettingPage.SettingBackup.Import",
+            Self::Reset => "Portal.SystemSettingPage.SettingReset.Start",
         }
     }
 
@@ -89,6 +107,9 @@ impl Action {
             Self::ClearCache => "system-cache-clear",
             Self::ClearStore => "system-store-clear",
             Self::ClearLibrary => "system-library-clear",
+            Self::Backup => "system-backup",
+            Self::Restore => "system-restore",
+            Self::Reset => "system-reset",
         }
     }
 
@@ -100,13 +121,18 @@ impl Action {
             Self::ClearCache => ("system-cache-confirm", "system-cache-keep"),
             Self::ClearStore => ("system-store-confirm", "system-store-keep"),
             Self::ClearLibrary => ("system-library-confirm", "system-library-keep"),
+            Self::Backup => ("system-backup-confirm", "system-backup-keep"),
+            Self::Restore => ("system-restore-confirm", "system-restore-keep"),
+            Self::Reset => ("system-reset-confirm", "system-reset-keep"),
         }
     }
 
-    /// The request of a clear; the log bundle needs a path and is built where the path is chosen.
+    /// The request of an action without a path or a source; the log bundle, the backup and the restore are built where the person
+    /// chose theirs.
     fn request(self) -> Option<PortalRequest> {
         match self {
-            Self::LogBundle => None,
+            Self::LogBundle | Self::Backup | Self::Restore => None,
+            Self::Reset => Some(PortalRequest::ResetSettings),
             Self::ClearLogs => Some(PortalRequest::ClearLogs),
             Self::ClearCache => Some(PortalRequest::ClearCache),
             Self::ClearStore => Some(PortalRequest::ClearStore),
@@ -118,7 +144,7 @@ impl Action {
     /// for Clear Library, the number of themes. The log bundle always has something to bundle.
     pub fn amount(self, sizes: &SystemSizesView) -> u64 {
         match self {
-            Self::LogBundle => 1,
+            Self::LogBundle | Self::Backup | Self::Restore | Self::Reset => 1,
             Self::ClearLogs => sizes.log_clearable_bytes,
             Self::ClearCache => sizes.cache_bytes,
             Self::ClearStore => sizes.store_bytes,
@@ -127,45 +153,77 @@ impl Action {
     }
 }
 
-/// One row of the page: its legacy title and description, the key of what the hint calls the space ("log files"), the bytes
-/// the hint shows and the buttons.
+/// What a row's size hint calls the space ("log files") and the bytes it shows.
+struct SizeHint {
+    thing: &'static str,
+    bytes: fn(&SystemSizesView) -> u64,
+}
+
+/// One row of the page: its legacy title and description, its size hint (the folders), a note below it (the Rust hints) and the
+/// buttons.
 struct RowSpec {
     title: &'static str,
     description: &'static str,
-    thing: &'static str,
-    bytes: fn(&SystemSizesView) -> u64,
+    size: Option<SizeHint>,
+    note: Option<&'static str>,
     actions: &'static [Action],
 }
 
 /// The rows in the legacy order.
-const ROWS: [RowSpec; 4] = [
+const ROWS: [RowSpec; 6] = [
     RowSpec {
         title: "Portal.SystemSettingPage.LogTemporary",
         description: "Portal.SystemSettingPage.LogTemporary.Description",
-        thing: "Portal.SystemSettingPage.Size.Log",
-        bytes: |sizes| sizes.log_bytes,
+        size: Some(SizeHint {
+            thing: "Portal.SystemSettingPage.Size.Log",
+            bytes: |sizes| sizes.log_bytes,
+        }),
+        note: Some("Portal.SystemSettingPage.BundleHint"),
         actions: &[Action::LogBundle, Action::ClearLogs],
     },
     RowSpec {
         title: "Portal.SystemSettingPage.CacheTemporary",
         description: "Portal.SystemSettingPage.CacheTemporary.Description",
-        thing: "Portal.SystemSettingPage.Size.Cache",
-        bytes: |sizes| sizes.cache_bytes,
+        size: Some(SizeHint {
+            thing: "Portal.SystemSettingPage.Size.Cache",
+            bytes: |sizes| sizes.cache_bytes,
+        }),
+        note: None,
         actions: &[Action::ClearCache],
     },
     RowSpec {
         title: "Portal.SystemSettingPage.StoreTemporary",
         description: "Portal.SystemSettingPage.StoreTemporary.Description",
-        thing: "Portal.SystemSettingPage.Size.Store",
-        bytes: |sizes| sizes.store_bytes,
+        size: Some(SizeHint {
+            thing: "Portal.SystemSettingPage.Size.Store",
+            bytes: |sizes| sizes.store_bytes,
+        }),
+        note: None,
         actions: &[Action::ClearStore],
     },
     RowSpec {
         title: "Portal.SystemSettingPage.LibraryTemporary",
         description: "Portal.SystemSettingPage.LibraryTemporary.Description",
-        thing: "Portal.SystemSettingPage.Size.Library",
-        bytes: |sizes| sizes.library_bytes,
+        size: Some(SizeHint {
+            thing: "Portal.SystemSettingPage.Size.Library",
+            bytes: |sizes| sizes.library_bytes,
+        }),
+        note: None,
         actions: &[Action::ClearLibrary],
+    },
+    RowSpec {
+        title: "Portal.SystemSettingPage.SettingBackup",
+        description: "Portal.SystemSettingPage.SettingBackup.Description",
+        size: None,
+        note: Some("Portal.SystemSettingPage.BackupHint"),
+        actions: &[Action::Backup, Action::Restore],
+    },
+    RowSpec {
+        title: "Portal.SystemSettingPage.SettingReset",
+        description: "Portal.SystemSettingPage.SettingReset.Description",
+        size: None,
+        note: None,
+        actions: &[Action::Reset],
     },
 ];
 
@@ -178,12 +236,81 @@ struct Question {
     destructive: bool,
 }
 
+/// The name the service gives the settings file it keeps when it resets (named in the question of Reset Settings).
+const SETTINGS_BACKUP_FILE: &str = "Sucrose.json.bak";
+
+/// The question of a picked backup (UI-SPEC "Restore"): the backup is named by its file or folder name, which is the person's own
+/// and is never logged.
+fn restore_question(name: &str) -> Question {
+    Question {
+        title: tr("Portal.SystemSettingPage.Restore.Confirm.Title"),
+        body: vec![tr_with(
+            "Portal.SystemSettingPage.Restore.Confirm.Body",
+            &[("name", &own_direction(name))],
+        )],
+        confirm: tr(Action::Restore.label_key()),
+        keep: tr("Portal.SystemSettingPage.Restore.Keep"),
+        destructive: true,
+    }
+}
+
+/// The last part of a picked path: the name of the backup file or folder.
+fn backup_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+/// The name the save dialog offers for a backup made at `stamp`: `Sucrose-Backup-yyyyMMdd.zip`.
+fn backup_file_name(stamp: sucrose_platform::LocalStamp) -> String {
+    format!("Sucrose-Backup-{:04}{:02}{:02}.zip", stamp.year, stamp.month, stamp.day)
+}
+
+/// Which backup the person asks to restore from (the two items of the Restore Settings menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackupKind {
+    /// A backup zip made by Back Up Settings.
+    Zip,
+    /// A classic backup folder of `*.json` files.
+    Folder,
+}
+
+/// The reason of the unusable-backup toast for a refused restore, in the person's language. The service's own sentences are
+/// English and fixed; one it does not know gives the general reason.
+fn unusable_reason(failure: &SystemFailureView) -> &'static str {
+    match failure {
+        SystemFailureView::Newer => "Portal.SystemSettingPage.Unusable.Newer",
+        SystemFailureView::Unusable(text) => match text.as_str() {
+            "The backup has an entry that is not allowed." => "Portal.SystemSettingPage.Unusable.Entry",
+            "The file is not a readable zip." => "Portal.SystemSettingPage.Unusable.Archive",
+            "The backup has no settings file." | "The settings file of the backup cannot be read." => {
+                "Portal.SystemSettingPage.Unusable.Settings"
+            }
+            "The folder cannot be read." | "The folder has no settings files." => {
+                "Portal.SystemSettingPage.Unusable.Folder"
+            }
+            _ => "Portal.SystemSettingPage.Unusable.Other",
+        },
+        _ => "Portal.SystemSettingPage.Unusable.Other",
+    }
+}
+
 /// The question of a clear (UI-SPEC "System page"): what it removes, what stays and what happens to the wallpapers.
 fn question(action: Action, sizes: &SystemSizesView) -> Option<Question> {
     let size = |bytes: u64| size_text(bytes);
     let confirm = tr(action.label_key());
     Some(match action {
-        Action::LogBundle => return None,
+        Action::LogBundle | Action::Backup | Action::Restore => return None,
+        Action::Reset => Question {
+            title: tr("Portal.SystemSettingPage.Reset.Confirm.Title"),
+            body: vec![tr_with(
+                "Portal.SystemSettingPage.Reset.Confirm.Body",
+                &[("file", SETTINGS_BACKUP_FILE)],
+            )],
+            confirm,
+            keep: tr("Portal.SystemSettingPage.Reset.Keep"),
+            destructive: true,
+        },
         Action::ClearLogs => Question {
             title: tr("Portal.SystemSettingPage.LogTemporary.Confirm.Title"),
             body: vec![tr_with(
@@ -246,8 +373,10 @@ pub struct SystemPage {
     sizes: Option<SystemSizesView>,
     /// The action the service works on now (its request was sent and not yet answered).
     running: Option<Action>,
-    /// The OS save dialog of Create Log Bundle is open.
+    /// An OS dialog of the page (a save dialog or a picker) is open.
     asking: bool,
+    /// The backup the person picked and the Restore Settings question is about; the request goes out only from that question.
+    restore: Option<RestoreSourceView>,
     /// The page is the one on screen.
     shown: bool,
     /// The 3 s size requests; present only while the page is shown.
@@ -264,6 +393,7 @@ impl SystemPage {
             sizes: None,
             running: None,
             asking: false,
+            restore: None,
             shown: false,
             poll: None,
         }
@@ -342,42 +472,55 @@ impl SystemPage {
     }
 
     fn has_something(&self, action: Action) -> bool {
-        action == Action::LogBundle || self.sizes.as_ref().is_some_and(|sizes| action.amount(sizes) > 0)
+        matches!(
+            action,
+            Action::LogBundle | Action::Backup | Action::Restore | Action::Reset
+        ) || self.sizes.as_ref().is_some_and(|sizes| action.amount(sizes) > 0)
     }
 
-    /// A button was pressed: Create Log Bundle asks for the path, a clear asks its question.
+    /// A button was pressed: Create Log Bundle and Back Up Settings ask for the path, Reset Settings and a clear ask their
+    /// question. Restore Settings is a menu, which asks through [`Self::pick_backup`].
     fn press(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_press(action) {
             return;
         }
-        if action == Action::LogBundle {
-            self.choose_bundle_path(window, cx);
-        } else if let Some(sizes) = self.sizes
-            && let Some(question) = question(action, &sizes)
-        {
-            open_question(action, question, cx.weak_entity(), window, cx);
+        match action {
+            Action::LogBundle | Action::Backup => self.choose_save_path(action, window, cx),
+            Action::Restore => {}
+            _ => {
+                if let Some(question) = question(action, &self.sizes.unwrap_or_default()) {
+                    open_question(action, question, cx.weak_entity(), window, cx);
+                }
+            }
         }
     }
 
-    /// Sends the request of a clear whose question was answered with its own button.
+    /// Sends the request of an action whose question was answered with its own button.
     fn start(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.running.is_some() || self.state() != ControlState::Enabled {
             return;
         }
-        if let Some(request) = action.request() {
+        let request = match action {
+            Action::Restore => self.restore.take().map(PortalRequest::RestoreSettings),
+            other => other.request(),
+        };
+        if let Some(request) = request {
             self.link.send(request);
             self.running = Some(action);
             cx.notify();
         }
     }
 
-    /// Asks the OS where to save the log bundle, off the UI thread, and sends the path it gets. The path is the person's own choice
-    /// and is never logged.
-    fn choose_bundle_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the OS where to save the log bundle or the backup, off the UI thread, and sends the path it gets. The path is the
+    /// person's own choice and is never logged.
+    fn choose_save_path(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = true;
         cx.notify();
-        let name = sucrose_platform::local_stamp(std::time::SystemTime::now())
-            .map_or_else(|| "sucrose_log.zip".to_owned(), banner::bundle_file_name);
+        let stamp = sucrose_platform::local_stamp(std::time::SystemTime::now());
+        let name = match action {
+            Action::Backup => stamp.map_or_else(|| "Sucrose-Backup.zip".to_owned(), backup_file_name),
+            _ => stamp.map_or_else(|| "sucrose_log.zip".to_owned(), banner::bundle_file_name),
+        };
         let this = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
@@ -394,13 +537,13 @@ impl SystemPage {
                 let text = match chosen.map(|path| path.into_os_string().into_string()) {
                     Some(Ok(text)) => Some(text),
                     Some(Err(_)) => {
-                        tracing::info!("the chosen log bundle path is not text, nothing was saved");
+                        tracing::info!("the chosen save path is not text, nothing was saved");
                         None
                     }
                     None => None,
                 };
                 cx.update(|_, cx| {
-                    this.update(cx, |page, cx| page.bundle_path_chosen(text, cx)).ok();
+                    this.update(cx, |page, cx| page.save_path_chosen(action, text, cx)).ok();
                 })
                 .ok();
             })
@@ -408,16 +551,84 @@ impl SystemPage {
     }
 
     /// The save dialog ended: a chosen path is sent, a cancelled dialog sends nothing.
-    fn bundle_path_chosen(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+    fn save_path_chosen(&mut self, action: Action, path: Option<String>, cx: &mut Context<Self>) {
         self.asking = false;
         if let Some(path) = path
             && self.state() == ControlState::Enabled
             && self.running.is_none()
         {
-            self.link.send(banner::bundle_request(path));
-            self.running = Some(Action::LogBundle);
+            self.link.send(match action {
+                Action::Backup => PortalRequest::BackUpSettings { path },
+                _ => banner::bundle_request(path),
+            });
+            self.running = Some(action);
         }
         cx.notify();
+    }
+
+    /// An item of the Restore Settings menu: the picker of a backup zip or of a classic backup folder, off the UI thread. A picked
+    /// path asks the question; a cancelled picker sends nothing.
+    fn pick_backup(&mut self, kind: BackupKind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_press(Action::Restore) {
+            return;
+        }
+        self.asking = true;
+        cx.notify();
+        let (key, files) = match kind {
+            BackupKind::Zip => ("Portal.SystemSettingPage.RestoreFrom.Zip", true),
+            BackupKind::Folder => ("Portal.SystemSettingPage.RestoreFrom.Folder", false),
+        };
+        let this = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let picked = cx
+                    .update(|_, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files,
+                            directories: !files,
+                            multiple: false,
+                            prompt: Some(tr(key)),
+                        })
+                    })
+                    .ok();
+                let chosen = match picked {
+                    Some(picked) => picked.await.ok().and_then(Result::ok).flatten(),
+                    None => None,
+                };
+                let text = match chosen
+                    .and_then(|paths| paths.into_iter().next())
+                    .map(|path| path.into_os_string().into_string())
+                {
+                    Some(Ok(text)) => Some(text),
+                    Some(Err(_)) => {
+                        tracing::info!("the picked backup path is not text, nothing was restored");
+                        None
+                    }
+                    None => None,
+                };
+                cx.update(|window, cx| {
+                    this.update(cx, |page, cx| page.backup_picked(kind, text, window, cx))
+                        .ok();
+                })
+                .ok();
+            })
+            .detach();
+    }
+
+    /// The picker ended: a picked backup asks its question (nothing is sent before the answer), a cancelled picker does nothing.
+    fn backup_picked(&mut self, kind: BackupKind, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = false;
+        cx.notify();
+        let Some(path) = path else { return };
+        if self.state() != ControlState::Enabled || self.running.is_some() {
+            return;
+        }
+        let name = backup_name(&path);
+        self.restore = Some(match kind {
+            BackupKind::Zip => RestoreSourceView::Zip(path),
+            BackupKind::Folder => RestoreSourceView::ClassicFolder(path),
+        });
+        open_question(Action::Restore, restore_question(&name), cx.weak_entity(), window, cx);
     }
 
     /// A system job ended: the page leaves its Working state and says how it ended. The log bundle also arrives when the tray or a
@@ -441,6 +652,12 @@ impl SystemPage {
                     Action::ClearCache => tr_with("Portal.SystemSettingPage.Done.Cache", &[("size", &size)]),
                     Action::ClearStore => tr_with("Portal.SystemSettingPage.Done.Store", &[("size", &size)]),
                     Action::ClearLibrary => tr("Portal.SystemSettingPage.Done.Library"),
+                    Action::Backup => tr_with(
+                        "Portal.SystemSettingPage.Done.Backup",
+                        &[("path", &own_direction(path.as_deref().unwrap_or_default()))],
+                    ),
+                    Action::Restore => tr("Portal.SystemSettingPage.Done.Restore"),
+                    Action::Reset => tr("Portal.SystemSettingPage.Done.Reset"),
                 };
                 toast::show_info(text, window, cx);
                 // The hints follow the clear without waiting for the next tick.
@@ -448,8 +665,23 @@ impl SystemPage {
                     self.ask_sizes();
                 }
             }
-            SystemOutcomeView::Failed(SystemFailureView::Access) if action == Action::LogBundle => {
-                open_access_warning(cx.weak_entity(), window, cx);
+            SystemOutcomeView::Failed(SystemFailureView::Access)
+                if matches!(action, Action::LogBundle | Action::Backup) =>
+            {
+                open_access_warning(action, cx.weak_entity(), window, cx);
+            }
+            // A refused backup changed nothing: the toast names why and asks for another one (UI-SPEC "Restore").
+            SystemOutcomeView::Failed(failure @ (SystemFailureView::Newer | SystemFailureView::Unusable(_)))
+                if action == Action::Restore =>
+            {
+                toast::show_error(
+                    tr_with(
+                        "Portal.SystemSettingPage.Unusable",
+                        &[("reason", &tr(unusable_reason(failure)))],
+                    ),
+                    window,
+                    cx,
+                );
             }
             SystemOutcomeView::Failed(failure) => {
                 let reason = match failure {
@@ -479,6 +711,9 @@ impl SystemPage {
         let running = self.running == Some(action);
         let nothing = self.sizes.is_some() && !self.has_something(action);
         let off = !self.can_press(action);
+        if action == Action::Restore && !running {
+            return self.restore_menu(off, cx);
+        }
         let theme = cx.theme();
         let mut button = Button::new(id)
             .debug_selector(move || id.to_owned())
@@ -509,8 +744,51 @@ impl SystemPage {
         }
     }
 
+    /// Restore Settings: a button that opens a small menu with the two kinds of backup. The menu's items start the pickers.
+    fn restore_menu(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
+        let page = cx.weak_entity();
+        let item = |id: &'static str, key: &'static str, kind: BackupKind, page: WeakEntity<Self>| {
+            let label = tr(key);
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .w_full()
+                    .truncate()
+                    .child(label.clone())
+            })
+            .on_click(move |_, window, cx| {
+                page.update(cx, |page, cx| page.pick_backup(kind, window, cx)).ok();
+            })
+        };
+        let button = Button::new(Action::Restore.id())
+            .outline()
+            .min_w(px(BUTTON_MIN_WIDTH))
+            .disabled(off)
+            .label(tr(Action::Restore.label_key()))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.item(item(
+                    "system-restore-zip",
+                    "Portal.SystemSettingPage.RestoreFrom.Zip",
+                    BackupKind::Zip,
+                    page.clone(),
+                ))
+                .item(item(
+                    "system-restore-folder",
+                    "Portal.SystemSettingPage.RestoreFrom.Folder",
+                    BackupKind::Folder,
+                    page.clone(),
+                ))
+            });
+        // The wrapper gives the view tests the button's bounds.
+        div()
+            .debug_selector(|| Action::Restore.id().to_owned())
+            .child(button)
+            .into_any_element()
+    }
+
     /// The hint of a row: the space the folder uses, or a skeleton until the first measurement.
-    fn hint(&self, spec: &RowSpec, cx: &App) -> AnyElement {
+    fn hint(&self, spec: &RowSpec, size: &SizeHint, cx: &App) -> AnyElement {
         let id = spec.title;
         match &self.sizes {
             Some(sizes) => div()
@@ -519,7 +797,7 @@ impl SystemPage {
                 .debug_selector(move || format!("hint:{id}"))
                 .child(tr_with(
                     "Portal.SystemSettingPage.Size",
-                    &[("thing", &tr(spec.thing)), ("size", &size_text((spec.bytes)(sizes)))],
+                    &[("thing", &tr(size.thing)), ("size", &size_text((size.bytes)(sizes)))],
                 ))
                 .into_any_element(),
             None => div()
@@ -531,16 +809,12 @@ impl SystemPage {
 
     fn row(&self, spec: &RowSpec, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let mut row = SettingRow::new(tr(spec.title), Some(tr(spec.description)))
-            .footer(self.hint(spec, cx))
-            .state(self.state());
-        if spec.actions.contains(&Action::LogBundle) {
-            row = row.footer(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("Portal.SystemSettingPage.BundleHint")),
-            );
+        let mut row = SettingRow::new(tr(spec.title), Some(tr(spec.description))).state(self.state());
+        if let Some(size) = &spec.size {
+            row = row.footer(self.hint(spec, size, cx));
+        }
+        if let Some(note) = spec.note {
+            row = row.footer(div().text_xs().text_color(muted).child(tr(note)));
         }
         let buttons: Vec<AnyElement> = spec.actions.iter().map(|action| self.button(*action, cx)).collect();
         row.footer(
@@ -627,9 +901,9 @@ fn footer_of(keep: Button, confirm: Button) -> DialogFooter {
     footer().child(keep).child(confirm)
 }
 
-/// The Access warning (legacy `Access.*`): the log bundle could not be written where the person chose. Its one button
-/// opens the save dialog again.
-fn open_access_warning(page: WeakEntity<SystemPage>, window: &mut Window, cx: &mut App) {
+/// The Access warning (legacy `Access.*`): the log bundle or the backup could not be written where the person chose. Its one
+/// button opens the save dialog again.
+fn open_access_warning(action: Action, page: WeakEntity<SystemPage>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _cx| {
         let page = page.clone();
         dialog
@@ -650,22 +924,22 @@ fn open_access_warning(page: WeakEntity<SystemPage>, window: &mut Window, cx: &m
                         .label(tr("Portal.SystemSettingPage.Access.Close"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
-                            page.update(cx, |page, cx| page.press(Action::LogBundle, window, cx))
-                                .ok();
+                            page.update(cx, |page, cx| page.press(action, window, cx)).ok();
                         }),
                 ),
             )
     });
 }
 
-/// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS`is checked against it). Backup Settings and Reset
-/// Settings follow in 05-70.
+/// The legacy keys of the rows this page shows, in the order of its rows (`rows::SETTING_ROWS`is checked against it).
 #[cfg(test)]
 pub const KEYS: &[&str] = &[
     "Portal.SystemSettingPage.LogTemporary",
     "Portal.SystemSettingPage.CacheTemporary",
     "Portal.SystemSettingPage.StoreTemporary",
     "Portal.SystemSettingPage.LibraryTemporary",
+    "Portal.SystemSettingPage.SettingBackup",
+    "Portal.SystemSettingPage.SettingReset",
 ];
 
 #[cfg(test)]
@@ -676,7 +950,8 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
     use sucrose_ipc::portal::{
-        PortalRequest, SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView,
+        PortalRequest, RestoreSourceView, SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView,
+        SystemSizesView,
     };
 
     use super::{Action, SIZES_EVERY, SystemPage};
@@ -1171,22 +1446,347 @@ mod tests {
             "Choose Another Folder asks for a place again"
         );
         assert!(requests(&queue).is_empty(), "the warning sends nothing itself");
+    }
 
-        // The answers of the 05-70 actions are not this page's.
-        for result in [
-            done(SystemActionView::Backup, 1, Some("x")),
-            failed(SystemActionView::Restore, SystemFailureView::Newer),
-            failed(SystemActionView::Reset, SystemFailureView::Busy),
+    #[test]
+    fn system_the_backup_is_offered_as_sucrose_backup_with_the_date() {
+        let stamp = sucrose_platform::LocalStamp {
+            year: 2026,
+            month: 12,
+            day: 9,
+            hour: 8,
+            minute: 5,
+            second: 1,
+        };
+        assert_eq!(super::backup_file_name(stamp), "Sucrose-Backup-20261209.zip");
+        assert_eq!(
+            super::backup_name("C:\\Backups\\Sucrose-Backup-20261209.zip"),
+            "Sucrose-Backup-20261209.zip"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn system_back_up_settings_saves_through_the_save_dialog(cx: &mut TestAppContext) {
+        let (page, window, queue) = measured(cx, sizes());
+        assert!(!window.did_prompt_for_new_path(), "nothing is asked before the click");
+
+        // Back Up Settings opens the save dialog and sends the path the person chose, nothing before.
+        press(window, "system-backup");
+        assert!(window.did_prompt_for_new_path(), "the save dialog was asked for");
+        assert!(requests(&queue).is_empty(), "asking sends nothing");
+        let chosen = std::env::temp_dir().join(format!("sucrose-backup-{}.zip", std::process::id()));
+        let answer_path = chosen.clone();
+        window.simulate_new_path_selection(move |_| Some(answer_path.clone()));
+        draw(window);
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::BackUpSettings {
+                path: chosen.to_string_lossy().into_owned()
+            }]
+        );
+        assert!(!chosen.exists(), "the dialog writes nothing: the service does");
+        assert_eq!(page.read_with(window, |page, _| page.running), Some(Action::Backup));
+
+        // The result is an info toast that names where the backup went.
+        test_log::start();
+        answer(
+            &page,
+            window,
+            &done(SystemActionView::Backup, 10, Some("C:/Saved/backup.zip")),
+        );
+        let drawn = test_log::take();
+        assert!(
+            drawn
+                .iter()
+                .any(|(_, text)| text.starts_with("The backup was saved to ") && text.contains("C:/Saved/backup.zip")),
+            "{drawn:?}"
+        );
+        assert_eq!(page.read_with(window, |page, _| page.running), None);
+
+        // A cancelled dialog sends nothing and leaves the page free.
+        press(window, "system-backup");
+        window.simulate_new_path_selection(|_| None);
+        draw(window);
+        assert!(requests(&queue).is_empty());
+        assert_eq!(page.read_with(window, |page, _| page.running), None);
+
+        // A folder the person cannot write opens the Access warning, whose button asks for another place for the backup.
+        answer(
+            &page,
+            window,
+            &failed(SystemActionView::Backup, SystemFailureView::Access),
+        );
+        assert!(dialog_open(window), "the Access warning is open");
+        press(window, "system-access-choose");
+        settle(window);
+        assert!(window.did_prompt_for_new_path(), "Choose Another Folder asks again");
+        assert!(requests(&queue).is_empty());
+    }
+
+    /// Opens the Restore Settings menu and presses its item `item`.
+    fn restore_from(window: &mut VisualTestContext, item: &'static str) {
+        press(window, "system-restore");
+        window.run_until_parked();
+        draw(window);
+        press(window, item);
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn system_restore_offers_a_zip_or_a_classic_folder_and_asks_first(cx: &mut TestAppContext) {
+        let (page, window, queue) = measured(cx, sizes());
+
+        // The button opens a menu with the two kinds of backup; nothing is asked or sent by opening it.
+        press(window, "system-restore");
+        window.run_until_parked();
+        draw(window);
+        assert!(
+            window.debug_bounds("system-restore-zip").is_some(),
+            "From a Backup File"
+        );
+        assert!(
+            window.debug_bounds("system-restore-folder").is_some(),
+            "From a Classic Backup Folder"
+        );
+        assert!(!window.did_prompt_for_paths());
+        assert!(requests(&queue).is_empty());
+        window.simulate_keystrokes("escape");
+        draw(window);
+
+        // The zip item asks for one file; a cancelled picker sends and asks nothing.
+        restore_from(window, "system-restore-zip");
+        assert!(window.did_prompt_for_paths(), "the native picker was asked for");
+        window.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple, "one file");
+            None
+        });
+        settle(window);
+        assert!(!dialog_open(window), "a cancelled picker asks nothing");
+        assert!(requests(&queue).is_empty());
+        assert_eq!(page.read_with(window, |page, _| page.restore.clone()), None);
+
+        // A picked zip asks the question first, naming the backup; Keep, Escape and an unaimed Enter send nothing.
+        test_log::start();
+        restore_from(window, "system-restore-zip");
+        let zip = std::path::PathBuf::from("backups").join("my-backup.zip");
+        let answer_path = zip.clone();
+        window.simulate_path_prompt_response(move |_| Some(vec![answer_path.clone()]));
+        settle(window);
+        assert!(dialog_open(window), "the question is open");
+        assert!(requests(&queue).is_empty(), "picking sends nothing");
+        let drawn = test_log::take();
+        assert!(
+            drawn
+                .iter()
+                .any(|(key, text)| key == "Portal.SystemSettingPage.Restore.Confirm.Body"
+                    && text.contains("my-backup.zip")
+                    && text.ends_with("Wallpapers restart.")),
+            "the question names the backup: {drawn:?}"
+        );
+        press(window, "system-restore-keep");
+        settle(window);
+        assert!(!dialog_open(window));
+        assert!(requests(&queue).is_empty());
+        restore_from(window, "system-restore-zip");
+        let answer_path = zip.clone();
+        window.simulate_path_prompt_response(move |_| Some(vec![answer_path.clone()]));
+        settle(window);
+        window.simulate_keystrokes("escape");
+        settle(window);
+        assert!(!dialog_open(window), "Escape closes it");
+        assert!(requests(&queue).is_empty());
+        restore_from(window, "system-restore-zip");
+        let answer_path = zip.clone();
+        window.simulate_path_prompt_response(move |_| Some(vec![answer_path.clone()]));
+        settle(window);
+        window.simulate_keystrokes("enter");
+        settle(window);
+        assert!(requests(&queue).is_empty(), "the focus starts on Keep, so Enter keeps");
+        assert!(!dialog_open(window));
+
+        // Only Restore Settings sends the request, with the zip the person picked.
+        restore_from(window, "system-restore-zip");
+        let answer_path = zip.clone();
+        window.simulate_path_prompt_response(move |_| Some(vec![answer_path.clone()]));
+        settle(window);
+        press(window, "system-restore-confirm");
+        settle(window);
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::RestoreSettings(RestoreSourceView::Zip(
+                zip.to_string_lossy().into_owned()
+            ))]
+        );
+        assert_eq!(page.read_with(window, |page, _| page.running), Some(Action::Restore));
+        test_log::start();
+        answer(&page, window, &done(SystemActionView::Restore, 0, None));
+        let drawn = test_log::take();
+        assert!(drawn.iter().any(|(_, text)| text == "Settings restored."), "{drawn:?}");
+        assert_eq!(page.read_with(window, |page, _| page.running), None);
+
+        // The folder item asks for one folder and sends the classic source.
+        restore_from(window, "system-restore-folder");
+        assert!(window.did_prompt_for_paths());
+        let folder = std::path::PathBuf::from("backups").join("Setting");
+        let answer_path = folder.clone();
+        window.simulate_path_prompt_response(move |options| {
+            assert!(options.directories && !options.files && !options.multiple, "one folder");
+            Some(vec![answer_path.clone()])
+        });
+        settle(window);
+        assert!(dialog_open(window));
+        assert!(requests(&queue).is_empty());
+        press(window, "system-restore-confirm");
+        settle(window);
+        assert_eq!(
+            requests(&queue),
+            [PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(
+                folder.to_string_lossy().into_owned()
+            ))]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn system_an_unusable_backup_shows_its_reason(cx: &mut TestAppContext) {
+        let (page, window, queue) = measured(cx, sizes());
+        let reason_of = |failure: SystemFailureView, page: &Entity<SystemPage>, window: &mut VisualTestContext| {
+            test_log::start();
+            answer(page, window, &failed(SystemActionView::Restore, failure));
+            test_log::take()
+        };
+        for (failure, reason) in [
+            (SystemFailureView::Newer, "it was made by a newer version of Sucrose"),
+            (
+                SystemFailureView::Unusable("The backup has no settings file.".to_owned()),
+                "it has no settings file Sucrose can read",
+            ),
+            (
+                SystemFailureView::Unusable("The folder has no settings files.".to_owned()),
+                "the folder has no settings files",
+            ),
+            (
+                SystemFailureView::Unusable("The file is not a readable zip.".to_owned()),
+                "the file is not a readable backup",
+            ),
+            (
+                SystemFailureView::Unusable("The backup has an entry that is not allowed.".to_owned()),
+                "it holds a file that is not allowed",
+            ),
+            (
+                SystemFailureView::Unusable("A sentence a later service adds.".to_owned()),
+                "Sucrose can't read it",
+            ),
         ] {
-            let drawn = texts_of(result, &page, window);
+            let drawn = reason_of(failure.clone(), &page, window);
+            let expected = format!("This backup can't be used: {reason}. Choose another backup.");
             assert!(
-                drawn
-                    .iter()
-                    .all(|(key, _)| !key.starts_with("Portal.SystemSettingPage.Done")
-                        && !key.starts_with("Portal.SystemSettingPage.Failed")),
-                "05-70's answers say nothing here: {drawn:?}"
+                drawn.iter().any(|(_, text)| *text == expected),
+                "{failure:?}: {drawn:?}"
+            );
+            assert!(!dialog_open(window), "a toast, not a dialog");
+        }
+        assert!(requests(&queue).is_empty(), "a refused backup sends nothing");
+
+        // A busy service or an error of another kind is the general failure of the action.
+        test_log::start();
+        answer(
+            &page,
+            window,
+            &failed(SystemActionView::Restore, SystemFailureView::Busy),
+        );
+        let drawn = test_log::take();
+        assert!(
+            drawn
+                .iter()
+                .any(|(_, text)| text
+                    == "Restore Settings didn't finish. Sucrose is busy with something else. Try again."),
+            "{drawn:?}"
+        );
+    }
+
+    /// The sentences the service gives for an unusable backup (`apps/sucrose/src/backup.rs`) are the ones the page maps to a
+    /// reason in the person's language; a sentence added there without a mapping here would show the general reason.
+    #[test]
+    fn system_every_unusable_sentence_of_the_service_has_its_own_reason() {
+        let service = include_str!("../../../sucrose/src/backup.rs");
+        let mut found = 0;
+        for line in service.lines() {
+            let Some(rest) = line.split("RestoreFailure::Unusable(\"").nth(1) else {
+                continue;
+            };
+            let Some((sentence, _)) = rest.split_once("\")") else {
+                continue;
+            };
+            found += 1;
+            assert_ne!(
+                super::unusable_reason(&SystemFailureView::Unusable(sentence.to_owned())),
+                "Portal.SystemSettingPage.Unusable.Other",
+                "the sentence {sentence:?} has no reason of its own"
             );
         }
+        assert_eq!(found, 6, "the six sentences of the service");
+    }
+
+    #[gpui_kit::test]
+    fn system_reset_settings_asks_first_and_sends_the_reset(cx: &mut TestAppContext) {
+        // No size has arrived: Reset Settings does not depend on one.
+        let (page, window, queue) = fixture(cx, true);
+        test_log::start();
+        press(window, "system-reset");
+        settle(window);
+        assert!(dialog_open(window), "the question is open");
+        assert!(requests(&queue).is_empty(), "asking sends nothing");
+        let drawn = test_log::take();
+        assert!(
+            drawn
+                .iter()
+                .any(|(key, text)| key == "Portal.SystemSettingPage.Reset.Confirm.Body"
+                    && text.contains("Sucrose.json.bak")
+                    && text.contains("not imported again")),
+            "the question names the kept file: {drawn:?}"
+        );
+
+        // Keep, Escape and an unaimed Enter send nothing.
+        press(window, "system-reset-keep");
+        settle(window);
+        assert!(!dialog_open(window));
+        assert!(requests(&queue).is_empty());
+        press(window, "system-reset");
+        settle(window);
+        window.simulate_keystrokes("escape");
+        settle(window);
+        assert!(!dialog_open(window), "Escape closes it");
+        assert!(requests(&queue).is_empty());
+        press(window, "system-reset");
+        settle(window);
+        window.simulate_keystrokes("enter");
+        settle(window);
+        assert!(requests(&queue).is_empty(), "the focus starts on Keep, so Enter keeps");
+        assert!(!dialog_open(window));
+
+        // Only Reset Settings sends the request.
+        press(window, "system-reset");
+        settle(window);
+        press(window, "system-reset-confirm");
+        settle(window);
+        assert_eq!(requests(&queue), [PortalRequest::ResetSettings]);
+        assert_eq!(page.read_with(window, |page, _| page.running), Some(Action::Reset));
+
+        // Its button works while the answer is open, the result is a toast, and a failure names the action.
+        test_log::start();
+        answer(&page, window, &done(SystemActionView::Reset, 0, None));
+        let drawn = test_log::take();
+        assert!(drawn.iter().any(|(_, text)| text == "Settings reset."), "{drawn:?}");
+        test_log::start();
+        answer(&page, window, &failed(SystemActionView::Reset, SystemFailureView::Busy));
+        let drawn = test_log::take();
+        assert!(
+            drawn.iter().any(
+                |(_, text)| text == "Reset Settings didn't finish. Sucrose is busy with something else. Try again."
+            ),
+            "{drawn:?}"
+        );
+        assert_eq!(page.read_with(window, |page, _| page.running), None);
     }
 
     #[gpui_kit::test]
@@ -1214,6 +1814,9 @@ mod tests {
                 "system-log-clear",
                 "system-cache-clear",
                 "system-library-clear",
+                "system-backup",
+                "system-restore",
+                "system-reset",
             ] {
                 let button = window.debug_bounds(name).unwrap_or_else(|| panic!("{code}: no {name}"));
                 assert_eq!(button.center().x < gpui_kit::px(500.), rtl, "{code}: {name} {button:?}");

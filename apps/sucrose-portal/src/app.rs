@@ -692,6 +692,74 @@ impl PortalApp {
         self.header.update(cx, |header, cx| header.set_dark(dark, cx));
     }
 
+    /// Gives every page the settings and the runtime the service reported: the Welcome (`first`, the library is read) and a
+    /// `Settings` event (a restore, a reset or a new installation ID: the library is read again only when its location changed).
+    fn load_pages(
+        &mut self,
+        settings: PortalSettings,
+        runtime: RuntimeState,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let culture = settings.culture.clone();
+        self.library.update(cx, |library, cx| {
+            if first {
+                library.load(&settings, cx);
+            } else {
+                library.update_settings(&settings, cx);
+            }
+            library.set_runtime(runtime.clone(), cx);
+        });
+        self.store.update(cx, |store, cx| store.update_settings(&settings, cx));
+        self.personal.update(cx, |page, cx| page.load(&settings, window, cx));
+        self.performance.update(cx, |page, cx| page.load(&settings, window, cx));
+        // The Performance page lists the adapters of the machine each time it is shown, also when the Portal
+        // was opened on it.
+        if self.mode == Mode::Settings(SettingsTab::Performance) {
+            self.link.send(PortalRequest::GetAdapters);
+        }
+        self.wallpaper.update(cx, |page, cx| page.load(&settings, window, cx));
+        self.general.update(cx, |page, cx| {
+            page.load(&settings, window, cx);
+            page.set_moving(runtime.library_moving, cx);
+        });
+        if self.mode == Mode::Settings(SettingsTab::General) {
+            self.general.update(cx, |page, cx| page.on_opened(cx));
+        }
+        self.wallpaper.update(cx, |page, cx| page.set_runtime(&runtime, cx));
+        // The Portal was opened on the Wallpaper page: it reads the desktop icons now that it can ask.
+        if self.mode == Mode::Settings(SettingsTab::Wallpaper) {
+            self.wallpaper.read(cx).on_opened(cx);
+        }
+        self.display
+            .update(cx, |display, cx| display.load(&settings, &runtime, cx));
+        let cycling = self.header.read(cx).cycling();
+        cycling.update(cx, |cycling, cx| cycling.load(&settings, &runtime, window, cx));
+        self.other.update(cx, |page, cx| {
+            page.load(&settings, window, cx);
+            page.set_runtime(&runtime, window, cx);
+        });
+        self.system.update(cx, |page, cx| page.load(cx));
+        // What the crash dialog will need if the Portal panics now (SVC-05, D-31).
+        crate::crash::update_context(&settings);
+        self.settings = Some(settings);
+        self.runtime = Some(runtime);
+        // The language that started the Portal came from the same stored value, so this applies only
+        // when it changed since or the Welcome came after the window opened.
+        self.on_language_changed(culture.as_deref(), window, cx);
+    }
+
+    /// Applies the theme mode, the backdrop and the background of the stored settings and asks the data question when the service
+    /// has no answer (D-42). The window needs the Root, which a Welcome applied inside the constructor does not have yet, so the
+    /// question is deferred.
+    fn apply_look_and_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_theme(window, cx);
+        self.apply_backdrop(window, cx);
+        self.apply_background(window, cx);
+        cx.defer_in(window, |this, window, cx| this.ask_for_consent(window, cx));
+    }
+
     /// Applies one event of the link to the app.
     pub fn on_link_event(&mut self, event: LinkEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.state = next_state(self.state, &event);
@@ -722,48 +790,7 @@ impl PortalApp {
         if let LinkEvent::Event(event) = event {
             match event {
                 PortalEvent::Welcome { settings, runtime } => {
-                    let culture = settings.culture.clone();
-                    self.library.update(cx, |library, cx| {
-                        library.load(&settings, cx);
-                        library.set_runtime(runtime.clone(), cx);
-                    });
-                    self.store.update(cx, |store, cx| store.update_settings(&settings, cx));
-                    self.personal.update(cx, |page, cx| page.load(&settings, window, cx));
-                    self.performance.update(cx, |page, cx| page.load(&settings, window, cx));
-                    // The Performance page lists the adapters of the machine each time it is shown, also when the Portal
-                    // was opened on it.
-                    if self.mode == Mode::Settings(SettingsTab::Performance) {
-                        self.link.send(PortalRequest::GetAdapters);
-                    }
-                    self.wallpaper.update(cx, |page, cx| page.load(&settings, window, cx));
-                    self.general.update(cx, |page, cx| {
-                        page.load(&settings, window, cx);
-                        page.set_moving(runtime.library_moving, cx);
-                    });
-                    if self.mode == Mode::Settings(SettingsTab::General) {
-                        self.general.update(cx, |page, cx| page.on_opened(cx));
-                    }
-                    self.wallpaper.update(cx, |page, cx| page.set_runtime(&runtime, cx));
-                    // The Portal was opened on the Wallpaper page: it reads the desktop icons now that it can ask.
-                    if self.mode == Mode::Settings(SettingsTab::Wallpaper) {
-                        self.wallpaper.read(cx).on_opened(cx);
-                    }
-                    self.display
-                        .update(cx, |display, cx| display.load(&settings, &runtime, cx));
-                    let cycling = self.header.read(cx).cycling();
-                    cycling.update(cx, |cycling, cx| cycling.load(&settings, &runtime, window, cx));
-                    self.other.update(cx, |page, cx| {
-                        page.load(&settings, window, cx);
-                        page.set_runtime(&runtime, window, cx);
-                    });
-                    self.system.update(cx, |page, cx| page.load(cx));
-                    // What the crash dialog will need if the Portal panics now (SVC-05, D-31).
-                    crate::crash::update_context(&settings);
-                    self.settings = Some(settings);
-                    self.runtime = Some(runtime);
-                    // The language that started the Portal came from the same stored value, so this applies only
-                    // when it changed since or the Welcome came after the window opened.
-                    self.on_language_changed(culture.as_deref(), window, cx);
+                    self.load_pages(settings, runtime, true, window, cx);
                     // The measurement-only switch: the editor opens once, after the first Welcome, without focus when
                     // this window has none.
                     if let Some(folder) = self.measure_editor.take() {
@@ -772,12 +799,7 @@ impl PortalApp {
                             this.open_editor(&folder, false, window, cx)
                         });
                     }
-                    self.apply_theme(window, cx);
-                    self.apply_backdrop(window, cx);
-                    self.apply_background(window, cx);
-                    // The data question (D-42): asked once the Welcome showed the service has no answer. The window needs the
-                    // Root, which a Welcome applied inside the constructor does not have yet.
-                    cx.defer_in(window, |this, window, cx| this.ask_for_consent(window, cx));
+                    self.apply_look_and_ask(window, cx);
                 }
                 PortalEvent::Changed(change) => {
                     // The service stored the answer: a window that is still open has nothing left to ask.
@@ -1070,9 +1092,19 @@ impl PortalApp {
                 // The service changed settings on its own (a new installation ID, D-43): the view it shows is replaced. The pages
                 // that show the new fields (Round D, 05-56) read it from here.
                 PortalEvent::Settings(settings) => {
-                    self.other
-                        .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
-                    self.settings = Some(settings);
+                    // Every page shows the new view at once, as after a Welcome; the data question is asked again when the
+                    // new view has no answer (a reset or a classic restore, D-42) and closed when it has one.
+                    if let Some(runtime) = self.runtime.clone() {
+                        self.load_pages(settings, runtime, false, window, cx);
+                        if self.settings.as_ref().is_some_and(|settings| settings.consent_answered) {
+                            consent::close(window, cx);
+                        }
+                        self.apply_look_and_ask(window, cx);
+                    } else {
+                        self.other
+                            .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
+                        self.settings = Some(settings);
+                    }
                 }
                 // How a System job ended: the System page ends its Working state and says so in a toast (SVC-07, SVC-08).
                 PortalEvent::System(result) => {
@@ -3188,6 +3220,70 @@ mod tests {
         assert!(!consent_open(window), "the hidden window does not ask");
         app.update_in(window, |app, window, cx| app.show_main_window("test", window, cx));
         assert!(consent_open(window), "the window the user sees asks");
+        assert!(consents(&requests).is_empty());
+    }
+
+    /// The view the service sends after a restore or a reset (`PortalEvent::Settings`): the Welcome's settings with `edit` applied.
+    fn settings_event(answered: bool, edit: impl FnOnce(&mut PortalSettings)) -> LinkEvent {
+        let LinkEvent::Event(PortalEvent::Welcome { mut settings, .. }) = welcome("", Vec::new()) else {
+            unreachable!("welcome builds a Welcome");
+        };
+        settings.consent_answered = answered;
+        edit(&mut settings);
+        LinkEvent::Event(PortalEvent::Settings(settings))
+    }
+
+    #[gpui_kit::test]
+    fn system_a_settings_event_reloads_every_page_and_asks_for_consent_again_when_unanswered(cx: &mut TestAppContext) {
+        let (app, window, sender, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        assert!(!consent_open(window), "the answered Welcome asks nothing");
+        let mode_before = app.read_with(window, |app, _| app.theme_mode());
+        assert_ne!(mode_before, sucrose_core::settings::ThemeMode::Dark);
+
+        // A restored view that carries an answer reloads the pages (the theme mode of the new view is applied at once) and asks
+        // nothing.
+        sender
+            .try_send(settings_event(true, |settings| {
+                settings.theme_mode = sucrose_core::settings::ThemeMode::Dark
+            }))
+            .expect("the link event is taken");
+        window.run_until_parked();
+        draw(window);
+        assert_eq!(
+            app.read_with(window, |app, _| app.theme_mode()),
+            sucrose_core::settings::ThemeMode::Dark
+        );
+        assert!(app.read_with(window, |app, _| {
+            app.settings.as_ref().is_some_and(|s| s.consent_answered)
+        }));
+        assert!(!consent_open(window), "an answered view opens nothing");
+
+        // A reset or a classic restore leaves no answer: the data question opens again over the page (D-42), nothing is sent.
+        sender
+            .try_send(settings_event(false, |settings| {
+                settings.theme_mode = sucrose_core::settings::ThemeMode::Light
+            }))
+            .expect("the link event is taken");
+        assert!(consent_open(window), "the view without an answer opens the window");
+        assert_eq!(
+            app.read_with(window, |app, _| app.theme_mode()),
+            sucrose_core::settings::ThemeMode::Light
+        );
+        assert!(consents(&requests).is_empty(), "opening the window sends nothing");
+
+        // Another view without an answer does not open a second window.
+        sender
+            .try_send(settings_event(false, |_| {}))
+            .expect("the link event is taken");
+        settle_dialog(window);
+        assert!(window.debug_bounds("dialog-1").is_none(), "one window at a time");
+
+        // A view that carries an answer (a backup that has one) closes the window that is open.
+        sender
+            .try_send(settings_event(true, |_| {}))
+            .expect("the link event is taken");
+        assert!(!consent_open(window), "the answer in the new view closes the window");
         assert!(consents(&requests).is_empty());
     }
 
