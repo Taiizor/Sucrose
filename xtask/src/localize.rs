@@ -1464,74 +1464,11 @@ mod tests {
         }
     }
 
-    /// The English keys (or key prefixes) of Round D that wait for their 24 translations: 05-71..05-74 write them and
-    /// 05-74 removes this list again. Until then a Rust-only language file (Portal or service) that lacks one of these
-    /// keys is expected (the app shows the English text), and `--check` still reports it. Each Round D plan that adds a
-    /// Portal or service key appends it here (or a prefix that only its new keys share).
-    const AWAITING_TRANSLATION: &[&str] = &[
-        // 05-56: the consent window and the hints of the two Data rows.
-        "Portal.Consent.",
-        "Portal.OtherSettingPage.ReportData.Hint",
-        "Portal.OtherSettingPage.StatisticsData.Hint",
-        "Portal.OtherSettingPage.InstallationId",
-        // 05-61: the crash dialog (the Watchdog texts are legacy and come translated).
-        "Portal.Crash.",
-        // 05-62: the two tray notice lines of the service (the keys of the Portal's banners are under Portal.Crash.).
-        "Portal.TrayIcon.ServiceNotice",
-        "Portal.TrayIcon.RendererNotice",
-        // 05-65: the Wallpaper Cycling dialog (its legacy keys come translated; the Rust-only ones and the reworded Reset do not).
-        "Portal.WallpaperCycling.",
-        // 05-66: the hint under the Discord rows of the Other page (its row titles are legacy keys and come translated).
-        "Portal.OtherSettingPage.DiscordHook.Hint",
-        // 05-69: the System page (its legacy keys come translated; the reworded ones and the Rust-only ones do not).
-        "Portal.SystemSettingPage.",
-    ];
-
-    /// Whether `problem` is the report of a Rust-only language file lacking a key that `awaited` lists (a key or a prefix).
-    fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {
-        let Some((_, rest)) = problem.split_once(": ") else {
-            return false;
-        };
-        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
-        else {
-            return false;
-        };
-        awaited.iter().any(|prefix| key.starts_with(prefix))
-    }
-
-    #[test]
-    fn an_awaited_translation_is_told_from_any_other_problem() {
-        let awaited = ["Portal.Example.New", "Service.Example."];
-        let missing = "a Rust-only language file has every key of the English file";
-        assert!(is_awaiting_translation(
-            &format!("sucrose.ar.yml: Portal.Example.New is missing ({missing})"),
-            &awaited
-        ));
-        assert!(is_awaiting_translation(
-            &format!("service.zh.yml: Service.Example.Notice is missing ({missing})"),
-            &awaited
-        ));
-        // Another key, another kind of problem and a file that is not a language file are not awaited.
-        assert!(!is_awaiting_translation(
-            &format!("sucrose.ar.yml: Portal.LibraryPage.TryAgain is missing ({missing})"),
-            &awaited
-        ));
-        assert!(!is_awaiting_translation(
-            "sucrose.ar.yml: Portal.Example.New is the English text",
-            &awaited
-        ));
-        assert!(!is_awaiting_translation("Portal.Example.New is missing", &awaited));
-    }
-
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found: Vec<String> = problems(&root, target)
-                .unwrap()
-                .into_iter()
-                .filter(|problem| !is_awaiting_translation(problem, AWAITING_TRANSLATION))
-                .collect();
+            let found = problems(&root, target).unwrap();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }
