@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Tam Ekran Modu"
 "Service.Condition.ScreenSaver": "Ekran Koruyucu"
 "Service.Condition.BatterySaver": "Pil Tasarrufu"
+"Portal.TrayIcon.ServiceNotice": "Sucrose bir sorundan sonra yeniden başlatıldı. Bildirimi okumak için Sucrose'yi açın."
+"Portal.TrayIcon.RendererNotice": "Durduruldu: %{monitor} tekrar tekrar çöktü"

@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "全屏模式"
 "Service.Condition.ScreenSaver": "屏幕保护程序"
 "Service.Condition.BatterySaver": "电池节能模式"
+"Portal.TrayIcon.ServiceNotice": "Sucrose在出现问题后已重新启动。请打开Sucrose查看通知。"
+"Portal.TrayIcon.RendererNotice": "已停止：%{monitor}反复崩溃"
