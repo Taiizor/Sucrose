@@ -39,7 +39,8 @@ use sucrose_ipc::{
         LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
         NoticesView, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
         PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode,
-        StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, UseOutcome, UseRefusal,
+        StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, SystemFailureView, UseOutcome,
+        UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -60,7 +61,7 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
-    backup, crash,
+    backup, clean, crash,
     cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     discord::{DiscordModule, unix_now},
@@ -94,7 +95,7 @@ use crate::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
         decide_exit,
     },
-    system_ops::{self, SystemReport, SystemWorker},
+    system_ops::{self, Queued, SystemJob, SystemReport, SystemWorker},
     telemetry::TelemetryHost,
     theme_ops::{self, ThemeDirs, ThemeWorker},
     topology::{
@@ -276,8 +277,8 @@ fn portal_gone_effect(was_registered: bool) -> PortalGoneEffect {
     }
 }
 
-/// The OS recycle bin or trash for the library-ops worker.
-struct OsBin;
+/// The OS recycle bin or trash for the library-ops, theme and system workers.
+pub(crate) struct OsBin;
 
 impl library_ops::Trash for OsBin {
     fn move_to_trash(&self, path: &std::path::Path) -> Result<(), String> {
@@ -566,6 +567,26 @@ struct LibraryMove {
     stage: MoveStage,
     /// The renderer slots this move closed: the ones it brings back.
     closed: Vec<u8>,
+    /// Set when this is not a move but a clear of the cache or the library (SVC-08): the wallpapers are stopped the way a move
+    /// stops them, the system worker runs the job and the wallpapers start again.
+    clear: Option<ClearFlow>,
+}
+
+/// The clear a [`LibraryMove`] stands in for.
+#[derive(Debug)]
+struct ClearFlow {
+    /// What the Portal asked for.
+    action: SystemActionView,
+    /// The job the system worker runs once the renderers have ended; taken when it is queued.
+    job: Option<SystemJob>,
+}
+
+/// What a Clear Cache or Clear Library hands the main loop.
+struct ClearStart {
+    action: SystemActionView,
+    job: SystemJob,
+    /// Whether the selection is emptied first (Clear Library).
+    unselect: bool,
 }
 
 /// Where a [`LibraryMove`] waits.
@@ -579,6 +600,8 @@ enum MoveStage {
     Finishing,
     /// For the worker to put the content back after the setting could not be written.
     RollingBack { reason: String },
+    /// For the system worker to end the clear (the renderers have ended).
+    Clearing,
 }
 
 /// What the library-ops worker reports of a move step.
@@ -839,6 +862,8 @@ struct MoveEnv<'a> {
     notifier: &'a Notifier,
     timers: &'a LoopTimers,
     portals: &'a mut PortalRegistry,
+    /// Runs the clears once the wallpapers are stopped.
+    system: &'a SystemWorker,
     /// The service is closing: the end of the move starts no renderer.
     quitting: bool,
 }
@@ -893,8 +918,106 @@ impl MoveEnv<'_> {
             carry,
             stage: MoveStage::Closing,
             closed,
+            clear: None,
         });
         Ok(())
+    }
+
+    /// Clear Cache and Clear Library (SVC-08): the wallpapers stop the way a library move stops them (every renderer closes and is
+    /// awaited, so no file is held open), then `start.job` runs on the system worker and the wallpapers start again when it
+    /// answers. Clear Library empties the selection first (D-30). The caller has checked [`clean::gate`].
+    fn begin_clear(&mut self, start: ClearStart) {
+        let ClearStart { action, job, unselect } = start;
+        if unselect {
+            if let Err(reason) = self.host.update(clean::clear_selection) {
+                tracing::warn!(%reason, "the selection cannot be saved, nothing was cleared");
+                self.portals.send(system_ops::failed(action, SystemFailureView::Other));
+                return;
+            }
+            self.fleet.placement.selected.clear();
+            if let Some(list) = &mut self.fleet.placement.assignments {
+                list.clear();
+            }
+            self.fleet.jobs.clear();
+            self.fleet.fallbacks.clear();
+        }
+        let closed = close_for_move(self.fleet, self.ctx);
+        if !closed.is_empty() {
+            self.timers.set(MOVE_TIMER, MOVE_CLOSE_GRACE_MS);
+        }
+        tracing::info!(
+            ?action,
+            renderers = closed.len(),
+            unselect,
+            "a clear started, the wallpapers are stopped"
+        );
+        self.fleet.library_move = Some(LibraryMove {
+            source: PathBuf::new(),
+            destination: PathBuf::new(),
+            carry: false,
+            stage: MoveStage::Closing,
+            closed,
+            clear: Some(ClearFlow { action, job: Some(job) }),
+        });
+    }
+
+    /// The renderers of a clear have ended: the job goes to the system worker, or the clear ends at once when the worker takes
+    /// none (the service is closing, no thread).
+    fn run_clear(&mut self) -> MoveProgress {
+        let Some(clear) = self.fleet.library_move.as_mut().and_then(|flow| {
+            let clear = flow.clear.as_mut()?;
+            let job = clear.job.take()?;
+            flow.stage = MoveStage::Clearing;
+            Some((clear.action, job))
+        }) else {
+            return MoveProgress::default();
+        };
+        let (action, job) = clear;
+        let queued = if self.quitting {
+            Queued::Closing
+        } else {
+            self.system.queue(job)
+        };
+        if queued == Queued::Taken {
+            MoveProgress::default()
+        } else {
+            self.end_clear(system_ops::refused(action))
+        }
+    }
+
+    /// The system worker answered the clear `answer`: the wallpapers start again, the answer goes to the Portal. Clear Library
+    /// leaves no theme to start (the selection is empty), so its renderers are not brought back and the tray says so.
+    fn end_clear(&mut self, answer: PortalEvent) -> MoveProgress {
+        self.timers.kill(MOVE_TIMER);
+        let (closed, action) = self
+            .fleet
+            .library_move
+            .take()
+            .map(|flow| (flow.closed, flow.clear.map(|clear| clear.action)))
+            .unwrap_or_default();
+        let library = action == Some(SystemActionView::ClearLibrary);
+        let status = if !resume_after_move(self.quitting) {
+            self.fleet.pending_snapshot = None;
+            None
+        } else if library {
+            for slot in &closed {
+                self.fleet.rule_closed.want_back(*slot);
+            }
+            self.fleet.jobs.clear();
+            self.fleet.fallbacks.clear();
+            self.fleet.finish_move(self.ctx);
+            (!closed.is_empty()).then(|| Status::NoWallpaper {
+                reason: WALLPAPER_REMOVED.to_owned(),
+            })
+        } else {
+            resume_wallpaper(self.host, self.fleet, self.legacy_root, &closed, self.ctx)
+        };
+        if library {
+            // The selection and the assignments changed: every Portal sees the whole view.
+            self.portals.send(PortalEvent::Settings(self.host.view()));
+        }
+        self.portals.send(answer);
+        MoveProgress { ended: true, status }
     }
 
     /// Goes on once every renderer has ended: the content moves, or with `Move` off only the location is written.
@@ -908,6 +1031,14 @@ impl MoveEnv<'_> {
             return MoveProgress::default();
         }
         self.timers.kill(MOVE_TIMER);
+        if self
+            .fleet
+            .library_move
+            .as_ref()
+            .is_some_and(|flow| flow.clear.is_some())
+        {
+            return self.run_clear();
+        }
         let Some(flow) = self.fleet.library_move.as_mut() else {
             return MoveProgress::default();
         };
@@ -1048,6 +1179,35 @@ impl MoveEnv<'_> {
         self.portals.send(PortalEvent::MoveResult(outcome));
         MoveProgress { ended: true, status }
     }
+}
+
+/// What holds a clear back right now (see [`clean::gate`]).
+fn clear_busy(
+    fleet: &Fleet,
+    maintenance: bool,
+    store: &StoreWorker,
+    themes: &ThemeWorker,
+    system: &SystemWorker,
+) -> clean::ClearBusy {
+    clean::ClearBusy {
+        moving: fleet.library_move.is_some(),
+        maintenance,
+        store: store.busy(),
+        themes: themes.busy(),
+        system: system.busy(),
+    }
+}
+
+/// Whether `event` is the system worker's answer to the clear the wallpapers were stopped for: the clear waits in
+/// [`MoveStage::Clearing`] and the answer is its own action's.
+fn clear_waits_for(fleet: &Fleet, event: &PortalEvent) -> bool {
+    let PortalEvent::System(result) = event else {
+        return false;
+    };
+    fleet.library_move.as_ref().is_some_and(|flow| {
+        matches!(flow.stage, MoveStage::Clearing)
+            && flow.clear.as_ref().is_some_and(|clear| clear.action == result.action)
+    })
 }
 
 /// The content of `cell`, once.
@@ -3516,6 +3676,101 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         portals.send(answer);
                                     }
                                 }
+                                // Clear Cache (SVC-08, D-30): the wallpapers stop, the system worker empties the cache folder, the
+                                // wallpapers start again. Busy while the store worker, the theme worker, another system job or a
+                                // library move holds work (the legacy Clear Cache killed every process instead).
+                                PortalRequest::ClearCache => {
+                                    let action = SystemActionView::ClearCache;
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    if let Some(answer) = clean::gate(action, busy_now) {
+                                        portals.send(answer);
+                                    } else if let Some(job) = system_ops::clear_cache_job() {
+                                        MoveEnv {
+                                    host: &mut host,
+                                    fleet: &mut fleet,
+                                    legacy_root: legacy_root.as_deref(),
+                                    ctx: &Ctx {
+                                        supervisor: &supervisor,
+                                        renderers: &renderers,
+                                    },
+                                    notifier: &notifier,
+                                    timers: &timers,
+                                    portals: &mut portals,
+                                    system: &system,
+                                    quitting,
+                                }
+                                        .begin_clear(ClearStart {
+                                            action,
+                                            job,
+                                            unselect: false,
+                                        });
+                                    } else {
+                                        portals.send(system_ops::refused(action));
+                                    }
+                                }
+                                // Clear Store Cache: only the store cache folder, no wallpaper stops; installed themes stay.
+                                PortalRequest::ClearStore => {
+                                    let action = SystemActionView::ClearStore;
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    if let Some(answer) = clean::gate(action, busy_now) {
+                                        portals.send(answer);
+                                    } else if let Some(answer) = system.submit(system_ops::clear_store_job(), action) {
+                                        portals.send(answer);
+                                    }
+                                }
+                                // Clear Library (D-30): the wallpapers stop and the selection is emptied, every theme folder goes to the
+                                // recycle bin with its property copies. The Portal asked the person first.
+                                PortalRequest::ClearLibrary => {
+                                    let action = SystemActionView::ClearLibrary;
+                                    let library = legacy_root
+                                        .as_deref()
+                                        .map(|root| host.settings().library_location(root))
+                                        .filter(|library| {
+                                            clean::library_is_safe(library, sucrose_core::paths::data_dir().as_deref())
+                                        });
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    if let Some(answer) = clean::gate(action, busy_now) {
+                                        portals.send(answer);
+                                    } else if let Some(library) = library {
+                                        // An editor that has a theme's properties open must not write them back after the clear.
+                                        log_property_writes(props.close_all());
+                                        MoveEnv {
+                                    host: &mut host,
+                                    fleet: &mut fleet,
+                                    legacy_root: legacy_root.as_deref(),
+                                    ctx: &Ctx {
+                                        supervisor: &supervisor,
+                                        renderers: &renderers,
+                                    },
+                                    notifier: &notifier,
+                                    timers: &timers,
+                                    portals: &mut portals,
+                                    system: &system,
+                                    quitting,
+                                }
+                                        .begin_clear(ClearStart {
+                                            action,
+                                            job: system_ops::clear_library_job(library),
+                                            unselect: true,
+                                        });
+                                    } else {
+                                        tracing::info!("library clear refused, there is no library folder a clear may work on");
+                                        portals.send(system_ops::refused(action));
+                                    }
+                                }
+                                // The sizes of the System page: a sizes job that is queued or running answers this request too, and a
+                                // request that cannot be queued is not answered (the Portal asks again in 3 s).
+                                PortalRequest::GetSystemSizes => {
+                                    let library = legacy_root
+                                        .as_deref()
+                                        .map(|root| host.settings().library_location(root));
+                                    system.queue(system_ops::sizes_job(
+                                        SystemTime::now(),
+                                        portals.registered_pid().is_some(),
+                                        &supervisor.slots(),
+                                        library,
+                                    ));
+                                }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();
@@ -3556,6 +3811,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         notifier: &notifier,
                                         timers: &timers,
                                         portals: &mut portals,
+                                        system: &system,
                                         quitting,
                                     };
                                     env.begin(&destination, library_job);
@@ -3744,7 +4000,30 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         let whole = match report {
                             // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
                             SystemReport::Answer(event) => {
-                                portals.send(*event);
+                                if clear_waits_for(&fleet, &event) {
+                                    // The clear the wallpapers were stopped for ended: they start again, then the answer goes out.
+                                    let progress = MoveEnv {
+                                        host: &mut host,
+                                        fleet: &mut fleet,
+                                        legacy_root: legacy_root.as_deref(),
+                                        ctx: &Ctx {
+                                            supervisor: &supervisor,
+                                            renderers: &renderers,
+                                        },
+                                        notifier: &notifier,
+                                        timers: &timers,
+                                        portals: &mut portals,
+                                        system: &system,
+                                        quitting,
+                                    }
+                                    .end_clear(*event);
+                                    if progress.ended {
+                                        tray_memo.invalidate();
+                                    }
+                                    settle_move(progress, &mut status, tray.as_ref(), fleet.rule(), &mut check_exit);
+                                } else {
+                                    portals.send(*event);
+                                }
                                 None
                             }
                             SystemReport::Restore(Err(failure)) => {
@@ -3962,6 +4241,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             notifier: &notifier,
                             timers: &timers,
                             portals: &mut portals,
+                            system: &system,
                             quitting,
                         }
                         .step(step);
@@ -4378,6 +4658,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 notifier: &notifier,
                 timers: &timers,
                 portals: &mut portals,
+                system: &system,
                 quitting,
             }
             .drive();
@@ -13599,6 +13880,7 @@ mod tests {
             carry: false,
             stage: MoveStage::Closing,
             closed: Vec::new(),
+            clear: None,
         }
     }
 

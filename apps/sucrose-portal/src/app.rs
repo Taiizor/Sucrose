@@ -1057,6 +1057,10 @@ impl PortalApp {
                 PortalEvent::System(result) => {
                     tracing::debug!(action = ?result.action, outcome = ?result.outcome, "the service sent a system result");
                 }
+                // The folder sizes of the System page (SVC-08): the page of 05-69 and 05-70 shows them; until then they are only logged.
+                PortalEvent::SystemSizes(sizes) => {
+                    tracing::trace!(?sizes, "the service sent the system sizes");
+                }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {
                     tracing::debug!(

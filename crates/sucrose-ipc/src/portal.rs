@@ -382,6 +382,26 @@ pub enum PortalRequest {
     /// the previous file is kept as `Sucrose.json.bak`. Answered like [`PortalRequest::RestoreSettings`]. Appended after
     /// [`PortalRequest::RestoreSettings`].
     ResetSettings,
+    /// Clear Cache (Round D, SVC-08, D-30): the service stops the wallpapers, deletes everything inside `<data>/Cache` (the web data in
+    /// `<data>/Web` and the working copies in `<data>/Properties` are outside it and stay), starts the wallpapers again and answers
+    /// [`PortalEvent::System`] with [`SystemActionView::ClearCache`] and the bytes freed. Answered [`SystemFailureView::Busy`] while
+    /// the store worker, the theme worker, another system job or a library move holds work. Appended after
+    /// [`PortalRequest::ResetSettings`].
+    ClearCache,
+    /// Clear Store Cache (Round D, SVC-08, D-30): everything inside `<data>/Cache/Store` is deleted (installed store themes stay in the
+    /// library) and the answer is a [`PortalEvent::System`] with [`SystemActionView::ClearStore`] and the bytes freed. Busy as
+    /// [`PortalRequest::ClearCache`]. Appended after [`PortalRequest::ClearCache`].
+    ClearStore,
+    /// Clear Library (Round D, SVC-08, D-30): the service stops the wallpapers, empties `Library.Selected` and every
+    /// `Engine.DisplayAssignments` theme, moves every theme folder of the library to the recycle bin, deletes the themes' `Properties`
+    /// copies (D-27) and answers [`PortalEvent::System`] with [`SystemActionView::ClearLibrary`], whose `bytes` is the number of
+    /// themes moved. Busy as [`PortalRequest::ClearCache`]; the Portal asks the person first. Appended after
+    /// [`PortalRequest::ClearStore`].
+    ClearLibrary,
+    /// The sizes the System page shows (Round D, SVC-08): answered with [`PortalEvent::SystemSizes`]. The Portal asks every 3 s while
+    /// the System page is visible; a request that finds a sizes job queued or running is answered by that job. Appended after
+    /// [`PortalRequest::ClearLibrary`].
+    GetSystemSizes,
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -601,6 +621,10 @@ impl PortalRequest {
             Self::BackUpSettings { .. } => "BackUpSettings",
             Self::RestoreSettings(..) => "RestoreSettings",
             Self::ResetSettings => "ResetSettings",
+            Self::ClearCache => "ClearCache",
+            Self::ClearStore => "ClearStore",
+            Self::ClearLibrary => "ClearLibrary",
+            Self::GetSystemSizes => "GetSystemSizes",
         }
     }
 }
@@ -849,6 +873,26 @@ pub enum PortalEvent {
     /// resumes or stops, and after every interval that restarts. The Portal counts down from `next_in_ms` itself. Appended after
     /// [`PortalEvent::Notices`].
     Cycling(CyclingView),
+    /// The folder sizes of the System page (Round D, SVC-08): the answer to a [`PortalRequest::GetSystemSizes`]. Appended after
+    /// [`PortalEvent::Cycling`].
+    SystemSizes(SystemSizesView),
+}
+
+/// What the System page shows of the folders it can clear (SVC-08): measured on the system worker without following links.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemSizesView {
+    /// The bytes of the `Log` folder.
+    pub log_bytes: u64,
+    /// The bytes Clear Logs would delete now: the log files that no running Sucrose process writes.
+    pub log_clearable_bytes: u64,
+    /// The bytes of the `Cache` folder (the store cache is part of it).
+    pub cache_bytes: u64,
+    /// The bytes of `Cache/Store`.
+    pub store_bytes: u64,
+    /// The bytes of the library folder.
+    pub library_bytes: u64,
+    /// How many themes the library holds.
+    pub library_themes: u32,
 }
 
 /// The most folder names of [`PortalSettings::cycling_exclusion`] the view carries, so the Welcome stays far below
@@ -886,6 +930,14 @@ pub enum SystemActionView {
     Restore,
     /// A [`PortalRequest::ResetSettings`]. Appended after [`SystemActionView::Restore`].
     Reset,
+    /// A [`PortalRequest::ClearCache`] (Round D, SVC-08): `bytes` of the answer is what was freed. Appended after
+    /// [`SystemActionView::Reset`].
+    ClearCache,
+    /// A [`PortalRequest::ClearStore`]: `bytes` is what was freed. Appended after [`SystemActionView::ClearCache`].
+    ClearStore,
+    /// A [`PortalRequest::ClearLibrary`]: `bytes` is the number of themes moved to the recycle bin. Appended after
+    /// [`SystemActionView::ClearStore`].
+    ClearLibrary,
 }
 
 /// How a system job ended.
@@ -4256,6 +4308,55 @@ mod tests {
                 )),
             }),
             PortalEvent::Settings(PortalSettings::default()),
+        ];
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn round_d_clean_messages_round_trip() {
+        let requests = [
+            PortalRequest::ClearCache,
+            PortalRequest::ClearStore,
+            PortalRequest::ClearLibrary,
+            PortalRequest::GetSystemSizes,
+        ];
+        for request in requests {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        assert_eq!(PortalRequest::ClearCache.kind(), "ClearCache");
+        assert_eq!(PortalRequest::ClearStore.kind(), "ClearStore");
+        assert_eq!(PortalRequest::ClearLibrary.kind(), "ClearLibrary");
+        assert_eq!(PortalRequest::GetSystemSizes.kind(), "GetSystemSizes");
+
+        let events = [
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::ClearCache,
+                outcome: SystemOutcomeView::Done {
+                    bytes: 12_345,
+                    path: None,
+                },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::ClearStore,
+                outcome: SystemOutcomeView::Done { bytes: 0, path: None },
+            }),
+            PortalEvent::System(SystemResultView {
+                action: SystemActionView::ClearLibrary,
+                outcome: SystemOutcomeView::Failed(SystemFailureView::Busy),
+            }),
+            PortalEvent::SystemSizes(SystemSizesView {
+                log_bytes: 10,
+                log_clearable_bytes: 4,
+                cache_bytes: u64::MAX,
+                store_bytes: 7,
+                library_bytes: 1 << 40,
+                library_themes: 321,
+            }),
+            PortalEvent::SystemSizes(SystemSizesView::default()),
         ];
         for event in events {
             let bytes = postcard::to_stdvec(&event).expect("encode");

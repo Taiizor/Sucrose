@@ -1,8 +1,9 @@
 //! The system worker (SVC-07, Round D): a thread that exists only while a System job is queued or running and ends after the last
 //! one (D-008, module name `system`). Its jobs run one after the other in the order they were queued; each is answered with a
 //! [`PortalEvent::System`]. The jobs are the log bundle, Clear Logs, the settings backup and the reading of a restore (SVC-08: the worker
-//! only reads and checks the backup, the service's main loop applies it); the later plans of Round D queue their System page actions
-//! (the cache and library clears) here too.
+//! only reads and checks the backup, the service's main loop applies it), the three clears of the cache, the store cache and the
+//! library, and the folder sizes of the System page (answered with [`PortalEvent::SystemSizes`], one job at a time: a sizes request
+//! that finds one queued or running is answered by it).
 
 use std::{
     collections::VecDeque,
@@ -21,8 +22,11 @@ use sucrose_platform::PlatformError;
 
 use crate::{
     backup::{self, BackupFailure, RestoreFailure, RestoreSet},
+    clean::{self, Emptied, LibraryRefused},
     logs::{self, BundleFailure, BundleOutcome},
     modules::{module_off, start_module},
+    service::OsBin,
+    theme_ops::ThemeDirs,
 };
 
 /// How many jobs may wait; a request past that is refused at once.
@@ -85,18 +89,55 @@ pub enum SystemJob {
         /// What to read.
         source: RestoreSource,
     },
+    /// Clear Cache: delete everything inside `cache_dir` ([`clean::clear_cache`]). The main loop has stopped the wallpapers.
+    ClearCache {
+        /// The cache folder.
+        cache_dir: PathBuf,
+    },
+    /// Clear Store Cache: delete everything inside `Store` of `cache_dir` ([`clean::clear_store`]).
+    ClearStore {
+        /// The cache folder.
+        cache_dir: PathBuf,
+    },
+    /// Clear Library: move every theme folder of `library` to the recycle bin and delete the themes' property copies
+    /// ([`clean::clear_library`]). The main loop has stopped the wallpapers and emptied the selection.
+    ClearLibrary {
+        /// The library folder.
+        library: PathBuf,
+        /// The folder with the per-theme property caches (`Cache/Properties`).
+        properties_cache: Option<PathBuf>,
+        /// The folder with the working copies of the property files (`<data>/Properties`).
+        properties: Option<PathBuf>,
+        /// The data folder, which a library may not hold.
+        data_dir: Option<PathBuf>,
+    },
+    /// Measure the folders the System page shows ([`clean::sizes`]).
+    Sizes {
+        /// The log folder.
+        log_dir: Option<PathBuf>,
+        /// The cache folder.
+        cache_dir: Option<PathBuf>,
+        /// The library folder.
+        library: Option<PathBuf>,
+        /// The names of the files of the processes that run now (they are not clearable).
+        keep: Vec<String>,
+    },
 }
 
 impl SystemJob {
-    /// The action this job answers as.
+    /// The action this job answers as; the sizes job has none (it answers [`PortalEvent::SystemSizes`]).
     #[must_use]
-    pub const fn action(&self) -> SystemActionView {
-        match self {
+    pub const fn action(&self) -> Option<SystemActionView> {
+        Some(match self {
             Self::Bundle { .. } => SystemActionView::LogBundle,
             Self::ClearLogs { .. } => SystemActionView::ClearLogs,
             Self::Backup { .. } => SystemActionView::Backup,
             Self::Restore { .. } => SystemActionView::Restore,
-        }
+            Self::ClearCache { .. } => SystemActionView::ClearCache,
+            Self::ClearStore { .. } => SystemActionView::ClearStore,
+            Self::ClearLibrary { .. } => SystemActionView::ClearLibrary,
+            Self::Sizes { .. } => return None,
+        })
     }
 }
 
@@ -178,6 +219,45 @@ pub fn clear_job(now: SystemTime, portal_connected: bool, running_slots: &[u8]) 
     })
 }
 
+/// The job that clears the cache folder: `None` when the OS names no data folder.
+#[must_use]
+pub fn clear_cache_job() -> Option<SystemJob> {
+    Some(SystemJob::ClearCache {
+        cache_dir: sucrose_core::paths::cache_dir()?,
+    })
+}
+
+/// The job that clears the store cache: `None` when the OS names no data folder.
+#[must_use]
+pub fn clear_store_job() -> Option<SystemJob> {
+    Some(SystemJob::ClearStore {
+        cache_dir: sucrose_core::paths::cache_dir()?,
+    })
+}
+
+/// The job that clears the library at `library` (the folder the settings name).
+#[must_use]
+pub fn clear_library_job(library: PathBuf) -> SystemJob {
+    SystemJob::ClearLibrary {
+        library,
+        properties_cache: sucrose_core::paths::properties_cache_dir(),
+        properties: sucrose_core::paths::properties_dir(),
+        data_dir: sucrose_core::paths::data_dir(),
+    }
+}
+
+/// The job that measures the folders for the System page: the log and cache folders of the data folder and `library`; the log
+/// files of the processes that run now (`portal_connected`, the renderer `running_slots`) are not clearable.
+#[must_use]
+pub fn sizes_job(now: SystemTime, portal_connected: bool, running_slots: &[u8], library: Option<PathBuf>) -> SystemJob {
+    SystemJob::Sizes {
+        log_dir: sucrose_core::paths::log_dir(),
+        cache_dir: sucrose_core::paths::cache_dir(),
+        library,
+        keep: logs::current_run_files(&logs::utc_date(now), portal_connected, running_slots),
+    }
+}
+
 /// The answer to a job that was refused before it was queued (a bad destination).
 #[must_use]
 pub fn refused(action: SystemActionView) -> PortalEvent {
@@ -187,10 +267,61 @@ pub fn refused(action: SystemActionView) -> PortalEvent {
     })
 }
 
+/// How a cleared folder ends: the bytes freed, or an access failure when something stayed and nothing was freed.
+fn emptied_outcome(emptied: Emptied) -> SystemOutcomeView {
+    if emptied.failed > 0 && emptied.bytes == 0 {
+        SystemOutcomeView::Failed(SystemFailureView::Access)
+    } else {
+        SystemOutcomeView::Done {
+            bytes: emptied.bytes,
+            path: None,
+        }
+    }
+}
+
 /// Runs one job on the calling thread and answers it.
 fn execute(job: SystemJob) -> SystemReport {
-    let action = job.action();
+    // The sizes job has no action: it answers the sizes themselves.
+    let Some(action) = job.action() else {
+        let measured = match &job {
+            SystemJob::Sizes {
+                log_dir,
+                cache_dir,
+                library,
+                keep,
+            } => clean::sizes(log_dir.as_deref(), cache_dir.as_deref(), library.as_deref(), keep),
+            _ => clean::SystemSizes::default(),
+        };
+        tracing::debug!("system sizes measured");
+        return PortalEvent::SystemSizes(measured.into()).into();
+    };
     let outcome = match job {
+        SystemJob::Sizes { .. } => SystemOutcomeView::Failed(SystemFailureView::Other),
+        SystemJob::ClearCache { cache_dir } => emptied_outcome(clean::clear_cache(&cache_dir)),
+        SystemJob::ClearStore { cache_dir } => emptied_outcome(clean::clear_store(&cache_dir)),
+        SystemJob::ClearLibrary {
+            library,
+            properties_cache,
+            properties,
+            data_dir,
+        } => {
+            let dirs = ThemeDirs {
+                library: library.clone(),
+                properties_cache,
+                properties,
+            };
+            match clean::clear_library(&library, &dirs, &OsBin, data_dir.as_deref()) {
+                Ok(cleared) if cleared.failed > 0 && cleared.themes == 0 => {
+                    SystemOutcomeView::Failed(SystemFailureView::Access)
+                }
+                // The answer's `bytes` is the number of themes moved (SystemActionView::ClearLibrary).
+                Ok(cleared) => SystemOutcomeView::Done {
+                    bytes: u64::from(cleared.themes),
+                    path: None,
+                },
+                Err(LibraryRefused::Unsafe) => SystemOutcomeView::Failed(SystemFailureView::Other),
+            }
+        }
         SystemJob::Restore { data_dir, source } => {
             let read = match source {
                 RestoreSource::Zip(path) => backup::read_backup_zip(&path, &data_dir),
@@ -245,6 +376,10 @@ struct State {
     stopping: bool,
     /// The jobs that wait for their turn, oldest first.
     queue: VecDeque<SystemJob>,
+    /// Whether a sizes job is queued or runs: a sizes request that finds it so is answered by that job (the Portal asks every 3 s).
+    sizes_pending: bool,
+    /// How many jobs other than sizes are queued or run: a restore, a reset and the clears are Busy while it is not zero.
+    working: usize,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -278,6 +413,8 @@ impl SystemWorker {
                 running: false,
                 stopping: false,
                 queue: VecDeque::new(),
+                sizes_pending: false,
+                working: 0,
             })),
             report,
             runner: Arc::new(execute),
@@ -293,17 +430,27 @@ impl SystemWorker {
         }
     }
 
-    /// Queues `job`; the thread starts when none runs. Jobs run in the order they were queued, one at a time.
+    /// Queues `job`; the thread starts when none runs. Jobs run in the order they were queued, one at a time. A sizes job that finds
+    /// another one queued or running is not queued again: that one answers.
     pub fn queue(&self, job: SystemJob) -> Queued {
         let mut state = lock(&self.state);
         if state.stopping {
             return Queued::Closing;
+        }
+        let sizes = job.action().is_none();
+        if sizes && state.sizes_pending {
+            return Queued::Taken;
         }
         if state.queue.len() >= MAX_QUEUED {
             tracing::warn!("system job refused, the queue is full");
             return Queued::Refused;
         }
         state.queue.push_back(job);
+        if sizes {
+            state.sizes_pending = true;
+        } else {
+            state.working += 1;
+        }
         if state.running {
             return Queued::Taken;
         }
@@ -325,6 +472,11 @@ impl SystemWorker {
             Queued::Taken
         } else {
             state.queue.pop_back();
+            if sizes {
+                state.sizes_pending = false;
+            } else {
+                state.working -= 1;
+            }
             Queued::Refused
         }
     }
@@ -342,17 +494,30 @@ impl SystemWorker {
         }
     }
 
-    /// The service closes: the worker ends after its current job and takes no new work.
+    /// The service closes: the worker ends after its current job and takes no new work. A job that waited and will not run is
+    /// answered as failed, so what waits for its answer (a clear that stopped the wallpapers) does not wait for ever.
     pub fn stop(&self) {
-        let mut state = lock(&self.state);
-        state.stopping = true;
-        state.queue.clear();
+        let dropped: Vec<SystemJob> = {
+            let mut state = lock(&self.state);
+            state.stopping = true;
+            let dropped: Vec<SystemJob> = state.queue.drain(..).collect();
+            if dropped.iter().any(|job| job.action().is_none()) {
+                state.sizes_pending = false;
+            }
+            state.working = state
+                .working
+                .saturating_sub(dropped.iter().filter(|job| job.action().is_some()).count());
+            dropped
+        };
+        for action in dropped.iter().filter_map(SystemJob::action) {
+            (self.report)(refused(action).into());
+        }
     }
 
-    /// Whether a job runs or waits: a restore or a reset asks this first and answers Busy when it is so (SVC-08).
+    /// Whether a job other than the sizes runs or waits: a restore, a reset or a clear asks this first and answers Busy when it is
+    /// so (SVC-08). The sizes are read-only and the Portal asks for them all the time, so they never make anything Busy.
     pub fn busy(&self) -> bool {
-        let state = lock(&self.state);
-        state.running || !state.queue.is_empty()
+        lock(&self.state).working > 0
     }
 
     /// Whether a worker thread exists.
@@ -389,12 +554,25 @@ fn run(state: &Mutex<State>, report: &Report, runner: &Runner) {
             }
         };
         let action = job.action();
-        // A panic in one job answers failed and does not end the worker or leave the Portal waiting.
-        let answer = catch_unwind(AssertUnwindSafe(|| runner(job))).unwrap_or_else(|_| {
-            tracing::error!("system job failed, the job panicked");
-            refused(action).into()
-        });
-        report(answer);
+        // A panic in one job answers failed and does not end the worker or leave the Portal waiting; a sizes job that panics
+        // answers nothing, the Portal asks again.
+        let answer = catch_unwind(AssertUnwindSafe(|| runner(job)));
+        if action.is_none() {
+            // The next sizes request starts a new job (it is answered by this one up to here).
+            lock(state).sizes_pending = false;
+        }
+        match (answer, action) {
+            (Ok(answer), _) => report(answer),
+            (Err(_), Some(action)) => {
+                tracing::error!("system job failed, the job panicked");
+                report(refused(action).into());
+            }
+            (Err(_), None) => tracing::error!("the system sizes job panicked"),
+        }
+        if action.is_some() {
+            let mut guard = lock(state);
+            guard.working = guard.working.saturating_sub(1);
+        }
     }
 }
 
@@ -455,7 +633,7 @@ mod tests {
                     _ => 0,
                 };
                 PortalEvent::System(SystemResultView {
-                    action: job.action(),
+                    action: job.action().expect("a job with an action"),
                     outcome: SystemOutcomeView::Done { bytes, path: None },
                 })
                 .into()
@@ -506,6 +684,117 @@ mod tests {
         assert!(wait(|| !worker.is_running()));
     }
 
+    /// A sizes job.
+    fn sizes() -> SystemJob {
+        SystemJob::Sizes {
+            log_dir: None,
+            cache_dir: None,
+            library: None,
+            keep: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_sizes_request_while_one_is_queued_or_running_is_answered_by_it() {
+        let answers: Arc<Mutex<Vec<PortalEvent>>> = Arc::default();
+        let report = collecting(&answers);
+        let started = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicUsize::new(0));
+        let runner: Arc<Runner> = {
+            let (started, release) = (Arc::clone(&started), Arc::clone(&release));
+            Arc::new(move |job: SystemJob| {
+                started.fetch_add(1, Ordering::SeqCst);
+                while release.load(Ordering::SeqCst) == 0 {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                match job.action() {
+                    Some(action) => done(action).into(),
+                    None => PortalEvent::SystemSizes(sucrose_ipc::portal::SystemSizesView {
+                        library_themes: 7,
+                        ..Default::default()
+                    })
+                    .into(),
+                }
+            })
+        };
+        let worker = SystemWorker::with_runner(report, runner);
+
+        assert_eq!(worker.queue(sizes()), Queued::Taken);
+        assert!(wait(|| started.load(Ordering::SeqCst) == 1), "the first sizes job runs");
+        // The Portal asks again while it runs, and once more: the running job answers all of them.
+        assert_eq!(worker.queue(sizes()), Queued::Taken);
+        assert_eq!(worker.queue(sizes()), Queued::Taken);
+        assert!(!worker.busy(), "the sizes never make a restore or a clear Busy");
+        assert_eq!(
+            worker.queue(SystemJob::ClearStore {
+                cache_dir: PathBuf::from("cache"),
+            }),
+            Queued::Taken
+        );
+        assert!(worker.busy(), "a clear that waits does");
+        release.store(1, Ordering::SeqCst);
+
+        assert!(
+            wait(|| answers.lock().expect("answers").len() == 2),
+            "one sizes answer and the clear's"
+        );
+        assert!(wait(|| !worker.is_running()));
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "one sizes job and one clear ran, not three sizes jobs"
+        );
+        assert!(!worker.busy());
+        let sizes_answers = answers
+            .lock()
+            .expect("answers")
+            .iter()
+            .filter(|event| matches!(event, PortalEvent::SystemSizes(view) if view.library_themes == 7))
+            .count();
+        assert_eq!(sizes_answers, 1);
+
+        // Once it ended, the next request measures again.
+        assert_eq!(worker.queue(sizes()), Queued::Taken);
+        assert!(wait(|| answers.lock().expect("answers").len() == 3));
+        assert_eq!(started.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_queued_job_that_a_closing_worker_drops_is_answered_as_failed() {
+        let answers: Arc<Mutex<Vec<PortalEvent>>> = Arc::default();
+        let report = collecting(&answers);
+        let gate = Arc::new(AtomicUsize::new(0));
+        let runner: Arc<Runner> = {
+            let gate = Arc::clone(&gate);
+            Arc::new(move |job: SystemJob| {
+                while gate.load(Ordering::SeqCst) == 0 {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                done(job.action().expect("a job with an action")).into()
+            })
+        };
+        let worker = SystemWorker::with_runner(report, runner);
+        worker.queue(job("running"));
+        worker.queue(SystemJob::ClearCache {
+            cache_dir: PathBuf::from("cache"),
+        });
+        assert!(worker.busy());
+
+        worker.stop();
+
+        assert!(
+            answers.lock().expect("answers").iter().any(|event| matches!(
+                event,
+                PortalEvent::System(result) if result.action == SystemActionView::ClearCache
+                    && result.outcome == SystemOutcomeView::Failed(SystemFailureView::Other)
+            )),
+            "the clear that waited is answered, nothing waits for it for ever"
+        );
+        gate.store(1, Ordering::SeqCst);
+        assert!(wait(|| !worker.is_running()));
+        assert!(!worker.busy());
+    }
+
     #[test]
     fn a_closing_worker_takes_no_new_job() {
         let worker = SystemWorker::new(Arc::new(|_| {}));
@@ -524,7 +813,7 @@ mod tests {
                 !matches!(&job, SystemJob::Bundle { dest, .. } if dest == Path::new("boom")),
                 "the job fails"
             );
-            refused(job.action()).into()
+            refused(job.action().expect("a job with an action")).into()
         });
         let worker = SystemWorker::with_runner(report, runner);
 

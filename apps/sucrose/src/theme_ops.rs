@@ -190,6 +190,8 @@ struct State {
     /// The cancel flag of the publish that waits or runs; none while there is none, so a second publish is refused and a cancel
     /// that arrives late does nothing.
     publishing: Option<Arc<AtomicBool>>,
+    /// Whether a job runs now (it was taken from the queue and has not ended): the thread that waits for the next one is idle.
+    working: bool,
 }
 
 struct Shared {
@@ -237,6 +239,7 @@ impl ThemeWorker {
                     queue: VecDeque::new(),
                     running_create: None,
                     publishing: None,
+                    working: false,
                 }),
                 wake: Condvar::new(),
             }),
@@ -441,6 +444,13 @@ impl ThemeWorker {
         self.shared.wake.notify_all();
     }
 
+    /// Whether a job waits or runs: a clear of the library, the cache or the store cache answers Busy while it is so (SVC-08). The
+    /// idle thread that waits for the next job does not count.
+    pub fn busy(&self) -> bool {
+        let state = lock(&self.shared);
+        state.working || !state.queue.is_empty()
+    }
+
     /// Whether a worker thread exists.
     #[cfg(test)]
     fn is_running(&self) -> bool {
@@ -481,7 +491,9 @@ struct PanicMark<'a>(&'a Shared);
 impl Drop for PanicMark<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            lock(self.0).running = false;
+            let mut state = lock(self.0);
+            state.running = false;
+            state.working = false;
         }
     }
 }
@@ -499,6 +511,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
             if let ThemeJob::Create { cancel, .. } = &job {
                 state.running_create = Some(Arc::clone(cancel));
             }
+            state.working = true;
             return Some(job);
         }
         let limit = *deadline.get_or_insert_with(|| Instant::now() + idle);
@@ -587,6 +600,7 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                 lock(shared).running_create = None;
             }
         }
+        lock(shared).working = false;
     }
     tracing::info!("theme worker stopped");
 }

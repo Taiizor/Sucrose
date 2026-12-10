@@ -190,6 +190,8 @@ struct State {
     installs: VecDeque<InstallRequest>,
     /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one.
     installing: Vec<StoreCardRef>,
+    /// Whether a job (a fetch, a preview, a search, a report) runs now: it was taken from the lists above and has not ended.
+    working: bool,
     params: StoreParams,
 }
 
@@ -257,6 +259,7 @@ impl StoreWorker {
                     reporting: false,
                     installs: VecDeque::new(),
                     installing: Vec::new(),
+                    working: false,
                     params: StoreParams {
                         hours: 3,
                         user_agent: String::new(),
@@ -491,6 +494,21 @@ impl StoreWorker {
         self.shared.wake.notify_all();
     }
 
+    /// Whether the worker has work: a request waits or a job runs, an install included. A Clear Store Cache and the other clears answer
+    /// Busy while it is so (SVC-08); the idle thread that waits for the next request does not count.
+    pub fn busy(&self) -> bool {
+        let state = lock(&self.shared);
+        state.working
+            || state.refresh_waiting > 0
+            || !state.queue.is_empty()
+            || !state.in_flight.is_empty()
+            || state.preview.is_some()
+            || !state.searches.is_empty()
+            || state.report.is_some()
+            || !state.installs.is_empty()
+            || !state.installing.is_empty()
+    }
+
     /// Starts the worker thread when none runs; `false` when it cannot start.
     fn ensure_running(&self, state: &mut State) -> bool {
         if state.running {
@@ -586,7 +604,9 @@ struct PanicMark<'a>(&'a Shared);
 impl Drop for PanicMark<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            lock(self.0).running = false;
+            let mut state = lock(self.0);
+            state.running = false;
+            state.working = false;
         }
     }
 }
@@ -601,6 +621,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
             return Job::End;
         }
         if state.refresh_waiting > 0 {
+            state.working = true;
             return Job::Refresh {
                 hours: state.params.hours,
             };
@@ -611,6 +632,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         {
             let clean = state.installing.is_empty();
             state.installing.push(request.card.clone());
+            state.working = true;
             return Job::Install {
                 request,
                 shown: state.shown,
@@ -619,6 +641,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         }
         // A report is the person's click: it goes before the hover previews and the cards.
         if let Some(request) = state.report.take() {
+            state.working = true;
             return Job::Report {
                 request,
                 shown: state.shown,
@@ -626,6 +649,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         }
         // A hover waits for a person: its preview goes before the cards of the page.
         if let Some(card) = state.preview.take() {
+            state.working = true;
             return Job::Preview {
                 card,
                 hours: state.params.hours,
@@ -633,12 +657,14 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
             };
         }
         if let Some(job) = state.searches.pop_front() {
+            state.working = true;
             return Job::Search { job };
         }
         if !state.queue.is_empty() {
             let count = state.queue.len().min(CARD_PARALLEL);
             let cards: Vec<StoreCardRef> = state.queue.drain(..count).collect();
             state.in_flight.extend(cards.iter().cloned());
+            state.working = true;
             return Job::Cards {
                 cards,
                 hours: state.params.hours,
@@ -751,6 +777,7 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                 }
             }
         }
+        lock(shared).working = false;
     }
     // The client, the parsed index and the queue go with the worker.
     drop(index);

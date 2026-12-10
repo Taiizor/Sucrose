@@ -11,6 +11,7 @@
 
 mod analytic;
 mod backup;
+mod clean;
 mod crash;
 mod cycling;
 mod data_hub;

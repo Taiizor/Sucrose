@@ -25,7 +25,7 @@ use sucrose_ipc::{
         EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
         MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome,
         RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView,
-        SystemFailureView, SystemOutcomeView, SystemResultView, UseOutcome, UseRefusal,
+        SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -6090,6 +6090,201 @@ fn system_clear_logs_keeps_the_log_of_the_running_service() {
             .iter()
             .any(|name| name.starts_with("Service.") && name != "Service.2020-01-01.log"),
         "the log of the running service stays"
+    );
+}
+
+/// Sends GetSystemSizes and returns the sizes the service answers with, skipping the other events.
+fn sizes_answer(portal: &mut PortalClient) -> SystemSizesView {
+    portal.request(&PortalRequest::GetSystemSizes);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(PortalEvent::SystemSizes(view)) = portal.next_event_any() {
+            return view;
+        }
+    }
+    panic!("no SystemSizes answer within 10 s");
+}
+
+/// Writes `bytes` bytes into `path`, the folders above it made.
+fn put_bytes(path: &std::path::Path, bytes: usize) {
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+    std::fs::write(path, vec![b'x'; bytes]).expect("a file");
+}
+
+#[test]
+fn system_clear_store_and_sizes_round_trip() {
+    const NAME: &str = "system_clear_store_and_sizes_round_trip";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({}));
+    common::wait_for_service_log(&service, "the service is starting", 10);
+    put_bytes(&service.dir.join("Cache").join("Store").join("Store.json"), 120);
+    put_bytes(
+        &service
+            .dir
+            .join("Cache")
+            .join("Store")
+            .join("Anime")
+            .join("key")
+            .join("Preview.gif"),
+        80,
+    );
+    put_bytes(&service.dir.join("Cache").join("keep.bin"), 10);
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+
+    let before = sizes_answer(&mut portal);
+
+    assert_eq!(before.store_bytes, 200);
+    assert!(
+        before.cache_bytes >= 210,
+        "the store cache is part of the cache: {before:?}"
+    );
+    assert!(before.log_bytes > 0, "the service's own log: {before:?}");
+    assert_eq!(
+        before.log_clearable_bytes, 0,
+        "the log of the running service is not clearable"
+    );
+    assert_eq!(before.library_themes, 0);
+    assert_eq!(before.library_bytes, 0);
+
+    let answer = system_answer(&mut portal, &PortalRequest::ClearStore);
+    assert_eq!(
+        answer,
+        SystemResultView {
+            action: SystemActionView::ClearStore,
+            outcome: SystemOutcomeView::Done { bytes: 200, path: None },
+        }
+    );
+    assert!(
+        service.dir.join("Cache").join("keep.bin").is_file(),
+        "the rest of the cache stays"
+    );
+    let after = sizes_answer(&mut portal);
+    assert_eq!(after.store_bytes, 0);
+    assert!(after.cache_bytes >= 10);
+
+    // A second clear frees nothing and still answers Done.
+    let again = system_answer(&mut portal, &PortalRequest::ClearStore);
+    assert_eq!(again.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    common::wait_for_service_log(&service, "store cache cleared", 10);
+}
+
+#[test]
+fn system_clear_cache_empties_the_cache_and_keeps_web_data_and_properties() {
+    const NAME: &str = "system_clear_cache_empties_the_cache_and_keeps_web_data_and_properties";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({}));
+    common::wait_for_service_log(&service, "the service is starting", 10);
+    let cache = service.dir.join("Cache");
+    put_bytes(&cache.join("Content").join("page.html"), 100);
+    put_bytes(&cache.join("y.bin"), 5);
+    put_bytes(&service.dir.join("Web").join("Cef").join("state.db"), 7);
+    put_bytes(&service.dir.join("Properties").join("ThemeA"), 3);
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+
+    let answer = system_answer(&mut portal, &PortalRequest::ClearCache);
+
+    assert_eq!(answer.action, SystemActionView::ClearCache);
+    let SystemOutcomeView::Done { bytes, path } = answer.outcome else {
+        panic!("the clear did not complete: {answer:?}");
+    };
+    assert!(bytes >= 105, "at least the two files written: {bytes}");
+    assert_eq!(path, None);
+    assert!(cache.is_dir(), "the Cache folder itself stays");
+    assert!(!cache.join("Content").exists() && !cache.join("y.bin").exists());
+    assert!(
+        service.dir.join("Web").join("Cef").join("state.db").is_file(),
+        "the web data stays"
+    );
+    assert!(
+        service.dir.join("Properties").join("ThemeA").is_file(),
+        "the working copies stay"
+    );
+
+    // A second clear (the move state of the first one is gone) frees nothing the first one left.
+    let again = system_answer(&mut portal, &PortalRequest::ClearCache);
+    assert!(
+        matches!(again.outcome, SystemOutcomeView::Done { .. }),
+        "the second clear is not Busy: {again:?}"
+    );
+    common::wait_for_service_log(&service, "cache cleared", 10);
+}
+
+#[test]
+fn system_clear_library_unselects_and_leaves_what_is_not_a_theme() {
+    const NAME: &str = "system_clear_library_unselects_and_leaves_what_is_not_a_theme";
+    if !service_runs(NAME) {
+        return;
+    }
+    // An empty scratch library: nothing goes to the recycle bin of the machine that runs the test.
+    let service = TestService::start(NAME, &json!({ "Library": { "Selected": "ghost" } }));
+    common::wait_for_service_log(&service, "the service is starting", 10);
+    let library = service.dir.join("Library");
+    put_bytes(&library.join("note.txt"), 3);
+    assert_eq!(service.settings_file()["Library"]["Selected"], json!("ghost"));
+    let (mut portal, _welcome) = PortalClient::hello(&service, None);
+
+    let (_view, answer) = whole_settings_answer(
+        &mut portal,
+        &PortalRequest::ClearLibrary,
+        SystemActionView::ClearLibrary,
+        false,
+    );
+
+    assert_eq!(answer.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+    assert_eq!(
+        service.settings_file()["Library"]["Selected"],
+        json!(""),
+        "the selection is empty"
+    );
+    assert!(library.join("note.txt").is_file(), "a loose file is not a theme");
+    common::wait_for_service_log(&service, "library cleared", 10);
+
+    // The library is not stuck in a move: another clear is answered, not Busy.
+    let again = system_answer(&mut portal, &PortalRequest::ClearLibrary);
+    assert_eq!(again.outcome, SystemOutcomeView::Done { bytes: 0, path: None });
+}
+
+/// Clear Cache with a wallpaper playing (SVC-08): the renderer is closed and awaited before the cache is emptied, the wallpaper
+/// starts again after it and the answer comes last. It plays a real wallpaper on the desktop from a scratch data folder, so it runs
+/// on purpose; nothing is deleted but the scratch folder's own cache.
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 68 runs it"]
+fn a_clear_cache_stops_the_wallpaper_and_starts_it_again() {
+    const NAME: &str = "a_clear_cache_stops_the_wallpaper_and_starts_it_again";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(NAME, &json!({ "Engine": { "Gif": "XavierLive" } }));
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Gif) {
+        skipped(NAME, "no engine plays a GIF here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    wait_for_engine_starts_on_every_slot(&service, 1);
+    let cache = service.dir.join("Cache");
+    put_bytes(&cache.join("Content").join("page.html"), 100);
+
+    let answer = system_answer(&mut portal, &PortalRequest::ClearCache);
+
+    assert_eq!(answer.action, SystemActionView::ClearCache);
+    assert!(
+        matches!(answer.outcome, SystemOutcomeView::Done { bytes, .. } if bytes >= 100),
+        "{answer:?}"
+    );
+    assert!(!cache.join("Content").exists(), "the cache is empty");
+    // The renderer that was closed for the clear is started again: a second engine start on every slot.
+    wait_for_engine_starts_on_every_slot(&service, 2);
+    let log = common::wait_for_service_log(&service, "a clear started", 10);
+    assert!(
+        log.contains("renderers=1"),
+        "the playing renderer was closed for the clear: {log}"
     );
 }
 
