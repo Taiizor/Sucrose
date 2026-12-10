@@ -1459,6 +1459,13 @@ mod tests {
             second: 1,
         };
         assert_eq!(super::backup_file_name(stamp), "Sucrose-Backup-20261209.zip");
+        // A picked path comes in the separators of the host OS.
+        let picked = std::path::Path::new("Backups").join("Sucrose-Backup-20261209.zip");
+        assert_eq!(
+            super::backup_name(&picked.to_string_lossy()),
+            "Sucrose-Backup-20261209.zip"
+        );
+        #[cfg(windows)]
         assert_eq!(
             super::backup_name("C:\\Backups\\Sucrose-Backup-20261209.zip"),
             "Sucrose-Backup-20261209.zip"
