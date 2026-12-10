@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "전체 화면 모드"
 "Service.Condition.ScreenSaver": "스크린 세이버"
 "Service.Condition.BatterySaver": "배터리 절약 모드"
+"Portal.TrayIcon.RendererNotice": "중지됨: %{monitor}에서 반복적으로 충돌했습니다"
+"Portal.TrayIcon.ServiceNotice": "Sucrose가 문제 후 다시 시작되었습니다. 알림을 읽으려면 Sucrose를 여세요."

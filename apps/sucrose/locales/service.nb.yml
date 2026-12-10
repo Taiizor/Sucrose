@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Fullskjermmode"
 "Service.Condition.ScreenSaver": "Skjermbeskytter"
 "Service.Condition.BatterySaver": "Strømsparemodus"
+"Portal.TrayIcon.RendererNotice": "Stoppet: %{monitor} krasjet gjentatte ganger"
+"Portal.TrayIcon.ServiceNotice": "Sucrose startet på nytt etter et problem. Åpne Sucrose for å lese varselet."

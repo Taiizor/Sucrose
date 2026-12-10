@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Mod Pantas Layar Penuh"
 "Service.Condition.ScreenSaver": "Pengelak Skrin"
 "Service.Condition.BatterySaver": "Penjimatan Bateri"
+"Portal.TrayIcon.RendererNotice": "Dihentikan: %{monitor} ranap berulang kali"
+"Portal.TrayIcon.ServiceNotice": "Sucrose dimulakan semula selepas masalah. Buka Sucrose untuk membaca notis."
