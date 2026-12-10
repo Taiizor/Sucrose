@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-71-PLAN.md
-last_updated: "2026-12-10T13:16:39.180Z"
+stopped_at: Completed 05-72-PLAN.md
+last_updated: "2026-12-10T13:38:52.005Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: e7ea1f94041df843464ec19fa519b0b8f95b3bdb
+state_head: 8bf3c9d86c0e2495314f4adf2fa2aa18824dccb4
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 241
+  completed_plans: 242
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 72 of 75
+Plan: 73 of 75
 Status: Ready to execute
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -297,6 +297,7 @@ Progress: [█████░░░░░] 50%
 | Phase 5 P69 | 21 min | 2 tasks | 37 files |
 | Phase 05 P70 | 17 min | 2 tasks | 7 files |
 | Phase 05 P71 | 11 min | 2 tasks | 14 files |
+| Phase 05 P72 | 15 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -670,6 +671,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-68: the clears share Fleet::library_move with the library move (ClearFlow, MoveStage::Clearing), so every Busy and exit rule of a move applies to them
 - [Phase 5]: 05-69: every clear on the System page is off until the first size measurement; Clear Library counts themes, not bytes
 - [Phase 05]: 05-70: the reason of an unusable backup is localized by mapping the six fixed service sentences to Portal.SystemSettingPage.Unusable.* keys, guarded by a source-scan test; a Settings event reloads the library with update_settings, not load
+- [Phase 05]: 05-72: ES, FR, IT keep the SI time units h, min, s (same-as-english); HI, ID, JA use their own short units
 
 ### Pending Todos
 
@@ -765,6 +767,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T13:16:23.204Z
-Stopped at: Completed 05-71-PLAN.md
+Last session: 2026-12-10T13:38:34.265Z
+Stopped at: Completed 05-72-PLAN.md
 Resume file: None
