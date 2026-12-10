@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-68-PLAN.md
-last_updated: "2026-12-10T11:44:12.521Z"
+stopped_at: Completed 05-69-PLAN.md
+last_updated: "2026-12-10T12:13:41.019Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: 56605b1e1e5f0d600661fc94d4db1ec6f46eba2f
+state_head: 5ac78f79467d17ac5d7f9efa31bcb7575005429e
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 238
+  completed_plans: 239
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (M4 — Product features) — EXECUTING
-Plan: 69 of 75
+Plan: 70 of 75
 Status: Ready to execute
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
@@ -294,6 +294,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P66 | 22 min | 2 tasks | 40 files |
 | Phase 05 P67 | 20 min | 2 tasks | 7 files |
 | Phase 05 P68 | 26 min | 2 tasks | 10 files |
+| Phase 5 P69 | 21 min | 2 tasks | 37 files |
 
 ## Accumulated Context
 
@@ -665,6 +666,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-67: restore and reset are applied on the service main loop; the system worker only reads and checks the backup (SystemReport), a restore keeps the installation ID and takes the backup's consent answer
 - [Phase 05]: 05-68: Clear Library removes the DisplayAssignments entries instead of emptying each Theme, so no monitor names a theme that is not there
 - [Phase 05]: 05-68: the clears share Fleet::library_move with the library move (ClearFlow, MoveStage::Clearing), so every Busy and exit rule of a move applies to them
+- [Phase 5]: 05-69: every clear on the System page is off until the first size measurement; Clear Library counts themes, not bytes
 
 ### Pending Todos
 
@@ -760,6 +762,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T11:43:55.095Z
-Stopped at: Completed 05-68-PLAN.md
+Last session: 2026-12-10T12:13:25.524Z
+Stopped at: Completed 05-69-PLAN.md
 Resume file: None
