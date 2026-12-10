@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 current_phase: 5
 current_phase_name: M4 — Product features
-status: executing
-stopped_at: Completed 05-74-PLAN.md
-last_updated: "2026-12-10T14:16:53.056Z"
+status: verifying
+stopped_at: Completed 05-75-PLAN.md
+last_updated: "2026-12-10T15:43:18.657Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 5 execution started
-state_head: 4d0b963f42d1f25c6738073f6b7b9f1827627001
+state_head: c2fa41c002ba6e07c4b7a6498313e5ca27974908
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 245
-  completed_plans: 244
+  completed_plans: 245
   percent: 50
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 5 (M4 — Product features) — EXECUTING
 Plan: 75 of 75
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-09 — Phase 5 execution started
 Next step: `/gsd-execute-phase 5` runs Round D (05-55..05-75, sequential). 05-75 is the ~30 min maintainer checkpoint: the Discord eye check on the installed stable Discord, the crash dialog once in the `target/crash-test` build, the service crash notice, the TR review of the new strings, and the PRIVACY_POLICY.md retention-period and deletion-procedure placeholders that the maintainer fills in. The maintainer deletes the two Round C test uploads and their records on the server (their action, not the agent's) and pushes develop-rust. Phase gates (verify-phase-goal, secure-phase, ui-review) wait for Round F (05-CONTEXT D-01). Still open from Round A: the powercfg carry-over decision (05-18 A10) and DESK-10 S1 pending (D-055, Round F's first step).
 
@@ -300,6 +300,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P72 | 15 min | 2 tasks | 14 files |
 | Phase 5 P73 | 14 min | 2 tasks | 14 files |
 | Phase 05 P74 | 14 min | 2 tasks | 15 files |
+| Phase 05 P75 | 80 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -676,6 +677,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-72: ES, FR, IT keep the SI time units h, min, s (same-as-english); HI, ID, JA use their own short units
 - [Phase 5]: 05-73: KO, MS, NB, NL, PL, PT reuse each language's own Rust-only and legacy terms (PL motyw, PT o Sucrose, NL herstellen vs opnieuw instellen); units equal to English are same-as-english
 - [Phase 05]: 05-74: Swedish tells Restore (Återställ inställningar) from Reset (Nollställ inställningar) because the legacy reset row already uses Återställ
+- [Phase 05]: 05-75: SVC-01, SVC-02, SVC-07 and LIB-05 are Complete; SVC-08 is case 2 (R7: empty Library.Location after the classic restore); SVC-05 and SVC-06 are case 2 (real-server acceptance not checked); TRAY-02 and UI-04 stay partial
 
 ### Pending Todos
 
@@ -771,6 +773,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T14:16:37.475Z
-Stopped at: Completed 05-74-PLAN.md
+Last session: 2026-12-10T15:42:59.852Z
+Stopped at: Completed 05-75-PLAN.md
 Resume file: None

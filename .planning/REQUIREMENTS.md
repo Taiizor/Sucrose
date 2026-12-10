@@ -104,7 +104,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **LIB-02**: The library is scanned with the legacy validity rules and corrupt themes are deleted
 - [x] **LIB-03**: User can sort the library by name, creation or modification date (ascending/descending) and search it
 - [x] **LIB-04**: The library is paginated with an adaptive layout (margin, max per row)
-- [ ] **LIB-05**: A theme card offers use, review, customize, add/remove from cycling, find, share, delete (with confirmation) and edit
+- [x] **LIB-05**: A theme card offers use, review, customize, add/remove from cycling, find, share, delete (with confirmation) and edit
 - [x] **LIB-06**: Theme cards show hover previews, optionally hiding details while previewing
 - [x] **LIB-07**: User can drag and drop files, `.url` files, archives and URLs onto the library
 - [x] **LIB-08**: Themes made for an incompatible version are handled as in the legacy app
@@ -146,13 +146,13 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 ### Services and integration
 
-- [ ] **SVC-01**: Wallpaper cycling with interval, random or sequential order and exclusions
-- [ ] **SVC-02**: Discord Rich Presence, also detecting Discord Canary
+- [x] **SVC-01**: Wallpaper cycling with interval, random or sequential order and exclusions
+- [x] **SVC-02**: Discord Rich Presence, also detecting Discord Canary
 - [ ] **SVC-03**: Updates with Release/PreRelease channels, auto modes and the bandwidth limit; packages are signed and verified before install; Soferity only; the legacy limit-type bug is fixed (D-019, D-020)
 - [ ] **SVC-04**: Own installer and uninstaller signed with signtool; quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
 - [ ] **SVC-05**: The crash dialog and crash reports respect the opt-out before anything is written (D-017)
 - [ ] **SVC-06**: Telemetry (online, analytic, search, download, update) keeps the legacy payload structure with per-OS identity inputs and the existing opt-outs (D-018, D-024)
-- [ ] **SVC-07**: Logs and a log bundle that excludes `Objectionable.json`
+- [x] **SVC-07**: Logs and a log bundle that excludes `Objectionable.json`
 - [ ] **SVC-08**: User can back up, restore and reset settings, and clear the cache, store, library and logs
 
 ### Formats and contracts (D-007)
@@ -292,7 +292,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | LIB-02 | Phase 3 | Complete |
 | LIB-03 | Phase 3 | Complete |
 | LIB-04 | Phase 3 | Complete |
-| LIB-05 | Phase 5 | Pending |
+| LIB-05 | Phase 5 | Complete |
 | LIB-06 | Phase 3 | Complete |
 | LIB-07 | Phase 5 | Complete |
 | LIB-08 | Phase 3 | Complete |
@@ -319,13 +319,13 @@ Which phases cover which requirements. Filled during roadmap creation.
 | TRAY-03 | Phase 3 | Complete |
 | TRAY-04 | Phase 5 | Complete |
 | TRAY-05 | Phase 3 | Complete |
-| SVC-01 | Phase 5 | Pending |
-| SVC-02 | Phase 5 | Pending |
+| SVC-01 | Phase 5 | Complete |
+| SVC-02 | Phase 5 | Complete |
 | SVC-03 | Phase 5 | Pending |
 | SVC-04 | Phase 5 | Pending |
 | SVC-05 | Phase 5 | Pending |
 | SVC-06 | Phase 5 | Pending |
-| SVC-07 | Phase 5 | Pending |
+| SVC-07 | Phase 5 | Complete |
 | SVC-08 | Phase 5 | Pending |
 | FMT-01 | Phase 3 | Complete |
 | FMT-02 | Phase 2 | Complete |
