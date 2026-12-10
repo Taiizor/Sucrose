@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Modalità Schermo Intero"
 "Service.Condition.ScreenSaver": "Salvaschermo"
 "Service.Condition.BatterySaver": "Risparmio Batteria"
+"Portal.TrayIcon.RendererNotice": "Arrestato: %{monitor} si è bloccato ripetutamente"
+"Portal.TrayIcon.ServiceNotice": "Sucrose si è riavviato dopo un problema. Apri Sucrose per leggere l'avviso."

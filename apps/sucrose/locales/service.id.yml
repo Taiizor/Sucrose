@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "Mode Layar Penuh"
 "Service.Condition.ScreenSaver": "Screen Saver"
 "Service.Condition.BatterySaver": "Penghemat Baterai"
+"Portal.TrayIcon.RendererNotice": "Dihentikan: %{monitor} mogok berulang kali"
+"Portal.TrayIcon.ServiceNotice": "Sucrose dimulai ulang setelah terjadi masalah. Buka Sucrose untuk membaca pemberitahuan."

@@ -33,3 +33,5 @@
 "Service.Condition.FullScreen": "フルスクリーン モード"
 "Service.Condition.ScreenSaver": "スクリーンセーバー"
 "Service.Condition.BatterySaver": "バッテリー節約モード"
+"Portal.TrayIcon.RendererNotice": "停止しました: %{monitor} が繰り返しクラッシュしました"
+"Portal.TrayIcon.ServiceNotice": "問題の後に Sucrose が再起動しました。Sucrose を開いて通知を確認してください。"
