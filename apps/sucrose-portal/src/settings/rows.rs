@@ -119,7 +119,7 @@ pub struct SettingRowSpec {
 /// ported or not in the table fails. The plan that lands the last row of a round moves `CURRENT_ROUND` to that round (and
 /// the pin in `setting_rows_only_the_rounds_up_to_the_current_one_are_required` with it); Round E's last row moves it to
 /// `RoundE`, and UI-04 is complete then.
-pub const CURRENT_ROUND: Owner = Owner::RoundC;
+pub const CURRENT_ROUND: Owner = Owner::RoundD;
 
 const fn row(page: Page, key: &'static str, owner: Owner, note: &'static str) -> SettingRowSpec {
     SettingRowSpec { page, key, owner, note }
@@ -959,6 +959,48 @@ mod tests {
     }
 
     #[test]
+    fn setting_rows_every_round_d_row_is_registered_by_its_page() {
+        // The Round D rows of the System page and of the Other page (05-69, 05-56 and 05-66, 05-70), by key.
+        let system = [
+            "Portal.SystemSettingPage.LogTemporary",
+            "Portal.SystemSettingPage.CacheTemporary",
+            "Portal.SystemSettingPage.StoreTemporary",
+            "Portal.SystemSettingPage.LibraryTemporary",
+            "Portal.SystemSettingPage.SettingBackup",
+            "Portal.SystemSettingPage.SettingReset",
+        ];
+        let other = [
+            "Portal.OtherSettingPage.ReportData",
+            "Portal.OtherSettingPage.StatisticsData",
+            "Portal.OtherSettingPage.InstallationId",
+            "Portal.OtherSettingPage.DiscordHook",
+            "Portal.OtherSettingPage.DiscordHook.DiscordRefresh",
+            "Portal.OtherSettingPage.DiscordHook.DiscordDelay",
+        ];
+        for (page, keys) in [(Page::System, system.as_slice()), (Page::Other, other.as_slice())] {
+            let registered = registered(page).expect("the page has a tab");
+            for key in keys {
+                let spec = SETTING_ROWS
+                    .iter()
+                    .find(|spec| spec.key == *key)
+                    .unwrap_or_else(|| panic!("{key} is not in the table"));
+                assert_eq!(spec.page, page, "{key}");
+                assert_eq!(spec.owner, Owner::RoundD, "{key}");
+                assert!(registered.contains(key), "{page:?} does not register {key}");
+            }
+            // The list is the whole Round D set of the page: a Round D row the list lacks is a row this test does not look at.
+            let in_table: Vec<&str> = SETTING_ROWS
+                .iter()
+                .filter(|spec| spec.page == page && spec.owner == Owner::RoundD)
+                .map(|spec| spec.key)
+                .collect();
+            assert_eq!(in_table, keys, "{page:?}: the Round D rows of the table");
+        }
+        // From now on a Round D row is a required one.
+        assert!(Owner::RoundD.is_built(CURRENT_ROUND));
+    }
+
+    #[test]
     fn setting_rows_a_page_registers_no_key_the_table_does_not_list() {
         let mut unknown = Vec::new();
         for page in Page::ALL {
@@ -1109,9 +1151,9 @@ mod tests {
                 "{page:?}: a tab with no row to show"
             );
         }
-        // The System page has its tab since 05-69; its rows are a later round's until the last of them lands (05-70).
+        // The System page has its tab since 05-69 and all six rows of Round D since 05-70.
         assert_eq!(Page::System.tab(), Some(super::SettingsTab::System));
-        assert!(built(Page::System).is_empty());
+        assert_eq!(built(Page::System), registered(Page::System).unwrap_or_default());
         assert_eq!(
             registered(Page::System).unwrap_or_default().len(),
             6,
@@ -1136,7 +1178,7 @@ mod tests {
         }
         assert_eq!(
             CURRENT_ROUND,
-            Owner::RoundC,
+            Owner::RoundD,
             "the plan that lands a round's last row moves CURRENT_ROUND and this pin to that round; Round E completes UI-04"
         );
     }
