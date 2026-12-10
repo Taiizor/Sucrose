@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "التشغيل باستخدام %{playing} (%{configured} غير متاح)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "تعذّر على Sucrose فتح نافذته"
+"Portal.TrayIcon.ServiceNotice": "أُعيد تشغيل Sucrose بعد حدوث مشكلة. افتح Sucrose لقراءة الإشعار."
+"Portal.TrayIcon.RendererNotice": "توقف: تعطّل متكرر (%{monitor})"
 "Service.Reason.NoMonitor": "النظام لا يُبلغ عن أي شاشة"
 "Service.Reason.NothingPlaced": "لا توجد شاشة متصلة مُعيَّنة لها خلفية"
 "Service.Reason.WallpaperRemoved": "تمت إزالة الخلفية"

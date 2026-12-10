@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "מופעל באמצעות %{playing} (%{configured} אינו זמין)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Sucrose לא הצליח לפתוח את החלון שלו"
+"Portal.TrayIcon.ServiceNotice": "Sucrose הופעל מחדש לאחר בעיה. פתח את Sucrose כדי לקרוא את ההודעה."
+"Portal.TrayIcon.RendererNotice": "נעצר: קריסה חוזרת (%{monitor})"
 "Service.Reason.NoMonitor": "מערכת ההפעלה לא מדווחת על אף מסך"
 "Service.Reason.NothingPlaced": "לאף מסך מחובר לא הוקצה טפט"
 "Service.Reason.WallpaperRemoved": "הטפט הוסר"

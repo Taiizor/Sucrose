@@ -9,6 +9,8 @@
 "Service.Tooltip.Fallback": "Přehrává %{playing} (%{configured} není dostupný)"
 "Service.Tooltip.Rule": "%{action}: %{condition}"
 "Service.Tooltip.OpenFailed": "Sucrose nemohla otevřít své okno"
+"Portal.TrayIcon.ServiceNotice": "Sucrose se po problému restartovala. Oznámení si přečtete po otevření Sucrose."
+"Portal.TrayIcon.RendererNotice": "Zastaveno: opakovaný pád (%{monitor})"
 "Service.Reason.NoMonitor": "systém nehlásí žádný monitor"
 "Service.Reason.NothingPlaced": "žádný připojený monitor nemá přiřazenou tapetu"
 "Service.Reason.WallpaperRemoved": "tapeta byla odebrána"
