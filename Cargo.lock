@@ -7634,6 +7634,7 @@ dependencies = [
  "sucrose-sysinfo",
  "sysinfo 0.40.4",
  "tracing",
+ "tracing-subscriber",
  "zip",
 ]
 

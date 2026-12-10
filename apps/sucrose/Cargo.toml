@@ -42,6 +42,7 @@ crash-test = []
 # Verification only (SVC-02): the Discord module tests serve a pipe of their own on Windows; they never touch a real discord-ipc pipe.
 [dev-dependencies]
 interprocess = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

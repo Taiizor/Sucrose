@@ -277,6 +277,35 @@ fn replace_ignoring_ascii_case(text: &str, needle: &str, with: &str) -> String {
     out
 }
 
+/// The texts of the panic Rust raises itself when an earlier panic cannot unwind any further: out of a function that cannot unwind (an
+/// `extern "system"` callback such as a window procedure, a COM, thread pool or engine callback) or out of a destructor during the
+/// unwinding (`core::panicking::panic_cannot_unwind` and `panic_in_cleanup`). Rust aborts the process right after the panic hook ran for it.
+const UNWIND_ABORT_MESSAGES: [&str; 2] = [
+    "panic in a function that cannot unwind",
+    "panic in a destructor during cleanup",
+];
+
+/// What one call of a panic hook is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicKind {
+    /// A panic of its own: logged as `panicked` and reported.
+    Crash,
+    /// Rust's abort of a panic the hook already saw, which reached a frame that cannot unwind: not a second crash.
+    UnwindAbort,
+}
+
+/// Tells a panic from Rust's abort of an earlier one. Only one of Rust's fixed abort texts after the hook already saw a panic in this
+/// process is the abort; the same text without an earlier panic (a foreign exception that reached such a frame) stays a crash, so a
+/// process never ends without its `panicked` line.
+#[must_use]
+pub fn panic_kind(message: &str, earlier_panic: bool) -> PanicKind {
+    if earlier_panic && UNWIND_ABORT_MESSAGES.contains(&message) {
+        PanicKind::UnwindAbort
+    } else {
+        PanicKind::Crash
+    }
+}
+
 /// The folder of the reports (`<data>/Cache/Report`), or `None` when the OS reports no data folder.
 #[must_use]
 pub fn report_dir() -> Option<PathBuf> {
@@ -631,5 +660,31 @@ mod tests {
         assert_eq!(scrub_home("nothing here", home), "nothing here");
         assert_eq!(scrub_home("keep C:\\Users\\Someone2", ""), "keep C:\\Users\\Someone2");
         assert_eq!(scrub_home(r"C:\Users\Someone\", r"C:\Users\Someone\"), r"~\");
+    }
+
+    #[test]
+    fn only_rusts_abort_text_after_a_panic_is_the_unwind_abort() {
+        // Rust's own texts (core::panicking::panic_cannot_unwind and panic_in_cleanup), written out so a changed list fails here.
+        for text in [
+            "panic in a function that cannot unwind",
+            "panic in a destructor during cleanup",
+        ] {
+            assert_eq!(panic_kind(text, true), PanicKind::UnwindAbort, "{text}");
+            // No panic before it: a foreign exception reached the frame, so it is the crash itself.
+            assert_eq!(panic_kind(text, false), PanicKind::Crash, "{text}");
+        }
+        // Every other panic is a crash, also a second one and one that only resembles the abort text.
+        for text in [
+            "a panic on purpose",
+            "crash test",
+            "",
+            "Panic in a function that cannot unwind",
+            "panic in a function that cannot unwind ",
+            "panic in a function that cannot",
+            "unsafe precondition(s) violated: slice::get_unchecked requires that the index is within the slice",
+        ] {
+            assert_eq!(panic_kind(text, true), PanicKind::Crash, "{text:?}");
+            assert_eq!(panic_kind(text, false), PanicKind::Crash, "{text:?}");
+        }
     }
 }

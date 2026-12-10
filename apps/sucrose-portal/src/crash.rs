@@ -10,6 +10,10 @@
 //! The hook does no `unwrap`, takes its state with `try_lock` and swallows every error of its own work: a failure to start the crash
 //! process ends in a log line, never in a second panic. It hands over once per process, so a cascade of panics opens one dialog, and the
 //! crash process installs no hook, so it cannot start another crash process.
+//!
+//! GPUI runs its tasks and window events inside window procedures, which cannot unwind: a panic there makes Rust raise a second panic of
+//! its own ("panic in a function that cannot unwind") and abort the Portal after the hook ran for it again. That second call is the end of
+//! the panic already logged ([`panic_kind`]), so it is one `INFO` line with Rust's fixed text, never a second `panicked`.
 
 use std::{
     backtrace::Backtrace,
@@ -28,7 +32,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sucrose_core::{
-    crash_report::{AppKind, CrashReport, PLACEHOLDER, exception_object, scrub_home, write_report},
+    crash_report::{
+        AppKind, CrashReport, PLACEHOLDER, PanicKind, exception_object, panic_kind, scrub_home, write_report,
+    },
     language::Language,
     settings::ThemeMode,
     version::app_version,
@@ -133,6 +139,8 @@ impl Context {
 static CONTEXT: Mutex<Context> = Mutex::new(Context::empty());
 static HOOK: Once = Once::new();
 static HANDED_OVER: AtomicBool = AtomicBool::new(false);
+/// Whether the hook already saw a panic in this process, so Rust's abort of it is told from a crash of its own.
+static PANICKED: AtomicBool = AtomicBool::new(false);
 
 /// Keeps what the crash dialog will need: called with the settings of every Welcome and every change the service reports.
 pub fn update_context(settings: &PortalSettings) {
@@ -159,14 +167,18 @@ struct PanicFacts {
     backtrace: String,
 }
 
+/// The text of a panic.
+fn message_of(info: &PanicHookInfo<'_>) -> String {
+    let payload = info.payload();
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "the panic carried no text".to_owned())
+}
+
 impl PanicFacts {
-    fn from_hook(info: &PanicHookInfo<'_>) -> Self {
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "the panic carried no text".to_owned());
+    fn from_hook(info: &PanicHookInfo<'_>, message: String) -> Self {
         let location = info
             .location()
             .map_or_else(String::new, |at| format!("{}:{}:{}", at.file(), at.line(), at.column()));
@@ -180,7 +192,13 @@ impl PanicFacts {
 
 /// The hook's work. Never panics.
 fn on_panic(info: &PanicHookInfo<'_>) {
-    let facts = PanicFacts::from_hook(info);
+    let message = message_of(info);
+    if panic_kind(&message, PANICKED.swap(true, Ordering::SeqCst)) == PanicKind::UnwindAbort {
+        // Rust's abort of the panic logged before; the Portal ends after this call. Its text is Rust's own, never a path.
+        tracing::info!(note = %message, "the panic cannot unwind further, the process ends");
+        return;
+    }
+    let facts = PanicFacts::from_hook(info, message);
     // The text of a panic can hold a path, so the log keeps the location only (the one text it repeats is the deliberate crash-test panic).
     if facts.message == CRASH_TEST_MESSAGE {
         tracing::error!(location = %facts.location, note = %CRASH_TEST_MESSAGE, "panicked");
@@ -818,5 +836,71 @@ mod tests {
         };
         assert_eq!(probe.validate(), Ok(()));
         assert_eq!(&one[14..15], "4");
+    }
+
+    const UNWIND_CHILD: &str = "SUCROSE_PORTAL_UNWIND_CHILD";
+
+    /// A callback with the C ABI, as GPUI's window procedure has: a panic cannot unwind out of it, so Rust raises a second panic of its
+    /// own and aborts the process.
+    extern "C" fn a_callback_that_panics() {
+        panic!("a panic on purpose in a callback");
+    }
+
+    /// The child half of [`a_panic_that_cannot_unwind_out_of_a_callback_is_logged_once`]: with the marker set it logs to the given file,
+    /// installs the hook as the Portal does and panics inside a callback that cannot unwind; without it (every normal run) it does nothing.
+    #[test]
+    fn child_entry_of_the_unwind_test() {
+        let Some(log) = std::env::var_os(UNWIND_CHILD) else {
+            return;
+        };
+        let file = fs::File::create(log).expect("the child log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Mutex::new(file))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("the only subscriber of the child");
+        install(true);
+        // A test binary is no Portal: no crash process is started, the hand-over counts as done.
+        HANDED_OVER.store(true, Ordering::SeqCst);
+        a_callback_that_panics();
+    }
+
+    #[test]
+    fn a_panic_that_cannot_unwind_out_of_a_callback_is_logged_once() {
+        let scratch = Scratch::new("unwind");
+        let log = scratch.0.join("child.log");
+        let exe = std::env::current_exe().expect("the test binary");
+        let output = Command::new(&exe)
+            .args([
+                "--exact",
+                "crash::tests::child_entry_of_the_unwind_test",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(UNWIND_CHILD, &log)
+            .output()
+            .expect("the child runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // The child really ended in Rust's abort of a panic that cannot unwind, as a crashed Portal does.
+        assert!(!output.status.success(), "the child aborts: {stderr}");
+        assert!(stderr.contains("panic in a function that cannot unwind"), "{stderr}");
+        let text = fs::read_to_string(&log).expect("the child log reads");
+        let panicked: Vec<&str> = text.lines().filter(|line| line.contains("panicked")).collect();
+        assert_eq!(panicked.len(), 1, "one line for one panic: {text}");
+        assert!(
+            panicked[0].contains("ERROR") && panicked[0].contains("crash.rs"),
+            "{text}"
+        );
+        assert_eq!(text.lines().filter(|line| line.contains("ERROR")).count(), 1, "{text}");
+        // Rust's own abort is one lower line that names it.
+        let abort: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("cannot unwind further"))
+            .collect();
+        assert_eq!(abort.len(), 1, "{text}");
+        assert!(
+            abort[0].contains(" INFO ") && abort[0].contains("panic in a function that cannot unwind"),
+            "{text}"
+        );
     }
 }
