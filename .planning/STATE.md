@@ -4,10 +4,10 @@ current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-75-PLAN.md
-last_updated: "2026-12-10T17:57:43.855Z"
-last_activity: 2026-12-10
-last_activity_desc: Round D UAT complete (R7 re-run passed, R9 and G1 accepted, real Soferity Online/Analytic/Exception posts accepted); next is marking SVC-05/06/08 Complete, the Linux/macOS CI fix, then Round E planning
-state_head: c2fa41c002ba6e07c4b7a6498313e5ca27974908
+last_updated: "2026-12-14T21:41:46.215Z"
+last_activity: 2026-12-15
+last_activity_desc: Quick 261210-t6p marked SVC-05 and SVC-08 Complete (05-75 addendum); SVC-06 stays Pending until the Round E Update post; next is the Linux/macOS CI fix, then Round E planning
+state_head: 78388ec3783c9070ca8cbed1a1b86312a1e2eccb
 progress:
   total_phases: 8
   completed_phases: 4
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 Phase: 5 (M4 — Product features) — EXECUTING (Rounds A–D executed; Rounds E–F not planned yet)
 Plan: 75 of 75 planned plans executed (Round D, 05-55..05-75, executed 2026-12-09/10)
-Status: Round D (services) executed. 05-75 marked SVC-01, SVC-02, SVC-07 and LIB-05 Complete. The Round D UAT (`/gsd-verify-work 5`, 2026-12-10, bc8799c2) proved the parts 05-75 left to case 2: SVC-08 R7 re-run passed on the release build (Library.Location empty after the classic restore now means the data folder's Library, 613739b0), SVC-05 R9 tray tooltip (accepted from the debug check, f5b184ca) and G1 (automated, 89f7b8ab), and the real-server acceptance of the Online, Analytic (SVC-06) and Exception (SVC-05) posts: status=200 each and found on the server by the maintainer, who deletes them. SVC-05, SVC-06 and SVC-08 are not marked Complete yet (a quick task does that, as 261208-prc did). TRAY-02 and UI-04 stay partial until Round E. PRIVACY_POLICY.md placeholders: the maintainer moved them to Round E planning (the installer shows the policy). Phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-10 - `/gsd-verify-work 5` Round D session (bc8799c2), scope "Kısa UAT (Önerilen)": tests 6-10 passed (6 R9 tooltip from the debug check, 7 G1 automated, 8 R7 re-run with the maintainer on target/uat-05d, 9-10 real Soferity posts from target/uat-05d-server, "Şimdi gönder" approval); 05-UAT.md complete, the completion predicate blocks only on the missing VERIFICATION (Round F). Before that: `/gsd-debug` for the Round D findings (613739b0, 89f7b8ab, f5b184ca)
-Next step: `/gsd-quick` to mark SVC-05, SVC-06 and SVC-08 Complete by the Round D UAT (05-75 addendum, REQUIREMENTS.md, FEATURES.md rows, as 261208-prc and 261209-n5s did); fix the Linux/macOS CI failure (`sucrose-config` tests/migrate.rs `a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried`, left 100 right 12, run of 1b642cc7) with `/gsd-debug` or `/gsd-quick`; then `/gsd-plan-phase 5` → Round E (fill the two PRIVACY_POLICY.md placeholders there, D-45). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the powercfg carry-over decision (05-18 A10), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped.
+Status: Round D (services) executed. 05-75 marked SVC-01, SVC-02, SVC-07 and LIB-05 Complete. The Round D UAT (`/gsd-verify-work 5`, 2026-12-10, bc8799c2) proved the parts 05-75 left to case 2: SVC-08 R7 re-run passed on the release build (Library.Location empty after the classic restore now means the data folder's Library, 613739b0), SVC-05 R9 tray tooltip (accepted from the debug check, f5b184ca) and G1 (automated, 89f7b8ab), and the real-server acceptance of the Online, Analytic (SVC-06) and Exception (SVC-05) posts: status=200 each and found on the server by the maintainer, who deletes them. Quick task 261210-t6p (78388ec3) marked SVC-05 and SVC-08 Complete through a 05-75 addendum (R7 by the maintainer's acceptance of the reworded oracle); SVC-06 stays Pending until the Round E Update post is proven (the maintainer's decision, 2026-12-10: the requirement names the update telemetry, which comes with the Round E updater). TRAY-02 and UI-04 stay partial until Round E. PRIVACY_POLICY.md placeholders: the maintainer moved them to Round E planning (the installer shows the policy). Phase verification waits for Round F (05-CONTEXT D-01)
+Last activity: 2026-12-15 - Completed quick task 261210-t6p: Mark SVC-05 and SVC-08 Complete by the Round D UAT; SVC-06 stays partial until the Round E Update post (78388ec3). Before that: `/gsd-verify-work 5` Round D session (bc8799c2), tests 6-10 passed
+Next step: fix the Linux/macOS CI failure (`sucrose-config` tests/migrate.rs `a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried`, left 100 right 12, seen on the run of 1b642cc7) with `/gsd-debug` or `/gsd-quick`; then `/gsd-plan-phase 5` → Round E (fill the two PRIVACY_POLICY.md placeholders there, D-45; the Update post completes SVC-06). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the powercfg carry-over decision (05-18 A10), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped.
 
 Progress: [█████░░░░░] 50%
 
@@ -765,6 +765,7 @@ Recent decisions affecting current work:
 | 261208-jwm | Clear the cargo deny failures: serde_json 1.0.157 and pin-project-lite 0.2.19 | 2026-12-08 | 42444b6a | [261208-jwm-clear-the-cargo-deny-failures-advisories](./quick/261208-jwm-clear-the-cargo-deny-failures-advisories/) |
 | 261208-prc | STOR-01, STOR-02 and STOR-03 Complete after the Round B UAT re-ran 05-33's B1, M1 and M4 (05-33 SUMMARY addendum, REQUIREMENTS, FEATURES, MEASUREMENTS) | 2026-12-08 | 6bba212b | [261208-prc-mark-stor-01-stor-02-and-stor-03-complet](./quick/261208-prc-mark-stor-01-stor-02-and-stor-03-complet/) |
 | 261209-n5s | Mark THEM-05 Complete from the Round C UAT (05-54 addendum) | 2026-12-09 | 3dd5745a | [261209-n5s-mark-them-05-complete-from-the-round-c-u](./quick/261209-n5s-mark-them-05-complete-from-the-round-c-u/) |
+| 261210-t6p | Mark SVC-05 and SVC-08 Complete by the Round D UAT; SVC-06 stays partial until the Round E Update post | 2026-12-15 | 78388ec3 | [261210-t6p-mark-svc-05-and-svc-08-complete-by-the-r](./quick/261210-t6p-mark-svc-05-and-svc-08-complete-by-the-r/) |
 
 ## Deferred Items
 
