@@ -12,7 +12,10 @@ use sucrose_core::settings::{
 };
 
 use crate::{
-    legacy::{BackgroundogSettings, EngineSettings, GeneralSettings, LegacyFile, LibrarySettings, Properties, read},
+    legacy::{
+        BackgroundogSettings, EngineSettings, GeneralSettings, LegacyFile, LibrarySettings, Properties, read_pausing,
+        retry_pause,
+    },
     model::{
         Backgroundog, Cycling, DEFAULT_DOWNLOAD_TYPE, DEFAULT_LIMIT_TYPE, DEFAULT_PING_TYPE, DEFAULT_UPLOAD_TYPE,
         DEFAULT_USER_AGENT, Engine, Hook, MAX_STORAGE_VALUE, MIN_DATE_TIME, Settings, Update,
@@ -123,9 +126,15 @@ fn raw_time(properties: &Properties, key: &str) -> String {
 /// except the documented exclusions, and `ThemeType` and `BackdropType` are mapped to the theme mode and backdrop by
 /// [`map_theme`] instead of being stored (D-21).
 pub fn migrate(legacy_setting_dir: &Path, legacy_root: &Path) -> Settings {
+    migrate_pausing(legacy_setting_dir, legacy_root, retry_pause)
+}
+
+/// [`migrate`] with the pause between two read attempts of a legacy file given by the caller, so a test can finish the C#
+/// app's write of a file inside it instead of racing a writer thread against the clock.
+fn migrate_pausing(legacy_setting_dir: &Path, legacy_root: &Path, mut pause: impl FnMut()) -> Settings {
     let loaded: Vec<(LegacyFile, Properties)> = MIGRATED_FILES
         .into_iter()
-        .map(|file| (file, read(legacy_setting_dir, file)))
+        .map(|file| (file, read_pausing(legacy_setting_dir, file, &mut pause)))
         .collect();
     let library = loaded_file(&loaded, LegacyFile::Library);
     let general = loaded_file(&loaded, LegacyFile::General);
@@ -423,12 +432,58 @@ fn migrate_update(properties: &Properties, target: &mut Update) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 
     use super::*;
+    use crate::legacy::ATTEMPTS;
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    /// Migrates a scratch `Setting` folder whose `Portal.json` is empty while the C# app writes it: the app finishes
+    /// the write in pause `rewritten_in` of the reader (1-based; `None`: never). Returns the migrated background
+    /// opacity and how many pauses the reader made.
+    fn migrate_while_the_csharp_app_writes_portal(name: &str, rewritten_in: Option<u32>) -> (u8, u32) {
+        let dir = std::env::temp_dir().join(format!("sucrose-config-migrate-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("the scratch folder can be created");
+        fs::write(dir.join("Portal.json"), "").expect("the empty file can be written");
+        let mut pauses = 0;
+        let settings = migrate_pausing(&dir, Path::new("legacy-root"), || {
+            pauses += 1;
+            if Some(pauses) == rewritten_in {
+                // The C# app's write (truncate in place, then write) ends while the reader waits.
+                fs::write(dir.join("Portal.json"), r#"{"Properties":{"BackgroundOpacity":12}}"#)
+                    .expect("the file can be rewritten");
+            }
+        });
+        let _ = fs::remove_dir_all(&dir);
+        (settings.portal.background_opacity, pauses)
+    }
+
+    #[test]
+    fn a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried() {
+        // The first read sees the empty file, the read after the first pause sees the rewritten one.
+        assert_eq!(migrate_while_the_csharp_app_writes_portal("first", Some(1)), (12, 1));
+    }
+
+    #[test]
+    fn a_file_rewritten_in_the_last_pause_is_still_read() {
+        let last = ATTEMPTS - 1;
+        assert_eq!(
+            migrate_while_the_csharp_app_writes_portal("last", Some(last)),
+            (12, last)
+        );
+    }
+
+    #[test]
+    fn a_file_that_stays_empty_is_read_every_attempt_and_gives_the_default() {
+        // Only Portal.json exists; a missing file is not retried, so every pause is one of Portal.json.
+        assert_eq!(
+            migrate_while_the_csharp_app_writes_portal("never", None),
+            (100, ATTEMPTS - 1)
+        );
     }
 
     #[test]

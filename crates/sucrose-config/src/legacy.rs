@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use sucrose_core::settings::{FullScreenAction, GpuPreference, PauseKind, ScreenArea, Stretch};
 
 /// How often a read is attempted when the C# app is writing the file at that moment.
-const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// The legacy setting files read by this build.
@@ -274,6 +274,17 @@ fn parse(bytes: &[u8]) -> Result<Properties, ReadError> {
 
 /// Reads a legacy setting file from `dir`. A missing, locked, empty or unparsable file gives empty properties and a warning.
 pub fn read(dir: &Path, file: LegacyFile) -> Properties {
+    read_pausing(dir, file, retry_pause)
+}
+
+/// The pause between two attempts of [`read`]: the time the C# app gets to finish a write.
+pub(crate) fn retry_pause() {
+    thread::sleep(RETRY_DELAY);
+}
+
+/// [`read`] with the pause between two attempts given by the caller, so a test can finish the C# app's write inside it
+/// instead of racing a writer thread against the clock.
+pub(crate) fn read_pausing(dir: &Path, file: LegacyFile, mut pause: impl FnMut()) -> Properties {
     let path = dir.join(file.file_name());
     let mut attempt = 1;
     loop {
@@ -281,7 +292,7 @@ pub fn read(dir: &Path, file: LegacyFile) -> Properties {
             Ok(properties) => return Properties::from_values(file, properties.values),
             Err(error) if error.is_transient() && attempt < ATTEMPTS => {
                 attempt += 1;
-                thread::sleep(RETRY_DELAY);
+                pause();
             }
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "legacy setting file read as defaults");

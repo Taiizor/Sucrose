@@ -6,8 +6,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
 use sucrose_config::{
@@ -349,22 +347,6 @@ fn a_missing_setting_folder_gives_every_legacy_default() {
     assert_eq!(settings.general.culture, None);
     assert_eq!(settings.portal.theme_mode, ThemeMode::System);
     assert_eq!(settings.portal.backdrop, Backdrop::None);
-}
-
-#[test]
-fn a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried() {
-    let dir = scratch("retry", &[("Portal.json", "")]);
-    let writer_dir = dir.clone();
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
-        // Written elsewhere and moved over, so a reader never sees half of it.
-        let temp = writer_dir.join("Portal.tmp");
-        fs::write(&temp, r#"{"Properties":{"BackgroundOpacity":12}}"#).expect("the temp file can be written");
-        fs::rename(&temp, writer_dir.join("Portal.json")).expect("the file can be replaced");
-    });
-    let settings = migrate(&dir, Path::new(ROOT));
-    writer.join().expect("the writer thread finishes");
-    assert_eq!(settings.portal.background_opacity, 12);
 }
 
 /// A scratch folder holding the nine migrated real fixtures under their legacy names, plus (when asked) the two
