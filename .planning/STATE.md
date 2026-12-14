@@ -4,9 +4,9 @@ current_phase: 5
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-75-PLAN.md
-last_updated: "2026-12-14T21:41:46.215Z"
+last_updated: "2026-12-14T22:11:31.711Z"
 last_activity: 2026-12-15
-last_activity_desc: Quick 261210-t6p marked SVC-05 and SVC-08 Complete (05-75 addendum); SVC-06 stays Pending until the Round E Update post; next is the Linux/macOS CI fix, then Round E planning
+last_activity_desc: SVC-05 and SVC-08 Complete (quick 261210-t6p); the flaky migrate retry test made deterministic (/gsd-debug, 46e2cde4); next is the push, then Round E planning
 state_head: 78388ec3783c9070ca8cbed1a1b86312a1e2eccb
 progress:
   total_phases: 8
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 Phase: 5 (M4 — Product features) — EXECUTING (Rounds A–D executed; Rounds E–F not planned yet)
 Plan: 75 of 75 planned plans executed (Round D, 05-55..05-75, executed 2026-12-09/10)
 Status: Round D (services) executed. 05-75 marked SVC-01, SVC-02, SVC-07 and LIB-05 Complete. The Round D UAT (`/gsd-verify-work 5`, 2026-12-10, bc8799c2) proved the parts 05-75 left to case 2: SVC-08 R7 re-run passed on the release build (Library.Location empty after the classic restore now means the data folder's Library, 613739b0), SVC-05 R9 tray tooltip (accepted from the debug check, f5b184ca) and G1 (automated, 89f7b8ab), and the real-server acceptance of the Online, Analytic (SVC-06) and Exception (SVC-05) posts: status=200 each and found on the server by the maintainer, who deletes them. Quick task 261210-t6p (78388ec3) marked SVC-05 and SVC-08 Complete through a 05-75 addendum (R7 by the maintainer's acceptance of the reworded oracle); SVC-06 stays Pending until the Round E Update post is proven (the maintainer's decision, 2026-12-10: the requirement names the update telemetry, which comes with the Round E updater). TRAY-02 and UI-04 stay partial until Round E. PRIVACY_POLICY.md placeholders: the maintainer moved them to Round E planning (the installer shows the policy). Phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-15 - Completed quick task 261210-t6p: Mark SVC-05 and SVC-08 Complete by the Round D UAT; SVC-06 stays partial until the Round E Update post (78388ec3). Before that: `/gsd-verify-work 5` Round D session (bc8799c2), tests 6-10 passed
-Next step: fix the Linux/macOS CI failure (`sucrose-config` tests/migrate.rs `a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried`, left 100 right 12, seen on the run of 1b642cc7) with `/gsd-debug` or `/gsd-quick`; then `/gsd-plan-phase 5` → Round E (fill the two PRIVACY_POLICY.md placeholders there, D-45; the Update post completes SVC-06). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the powercfg carry-over decision (05-18 A10), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped.
+Last activity: 2026-12-15 - `/gsd-debug` migrate-empty-file-retry-flaky resolved (46e2cde4, 8c7219b1): the CI failure of 1b642cc7 (ubuntu, macOS) was a race in the test (a 60 ms writer thread against the 3 x 50 ms empty-file retry); the test moved to `migrate::tests` in crates/sucrose-config/src/migrate.rs and finishes the write inside the reader's first pause through a crate-private seam, the product retry is unchanged; reproduced 2/200 on one loaded core before, 200/200 after. Before that: quick task 261210-t6p marked SVC-05 and SVC-08 Complete (78388ec3); SVC-06 stays Pending until the Round E Update post
+Next step: the maintainer pushes develop-rust (ahead of origin; the last Rust CI run, 42c46ad7, was green on all 8 jobs), then `/gsd-plan-phase 5` → Round E (fill the two PRIVACY_POLICY.md placeholders there, D-45; the Update post completes SVC-06). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the powercfg carry-over decision (05-18 A10), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped.
 
 Progress: [█████░░░░░] 50%
 
