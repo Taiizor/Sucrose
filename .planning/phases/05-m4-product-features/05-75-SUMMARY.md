@@ -8,7 +8,7 @@ requires:
     provides: "Round D plans 05-55..05-74 (consent and installation ID, telemetry, crash reports, crash dialog, notices, cycling, Discord, log bundle, backup, restore, reset, clears, System page, 24 machine translations)"
 provides:
   - "The Round D check: machine proofs U0..U4 on the release build of HEAD a07dc6a5 (129 exact test names present), the measurements M1..M3, the maintainer's run (R1..R9, TR, PP) and the log checks G1..G8"
-  - "Four requirements marked Complete by the Complete rule: SVC-01, SVC-02, SVC-07, LIB-05. SVC-08 is case 2 (a measured FAIL in R7), SVC-05 and SVC-06 are case 2 (real-server acceptance not checked, maintainer 2026-12-09), TRAY-02 and UI-04 stay partial for Round E"
+  - "Four requirements marked Complete by the Complete rule: SVC-01, SVC-02, SVC-07, LIB-05. SVC-08 is case 2 (a measured FAIL in R7), SVC-05 and SVC-06 are case 2 (real-server acceptance not checked, maintainer 2026-12-09), TRAY-02 and UI-04 stay partial for Round E (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)"
   - "Round D rows and a reading paragraph in docs/MEASUREMENTS.md; the FEATURES statuses of the Round D rows; the Portal Turkish review marks cleared (D-22); the privacy policy placeholders deferred (D-45)"
   - "Findings: Rust CI red on Linux and macOS since 05-70, the SVC-08 library location, the R9 tray tooltip, the double panic of a crash, the R4 and G4 runbook pattern error"
 affects: [gsd-verify-work, gsd-debug, phase-5-verification, round-e-planning]
@@ -30,12 +30,13 @@ key-files:
     - docs/FEATURES.md
     - apps/sucrose-portal/translation-review.yml
 key-decisions:
-  - "SVC-01, SVC-02, SVC-07 and LIB-05 are Complete (case 1); SVC-08 is case 2 because the R7 check measured a FAIL (Library.Location empty after the classic restore); SVC-05 and SVC-06 are case 2 for the real-server part, SVC-05 also for the R9 tooltip step answered 'sorun var'"
+  - "SVC-01, SVC-02, SVC-07 and LIB-05 are Complete (case 1); SVC-08 is case 2 because the R7 check measured a FAIL (Library.Location empty after the classic restore); SVC-05 and SVC-06 are case 2 for the real-server part, SVC-05 also for the R9 tooltip step answered 'sorun var' (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)"
   - "R4 and G4 count as passed by the log (connected pipe=0, presence sent, presence cleared, module off name=discord) because the plan's expected line 'discord disconnected' is written only on a pipe error; the runbook pattern error is recorded as a deviation"
   - "G1 (panicked only for the crash-test panic, no ERROR line) measured a FAIL: the crash-test panic is logged twice, the second one is the abort of a panic that cannot unwind inside a GPUI callback; it is a finding and a FAIL of the cell, which only touches SVC-05 (already case 2)"
   - "TR: the Portal Turkish review marks are cleared (452 keys) after 'Türkçe tamam'; the service Turkish marks stay, because the two tray notice keys were not seen on screen (the R9 tooltip problem)"
   - "PP deferred ('sonra'): both privacy placeholders stay in .github/PRIVACY_POLICY.md (D-45)"
-requirements-completed: [SVC-01, SVC-02, SVC-07, LIB-05]
+  - "Addendum (2026-12-10, SVC-05 and SVC-08): the Round D UAT (05-UAT.md tests 6-10, bc8799c2, release build of f5b184ca) re-checked R9 (test 6, the debug session's on-screen check accepted by the maintainer), G1 (test 7, automated), R7 (test 8, the oracle accepted by the maintainer: Library.Location empty means the data folder's Library since 613739b0) and the real-server Exception post (test 10, status=200); with the other cells cited as passed from this plan's run, SVC-05 and SVC-08 are Complete by the rule (case 1); SVC-06 stays out until the Round E Update post (the maintainer's decision), its Online and Analytic posts accepted by the real server in test 9"
+requirements-completed: [SVC-01, SVC-02, SVC-07, LIB-05, SVC-05, SVC-08]
 duration: about 80 min wall (stamp 14:22:20Z to 15:41Z; the maintainer's run T0 15:17:06Z to the stop 15:35:12Z was driven by the orchestrator)
 completed: 2026-12-10
 status: complete
@@ -98,7 +99,7 @@ coverage:
 
 # Phase 05 Plan 75: Round D checkpoint Summary
 
-**Round D is proven on one release build of HEAD a07dc6a5: 3879 workspace tests and all 129 named proofs passed, the maintainer ran cycling, Discord, the log bundle, the clears, backup, reset, both restores, the crash dialog and the service notice with nothing sent to Soferity (no status=200 write line), four requirements are Complete (SVC-01, SVC-02, SVC-07, LIB-05) and five findings go to /gsd-verify-work: the Linux and macOS CI failure since 05-70, the empty library location after a classic restore, the missing tray notice line, the doubly logged crash panic and the R4 runbook pattern.**
+**Round D is proven on one release build of HEAD a07dc6a5: 3879 workspace tests and all 129 named proofs passed, the maintainer ran cycling, Discord, the log bundle, the clears, backup, reset, both restores, the crash dialog and the service notice with nothing sent to Soferity (no status=200 write line), four requirements are Complete (SVC-01, SVC-02, SVC-07, LIB-05) and five findings go to /gsd-verify-work: the Linux and macOS CI failure since 05-70, the empty library location after a classic restore, the missing tray notice line, the doubly logged crash panic and the R4 runbook pattern.** (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)
 
 ## Performance
 
@@ -169,10 +170,10 @@ Round D replies were recorded by the orchestrator; the "bitti" answer is not in 
 |---|---|
 | SVC-01: interval, order, exclusions, several monitors (D-20), the clock under a rule (D-21), the dialog | U1 names all ok; R3 passed, G3 passed. D-20 on two monitors and D-21 rest on U1 model tests (backstop) |
 | SVC-02: presence as legacy, Canary and reconnects | U1 names all ok; R4 and G4 passed by the log, the fixed pattern was wrong (Deviations). Canary rests on the fake-pipe test |
-| SVC-05: nothing before the answer, the dialog, notices, Exception post | U1 names all ok; R8 passed; R9 the log passed but the maintainer reported no tray tooltip notice; G1 failed; G2 and G8 passed. The real-server acceptance is not checked (case 2) |
-| SVC-06: consent, installation ID, payloads | U1 names all ok; R1, R2 passed; G2 passed. The real-server acceptance is not checked (case 2) |
+| SVC-05: nothing before the answer, the dialog, notices, Exception post | U1 names all ok; R8 passed; R9 the log passed but the maintainer reported no tray tooltip notice; G1 failed; G2 and G8 passed. The real-server acceptance is not checked (case 2) (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below) |
+| SVC-06: consent, installation ID, payloads | U1 names all ok; R1, R2 passed; G2 passed. The real-server acceptance is not checked (case 2) (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below) |
 | SVC-07: logs, bundle, Clear Logs | U1 names all ok; R5 and G5 passed; Clear Logs rests on U1 (machine only) |
-| SVC-08: back up, restore, reset, clears | U1 names all ok; R6, G6, G7 passed; **R7 FAIL: Library.Location empty after the classic restore** |
+| SVC-08: back up, restore, reset, clears | U1 names all ok; R6, G6, G7 passed; **R7 FAIL: Library.Location empty after the classic restore** (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below) |
 | LIB-05: Add to Cycle, Remove from Cycle | U1 names all ok; R3 passed |
 | TRAY-02 (partial), UI-04 (partial) | U1 ok, R3 and R5 / R2, R6, R7 recorded, never marked |
 | D-22 Turkish review | "Türkçe tamam": Portal marks cleared |
@@ -181,9 +182,9 @@ Round D replies were recorded by the orchestrator; the "bitti" answer is not in 
 ## Marks by the Complete rule
 
 - **Complete (case 1):** SVC-01, SVC-02, SVC-07, LIB-05 (listed in `requirements-completed`).
-- **SVC-08 (case 2):** the run finished, but a proof measured a FAIL: R7 "Library.Location is the scratch library", after the classic restore the location was empty. Left out of `requirements-completed`, `status: complete` (the run finished), flagged for /gsd-verify-work.
-- **SVC-05 (case 2):** real-server acceptance of the Exception post not checked (maintainer, 2026-12-09); also the R9 step ended "sorun var" and G1 measured a FAIL. Left out; flagged.
-- **SVC-06 (case 2):** real-server acceptance of the Online and Analytic payloads not checked (maintainer, 2026-12-09); every other proof passed. Left out; flagged.
+- **SVC-08 (case 2):** the run finished, but a proof measured a FAIL: R7 "Library.Location is the scratch library", after the classic restore the location was empty. Left out of `requirements-completed`, `status: complete` (the run finished), flagged for /gsd-verify-work. (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)
+- **SVC-05 (case 2):** real-server acceptance of the Exception post not checked (maintainer, 2026-12-09); also the R9 step ended "sorun var" and G1 measured a FAIL. Left out; flagged. (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)
+- **SVC-06 (case 2):** real-server acceptance of the Online and Analytic payloads not checked (maintainer, 2026-12-09); every other proof passed. Left out; flagged. (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)
 - **TRAY-02, UI-04:** partial, never marked in Round D (Round E).
 
 ## Task Commits
@@ -249,7 +250,7 @@ New in this plan (the maintainer decides; none is fixed here):
 4. **CI:** Rust CI on develop-rust is red on Linux, Linux-arm and macOS since 05-70 (`system_the_backup_is_offered_as_sucrose_backup_with_the_date`, `backup_name` splits only on the host separator); Windows green. The orchestrator fixes it after this plan.
 5. **R4/G4 runbook pattern** (deviation 7) and the plan's G2, R7 patterns are plan-text defects, not product defects.
 6. **PP:** both privacy placeholders remain (D-45).
-7. **SVC-05 and SVC-06** need the real-server acceptance of the Exception, Online and Analytic payloads at a later /gsd-verify-work.
+7. **SVC-05 and SVC-06** need the real-server acceptance of the Exception, Online and Analytic payloads at a later /gsd-verify-work. (history; SVC-05 and SVC-08 are Complete and SVC-06 stays open after the addendum of 2026-12-10 below)
 
 Carried from Round D plans (the orchestrator's list):
 
@@ -284,6 +285,72 @@ None - no external service configuration required.
 
 Round E (installer, updater, SVC-03, SVC-04, TRAY-02 and UI-04 completion) can start after the CI fix. Not run here: macOS and Linux apps, two monitors (D-20), the real Soferity acceptance, Clear Cache and Clear Logs from the page on a real service, the crash dialog at 150 % scaling and on mixed DPI, Arabic and Hebrew on screen.
 
+## Addendum 2026-12-10 — SVC-05 and SVC-08 after the Round D UAT
+
+/gsd-verify-work 5 on 2026-12-10, the Round D session (05-UAT.md Notes; scope the maintainer's choice "Kısa UAT (Önerilen)" = "Short UAT (Recommended)": only the Round D parts 05-75 left open and the 2026-12-10 debug batch), ran tests 6-10 on the release build of HEAD 42c46ad7 (code at f5b184ca); 05-UAT.md records `result: pass` for all five (committed in bc8799c2). This addendum records those results and the maintainer's decisions of that session, and marks SVC-05 and SVC-08 by the Complete rule; it was written in quick task 261210-t6p, docs only: no code changed, no app ran, and the agent sent no request to the server.
+
+### The Round D UAT evidence
+
+| Test | 05-75 cell | Result | Evidence |
+|---|---|---|---|
+| 6 | SVC-05 R9 (tray tooltip notice line) | pass | Debug session tray-tooltip-notice-missing (fix f5b184ca): the maintainer's on-screen check on the release build of f5b184ca with the Turkish UI answered "tamam" (ok); the tooltip showed the notice line before Bildirimi Kapat (Dismiss Notice) and not after it, and `notice dismissed` was logged. Taken as this test's result by decision 1. Target test `the_r9_tooltip_in_turkish_carries_the_service_notice`. |
+| 7 | SVC-05 G1 (a crash panic is logged once) | pass | Debug session gpui-panic-logged-twice (fix 89f7b8ab): its three tests, the revert-and-reconfirm run and its real run of the crash-test Portal (one ERROR `panicked` with note=crash test, one INFO abort line, one crash process, the dialog). Recorded as automated by decision 1. |
+| 8 | SVC-08 R7 (restore from a classic backup folder) | pass | "Geçti" = "Passed" at 2026-12-10T17:54Z. Service log of the r7 run: `settings restored source="folder"` at 17:53:43.263862Z, then `selected theme theme="gif-anim"` at 17:53:43.265431Z and `the wallpapers restart on the new settings renderers=1` at 17:53:43.265515Z. Library.Location empty after the restore (the data folder's Library since 613739b0, debug session classic-restore-library-empty); the Library page showed only the three test themes; Discord off; consent answered with both switches off; no post line. One check line failed on its own pattern (it expected "wallpaper placed", which the code writes only at the first placement); 05-UAT.md counts it as passed on the restart and Assign evidence. |
+| 9 | SVC-06 (real-server Online and Analytic posts) | pass | The release service alone on scratch data, consent answered, both data switches on: `online post status=200` at 17:55:08.812099Z and `analytic post status=200` at 17:55:09.798000Z, one each, no other post line. "Üçü de sunucuda" = "All three are on the server" at 2026-12-10T17:56Z. |
+| 10 | SVC-05 (real-server Exception post) | pass | Same run: `crash report switch reporting=on`, `exception post status=200` at 17:55:09.914212Z, `crash report deleted reason=sent` at 17:55:09.914449Z; Cache/Report empty afterwards; the maintainer found the record (UserName "-", the crash-test panic) on the server. |
+
+No file under apps, crates, xtask, Cargo.toml or Cargo.lock changed between f5b184ca and bc8799c2.
+
+### The maintainer's decisions (2026-12-10, AskUserQuestion)
+
+- "Kısa UAT (Önerilen)" = "Short UAT (Recommended)" at 2026-12-10T17:42Z: only the Round D parts 05-75 left open; test 6 (R9 tray tooltip) takes the debug session's on-screen "tamam" as its result, and test 7 (G1) is recorded as automated from the debug session's tests and its real crash-test run.
+- "Şimdi gönder (Önerilen)" = "Send now (Recommended)" at 2026-12-10T17:42Z: the D-03 approval of the real Soferity writes of tests 9 and 10.
+- "Round E'ye kadar kısmi (Önerilen)" = "Partial until Round E (Recommended)" at 2026-12-10T18:00Z: SVC-06 is not marked Complete; it completes when the Round E Update post is proven.
+- "Kabul ediyorum (Önerilen)" = "I accept (Recommended)" at 2026-12-10T18:01Z: the maintainer accepts as the proof of the 05-75 R7 cell "Library.Location is the scratch library" that after the classic restore Library.Location is EMPTY, which since 613739b0 means the data folder's Library (the C# Library.cs default), with the service finding gif-anim in the scratch library (Service log `selected theme theme="gif-anim"`, logged by plan_for only after check_selected found the theme) and the Library page showing only the three test themes. This is the maintainer's acceptance of the reworded oracle, not a silent rewording.
+
+### Cells for SVC-05 and SVC-08
+
+| Requirement | Cell | Part | 05-75 outcome | Latest outcome | Source |
+|---|---|---|---|---|---|
+| SVC-05 | U1 | every part | passed | passed (05-75) | 05-75 Task 1 U1 on the release build of a07dc6a5 (`cargo xtask ci` 3879 passed, the 129 named proofs ok) |
+| SVC-05 | R8 | the crash dialog | passed | passed (05-75) | "tamam": the dialog with the reporting line, one report saved, the send failed locally |
+| SVC-05 | R9 | the service notice | FAIL | passed (05-UAT.md test 6) | 05-75 "sorun var" (no notice line in the tray tooltip), fixed in f5b184ca, test 6 by decision 1 |
+| SVC-05 | G1 | the crash dialog (one panic, one log line) | FAIL | passed (05-UAT.md test 7) | 05-75 two ERROR panicked lines, fixed in 89f7b8ab, test 7 by decision 1 |
+| SVC-05 | G2 | nothing before the answer | passed | passed (05-75) | no status=200 write line in the 05-75 run |
+| SVC-05 | G8 | the crash dialog and the notices | passed | passed (05-75) | crash report saved, crash dialog shown reporting=on, service notice pending |
+| SVC-05 | real-server Exception post | the Exception post | not checked | passed (05-UAT.md test 10) | not checked in 05-75 (maintainer, 2026-12-09); test 10 status=200 with decision 2 |
+| SVC-08 | U1 | every part | passed | passed (05-75) | 05-75 Task 1 U1 on the release build of a07dc6a5 (`cargo xtask ci` 3879 passed, the 129 named proofs ok) |
+| SVC-08 | R6 | the clears | passed | passed (05-75) | "tamam": store cache cleared, library cleared themes=3 failed=0 |
+| SVC-08 | R7 | back up, restore, reset | FAIL | passed (05-UAT.md test 8) | 05-75 FAIL (Library.Location empty after the classic restore), fixed in 613739b0, test 8 with decision 4 |
+| SVC-08 | G6 | back up, restore, reset | passed | passed (05-75) | settings backed up, settings reset, both settings restored lines |
+| SVC-08 | G7 | the clears | passed | passed (05-75) | store cache cleared, library cleared |
+
+The cells are the SVC-05 and SVC-08 rows of the 05-75-PLAN.md step map, plus G1 (05-75-PLAN.md line 92 makes a G-check FAIL a FAIL of its requirement's cell, and 05-75 counted G1 against SVC-05) and the real-server Exception post (the parts row "SVC-05: real-server acceptance of the Exception post").
+
+### How SVC-05 and SVC-08 are Complete
+
+The shared Complete rule, verbatim: "(1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`"
+
+05-75 left SVC-08 under case 2 for the measured R7 FAIL and SVC-05 under case 2 for the unchecked real-server Exception post, the R9 answer "sorun var" and the G1 FAIL. Every cell of the table above now has a passed latest outcome (four re-checked in the Round D UAT, eight cited as passed from 05-75), so case (1) holds and both are listed in `requirements-completed` (now SVC-01, SVC-02, SVC-07, LIB-05, SVC-05, SVC-08). The authority for each re-check is named: R9 and G1 by the maintainer's scope choice (decision 1), whose option text said so; the real-server Exception post by the run the maintainer approved (decision 2) and their answer "Üçü de sunucuda"; R7 by the maintainer's acceptance of the reworded oracle (decision 4). The 05-75 R7 text "Library.Location equal to the scratch library" is not reworded by this addendum: the maintainer accepted an empty location, which since 613739b0 resolves to the scratch Library under SUCROSE_DATA_DIR, as its proof. The measured 05-75 FAILs of R7, R9 and G1 stay recorded in the replies table, the log checks and the coverage entries D5 and D6.
+
+### SVC-06 stays partial
+
+- Its 05-75 cells U1, R1, R2 and G2 passed.
+- The real-server Online and Analytic posts passed in test 9.
+- The Download and Search posts reached the real server in Round B (05-33: `download post sent status=200`, `search post sent status=200`).
+- The requirement names "update", and the Update post of the legacy updater (src/Update/Sucrose.Update/View/MainWindow.xaml.cs line 378, the Telemetry/Update route with AppVersion and UpdateAutoType) is not in the Rust app yet; it comes with the Round E updater.
+- By decision 3 SVC-06 stays out of `requirements-completed` and Pending in REQUIREMENTS.md, and completes when the Round E Update post is proven.
+
+### The server records
+
+The maintainer deletes the records of tests 9 and 10 on the server (their action, as 05-UAT.md records); the agent made no request to the server.
+
+### History
+
+Ten lines of this file carry a history pointer to this addendum: the provides item that begins "Four requirements marked Complete", the key decision that begins "SVC-01, SVC-02, SVC-07 and LIB-05 are Complete", the bold summary line that begins "Round D is proven on one release build", the parts rows SVC-05, SVC-06 and SVC-08, the three marks bullets for SVC-08, SVC-05 and SVC-06, and open finding 7. The replies rows R7 and R9, the G1 log-check row, the open findings 1-3 and the coverage entries D5 and D6 stay as written.
+
+The three committed files of this change are LF (D-051), and docs/FEATURES.md keeps its missing final newline.
+
 ---
 *Phase: 05-m4-product-features*
 *Completed: 2026-12-10*
@@ -291,3 +358,5 @@ Round E (installer, updater, SVC-03, SVC-04, TRAY-02 and UI-04 completion) can s
 ## Self-Check: PASSED
 
 Found: docs/MEASUREMENTS.md, docs/FEATURES.md, apps/sucrose-portal/translation-review.yml, the run record, U1-names.txt, round-d.log, round-d-m3-library.json; commit c2fa41c0 is an ancestor of HEAD.
+
+Addendum (2026-12-10, SVC-05 and SVC-08) checked: the r7 log has one settings restored line (source folder, 17:53:43.263862Z), then the gif-anim selected-theme line and the restart of the wallpapers, with no ERROR or post line; the server log has exactly three post lines (online, analytic, exception), each status=200, then the report deleted with reason sent, and no 4xx, 5xx or ERROR; 05-UAT.md tests 6-10 read result: pass in bc8799c2; bc8799c2, 613739b0, 89f7b8ab and f5b184ca are ancestors of HEAD and no code changed between f5b184ca and bc8799c2; the cells table equals the step map plus G1 and the real-server Exception post; quick 261210-t6p, docs only.
