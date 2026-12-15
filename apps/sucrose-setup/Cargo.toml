@@ -22,6 +22,9 @@ sucrose-update = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [dev-dependencies]
 gpui = { workspace = true }
 

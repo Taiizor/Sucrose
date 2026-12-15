@@ -35,6 +35,9 @@ pseudo-locale = []
 # target/crash-test. The variable is not an app flag.
 crash-test = []
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [dev-dependencies]
 gpui = { workspace = true }
 tracing-subscriber = { workspace = true }

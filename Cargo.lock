@@ -7669,6 +7669,7 @@ dependencies = [
 name = "sucrose-elevate"
 version = "26.11.22+1"
 dependencies = [
+ "embed-resource",
  "sucrose-platform",
 ]
 
@@ -7847,6 +7848,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "crossbeam-channel",
+ "embed-resource",
  "gpui-kit",
  "gpui-pre",
  "image",
@@ -7870,6 +7872,7 @@ version = "26.11.22+1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "gpui-pre",
  "rust-i18n",
