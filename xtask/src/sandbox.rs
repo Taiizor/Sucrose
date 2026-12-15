@@ -238,13 +238,25 @@ const PIN_CALL: &str = r#"call "%~dp0pin.cmd""#;
 const WRITE_JSON: &str =
     "[IO.File]::WriteAllText($f, ($j | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding $false))";
 
-/// `pin.cmd`'s C# half: the four keys of the C# files that would send something to the real service, set to false.
-fn csharp_pin_code() -> String {
+/// Sets keys of the C# `Setting\<File>.json` files, which hold their values below a `Properties` object (docs/legacy/formats.md 1.1: a file
+/// without it is reset to `{"Properties":{}}`, so keys at the root would pin nothing). `entries` is a PowerShell list of
+/// `@('File.json','Key',value)`; a list of one entry starts with a comma (`,@(...)`), or PowerShell flattens it. Every other
+/// key of a file stays.
+fn csharp_set_code(entries: &str) -> String {
     format!(
         "$d=Join-Path $env:APPDATA 'Sucrose\\Setting'; New-Item -ItemType Directory -Force -Path $d | Out-Null; \
-         foreach($e in @(@('General.json','TelemetryData'),@('General.json','ExceptionData'),@('Hook.json','DiscordConnect'),@('Update.json','Auto'))){{ \
-         $f=Join-Path $d $e[0]; $j=$null; if(Test-Path $f){{ $j=Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json }}; \
-         if(-not $j){{ $j=[pscustomobject]@{{}} }}; $j | Add-Member -NotePropertyName $e[1] -NotePropertyValue $false -Force; {WRITE_JSON} }}"
+         foreach($e in @({entries})){{ \
+         $f=Join-Path $d $e[0]; $j=$null; if(Test-Path $f){{ try {{ $j=Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json }} catch {{ }} }}; \
+         if(-not $j){{ $j=[pscustomobject]@{{}} }}; \
+         if(-not $j.Properties){{ $j | Add-Member -NotePropertyName Properties -NotePropertyValue ([pscustomobject]@{{}}) -Force }}; \
+         $j.Properties | Add-Member -NotePropertyName $e[1] -NotePropertyValue $e[2] -Force; {WRITE_JSON} }}"
+    )
+}
+
+/// `pin.cmd`'s C# half: the four keys of the C# files that would send something to the real service, set to false.
+fn csharp_pin_code() -> String {
+    csharp_set_code(
+        "@('General.json','TelemetryData',$false),@('General.json','ExceptionData',$false),@('Hook.json','DiscordConnect',$false),@('Update.json','Auto',$false)",
     )
 }
 
@@ -425,10 +437,7 @@ fn steps(names: &Names) -> Vec<(String, String)> {
          $e=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
          Register-ScheduledTask -TaskPath '\\Sucrose\\' -TaskName 'Autorun for Sucrose' -Action $x -Trigger $t -Settings $e -Description 'Sucrose Wallpaper Engine' -Force *> 'C:\\Out\\@N@\\task-create.txt'",
     ));
-    s.line(ps(&format!(
-        "$f=Join-Path $env:APPDATA 'Sucrose\\Setting\\General.json'; $j=$null; if(Test-Path $f){{ $j=Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json }}; \
-         if(-not $j){{ $j=[pscustomobject]@{{}} }}; $j | Add-Member -NotePropertyName RunStartup -NotePropertyValue 3 -Force; {WRITE_JSON}"
-    )));
+    s.line(ps(&csharp_set_code(",@('General.json','RunStartup',3)")));
     s.line(ps(
         "if(-not (Get-Process -Name 'Sucrose.Launcher' -ErrorAction SilentlyContinue)){ Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Sucrose\\Sucrose.Launcher\\Sucrose.Launcher.exe') }",
     ));
@@ -1024,7 +1033,10 @@ mod tests {
         assert!(first.contains("New-ScheduledTaskTrigger -AtLogOn -User"));
         assert!(first.contains("-ExecutionTimeLimit ([TimeSpan]::Zero)"));
         assert!(first.contains("Sucrose.Launcher.exe"));
-        assert!(first.contains("RunStartup -NotePropertyValue 3"));
+        assert!(
+            first.contains(",@('General.json','RunStartup',3)"),
+            "RunStartup 3 below Properties"
+        );
     }
 
     #[test]
@@ -1081,7 +1093,14 @@ mod tests {
         ] {
             assert!(pin.contains(key), "{key}");
         }
-        assert!(pin.contains("NotePropertyValue $false"));
+        assert!(
+            pin.contains("$j.Properties | Add-Member -NotePropertyName $e[1] -NotePropertyValue $e[2]"),
+            "the C# keys are set below Properties, where the C# app and the migration read them: {pin}"
+        );
+        assert!(
+            pin.contains("if(-not $j.Properties){ $j | Add-Member -NotePropertyName Properties"),
+            "a file without Properties gets one"
+        );
         assert!(
             !pin.contains("ConsentAnswered"),
             "pin.cmd leaves the consent answer alone"
