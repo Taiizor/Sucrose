@@ -324,6 +324,11 @@ pub(crate) fn remove_gpu_preferences_under(prefix: &Path) -> Result<Vec<String>,
     super::gpu::remove_preferences_under(&prefix.to_string_lossy())
 }
 
+pub(crate) fn machine_entries(service_exe: &Path) -> Result<crate::install::MachineEntries, PlatformError> {
+    let _ = service_exe;
+    Ok(crate::install::MachineEntries::default())
+}
+
 pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
     autostart::remove_legacy_run_value()
 }
@@ -525,6 +530,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(!file.exists(), "the file is gone within 10 s");
+    }
+
+    #[test]
+    fn machine_entries_are_read_without_a_token_for_a_scratch_service() {
+        let scratch = Scratch::new("90-machine");
+        let service = scratch.0.join("App").join("sucrose.exe");
+
+        let entries =
+            crate::install::machine_entries(&service).expect("the machine entries are read (HKLM, read only)");
+
+        assert!(
+            !entries.userinit_token,
+            "no Userinit value holds a path inside a scratch folder"
+        );
     }
 
     #[test]

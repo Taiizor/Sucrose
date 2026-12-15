@@ -324,6 +324,43 @@ pub fn legacy_scheduler_task_exists() -> Result<bool, PlatformError> {
     sys::legacy_scheduler_task_exists()
 }
 
+/// The machine-wide entries of Sucrose (HKLM) that an uninstall has to remove, read without elevation (05-90): which of them exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MachineEntries {
+    /// Sucrose's own token (`App\sucrose.exe`) is in the Winlogon `Userinit` value.
+    pub userinit_token: bool,
+    /// Sucrose recorded a power override it wrote (`HKLM\Software\Sucrose\PowerOverride`).
+    pub power_overrides: bool,
+    /// The saved Userinit value exists (`HKLM\Software\Sucrose\UserinitBackup`).
+    pub userinit_backup: bool,
+}
+
+impl MachineEntries {
+    /// Whether any entry exists, so the elevated step has something to remove.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.userinit_token || self.power_overrides || self.userinit_backup
+    }
+}
+
+/// Which machine-wide entries of Sucrose exist for the service program `service_exe` (`<root>\App\sucrose.exe`): the token it would
+/// have in the Userinit value, the recorded power overrides and the Userinit backup key. Reads only and needs no elevation, so the
+/// uninstaller asks for the prompt only when an entry is there.
+///
+/// # Errors
+/// A registry read failed (whether an entry is there is then not known); [`PlatformError::Unsupported`] off Windows.
+pub fn machine_entries(service_exe: &Path) -> Result<MachineEntries, PlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::machine_entries(service_exe)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = service_exe;
+        Err(PlatformError::Unsupported("installing"))
+    }
+}
+
 /// Deletes the file `path` about three seconds from now, after this process has ended (the uninstaller's temporary copy): a
 /// hidden `cmd.exe` of the system folder waits and runs one `del` of the one quoted path; no script file is written.
 ///
@@ -474,6 +511,27 @@ mod tests {
             text(&entries, "URLUpdateInfo").as_deref(),
             Some("https://github.com/Taiizor/Sucrose")
         );
+    }
+
+    #[test]
+    fn machine_entries_any_is_true_for_each_one_alone() {
+        assert!(!MachineEntries::default().any());
+        for entries in [
+            MachineEntries {
+                userinit_token: true,
+                ..MachineEntries::default()
+            },
+            MachineEntries {
+                power_overrides: true,
+                ..MachineEntries::default()
+            },
+            MachineEntries {
+                userinit_backup: true,
+                ..MachineEntries::default()
+            },
+        ] {
+            assert!(entries.any(), "{entries:?}");
+        }
     }
 
     #[test]

@@ -16,6 +16,10 @@ pub struct Args {
     pub update: bool,
     /// Open the window without taking the focus (`--no-focus`).
     pub no_focus: bool,
+    /// Uninstall instead of install (`--uninstall`, the target of the Uninstall entry's strings; with `-s` the quiet form).
+    pub uninstall: bool,
+    /// The uninstall runs from the temporary copy the first run made (`--relaunched`).
+    pub relaunched: bool,
 }
 
 /// A command line the setup does not understand.
@@ -59,8 +63,7 @@ mod tests {
                 parsed(&[flag]).expect(flag),
                 Args {
                     silent: true,
-                    update: false,
-                    no_focus: false
+                    ..Args::default()
                 },
                 "{flag}"
             );
@@ -70,23 +73,21 @@ mod tests {
             Args {
                 silent: true,
                 update: true,
-                no_focus: false
+                ..Args::default()
             }
         );
         assert_eq!(
             parsed(&["--update"]).expect("update"),
             Args {
-                silent: false,
                 update: true,
-                no_focus: false
+                ..Args::default()
             }
         );
         assert_eq!(
             parsed(&["--no-focus"]).expect("no focus"),
             Args {
-                silent: false,
-                update: false,
-                no_focus: true
+                no_focus: true,
+                ..Args::default()
             }
         );
         assert_eq!(parsed(&[]).expect("none"), Args::default());
@@ -97,6 +98,53 @@ mod tests {
             &["/q"],
             &["install"],
             &[""],
+        ] {
+            assert!(parsed(bad).is_err(), "{bad:?} is a usage error");
+        }
+    }
+
+    #[test]
+    fn uninstall_quiet_and_relaunched_are_understood() {
+        assert_eq!(
+            parsed(&["--uninstall"]).expect("uninstall"),
+            Args {
+                uninstall: true,
+                ..Args::default()
+            }
+        );
+        // The quiet uninstall string of the Apps and features entry.
+        assert_eq!(
+            parsed(&["--uninstall", "-s"]).expect("quiet uninstall"),
+            Args {
+                uninstall: true,
+                silent: true,
+                ..Args::default()
+            }
+        );
+        // What the first run passes to its temporary copy.
+        assert_eq!(
+            parsed(&["--uninstall", "--relaunched", "--no-focus"]).expect("relaunched"),
+            Args {
+                uninstall: true,
+                relaunched: true,
+                no_focus: true,
+                ..Args::default()
+            }
+        );
+        assert_eq!(
+            parsed(&["-s"]).expect("silent"),
+            Args {
+                silent: true,
+                ..Args::default()
+            },
+            "-s alone is still the silent install"
+        );
+        for bad in [
+            &["--relaunched"][..],
+            &["--uninstall", "--update"],
+            &["--uninstall", "extra"],
+            &["--relaunched", "-s"],
+            &["--uninstalll"],
         ] {
             assert!(parsed(bad).is_err(), "{bad:?} is a usage error");
         }

@@ -22,3 +22,4 @@ pub mod prereq;
 pub mod shell;
 pub mod startup;
 pub mod ui;
+pub mod uninstall;

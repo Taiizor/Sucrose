@@ -40,6 +40,9 @@ pub enum ElevatedVerb {
     PowerOverrideRemove,
     /// Replaces the C# Launcher's token by Sucrose's own in one write (the setup's conversion of a C# Priority startup, 05-87).
     UserinitReplaceLegacy,
+    /// Removes every machine-wide entry of Sucrose in one prompt: its Userinit token, the recorded power overrides and the
+    /// `HKLM\Software\Sucrose` keys (the uninstaller's one elevated step, 05-90, [`uninstall_machine_with`]).
+    UninstallMachine,
 }
 
 impl ElevatedVerb {
@@ -52,6 +55,7 @@ impl ElevatedVerb {
             Self::PowerOverrideAdd => "power-override-add",
             Self::PowerOverrideRemove => "power-override-remove",
             Self::UserinitReplaceLegacy => "userinit-replace-legacy",
+            Self::UninstallMachine => "uninstall-machine",
         }
     }
 
@@ -64,6 +68,7 @@ impl ElevatedVerb {
             Self::PowerOverrideAdd,
             Self::PowerOverrideRemove,
             Self::UserinitReplaceLegacy,
+            Self::UninstallMachine,
         ]
         .into_iter()
         .find(|verb| verb.as_arg() == arg)
@@ -378,7 +383,10 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
             };
             apply_with(store, |current| replace_legacy_token(current, &legacy, ours))
         }
-        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove => return EXIT_REFUSED,
+        // The uninstaller's step has its own stores and entry point ([`uninstall_machine_with`]): it never reaches this one.
+        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove | ElevatedVerb::UninstallMachine => {
+            return EXIT_REFUSED;
+        }
     };
     match outcome {
         Ok(_) => EXIT_DONE,
@@ -386,6 +394,33 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
         Err(UserinitError::NotKept { restored: true }) => EXIT_NOT_KEPT,
         Err(UserinitError::NotKept { restored: false } | UserinitError::Registry { .. }) => EXIT_REGISTRY,
     }
+}
+
+/// The machine-wide registry keys of Sucrose that are not the Userinit value or the power overrides, as
+/// [`uninstall_machine_with`] removes them; the registry implements it on Windows and the tests use memory.
+pub trait MachineKeyStore {
+    /// Deletes the backup key `HKLM\Software\Sucrose\UserinitBackup`; a key that is not there is success.
+    ///
+    /// # Errors
+    /// [`UserinitError::Registry`] when the key could not be deleted.
+    fn delete_backup(&mut self) -> Result<(), UserinitError>;
+    /// Deletes `HKLM\Software\Sucrose` when it holds no value and no subkey; a key that is not there is success.
+    ///
+    /// # Errors
+    /// [`UserinitError::Registry`] when the key could not be read or deleted.
+    fn delete_root_if_empty(&mut self) -> Result<(), UserinitError>;
+}
+
+/// The work of `uninstall-machine`, the uninstaller's one elevated step. Not implemented yet.
+pub fn uninstall_machine_with(
+    elevated: bool,
+    exe: &Path,
+    userinit: &mut impl UserinitStore,
+    overrides: &mut impl crate::power_override::OverrideStore,
+    keys: &mut impl MachineKeyStore,
+) -> u8 {
+    let _ = (elevated, exe, userinit, overrides, keys);
+    EXIT_DONE
 }
 
 /// What an exit code of the elevated process means to the caller of [`crate::Platform::run_elevated`].
@@ -610,6 +645,7 @@ mod tests {
             ElevatedVerb::PowerOverrideAdd,
             ElevatedVerb::PowerOverrideRemove,
             ElevatedVerb::UserinitReplaceLegacy,
+            ElevatedVerb::UninstallMachine,
         ] {
             assert_eq!(
                 run_verb_with(verb, false, Path::new(OURS), &mut store),
@@ -624,7 +660,11 @@ mod tests {
     fn userinit_a_power_verb_never_reaches_the_userinit_value() {
         let mut store = Memory::new(DEFAULT);
 
-        for verb in [ElevatedVerb::PowerOverrideAdd, ElevatedVerb::PowerOverrideRemove] {
+        for verb in [
+            ElevatedVerb::PowerOverrideAdd,
+            ElevatedVerb::PowerOverrideRemove,
+            ElevatedVerb::UninstallMachine,
+        ] {
             assert_eq!(run_verb_with(verb, true, Path::new(OURS), &mut store), EXIT_REFUSED);
         }
 
@@ -914,12 +954,25 @@ mod tests {
         ] {
             assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
         }
+        assert_eq!(
+            ElevatedVerb::parse("uninstall-machine"),
+            Some(ElevatedVerb::UninstallMachine)
+        );
+        for other in [
+            "uninstall-machine ",
+            "UNINSTALL-MACHINE",
+            "uninstall-machine=C:\\x",
+            "uninstall",
+        ] {
+            assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
+        }
         for verb in [
             ElevatedVerb::UserinitAdd,
             ElevatedVerb::UserinitRemove,
             ElevatedVerb::PowerOverrideAdd,
             ElevatedVerb::PowerOverrideRemove,
             ElevatedVerb::UserinitReplaceLegacy,
+            ElevatedVerb::UninstallMachine,
         ] {
             assert_eq!(ElevatedVerb::parse(verb.as_arg()), Some(verb));
         }
@@ -1013,5 +1066,184 @@ mod tests {
         );
         assert_eq!(legacy_launcher_of(Path::new("sucrose.exe")), None);
         assert_eq!(legacy_launcher_of(Path::new(r"App\sucrose.exe")), None);
+    }
+
+    /// The power overrides of a machine in memory: the names with an override, the names Sucrose recorded, and every call.
+    #[derive(Default)]
+    struct Overrides {
+        overrides: Vec<String>,
+        record: Vec<String>,
+        calls: Vec<String>,
+    }
+
+    impl crate::power_override::OverrideStore for Overrides {
+        fn existing(&mut self, name: &str) -> Result<bool, crate::power_override::OverrideError> {
+            self.calls.push(format!("existing {name}"));
+            Ok(self.overrides.iter().any(|known| known == name))
+        }
+
+        fn recorded(&mut self) -> Result<Vec<String>, crate::power_override::OverrideError> {
+            self.calls.push("recorded".to_owned());
+            Ok(self.record.clone())
+        }
+
+        fn set_override(&mut self, name: &str, _requests: &str) -> Result<(), crate::power_override::OverrideError> {
+            self.calls.push(format!("set {name}"));
+            Ok(())
+        }
+
+        fn clear_override(&mut self, name: &str) -> Result<(), crate::power_override::OverrideError> {
+            self.calls.push(format!("clear {name}"));
+            self.overrides.retain(|known| known != name);
+            Ok(())
+        }
+
+        fn record(&mut self, name: &str, _requests: &str) -> Result<(), crate::power_override::OverrideError> {
+            self.calls.push(format!("record {name}"));
+            Ok(())
+        }
+
+        fn unrecord(&mut self, name: &str) -> Result<(), crate::power_override::OverrideError> {
+            self.calls.push(format!("unrecord {name}"));
+            self.record.retain(|known| known != name);
+            Ok(())
+        }
+
+        fn remove_record_key_if_empty(&mut self) -> Result<(), crate::power_override::OverrideError> {
+            self.calls.push("remove record key".to_owned());
+            Ok(())
+        }
+    }
+
+    /// The two machine keys in memory: every call, in order, and the key whose deletion fails.
+    #[derive(Default)]
+    struct Keys {
+        calls: Vec<&'static str>,
+        fail_backup: bool,
+    }
+
+    impl MachineKeyStore for Keys {
+        fn delete_backup(&mut self) -> Result<(), UserinitError> {
+            self.calls.push("backup");
+            if self.fail_backup {
+                return Err(UserinitError::Registry {
+                    context: "fake",
+                    code: 5,
+                });
+            }
+            Ok(())
+        }
+
+        fn delete_root_if_empty(&mut self) -> Result<(), UserinitError> {
+            self.calls.push("root");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn uninstall_machine_removes_the_token_the_records_and_the_backup() {
+        let exe = Path::new(OURS);
+        let mut userinit = Memory::new(&format!("{DEFAULT}{LEGACY},{OURS},"));
+        // Sucrose recorded the override of sucrose.exe; the one of msedgewebview2.exe is somebody else's.
+        let mut overrides = Overrides {
+            overrides: vec!["sucrose.exe".to_owned(), "msedgewebview2.exe".to_owned()],
+            record: vec!["sucrose.exe".to_owned()],
+            calls: Vec::new(),
+        };
+        let mut keys = Keys::default();
+
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+
+        assert_eq!(code, EXIT_DONE);
+        assert_eq!(
+            userinit.value,
+            format!("{DEFAULT}{LEGACY},"),
+            "our token is gone; the C# Launcher's stays, and so does userinit.exe"
+        );
+        assert_eq!(
+            overrides.overrides,
+            ["msedgewebview2.exe"],
+            "only the recorded override is removed"
+        );
+        assert!(overrides.record.is_empty(), "and its record");
+        assert_eq!(
+            keys.calls,
+            ["backup", "root"],
+            "the backup key first, then the root when it is empty"
+        );
+    }
+
+    #[test]
+    fn uninstall_machine_tries_every_step_and_returns_the_first_failure() {
+        let exe = Path::new(OURS);
+        // A failing backup key: its code is returned, the overrides were still removed and the root is still tried.
+        let mut userinit = Memory::new(&format!("{DEFAULT}{OURS},"));
+        let mut overrides = Overrides {
+            overrides: vec!["sucrose.exe".to_owned()],
+            record: vec!["sucrose.exe".to_owned()],
+            calls: Vec::new(),
+        };
+        let mut keys = Keys {
+            fail_backup: true,
+            ..Keys::default()
+        };
+
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+
+        assert_eq!(code, EXIT_REGISTRY);
+        assert!(overrides.overrides.is_empty());
+        assert_eq!(keys.calls, ["backup", "root"]);
+    }
+
+    #[test]
+    fn uninstall_machine_keeps_the_backup_when_the_token_could_not_be_removed() {
+        let exe = Path::new(OURS);
+        let mut userinit = Memory::new(&format!("{DEFAULT}{LEGACY},{OURS},"));
+        userinit.read_back = Some(r"C:\other\userinit.exe,".to_owned());
+        let mut overrides = Overrides {
+            overrides: vec!["sucrose.exe".to_owned()],
+            record: vec!["sucrose.exe".to_owned()],
+            calls: Vec::new(),
+        };
+        let mut keys = Keys::default();
+
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+
+        assert_eq!(code, EXIT_NOT_KEPT, "the first failure is the token's");
+        assert!(overrides.overrides.is_empty(), "the other steps are still tried");
+        assert!(
+            !keys.calls.contains(&"backup"),
+            "the saved value is the way back, so it stays while the token may still be there: {:?}",
+            keys.calls
+        );
+    }
+
+    #[test]
+    fn uninstall_machine_with_no_userinit_value_or_token_changes_nothing_there() {
+        let exe = Path::new(OURS);
+        let mut userinit = Memory::new(DEFAULT);
+        let mut keys = Keys::default();
+
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut Overrides::default(), &mut keys);
+
+        assert_eq!(code, EXIT_DONE);
+        assert_eq!(
+            userinit.calls,
+            ["read"],
+            "a value without our token is read and left as it is"
+        );
+        assert!(userinit.backup.is_none());
+    }
+
+    #[test]
+    fn uninstall_machine_in_a_process_that_is_not_elevated_touches_nothing() {
+        let mut userinit = Memory::new(&format!("{DEFAULT}{OURS},"));
+        let mut overrides = Overrides::default();
+        let mut keys = Keys::default();
+
+        let code = uninstall_machine_with(false, Path::new(OURS), &mut userinit, &mut overrides, &mut keys);
+
+        assert_eq!(code, EXIT_NOT_ELEVATED);
+        assert!(userinit.calls.is_empty() && overrides.calls.is_empty() && keys.calls.is_empty());
     }
 }

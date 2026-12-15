@@ -213,6 +213,7 @@ pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
         // The power overrides take no path at all: the names are constants of the pure plan.
         ElevatedVerb::PowerOverrideAdd => add_recorded(is_elevated(), &mut WindowsOverrides),
         ElevatedVerb::PowerOverrideRemove => remove_recorded(is_elevated(), &mut WindowsOverrides),
+        ElevatedVerb::UninstallMachine => crate::userinit::EXIT_REFUSED,
     }
 }
 
