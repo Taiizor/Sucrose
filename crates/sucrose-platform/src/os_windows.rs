@@ -18,6 +18,7 @@ mod language;
 mod memory;
 mod message_box;
 mod os_wallpaper;
+mod power_override;
 mod prereq;
 mod press;
 mod raw_input;

@@ -85,6 +85,7 @@ use crate::{
         PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, editor_only_args, portal_args,
         runtime_state, spawn_pending,
     },
+    power_override::{self, PowerOverrideWorker},
     privacy,
     settings_host::{SettingsHost, arguments_answer, check_in_library, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
@@ -2809,6 +2810,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The keep-awake thread exists only while Stay Awake is on and the OS can keep the system awake (D-008, D-002):
     // otherwise nothing is created, and the module says so once.
     let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
+    // The Stay Awake override (D-065): the one place that hands the OS's elevation call to the worker. The worker's thread
+    // exists only while a request runs, and a request is made only by an accepted Stay Awake change below.
+    let power_override = PowerOverrideWorker::new(Arc::new(sucrose_platform::run_elevated));
     // The update module exists only while a check runs (D-008): nothing is created until the Portal asks for one.
     let mut updates = UpdateModule::new();
     // The latest update state, sent to a Portal that registers while a check or an update runs.
@@ -3200,9 +3204,21 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     let in_library = data_root.as_deref().map_or(Ok(()), |root| {
                                         check_in_library(&host.settings().library_location(root), &change)
                                     });
+                                    let stay_awake_before = host.settings().engine.stay_awake;
                                     match in_library.and_then(|()| host.apply(change.clone())) {
                                         Ok(stored) => {
                                             tracing::info!(setting = %describe(&stored), "setting changed");
+                                            // Stay Awake turned off or on asks the helper for the power override or its removal,
+                                            // through the OS's own prompt, on the worker's thread. Only this accepted change asks:
+                                            // a start, Reset Settings, Restore Settings and the migration never do (legacy).
+                                            if matches!(stored, SettingChange::StayAwake(_))
+                                                && let Some(verb) = power_override::wanted_verb(
+                                                    stay_awake_before,
+                                                    host.settings().engine.stay_awake,
+                                                )
+                                            {
+                                                power_override.request(verb);
+                                            }
                                             // A download that runs reads its limit again within a second (the settings have no
                                             // change for the limit yet, so this keeps the value of the settings in step).
                                             updates.set_limit(update::limit_bytes(

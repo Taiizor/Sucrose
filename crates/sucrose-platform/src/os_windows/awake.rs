@@ -1,7 +1,8 @@
 //! Keeping the system awake: the execution state request of one thread (DESK-11) and the state the whole system holds.
 //!
 //! `SetThreadExecutionState` is per thread: the request ends with the thread that made it, and a request made on one
-//! thread cannot be withdrawn from another. No elevation is involved, unlike the legacy `powercfg /requestsoverride`.
+//! thread cannot be withdrawn from another. No elevation is involved here; the legacy elevated
+//! `powercfg /requestsoverride` is the separate [`crate::power_override`] (D-065).
 
 use std::{ffi::c_void, mem::size_of};
 

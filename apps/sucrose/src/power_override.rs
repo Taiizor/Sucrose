@@ -26,8 +26,12 @@ pub type Elevate = Arc<dyn Fn(ElevatedVerb) -> Result<(), ElevateError> + Send +
 /// The verb a Stay Awake change asks for: off asks for the override (the web engines' own requests are then ignored), on asks
 /// for its removal, an unchanged value asks for nothing.
 #[must_use]
-pub fn wanted_verb(_old: bool, _new: bool) -> Option<ElevatedVerb> {
-    None
+pub fn wanted_verb(old: bool, new: bool) -> Option<ElevatedVerb> {
+    match (old, new) {
+        (true, false) => Some(ElevatedVerb::PowerOverrideAdd),
+        (false, true) => Some(ElevatedVerb::PowerOverrideRemove),
+        _ => None,
+    }
 }
 
 /// How one request ended.
@@ -72,7 +76,26 @@ impl PowerOverrideWorker {
 
     /// Asks for `verb` on the worker thread, after the requests asked before it. Never waits for the prompt and never touches
     /// the settings.
-    pub fn request(&self, _verb: ElevatedVerb) {}
+    pub fn request(&self, verb: ElevatedVerb) {
+        tracing::info!(verb = %verb.as_arg(), "power override requested");
+        let (work, _) = &*self.work;
+        let mut state = locked(work);
+        state.queue.push_back(verb);
+        if state.running {
+            return;
+        }
+        state.running = true;
+        let elevate = Arc::clone(&self.elevate);
+        let shared = Arc::clone(&self.work);
+        let started = thread::Builder::new()
+            .name("power-override".to_owned())
+            .spawn(move || run(&elevate, &shared));
+        if let Err(error) = started {
+            tracing::warn!(%error, "power override failed: the thread cannot start");
+            state.queue.clear();
+            state.running = false;
+        }
+    }
 
     /// Returns once every request asked so far has been carried out.
     #[cfg(test)]
@@ -106,10 +129,23 @@ fn run(elevate: &Elevate, shared: &(Mutex<Work>, Condvar)) {
 
 /// Runs `verb` through `elevate` and logs how it ended.
 fn carry_out(
-    _elevate: &(dyn Fn(ElevatedVerb) -> Result<(), ElevateError> + Send + Sync),
-    _verb: ElevatedVerb,
+    elevate: &(dyn Fn(ElevatedVerb) -> Result<(), ElevateError> + Send + Sync),
+    verb: ElevatedVerb,
 ) -> Outcome {
-    Outcome::Failed
+    match elevate(verb) {
+        Ok(()) => {
+            tracing::info!(verb = %verb.as_arg(), "power override done");
+            Outcome::Done
+        }
+        Err(ElevateError::UacRefused) => {
+            tracing::warn!(verb = %verb.as_arg(), "power override refused");
+            Outcome::Refused
+        }
+        Err(error) => {
+            tracing::warn!(verb = %verb.as_arg(), %error, "power override failed");
+            Outcome::Failed
+        }
+    }
 }
 
 #[cfg(test)]

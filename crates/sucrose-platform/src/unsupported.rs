@@ -376,8 +376,8 @@ pub(crate) fn userinit_value() -> Result<String, crate::userinit::UserinitError>
     Err(crate::userinit::UserinitError::NotPlainString)
 }
 
-/// There is no Userinit value to change on these OSes, so the elevated verb has nothing it may write: it answers as a
-/// process that is not elevated does.
+/// There is no Userinit value and no Windows power override to change on these OSes, so the elevated verbs (Userinit and the
+/// power overrides) have nothing they may write: they answer as a process that is not elevated does.
 pub(crate) fn run_verb(_verb: crate::ElevatedVerb) -> u8 {
     crate::userinit::EXIT_NOT_ELEVATED
 }

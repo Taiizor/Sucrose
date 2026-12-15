@@ -22,9 +22,13 @@ use windows::{
     core::{HRESULT, PCWSTR},
 };
 
-use super::autostart::{Key, is_missing, read_value, wide, write_text};
+use super::{
+    autostart::{Key, is_missing, read_value, wide, write_text},
+    power_override::WindowsOverrides,
+};
 use crate::{
     AutostartState, ElevatedVerb, PlatformError,
+    power_override::{add_recorded, remove_recorded},
     userinit::{UserinitError, UserinitStore, decode_reg_sz, has_token, iso_utc, run_verb_with, token_exists},
 };
 
@@ -52,7 +56,7 @@ fn status_error(context: &'static str, status: windows::Win32::Foundation::WIN32
 }
 
 /// Opens the HKLM key `subkey` in the 64-bit view; `None` when it does not exist.
-fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, UserinitError> {
+pub(super) fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, UserinitError> {
     let subkey = wide(subkey);
     let mut handle = HKEY::default();
     // SAFETY: `subkey` is NUL-terminated and outlives the call; `handle` is a valid out pointer.
@@ -75,7 +79,7 @@ fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, UserinitErro
 }
 
 /// Opens the HKLM key `subkey` in the 64-bit view for writing, creating it when it is missing.
-fn create(subkey: &str) -> Result<Key, UserinitError> {
+pub(super) fn create(subkey: &str) -> Result<Key, UserinitError> {
     let subkey = wide(subkey);
     let mut handle = HKEY::default();
     // SAFETY: `subkey` is NUL-terminated and outlives the call; no class, security attributes or disposition are requested
@@ -199,10 +203,17 @@ pub(crate) fn service_exe_beside(helper: &Path) -> PathBuf {
 
 /// See [`crate::run_verb`]: the elevated process's work on the real registry. The token is `sucrose.exe` beside the helper.
 pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
-    let Ok(helper) = std::env::current_exe() else {
-        return crate::userinit::EXIT_REFUSED;
-    };
-    run_verb_with(verb, is_elevated(), &service_exe_beside(&helper), &mut RegistryStore)
+    match verb {
+        ElevatedVerb::UserinitAdd | ElevatedVerb::UserinitRemove => {
+            let Ok(helper) = std::env::current_exe() else {
+                return crate::userinit::EXIT_REFUSED;
+            };
+            run_verb_with(verb, is_elevated(), &service_exe_beside(&helper), &mut RegistryStore)
+        }
+        // The power overrides take no path at all: the names are constants of the pure plan.
+        ElevatedVerb::PowerOverrideAdd => add_recorded(is_elevated(), &mut WindowsOverrides),
+        ElevatedVerb::PowerOverrideRemove => remove_recorded(is_elevated(), &mut WindowsOverrides),
+    }
 }
 
 #[cfg(test)]

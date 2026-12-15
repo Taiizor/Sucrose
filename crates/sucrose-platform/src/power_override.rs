@@ -101,8 +101,30 @@ pub fn add_recorded(elevated: bool, store: &mut impl OverrideStore) -> u8 {
     if !elevated {
         return EXIT_NOT_ELEVATED;
     }
-    let _ = (store, EXIT_DONE, EXIT_REGISTRY);
-    EXIT_REGISTRY
+    let Ok(recorded) = store.recorded() else {
+        return EXIT_REGISTRY;
+    };
+    for name in OVERRIDE_PROCESSES {
+        if is_recorded(&recorded, name) {
+            continue;
+        }
+        match store.existing(name) {
+            // Someone else's override: not ours to write over, record or remove.
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => return EXIT_REGISTRY,
+        }
+        // The record comes first, so an override of Sucrose's own is never left without one.
+        if store.record(name, REQUESTS).is_err() {
+            return EXIT_REGISTRY;
+        }
+        if store.set_override(name, REQUESTS).is_err() {
+            let _ = store.unrecord(name);
+            let _ = store.remove_record_key_if_empty();
+            return EXIT_REGISTRY;
+        }
+    }
+    EXIT_DONE
 }
 
 /// The work of `power-override-remove` (and the uninstaller's machine step): removes the override of each recorded name of
@@ -112,8 +134,32 @@ pub fn remove_recorded(elevated: bool, store: &mut impl OverrideStore) -> u8 {
     if !elevated {
         return EXIT_NOT_ELEVATED;
     }
-    let _ = store;
-    EXIT_REGISTRY
+    let Ok(recorded) = store.recorded() else {
+        return EXIT_REGISTRY;
+    };
+    let mut removed_any = false;
+    let mut failed = false;
+    // Only the constant names are ever passed on, whatever the record holds: a value somebody added to the key is not a name
+    // to hand to powercfg. A name whose override cannot be removed keeps its record, so a later run can finish.
+    for name in OVERRIDE_PROCESSES {
+        if !is_recorded(&recorded, name) {
+            continue;
+        }
+        if store.clear_override(name).is_err() || store.unrecord(name).is_err() {
+            failed = true;
+            continue;
+        }
+        removed_any = true;
+    }
+    if removed_any && store.remove_record_key_if_empty().is_err() {
+        failed = true;
+    }
+    if failed { EXIT_REGISTRY } else { EXIT_DONE }
+}
+
+/// Whether the record holds the process `name` (registry value names ignore ASCII case).
+fn is_recorded(recorded: &[String], name: &str) -> bool {
+    recorded.iter().any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

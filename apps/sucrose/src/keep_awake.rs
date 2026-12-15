@@ -4,8 +4,9 @@
 //! of its own for it and talks to it through a channel. The module exists only while `Engine.StayAwake` is on (D-008)
 //! and the OS can keep the system awake (`Capabilities::keep_awake`, D-002): with the setting off, or on an OS without
 //! such a request, no thread and no request exist. While it exists it holds the request only while a wallpaper plays
-//! and no rule pauses or closes it ([`wanted`]), and it clears the request when it is dropped. No elevation and no
-//! machine-wide power override is involved (the legacy `powercfg /requestsoverride` is not carried over).
+//! and no rule pauses or closes it ([`wanted`]), and it clears the request when it is dropped. The module itself needs no
+//! elevation; the machine-wide power override of the web engines is a separate, user-triggered step of the Wallpaper page's
+//! Stay Awake switch ([`crate::power_override`], D-065).
 
 use std::thread::{self, JoinHandle};
 
