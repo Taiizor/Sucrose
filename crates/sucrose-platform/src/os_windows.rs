@@ -81,6 +81,7 @@ pub(crate) use audio_session::audio_session_levels;
 pub(crate) use autostart::{autostart_state, disable_autostart, enable_autostart, legacy_entry};
 pub(crate) use device::device_names;
 pub(crate) use display::init_dpi_awareness;
+pub(crate) use elevate::run_elevated_at;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
 pub use job::RendererJob;

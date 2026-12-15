@@ -319,20 +319,43 @@ pub fn apply_with(
     Err(UserinitError::NotKept { restored })
 }
 
-/// The C# Launcher's path for the service `exe` (RED stub).
+/// The path of the C# Launcher for the service `exe` (`<root>\App\sucrose.exe`): `<root>\Sucrose.Launcher\Sucrose.Launcher.exe`,
+/// the program whose path the C# Priority startup wrote into the Userinit value. `None` when `exe` has no two folders above it.
 #[must_use]
 pub fn legacy_launcher_of(exe: &Path) -> Option<String> {
-    let _ = exe;
-    None
+    let text = exe.to_str()?;
+    let app = text.rsplit_once(['\\', '/'])?.0;
+    let root = app.rsplit_once(['\\', '/'])?.0;
+    if root.is_empty() {
+        return None;
+    }
+    Some(format!(r"{root}\Sucrose.Launcher\Sucrose.Launcher.exe"))
 }
 
-/// `current` with the C# Launcher's token replaced by `ours` (RED stub).
+/// `current` with the tokens that are the C# Launcher `legacy` (see [`same_path`]: quotes, ASCII case and the `.dll`/`.exe`
+/// spelling ignored) removed and `ours` added last, in one value, so the conversion of a C# Priority startup is one write. Every
+/// other token keeps its place and the value ends with a comma. When the result would be `current` it is returned as it is, so
+/// nothing is written for it.
 ///
 /// # Errors
-/// None yet.
+/// [`UserinitError::NoUserinit`] when no token is `userinit.exe`; [`UserinitError::BadPath`] when `ours` cannot be a token.
 pub fn replace_legacy_token(current: &str, legacy: &str, ours: &str) -> Result<String, UserinitError> {
-    let _ = (legacy, ours);
-    Ok(current.to_owned())
+    let path = checked(ours)?;
+    let all = tokens(current);
+    if !all.iter().copied().any(is_userinit) {
+        return Err(UserinitError::NoUserinit);
+    }
+    let own = quote_if_needed(path);
+    let mut kept: Vec<&str> = all.iter().copied().filter(|token| !same_path(token, legacy)).collect();
+    let removed = kept.len() != all.len();
+    let has_own = kept.iter().any(|token| same_path(token, path));
+    if !removed && has_own {
+        return Ok(current.to_owned());
+    }
+    if !has_own {
+        kept.push(&own);
+    }
+    Ok(join(&kept))
 }
 
 /// The work of the elevated process: `verb` for `exe` (Sucrose's own path, the token) on `store`, and the exit code that tells
@@ -345,14 +368,18 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
         return EXIT_REFUSED;
     };
     // The power overrides are not the Userinit value's work ([`crate::power_override`]): such a verb never reaches the store.
-    let transform: fn(&str, &str) -> Result<String, UserinitError> = match verb {
-        ElevatedVerb::UserinitAdd => add_token,
-        ElevatedVerb::UserinitRemove => |current, ours| Ok(remove_tokens(current, ours)),
-        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove | ElevatedVerb::UserinitReplaceLegacy => {
-            return EXIT_REFUSED;
+    let outcome = match verb {
+        ElevatedVerb::UserinitAdd => apply_with(store, |current| add_token(current, ours)),
+        ElevatedVerb::UserinitRemove => apply_with(store, |current| Ok(remove_tokens(current, ours))),
+        ElevatedVerb::UserinitReplaceLegacy => {
+            // The C# token is derived from the service path, never taken from the command line.
+            let Some(legacy) = legacy_launcher_of(exe) else {
+                return EXIT_REFUSED;
+            };
+            apply_with(store, |current| replace_legacy_token(current, &legacy, ours))
         }
+        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove => return EXIT_REFUSED,
     };
-    let outcome = apply_with(store, |current| transform(current, ours));
     match outcome {
         Ok(_) => EXIT_DONE,
         Err(UserinitError::NoUserinit | UserinitError::NotPlainString | UserinitError::BadPath) => EXIT_REFUSED,

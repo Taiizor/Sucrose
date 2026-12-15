@@ -1016,6 +1016,28 @@ pub fn run_verb(verb: ElevatedVerb) -> u8 {
     imp::run_verb(verb)
 }
 
+/// Runs the verb `verb` in the elevated helper `helper` (a file named [`ELEVATE_EXE`]) through the OS's own elevation prompt, like
+/// [`Platform::run_elevated`] but with the helper the caller names instead of the one beside the running executable: the setup
+/// runs the helper of the App folder it just installed. The command line of the elevated process is `--elevated <verb>` and
+/// nothing else. A path that is not an existing helper is an error before any prompt opens.
+///
+/// # Errors
+/// [`ElevateError::UacRefused`] for a refused prompt, [`ElevateError::NotKept`] and [`ElevateError::Refused`] for what the
+/// elevated process reports, [`ElevateError::Failed`] otherwise and on every OS but Windows.
+pub fn run_elevated_at(helper: &Path, verb: ElevatedVerb) -> Result<(), ElevateError> {
+    #[cfg(target_os = "windows")]
+    {
+        imp::run_elevated_at(helper, verb)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (helper, verb);
+        Err(ElevateError::Failed(
+            "an elevated step is not supported on this OS".to_owned(),
+        ))
+    }
+}
+
 /// The implementation for the OS this binary was built for.
 pub fn current() -> Box<dyn Platform> {
     Box::new(imp::Current)

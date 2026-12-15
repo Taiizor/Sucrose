@@ -54,7 +54,32 @@ pub(crate) fn existing_helper(running: &Path) -> Result<PathBuf, ElevateError> {
 pub(crate) fn run_elevated(verb: ElevatedVerb) -> Result<(), ElevateError> {
     let running = std::env::current_exe()
         .map_err(|error| ElevateError::Failed(format!("the path of the executable is unknown: {error}")))?;
-    let exe = existing_helper(&running)?;
+    run_elevated_at(&existing_helper(&running)?, verb)
+}
+
+/// Checks that `helper` is the elevated helper program: a file named [`ELEVATE_EXE`] that exists, so a path of anything else is an
+/// error found before any prompt opens.
+fn checked_helper(helper: &Path) -> Result<(), ElevateError> {
+    let named = helper
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(ELEVATE_EXE));
+    if !named {
+        return Err(ElevateError::Failed(format!(
+            "{} is not {ELEVATE_EXE}",
+            helper.display()
+        )));
+    }
+    if !helper.is_file() {
+        return Err(ElevateError::Failed(format!("{} is missing", helper.display())));
+    }
+    Ok(())
+}
+
+/// See [`crate::run_elevated_at`]: [`run_elevated`] with the helper the caller names (the setup names the one of the App folder
+/// it just installed); the command line is still `--elevated <verb>` and nothing else.
+pub(crate) fn run_elevated_at(helper: &Path, verb: ElevatedVerb) -> Result<(), ElevateError> {
+    checked_helper(helper)?;
+    let exe = helper.to_path_buf();
     let file: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let action = wide("runas");
     let parameters = wide(&format!("--elevated {}", verb.as_arg()));
@@ -138,6 +163,30 @@ mod tests {
             helper_beside(Path::new(r"C:\X\App\sucrose.exe")),
             Path::new(r"C:\X\App\sucrose-elevate.exe")
         );
+    }
+
+    #[test]
+    fn a_helper_that_is_missing_or_not_the_helper_is_refused_before_any_prompt() {
+        let scratch = Scratch::new();
+        let missing = scratch.0.join(ELEVATE_EXE);
+        match checked_helper(&missing) {
+            Err(ElevateError::Failed(text)) => assert!(text.contains("missing"), "{text}"),
+            other => panic!("expected a failure for a missing helper, got {other:?}"),
+        }
+        // Another program, even one that exists, is never started with the verb.
+        let other = scratch.0.join("other.exe");
+        fs::write(&other, b"").expect("the other program");
+        match checked_helper(&other) {
+            Err(ElevateError::Failed(text)) => assert!(text.contains(ELEVATE_EXE), "{text}"),
+            other => panic!("expected a failure naming the helper, got {other:?}"),
+        }
+        // The real call stops at the same check: no prompt opens for a path with no helper.
+        assert!(matches!(
+            run_elevated_at(&missing, ElevatedVerb::UserinitReplaceLegacy),
+            Err(ElevateError::Failed(_))
+        ));
+        fs::write(&missing, b"").expect("the empty helper");
+        assert!(checked_helper(&missing).is_ok());
     }
 
     #[test]
