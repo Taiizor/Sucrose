@@ -386,7 +386,12 @@ fn steps(names: &Names) -> Vec<(String, String)> {
     s.line(&classic);
     s.line(r#">"%OUT%\install-exitcode.txt" echo %ERRORLEVEL%"#);
     s.line("rem The Scheduler startup as the C# Portal writes it: the task of the Launcher and RunStartup 3 in General.json.");
-    s.line(r#"schtasks /Create /TN "\Sucrose\Autorun for Sucrose" /TR "\"%LOCALAPPDATA%\Sucrose\Sucrose.Launcher\Sucrose.Launcher.exe\"" /SC ONLOGON /F > "%OUT%\task-create.txt" 2>&1"#);
+    s.line(ps(
+        "$a=Join-Path $env:LOCALAPPDATA 'Sucrose\\Sucrose.Launcher\\Sucrose.Launcher.exe'; $x=New-ScheduledTaskAction -Execute $a; \
+         $t=New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name); \
+         $e=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
+         Register-ScheduledTask -TaskPath '\\Sucrose\\' -TaskName 'Autorun for Sucrose' -Action $x -Trigger $t -Settings $e -Description 'Sucrose Wallpaper Engine' -Force *> 'C:\\Out\\@N@\\task-create.txt'",
+    ));
     s.line(ps(&format!(
         "$f=Join-Path $env:APPDATA 'Sucrose\\Setting\\General.json'; $j=$null; if(Test-Path $f){{ $j=Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json }}; \
          if(-not $j){{ $j=[pscustomobject]@{{}} }}; $j | Add-Member -NotePropertyName RunStartup -NotePropertyValue 3 -Force; {WRITE_JSON}"
@@ -574,7 +579,9 @@ fn uninstall_code(value: &str, n: &str) -> String {
          if($u.StartsWith($q)){{ $i=$u.IndexOf($q,1); $exe=$u.Substring(1,$i-1); $a=$u.Substring($i+1).Trim() }} \
          else {{ $parts=$u.Split(' ',2); $exe=$parts[0]; $a=''; if($parts.Length -gt 1){{ $a=$parts[1] }} }}; \
          if($a){{ $p=Start-Process -FilePath $exe -ArgumentList $a -PassThru -Wait }} else {{ $p=Start-Process -FilePath $exe -PassThru -Wait }}; \
-         Set-Content 'C:\\Out\\{n}\\uninstall-exitcode.txt' $p.ExitCode"
+         Set-Content 'C:\\Out\\{n}\\uninstall-exitcode.txt' $p.ExitCode; \
+         Start-Sleep -Seconds 3; $w=0; while($w -lt 600 -and @(Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like 'Sucrose-Uninstall-*' }}).Count -gt 0){{ Start-Sleep -Seconds 1; $w++ }}; \
+         Set-Content 'C:\\Out\\{n}\\uninstall-copy-waited.txt' $w"
     )
 }
 
@@ -975,7 +982,13 @@ mod tests {
             r#"start /wait "" "C:\Trial\classic\{}" /s"#,
             names.classic_exe
         )));
-        assert!(first.contains(r#"schtasks /Create /TN "\Sucrose\Autorun for Sucrose""#));
+        assert!(
+            !first.contains("schtasks /Create"),
+            "ONLOGON of schtasks needs an elevated token; the logon trigger of the current user is registered like the C# Commandog does"
+        );
+        assert!(first.contains("Register-ScheduledTask -TaskPath '\\Sucrose\\' -TaskName 'Autorun for Sucrose'"));
+        assert!(first.contains("New-ScheduledTaskTrigger -AtLogOn -User"));
+        assert!(first.contains("-ExecutionTimeLimit ([TimeSpan]::Zero)"));
         assert!(first.contains("Sucrose.Launcher.exe"));
         assert!(first.contains("RunStartup -NotePropertyValue 3"));
     }
@@ -1147,6 +1160,21 @@ mod tests {
     }
 
     #[test]
+    fn the_uninstall_steps_wait_for_the_temporary_copy_and_step_1_registers_the_logon_task() {
+        let names = names(true);
+        let first = script("1-classic.cmd", &names);
+        assert!(first.contains("Register-ScheduledTask"), "{first}");
+        for file in ["8-uninstall-window.cmd", "9-silent-and-quiet.cmd"] {
+            let text = script(file, &names);
+            assert!(text.contains("Sucrose-Uninstall-*"), "{file}");
+            assert!(
+                line_of(&text, "Start-Process -FilePath $exe") == line_of(&text, "uninstall-copy-waited.txt"),
+                "{file}: the wait is part of the same command as the start"
+            );
+        }
+    }
+
+    #[test]
     fn the_uninstall_steps_use_the_two_strings_of_the_uninstall_entry() {
         let names = names(true);
         let windowed = script("8-uninstall-window.cmd", &names);
@@ -1158,6 +1186,13 @@ mod tests {
             line_of(&quiet, "\" -s") < line_of(&quiet, ").QuietUninstallString;"),
             "install first, then the quiet uninstall"
         );
+        for (text, file) in [(&windowed, "8"), (&quiet, "9")] {
+            assert!(
+                text.contains("Sucrose-Uninstall-*"),
+                "step {file} waits for the temporary copy the uninstaller starts and ends with"
+            );
+            assert!(text.contains("uninstall-copy-waited.txt"), "step {file}");
+        }
         let eleven = script("11-x86.cmd", &names);
         assert!(eleven.contains(&format!(
             r#"start /wait "" "C:\Trial\rust\{}" -s"#,
