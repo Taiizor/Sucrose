@@ -114,6 +114,32 @@ fn files_under(folder: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// How far a copy of a package file below `folder` can be trusted to be the signed release file: 0 for the artifacts named
+/// `release-<arch>` (the release assets of the CI run), 1 for any other folder with "signed" in its name, 2 for the rest (the unsigned
+/// stage artifacts `installer-<arch>` and `installers-unsigned` among them).
+fn package_rank(folder: &Path, path: &Path) -> u8 {
+    let below = path.strip_prefix(folder).unwrap_or(path);
+    let parents: Vec<String> = below
+        .parent()
+        .map(|parent| {
+            parent
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    if parents.iter().any(|part| part.starts_with("release-")) {
+        0
+    } else if parents
+        .iter()
+        .any(|part| part.contains("signed") && !part.contains("unsigned"))
+    {
+        1
+    } else {
+        2
+    }
+}
+
 /// Reads the package files of `folder` and its subfolders.
 fn find_rust_packages(folder: &Path) -> Result<RustPackages, String> {
     let mut all = Vec::new();
@@ -125,8 +151,15 @@ fn find_rust_packages(folder: &Path) -> Result<RustPackages, String> {
         };
         let wanted =
             name.starts_with("Sucrose_Bundle_") && [".exe", ".7z", ".sig"].iter().any(|end| name.ends_with(end));
-        if wanted && !files.iter().any(|(known, _)| *known == name) {
-            files.push((name, path));
+        if !wanted {
+            continue;
+        }
+        // The same name can sit in several artifacts (a CI download holds the unsigned stage installers beside the signed
+        // release files): the most trusted copy is the one carried, the first of equal rank.
+        match files.iter().position(|(known, _)| *known == name) {
+            None => files.push((name, path)),
+            Some(at) if package_rank(folder, &path) < package_rank(folder, &files[at].1) => files[at] = (name, path),
+            Some(_) => {}
         }
     }
     let newest = |arch: ArchToken, extension: Extension| {
@@ -289,8 +322,8 @@ fn log_copy(s: &mut Script) {
 fn record_lines(s: &mut Script) {
     s.line(r#"dir /b "%LOCALAPPDATA%\Sucrose" > "%OUT%\folders.txt" 2>&1"#);
     s.line(r#"dir /b "%LOCALAPPDATA%\Sucrose\App" > "%OUT%\app-folder.txt" 2>&1"#);
-    s.line(r#"schtasks /Query /TN "\Sucrose\Autorun for Sucrose" /FO LIST > "%OUT%\task-csharp.txt" 2>&1"#);
-    s.line(r#"schtasks /Query /TN "\Sucrose\Sucrose.Service" /FO LIST > "%OUT%\task-rust.txt" 2>&1"#);
+    s.line(r#"schtasks /Query /TN "\Sucrose\Autorun for Sucrose" /V /FO LIST > "%OUT%\task-csharp.txt" 2>&1"#);
+    s.line(r#"schtasks /Query /TN "\Sucrose\Sucrose.Service" /V /FO LIST > "%OUT%\task-rust.txt" 2>&1"#);
     s.line(r#"reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" > "%OUT%\run.txt" 2>&1"#);
     s.line(r#"reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Userinit > "%OUT%\userinit.txt" 2>&1"#);
     s.line(ps(
@@ -734,6 +767,7 @@ fn generate(options: &Options) -> Result<(), String> {
     place(&classic_file, &payload.join("classic").join(&classic.name))?;
     for (name, path) in &rust.files {
         place(path, &payload.join("rust").join(name))?;
+        println!("rust package {name} <- {}", path.display());
     }
     let name_of = |path: &Path| {
         path.file_name()
@@ -1164,6 +1198,11 @@ mod tests {
         let names = names(true);
         let first = script("1-classic.cmd", &names);
         assert!(first.contains("Register-ScheduledTask"), "{first}");
+        let record = script("3-record.cmd", &names);
+        assert!(
+            record.contains(r#"/TN "\Sucrose\Sucrose.Service" /V /FO LIST"#),
+            "the task query is verbose, so the record names what the task runs"
+        );
         for file in ["8-uninstall-window.cmd", "9-silent-and-quiet.cmd"] {
             let text = script(file, &names);
             assert!(text.contains("Sucrose-Uninstall-*"), "{file}");
@@ -1294,6 +1333,45 @@ mod tests {
         assert!(
             find_rust_packages(&scratch.0.join("nothing")).is_err(),
             "the x64 installer is required"
+        );
+    }
+
+    #[test]
+    fn the_signed_release_copy_wins_over_the_unsigned_stage_artifact() {
+        let scratch = Scratch::new("sandbox-signed");
+        let x64 = installer_name(ArchToken::X64, "26.11.22.1", Extension::Executable);
+        let x64_7z = installer_name(ArchToken::X64, "26.11.22.1", Extension::Compressed);
+        // Sorted order puts installer-x86_64 and installers-unsigned before installers-signed and release-x86_64.
+        for (folder, bytes) in [
+            ("installer-x86_64", &b"unsigned stage"[..]),
+            ("installers-unsigned/x86_64", &b"unsigned stage"[..]),
+            ("installers-signed/x86_64", &b"signed copy"[..]),
+            ("release-x86_64", &b"release asset"[..]),
+        ] {
+            let dir = scratch.0.join(folder);
+            fs::create_dir_all(&dir).expect("folder");
+            fs::write(dir.join(&x64), bytes).expect("file");
+        }
+        fs::write(scratch.0.join("release-x86_64").join(&x64_7z), b"x").expect("file");
+
+        let found = find_rust_packages(&scratch.0).expect("found");
+        let (_, path) = found.files.iter().find(|(name, _)| *name == x64).expect("carried");
+        assert_eq!(fs::read(path).expect("read"), b"release asset", "{}", path.display());
+
+        fs::remove_dir_all(scratch.0.join("release-x86_64")).expect("remove");
+        fs::create_dir_all(scratch.0.join("release-x86_64")).expect("folder");
+        fs::write(scratch.0.join("release-x86_64").join(&x64_7z), b"x").expect("file");
+        let found = find_rust_packages(&scratch.0).expect("found");
+        let (_, path) = found.files.iter().find(|(name, _)| *name == x64).expect("carried");
+        assert_eq!(
+            fs::read(path).expect("read"),
+            b"signed copy",
+            "a \"signed\" folder beats the stage artifacts: {}",
+            path.display()
+        );
+        assert_eq!(
+            package_rank(&scratch.0, &scratch.0.join("installers-unsigned/x86_64/a.exe")),
+            2
         );
     }
 
