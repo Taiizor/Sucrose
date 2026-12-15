@@ -2,10 +2,10 @@
 //! and in which order, is decided by [`crate::userinit`]; this file only reads and writes the values and says whether
 //! the process holds the right to write them.
 //!
-//! The elevated process is the only writer. Everything is read from the 64-bit registry view, so a 32-bit build changes
+//! The elevated process (`sucrose-elevate.exe`, D-054) is the only writer. Everything is read from the 64-bit registry view, so a 32-bit build changes
 //! the value Windows reads.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::{
     Win32::{
@@ -191,10 +191,29 @@ pub(crate) fn is_elevated() -> bool {
     read.is_ok() && elevation.TokenIsElevated != 0
 }
 
-/// See [`crate::run_verb`]: the elevated process's work on the real registry. The path is the process's own.
+/// Sucrose's own Userinit token for the helper `helper`: `sucrose.exe` in the helper's own folder, byte for byte the path the
+/// service compares in [`userinit_state`] (D-053, D-054).
+pub(crate) fn service_exe_beside(helper: &Path) -> PathBuf {
+    helper.with_file_name("sucrose.exe")
+}
+
+/// See [`crate::run_verb`]: the elevated process's work on the real registry. The token is `sucrose.exe` beside the helper.
 pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(helper) = std::env::current_exe() else {
         return crate::userinit::EXIT_REFUSED;
     };
-    run_verb_with(verb, is_elevated(), &exe, &mut RegistryStore)
+    run_verb_with(verb, is_elevated(), &service_exe_beside(&helper), &mut RegistryStore)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_is_the_service_beside_the_helper() {
+        assert_eq!(
+            service_exe_beside(Path::new(r"C:\X\App\sucrose-elevate.exe")),
+            Path::new(r"C:\X\App\sucrose.exe")
+        );
+    }
 }

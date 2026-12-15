@@ -54,8 +54,8 @@ impl StartupOs for SystemStartup {
         match mode {
             StartupMode::Normal => sucrose_platform::enable_autostart(exe),
             StartupMode::Scheduler => sucrose_platform::enable_scheduler_task(SCHEDULER_TASK, exe),
-            // The elevated process adds its own path, which is `exe`: the service and the elevated helper are the same
-            // executable, and nothing is passed to it.
+            // The helper (sucrose-elevate.exe beside the service, D-054) adds `sucrose.exe` of its own folder, which is
+            // `exe`; no path is passed to it.
             StartupMode::Priority => {
                 sucrose_platform::run_elevated(ElevatedVerb::UserinitAdd).map_err(PlatformError::from)
             }

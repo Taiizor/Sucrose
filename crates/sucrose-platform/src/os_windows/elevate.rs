@@ -1,8 +1,12 @@
-//! Runs Sucrose's own executable elevated through the shell's `runas` verb, so Windows shows its own UAC prompt (D-36).
+//! Runs the elevated helper `sucrose-elevate.exe` beside the running executable through the shell's `runas` verb, so Windows
+//! shows its own UAC prompt (D-36, D-054).
 //! Sucrose never elevates itself otherwise (D-15). The command line is `--elevated <verb>` built from the closed set of
 //! [`ElevatedVerb`]; nothing the caller or a client sent reaches it (T-05-17).
 
-use std::os::windows::ffi::OsStrExt;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{
@@ -16,7 +20,7 @@ use windows::{
     core::{HRESULT, PCWSTR},
 };
 
-use crate::{ElevateError, ElevatedVerb, userinit::elevate_result};
+use crate::{ELEVATE_EXE, ElevateError, ElevatedVerb, userinit::elevate_result};
 
 /// How long the elevated process may run once it started (the prompt itself is not counted: the shell call returns
 /// after the user answered it). The process keeps running when the wait gives up.
@@ -27,10 +31,30 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The helper executable beside `running` (the running executable).
+pub(crate) fn helper_beside(running: &Path) -> PathBuf {
+    running.with_file_name(ELEVATE_EXE)
+}
+
+/// The helper beside `running` when that file exists; a tree without it is an error that names it, found before any
+/// prompt opens.
+pub(crate) fn existing_helper(running: &Path) -> Result<PathBuf, ElevateError> {
+    let helper = helper_beside(running);
+    if helper.is_file() {
+        return Ok(helper);
+    }
+    let folder = running.parent().unwrap_or(running);
+    Err(ElevateError::Failed(format!(
+        "{ELEVATE_EXE} is missing beside {}",
+        folder.display()
+    )))
+}
+
 /// See [`crate::Platform::run_elevated`].
 pub(crate) fn run_elevated(verb: ElevatedVerb) -> Result<(), ElevateError> {
-    let exe = std::env::current_exe()
+    let running = std::env::current_exe()
         .map_err(|error| ElevateError::Failed(format!("the path of the executable is unknown: {error}")))?;
+    let exe = existing_helper(&running)?;
     let file: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let action = wide("runas");
     let parameters = wide(&format!("--elevated {}", verb.as_arg()));
@@ -82,5 +106,50 @@ pub(crate) fn run_elevated(verb: ElevatedVerb) -> Result<(), ElevateError> {
         };
         let _ = CloseHandle(process);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// A scratch folder under the system temp folder that is removed when it drops.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("sucrose-platform-elevate-{}", std::process::id()));
+            fs::create_dir_all(&path).expect("the scratch folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_elevated_process_is_the_helper_beside_the_running_exe() {
+        assert_eq!(
+            helper_beside(Path::new(r"C:\X\App\sucrose.exe")),
+            Path::new(r"C:\X\App\sucrose-elevate.exe")
+        );
+    }
+
+    #[test]
+    fn a_missing_helper_is_an_error_before_any_prompt() {
+        let scratch = Scratch::new();
+        let running = scratch.0.join("sucrose.exe");
+        match existing_helper(&running) {
+            Err(ElevateError::Failed(text)) => assert!(text.contains(ELEVATE_EXE), "{text}"),
+            other => panic!("expected a failure naming the helper, got {other:?}"),
+        }
+        let helper = scratch.0.join(ELEVATE_EXE);
+        fs::write(&helper, b"").expect("the empty helper");
+        assert_eq!(existing_helper(&running).expect("the helper exists now"), helper);
     }
 }

@@ -10,7 +10,7 @@
 //!   well-formed text, [`decode_reg_sz`]), or when the change would leave the value as it is;
 //! - the previous value is saved before it is replaced, read back after, and written again when the read-back differs;
 //! - the work of the elevated process ([`ElevatedVerb`]) takes no path and no text from its command line: Sucrose's
-//!   own path is the one the elevated process runs from.
+//!   own path (`sucrose.exe` beside the helper) is the one it writes.
 
 use std::path::Path;
 
@@ -304,7 +304,7 @@ pub fn apply_with(
     Err(UserinitError::NotKept { restored })
 }
 
-/// The work of the elevated process: `verb` for `exe` (the process's own path) on `store`, and the exit code that tells
+/// The work of the elevated process: `verb` for `exe` (Sucrose's own path, the token) on `store`, and the exit code that tells
 /// the caller what came of it ([`EXIT_DONE`] and the others). A process that is not elevated touches nothing.
 pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut impl UserinitStore) -> u8 {
     if !elevated {

@@ -57,6 +57,9 @@ pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 pub use userinit::ElevatedVerb;
 
+/// The file name of the elevated helper executable, which sits beside the running executable (D-054).
+pub const ELEVATE_EXE: &str = "sucrose-elevate.exe";
+
 /// What the user chose on the tray icon (D-14, TRAY-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -861,9 +864,10 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("installer launch"))
     }
 
-    /// Runs the verb `verb` of Sucrose's own executable elevated, through the OS's own elevation prompt (Sucrose never
-    /// elevates itself otherwise), waits for it and maps what came of it. The command line of the elevated process is
-    /// `--elevated <verb>` and nothing else. Where [`Capabilities::priority_startup`] is false the call fails.
+    /// Runs the verb `verb` in the elevated helper (`sucrose-elevate.exe` beside the running executable, [`ELEVATE_EXE`],
+    /// D-054), through the OS's own elevation prompt (Sucrose never elevates itself otherwise), waits for it and maps what
+    /// came of it. The command line of the elevated process is `--elevated <verb>` and nothing else. A missing helper is an
+    /// [`ElevateError::Failed`] before any prompt opens. Where [`Capabilities::priority_startup`] is false the call fails.
     ///
     /// # Errors
     /// [`ElevateError::UacRefused`] for a refused prompt, [`ElevateError::NotKept`] and [`ElevateError::Refused`] for what
@@ -992,7 +996,7 @@ pub trait Platform: Send + Sync {
     }
 }
 
-/// The work of the elevated Sucrose process for `verb` (`sucrose.exe --elevated <verb>`) and its exit code (see
+/// The work of the elevated Sucrose process for `verb` (`sucrose-elevate.exe --elevated <verb>`) and its exit code (see
 /// [`userinit::EXIT_DONE`] and the other `EXIT_` constants). Writes nothing unless the process is elevated.
 pub fn run_verb(verb: ElevatedVerb) -> u8 {
     imp::run_verb(verb)

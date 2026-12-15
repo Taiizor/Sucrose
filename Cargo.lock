@@ -7663,6 +7663,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sucrose-elevate"
+version = "26.11.22+1"
+dependencies = [
+ "sucrose-platform",
+]
+
+[[package]]
 name = "sucrose-engine"
 version = "26.11.22+1"
 dependencies = [
