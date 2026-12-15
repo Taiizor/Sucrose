@@ -2491,6 +2491,57 @@ fn open_portal(page: Option<PortalPage>, editor_only: bool) -> std::io::Result<(
     Ok(())
 }
 
+/// Starts the Update window as a Portal of its own (the compact mode, `sucrose-portal.exe UpdateWindow`) for a check of the service's
+/// making; returns the process id. The arguments come from the page enum, never from text (T-03-34).
+fn open_update_window() -> std::io::Result<u32> {
+    let path = portal_path()?;
+    let mut command = std::process::Command::new(&path);
+    command.args(portal_args(Some(PortalPage::Update)));
+    let child = sucrose_platform::spawn_detached(&mut command)?;
+    tracing::info!(pid = child.id(), "update window started");
+    Ok(child.id())
+}
+
+/// Puts the Update window up for a check: a Portal that is open gets it as a dialog, otherwise the compact window starts. A Portal that
+/// is starting already shows it when it registers (the state it is sent is the running one).
+fn show_update_window(
+    portals: &mut PortalRegistry,
+    portal_spawned: &mut Option<Instant>,
+    window_pid: &mut Option<u32>,
+) {
+    let now = Instant::now();
+    if portals.registered_pid().is_some() {
+        portals.send(PortalEvent::Focus {
+            page: Some(PortalPage::Update),
+        });
+    } else if portals.hold_focus(Some(PortalPage::Update), now) {
+        tracing::info!("the Update window waits for the editor-only Portal that starts");
+    } else if spawn_pending(*portal_spawned, now) {
+        tracing::debug!("the Update window is wanted while the Portal starts, ignored");
+    } else {
+        match open_update_window() {
+            Ok(pid) => {
+                *portal_spawned = Some(now);
+                *window_pid = Some(pid);
+            }
+            Err(error) => tracing::warn!(%error, "cannot start the Update window"),
+        }
+    }
+}
+
+/// Starts a check of `kind` on the module's thread; the reports come back to the loop as [`Event::Update`]. `false` when one runs.
+fn start_update(updates: &mut UpdateModule, kind: CheckKind, host: &SettingsHost, notifier: &Notifier) -> bool {
+    let reporter = notifier.clone();
+    updates.start(
+        kind,
+        update::Snapshot::of(host.settings()),
+        UpdateDeps::product(&host.settings().general.user_agent),
+        Arc::new(move |report| {
+            reporter.send(Event::Update(report));
+        }),
+    )
+}
+
 /// Runs the service until Close Applications is chosen from the tray or nothing needs it any more (D-13).
 /// `portal_wanted` is false for a service the Portal started itself (`--no-portal`, D-12): neither it nor a second `sucrose` of that kind asks for another Portal.
 pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
@@ -2759,7 +2810,18 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut updates = UpdateModule::new();
     // The latest update state, sent to a Portal that registers while a check or an update runs.
     let mut last_update = update::LatestState::default();
-    module_off(update::MODULE);
+    // Update.State is false at every start (legacy), and one check starts by itself when Update.Auto is on (SVC-03); with it off no
+    // update module starts (D-008). What the check shows is decided as its states arrive (`update::WindowGate`).
+    update::reset_state(&mut host);
+    let mut update_window = update::WindowGate::default();
+    // The Update window this service started, so an automatic check that fails can close it again.
+    let mut update_window_pid: Option<u32> = None;
+    if host.settings().update.auto {
+        tracing::info!(mode = %host.settings().update.auto_type.legacy_name(), "update automatic check");
+        start_update(&mut updates, CheckKind::Automatic, &host, &notifier);
+    } else {
+        module_off(update::MODULE);
+    }
     // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
     // otherwise nothing is created, and the module says so once.
     let mut telemetry = TelemetryHost::start(host.settings());
@@ -3783,15 +3845,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // Check for Updates (SVC-03): one check at a time on a thread of its own; the Update post, the time and the
                                 // states come back to this loop as Event::Update.
                                 PortalRequest::CheckForUpdates => {
-                                    let reporter = notifier.clone();
-                                    updates.start(
-                                        CheckKind::Manual,
-                                        update::Snapshot::of(host.settings()),
-                                        UpdateDeps::product(&host.settings().general.user_agent),
-                                        Arc::new(move |report| {
-                                            reporter.send(Event::Update(report));
-                                        }),
-                                    );
+                                    if !start_update(&mut updates, CheckKind::Manual, &host, &notifier)
+                                        && let Some(event) = last_update.shown()
+                                    {
+                                        // A check runs already: it is the person's now, so the Portal shows its state with its errors.
+                                        portals.send(event);
+                                    }
                                 }
                                 // Stop Update (SVC-03): the download of the check that runs ends and the check says Stopped.
                                 PortalRequest::StopUpdate => updates.stop(),
@@ -4202,11 +4261,32 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             portals.send(answer);
                         }
                     }
-                    Event::Update(report) => {
+                    Event::Update(
+                        report @ (update::UpdateReport::State(_)
+                        | update::UpdateReport::SaveTime(_)
+                        | update::UpdateReport::SetState(_)),
+                    ) => {
                         // The check time is saved here, on the only settings writer (D-032); a state goes to the Portal as it is.
                         if let Some(event) = update::handle_report(&mut host, report) {
                             last_update.note(&event);
-                            portals.send(event);
+                            let step = match &event {
+                                PortalEvent::UpdateState(view) => {
+                                    update_window.on_state(view, host.settings().update.auto_type)
+                                }
+                                _ => update::WindowStep::None,
+                            };
+                            // An automatic check that fails shows no error: the window this service started for it closes instead.
+                            let withdrawn = step == update::WindowStep::Withdraw
+                                && update_window_pid.is_some()
+                                && portals.registered_pid() == update_window_pid;
+                            if withdrawn {
+                                portals.send(PortalEvent::Close);
+                            } else {
+                                portals.send(event);
+                            }
+                            if step == update::WindowStep::Raise && !quitting {
+                                show_update_window(&mut portals, &mut portal_spawned, &mut update_window_pid);
+                            }
                         }
                     }
                     Event::Theme(event) => {
@@ -4412,15 +4492,21 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         }
                     }
-                    Event::Tray(TrayAction::Exit) => {
+                    // The Exit item, or the update module that started the installer: Close Applications either way, whatever AppExit says,
+                    // so that the installer finds no Sucrose process running.
+                    event @ (Event::Tray(TrayAction::Exit) | Event::Update(update::UpdateReport::Exit)) => {
+                        let installing = matches!(event, Event::Update(_));
                         if quitting {
                             tracing::debug!("Exit chosen while the service stops, ignored");
                         } else if fleet.library_move.is_some() {
                             // Leaving in the middle of a move could leave the library split between two folders.
                             tracing::info!("Exit chosen while the library moves, ignored");
-                        } else if host.settings().general.app_exit {
+                        } else if host.settings().general.app_exit || installing {
                             // Close Applications (TRAY-05): the renderers, the Portal, then the service.
                             quitting = true;
+                            if installing {
+                                tracing::info!("the update installer started, Sucrose closes for it");
+                            }
                             if let Some(worker) = &install {
                                 worker.cancel();
                             }
@@ -5117,6 +5203,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     drop(tray);
     drop(telemetry);
     drop(discord);
+    // Update.State is false when the service ends (legacy).
+    update::reset_state(&mut host);
     // What the editor changed last is saved before the service ends.
     log_property_writes(props.close_all());
     if loop_end == LoopEnd::Failed {

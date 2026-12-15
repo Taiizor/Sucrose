@@ -113,10 +113,12 @@ pub enum CheckKind {
 }
 
 impl CheckKind {
-    /// The `UpdateAutoType` name the Update post carries (legacy `StepNetwork`): `Visible` for a check the person asked for.
-    const fn post_name(self) -> &'static str {
+    /// The `UpdateAutoType` name the Update post carries (legacy `StepNetwork`): `Visible` for a check the person asked for, the
+    /// stored mode for an automatic one.
+    fn post_name(self, snapshot: &Snapshot) -> &'static str {
         match self {
-            Self::Manual | Self::Automatic => "Visible",
+            Self::Manual => UpdateAutoType::Visible.legacy_name(),
+            Self::Automatic => snapshot.auto_type.legacy_name(),
         }
     }
 
@@ -153,8 +155,10 @@ impl InstallerRunner for DetachedRunner {
 
 /// The arguments the installer gets: `--update` (it shows its progress page), and `-s` too for Completely Invisible (legacy `/s`).
 pub fn installer_args(mode: UpdateAutoType) -> &'static [&'static str] {
-    let _ = mode;
-    &[]
+    match mode {
+        UpdateAutoType::CompleteSilent => &["--update", "-s"],
+        UpdateAutoType::Visible | UpdateAutoType::SemiSilent | UpdateAutoType::UpdateSilent => &["--update"],
+    }
 }
 
 /// How far a check is, for the question whether the Update window shows.
@@ -174,8 +178,15 @@ pub enum Outcome {
 /// asked for always does; of an automatic one Visible shows it from the start and Sometimes Visible when an update is found, the two
 /// invisible modes never, and no automatic check shows its error.
 pub fn shows_window(kind: CheckKind, mode: UpdateAutoType, outcome: Outcome) -> bool {
-    let _ = (kind, mode, outcome);
-    false
+    if kind.manual() {
+        return true;
+    }
+    match (mode, outcome) {
+        (_, Outcome::Failed) => false,
+        (UpdateAutoType::Visible, _) => true,
+        (UpdateAutoType::SemiSilent, Outcome::Found) => true,
+        _ => false,
+    }
 }
 
 /// What the service does with the Update window when a state arrives.
@@ -198,8 +209,31 @@ pub struct WindowGate {
 impl WindowGate {
     /// What to do with the window for `view`, a state of a check made in `mode`.
     pub fn on_state(&mut self, view: &UpdateView, mode: UpdateAutoType) -> WindowStep {
-        let _ = (view, mode, self.raised);
-        WindowStep::None
+        let outcome = match view.stage {
+            UpdateStage::Checking => {
+                // A new check: the window of the one before is none of its business.
+                self.raised = false;
+                Outcome::Started
+            }
+            UpdateStage::Found | UpdateStage::Downloading | UpdateStage::Verifying | UpdateStage::Installing => {
+                Outcome::Found
+            }
+            UpdateStage::UpToDate => Outcome::UpToDate,
+            UpdateStage::Failed => Outcome::Failed,
+        };
+        let kind = if view.manual {
+            CheckKind::Manual
+        } else {
+            CheckKind::Automatic
+        };
+        if !self.raised && shows_window(kind, mode, outcome) {
+            self.raised = true;
+            WindowStep::Raise
+        } else if self.raised && outcome == Outcome::Failed && !view.manual {
+            WindowStep::Withdraw
+        } else {
+            WindowStep::None
+        }
     }
 }
 
@@ -345,6 +379,11 @@ impl Control {
     fn limit(&self) -> Option<u64> {
         Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
     }
+
+    /// Whether the person asked for the check that runs.
+    fn manual(&self) -> bool {
+        self.manual.load(Ordering::Relaxed)
+    }
 }
 
 /// The update module: it holds nothing while no check runs.
@@ -376,9 +415,15 @@ impl UpdateModule {
     /// thread could not be created.
     pub fn start(&mut self, kind: CheckKind, snapshot: Snapshot, deps: UpdateDeps, report: Report) -> bool {
         if self.running.swap(true, Ordering::AcqRel) {
-            tracing::info!("update check already running");
+            // One module at a time. A request of the person's own turns the check that runs into one they asked for, so its next
+            // state shows the window and its errors; an automatic request is dropped.
+            if kind.manual() {
+                self.control.manual.store(true, Ordering::Relaxed);
+            }
+            tracing::info!(manual = kind.manual(), "update check already running");
             return false;
         }
+        self.control.manual.store(kind.manual(), Ordering::Relaxed);
         self.control.cancel.store(false, Ordering::SeqCst);
         self.set_limit(snapshot.limit);
         let guard = RunGuard(Arc::clone(&self.running));
@@ -406,14 +451,14 @@ impl Drop for RunGuard {
     }
 }
 
-fn view(stage: UpdateStage, version: Option<String>, failure: Option<UpdateFailure>, kind: CheckKind) -> UpdateView {
+fn view(stage: UpdateStage, version: Option<String>, failure: Option<UpdateFailure>, manual: bool) -> UpdateView {
     UpdateView {
         stage,
         version,
         done: 0,
         total: 0,
         failure,
-        manual: kind.manual(),
+        manual,
     }
 }
 
@@ -421,30 +466,85 @@ fn view(stage: UpdateStage, version: Option<String>, failure: Option<UpdateFailu
 fn run_check(
     kind: CheckKind,
     snapshot: &Snapshot,
-    deps: UpdateDeps,
+    mut deps: UpdateDeps,
     report: &dyn Fn(UpdateReport),
     control: &Control,
     guard: RunGuard,
 ) {
     tracing::info!(kind = kind.log_name(), "update check started");
-    report(UpdateReport::State(view(UpdateStage::Checking, None, None, kind)));
+    report(UpdateReport::State(view(
+        UpdateStage::Checking,
+        None,
+        None,
+        control.manual(),
+    )));
     match check_time() {
         Some(time) => report(UpdateReport::SaveTime(time)),
         None => tracing::warn!("the time of the check cannot be shown, Update.Time is left as it is"),
     }
-    let end = check(kind, snapshot, deps, report, control);
+    let end = check(kind, snapshot, &mut deps, report, control);
     tracing::info!(result = %end.log_text(), "update check");
+    if let Ended::Verified(version, file) = &end {
+        hand_over(version, file, (snapshot, &deps), report, control, guard);
+        return;
+    }
     // The module is off before its last word, so a Portal that sees the answer can ask again at once.
     drop(guard);
     module_off(MODULE);
-    report(UpdateReport::State(end.into_view(kind)));
+    report(UpdateReport::State(end.into_view(control.manual())));
+}
+
+/// Starts the installer of the package that every check accepted and asks the service to close for it (D-11): the one place that
+/// reaches the runner, and only with a `Verified` package.
+fn hand_over(
+    version: &LegacyVersion,
+    file: &std::path::Path,
+    (snapshot, deps): (&Snapshot, &UpdateDeps),
+    report: &dyn Fn(UpdateReport),
+    control: &Control,
+    guard: RunGuard,
+) {
+    report(UpdateReport::State(view(
+        UpdateStage::Installing,
+        Some(version.to_string()),
+        None,
+        control.manual(),
+    )));
+    // A check the person asked for installs with the installer's own progress page, whatever the stored mode says.
+    let mode = if control.manual() {
+        UpdateAutoType::Visible
+    } else {
+        snapshot.auto_type
+    };
+    let args = installer_args(mode);
+    let started = match file.parent() {
+        Some(folder) => deps.runner.start(file, args, folder),
+        None => Err(std::io::Error::other("the installer has no folder")),
+    };
+    drop(guard);
+    module_off(MODULE);
+    match started {
+        Ok(()) => {
+            tracing::info!(args = %args.join(" "), "update installer started");
+            report(UpdateReport::Exit);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "update installer failed");
+            report(UpdateReport::State(view(
+                UpdateStage::Failed,
+                None,
+                Some(UpdateFailure::InstallerNotStarted),
+                control.manual(),
+            )));
+        }
+    }
 }
 
 /// How a check ended.
 enum Ended {
     UpToDate(LegacyVersion),
-    /// The package of this release is downloaded and every check accepted it; it is in the bundle folder.
-    Verified(LegacyVersion),
+    /// The package of this release is downloaded and every check accepted it: the file that will run, in the bundle folder.
+    Verified(LegacyVersion, PathBuf),
     Failed(UpdateFailure),
 }
 
@@ -452,16 +552,16 @@ impl Ended {
     fn log_text(&self) -> String {
         match self {
             Self::UpToDate(version) => format!("up-to-date {version}"),
-            Self::Verified(version) => format!("verified {version}"),
+            Self::Verified(version, _) => format!("verified {version}"),
             Self::Failed(failure) => format!("failed {failure:?}"),
         }
     }
 
-    fn into_view(self, kind: CheckKind) -> UpdateView {
+    fn into_view(self, manual: bool) -> UpdateView {
         match self {
-            Self::UpToDate(version) => view(UpdateStage::UpToDate, Some(version.to_string()), None, kind),
-            Self::Verified(version) => view(UpdateStage::Verifying, Some(version.to_string()), None, kind),
-            Self::Failed(failure) => view(UpdateStage::Failed, None, Some(failure), kind),
+            Self::UpToDate(version) => view(UpdateStage::UpToDate, Some(version.to_string()), None, manual),
+            Self::Verified(version, _) => view(UpdateStage::Verifying, Some(version.to_string()), None, manual),
+            Self::Failed(failure) => view(UpdateStage::Failed, None, Some(failure), manual),
         }
     }
 }
@@ -470,7 +570,7 @@ impl Ended {
 fn check(
     kind: CheckKind,
     snapshot: &Snapshot,
-    mut deps: UpdateDeps,
+    deps: &mut UpdateDeps,
     report: &dyn Fn(UpdateReport),
     control: &Control,
 ) -> Ended {
@@ -504,9 +604,9 @@ fn check(
                 UpdateStage::Found,
                 Some(version.to_string()),
                 None,
-                kind,
+                control.manual(),
             )));
-            download(kind, arch, &deps, version, (&installer, &signature), report, control)
+            download(arch, deps, version, (&installer, &signature), report, control)
         }
         Choice::NoAssetForArch => Ended::Failed(UpdateFailure::NoInstallerForArch),
     }
@@ -530,7 +630,6 @@ fn prepare_folder(root: &std::path::Path) -> std::io::Result<PathBuf> {
 
 /// The download and the checks of a release that was found: the files are kept only when every check accepted them (D-11).
 fn download(
-    kind: CheckKind,
     arch: ArchToken,
     deps: &UpdateDeps,
     version: LegacyVersion,
@@ -553,7 +652,6 @@ fn download(
         }
     };
     let ended = fetch_and_verify(
-        kind,
         arch,
         deps,
         (version, &release),
@@ -562,7 +660,7 @@ fn download(
         report,
         control,
     );
-    if !matches!(ended, Ended::Verified(_)) {
+    if !matches!(ended, Ended::Verified(..)) {
         // A package no check accepted, or none at all, is not kept.
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -570,12 +668,7 @@ fn download(
 }
 
 /// The signature file first, then the package, then the checks of the package.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the steps of one update share what the check found"
-)]
 fn fetch_and_verify(
-    kind: CheckKind,
     arch: ArchToken,
     deps: &UpdateDeps,
     (version, release): (LegacyVersion, &str),
@@ -611,7 +704,7 @@ fn fetch_and_verify(
         done,
         total,
         failure: None,
-        manual: kind.manual(),
+        manual: control.manual(),
     };
     if let Ok(part) = std::fs::metadata(folder.join(format!("{}.part", installer.name))) {
         tracing::info!(at = part.len(), "update download resumed");
@@ -665,7 +758,7 @@ fn fetch_and_verify(
         return refused(&reason);
     }
     tracing::info!(role = ?role, "update verified");
-    Ended::Verified(version)
+    Ended::Verified(version, verified.installer)
 }
 
 /// What the Authenticode read means for the update: a trusted signer must be [`EXPECTED_PUBLISHER`]; no trusted publisher, and an OS
@@ -688,7 +781,7 @@ fn post(kind: CheckKind, snapshot: &Snapshot, sink: &mut dyn UpdateSink) {
     }
     let payload = UpdateTelemetry {
         app_version: snapshot.running.to_string(),
-        update_auto_type: kind.post_name().to_owned(),
+        update_auto_type: kind.post_name(snapshot).to_owned(),
     };
     match sink.post_update(&snapshot.identity, &payload) {
         Ok(status) => tracing::info!(status, "update post"),
@@ -699,7 +792,9 @@ fn post(kind: CheckKind, snapshot: &Snapshot, sink: &mut dyn UpdateSink) {
 
 /// Puts `Update.State` back to false: at the start and the exit of the service (legacy: a download that was cut short must not leave it on).
 pub fn reset_state(host: &mut SettingsHost) {
-    let _ = host;
+    if let Err(reason) = host.set_update_state(false) {
+        tracing::warn!(reason, "the update state was not reset");
+    }
 }
 
 /// Applies what the thread of a check reported on the service loop, the only settings writer (D-032): the time is saved, and
@@ -708,13 +803,13 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
     match report {
         UpdateReport::State(view) => Some(PortalEvent::UpdateState(view)),
         UpdateReport::SaveTime(time) => {
-            if let Err(reason) = host.update(move |settings| apply_time(settings, time)) {
+            if let Err(reason) = host.set_update_time(time) {
                 tracing::warn!(reason, "the update check time was not saved");
             }
             None
         }
         UpdateReport::SetState(state) => {
-            if let Err(reason) = host.update(move |settings| apply_state(settings, state)) {
+            if let Err(reason) = host.set_update_state(state) {
                 tracing::warn!(reason, "the update state was not saved");
             }
             None
@@ -731,7 +826,9 @@ pub struct LatestState(Option<UpdateView>);
 impl LatestState {
     /// Marks the state of the check that runs as one the person asked for and returns it, so a Portal shows it with its errors.
     pub fn shown(&mut self) -> Option<PortalEvent> {
-        None
+        let view = self.0.as_mut()?;
+        view.manual = true;
+        Some(PortalEvent::UpdateState(view.clone()))
     }
 
     /// Remembers `event` when it is an update state.
@@ -746,16 +843,6 @@ impl LatestState {
     pub fn follow_up(&self) -> Option<PortalEvent> {
         self.0.clone().map(PortalEvent::UpdateState)
     }
-}
-
-/// Stores the time of a check as `Update.Time`.
-fn apply_time(settings: &mut Settings, time: String) {
-    settings.update.time = time;
-}
-
-/// Stores whether a package is downloading as `Update.State`.
-fn apply_state(settings: &mut Settings, state: bool) {
-    settings.update.state = state;
 }
 
 /// The check time as the settings keep it: the local time of the OS (legacy `DateTime.Now` text), or `None` when it cannot be shown.
@@ -1254,16 +1341,19 @@ mod tests {
         // The loop side: no settings file is read or written, so the save is refused and says so without a panic; the pure
         // step that the real host runs stores exactly the reported text.
         let mut host = SettingsHost::unsaved(Settings::default());
-        for item in seen {
+        for item in seen.clone() {
             if let Some(event) = handle_report(&mut host, item) {
                 assert!(matches!(event, PortalEvent::UpdateState(_)));
             }
         }
-        let mut settings = Settings::default();
-        let before = settings.update.time.clone();
-        apply_time(&mut settings, times[0].clone());
-        assert_eq!(settings.update.time, times[0]);
-        assert_ne!(settings.update.time, before);
+        let scratch = Scratch::new("update-time-saved");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let before = host.settings().update.time.clone();
+        for item in seen {
+            handle_report(&mut host, item);
+        }
+        assert_eq!(host.settings().update.time, times[0]);
+        assert_ne!(host.settings().update.time, before);
     }
 
     #[test]
@@ -1281,7 +1371,8 @@ mod tests {
                 UpdateStage::Checking,
                 UpdateStage::Found,
                 UpdateStage::Downloading,
-                UpdateStage::Verifying
+                UpdateStage::Verifying,
+                UpdateStage::Installing
             ],
             "{seen:?}"
         );
@@ -1309,11 +1400,12 @@ mod tests {
             .next_back()
             .expect("a download state");
         assert_eq!(last_download, (300_000, 300_000));
-        let mut settings = Settings::default();
-        apply_state(&mut settings, true);
-        assert!(settings.update.state);
-        apply_state(&mut settings, false);
-        assert!(!settings.update.state);
+        let state_scratch = Scratch::new("update-state-saved");
+        let (mut host, _) = SettingsHost::open(&state_scratch.0, None);
+        handle_report(&mut host, UpdateReport::SetState(true));
+        assert!(host.settings().update.state);
+        handle_report(&mut host, UpdateReport::SetState(false));
+        assert!(!host.settings().update.state);
 
         let files = files_under(&scratch.0.join("Bundle"));
         assert_eq!(files.len(), 1, "{files:?}");
@@ -1500,7 +1592,7 @@ mod tests {
             let last = states(&seen).last().expect("final").clone();
             let files = files_under(&scratch.0.join("Bundle"));
             if kept {
-                assert_eq!(last.0, UpdateStage::Verifying, "{answer:?}");
+                assert_eq!(last.0, UpdateStage::Installing, "{answer:?}");
                 assert_eq!(files.len(), 1, "{answer:?}");
             } else {
                 assert_eq!(
@@ -1592,9 +1684,11 @@ mod tests {
     }
 
     /// Records what the module asks the runner to start; `fail` makes the start fail.
+    type Run = (PathBuf, Vec<String>, PathBuf);
+
     #[derive(Clone, Default)]
     struct RecordingRunner {
-        runs: Arc<Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>>,
+        runs: Arc<Mutex<Vec<Run>>>,
         fail: bool,
     }
 

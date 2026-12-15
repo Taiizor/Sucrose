@@ -102,8 +102,10 @@ impl SettingsHost {
 
     /// Stores `Update.State` (a package is downloading); nothing is written when it holds that value already.
     pub fn set_update_state(&mut self, state: bool) -> Result<(), String> {
-        let _ = state;
-        Ok(())
+        if self.settings().update.state == state {
+            return Ok(());
+        }
+        self.update(move |settings| settings.update.state = state)
     }
 
     /// Stores `Update.Time`, the text of the time a check began.
