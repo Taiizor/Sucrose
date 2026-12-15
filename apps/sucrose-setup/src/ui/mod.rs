@@ -143,6 +143,9 @@ pub trait Host: Send + Sync + 'static {
     /// # Errors
     /// The program could not be started.
     fn start_sucrose(&self) -> Result<(), String>;
+    /// Whether a process runs from the install's App folder (the service or any other program of the install). A process list that
+    /// cannot be read counts as running, so the setup never starts a second service on a guess.
+    fn sucrose_running(&self) -> bool;
 }
 
 /// The first state of the window and what the package said.
@@ -328,6 +331,95 @@ impl StopGate {
     pub fn committed(&self) -> bool {
         self.0.load(AtomicOrdering::SeqCst) == GATE_COMMITTED
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The end of a run (G-05-11a)
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The exit code of an install that was done (the maintainer's ruling: 0 when an install happened).
+pub const EXIT_OK: u8 = 0;
+/// The exit code of a run that installed nothing: it failed, was refused, was stopped or could not open its window.
+pub const EXIT_FAILED: u8 = 1;
+
+/// How far an install got when it ended, as far as the end of an `--update` run cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateEnd {
+    /// The new program is installed.
+    Installed,
+    /// The install ended, was stopped or never began before the swap: the previous program files are untouched.
+    BeforeSwap,
+    /// The install failed after the swap began: the rollback of the install already started the previous service.
+    AfterSwap,
+    /// Another setup holds the lock of this root and owns the install.
+    OtherSetup,
+}
+
+impl UpdateEnd {
+    /// The end an install result is. One arm per error, so a new [`InstallError`] must be placed here.
+    #[must_use]
+    pub const fn of(result: &Result<InstallReport, InstallError>) -> Self {
+        match result {
+            Ok(_) => Self::Installed,
+            Err(InstallError::AlreadyRunning) => Self::OtherSetup,
+            Err(InstallError::RolledBack(_) | InstallError::PermissionRefused) => Self::AfterSwap,
+            Err(
+                InstallError::MissingRequired(_)
+                | InstallError::Package(_)
+                | InstallError::Io { .. }
+                | InstallError::Os(_)
+                | InstallError::StartupUnreadable(_)
+                | InstallError::RuntimeRefused
+                | InstallError::RuntimeFailed(_),
+            ) => Self::BeforeSwap,
+        }
+    }
+}
+
+/// What an `--update` run does once its install ended, and the exit code of the run (0 when it installed, 1 when it did not).
+///
+/// The updater's service leaves for the setup, so an end before the swap would leave the user without Sucrose: the setup starts the
+/// intact `App\sucrose.exe` again when no process runs from `App\` (a second sucrose.exe would only ask the running service to open
+/// the Portal). Nothing is started beside another setup, which owns the install, or after the swap, where the rollback already started
+/// the previous service. The legacy order was the same in effect: the C# Update window only started the Bundle and the Bundle closed
+/// Sucrose itself once its window had rendered, so a Bundle that could not draw left Sucrose running (maintainer decision 2026-12-15,
+/// 'Eski sıra + kurtarma').
+pub fn finish_update(host: &dyn Host, end: UpdateEnd) -> u8 {
+    match end {
+        UpdateEnd::Installed => return EXIT_OK,
+        UpdateEnd::BeforeSwap => {
+            if host.sucrose_running() {
+                tracing::info!("setup leaves Sucrose running, the update did not install");
+            } else {
+                match host.start_sucrose() {
+                    Ok(()) => tracing::info!("setup started Sucrose again after an update that did not install"),
+                    Err(error) => {
+                        tracing::warn!(%error, "setup could not start Sucrose again after an update that did not install")
+                    }
+                }
+            }
+        }
+        UpdateEnd::AfterSwap => {
+            tracing::info!("the update did not install, the rollback started the previous service");
+        }
+        UpdateEnd::OtherSetup => {
+            tracing::info!("another setup owns the install, this run starts nothing");
+        }
+    }
+    EXIT_FAILED
+}
+
+/// A silent run (`-s`, `/s`, `-silent`, `/silent`, the updater's `--update -s`), and the silent fallback of a window that cannot open:
+/// installs with no window and returns the exit code. With `update` the end goes through [`finish_update`].
+pub fn run_silent(host: &dyn Host, update: bool) -> u8 {
+    let result = host.install(&mut |_| {});
+    if let Err(error) = &result {
+        tracing::error!(%error, "setup failed");
+    }
+    if update {
+        return finish_update(host, UpdateEnd::of(&result));
+    }
+    if result.is_ok() { EXIT_OK } else { EXIT_FAILED }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -820,9 +912,12 @@ pub(crate) mod tests {
     // Named imports, not `super::*`: the glob would bring GPUI's `test` macro in place of the standard `#[test]`.
     use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
     use super::{
-        Actions, Host, Message, Page, PayloadFacts, SetupWindow, State, StopGate, WINDOW_WIDTH, compare_versions,
-        error_page, first_page, stage_percent, starts_swap, window_height,
+        Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, SetupWindow, State, StopGate, UpdateEnd,
+        WINDOW_WIDTH, compare_versions, error_page, finish_update, first_page, run_silent, stage_percent, starts_swap,
+        window_height,
     };
+    use sucrose_update::package::PackageError;
+
     use crate::{
         consent::ConsentChoice,
         i18n::Texts,
@@ -846,6 +941,8 @@ pub(crate) mod tests {
         pub started: AtomicUsize,
         pub asked: AtomicUsize,
         pub installs: AtomicUsize,
+        /// What the fake process list says: a process runs from the App folder.
+        pub running: bool,
     }
 
     impl FakeHost {
@@ -863,6 +960,7 @@ pub(crate) mod tests {
                 started: AtomicUsize::new(0),
                 asked: AtomicUsize::new(0),
                 installs: AtomicUsize::new(0),
+                running: false,
             }
         }
 
@@ -934,12 +1032,121 @@ pub(crate) mod tests {
             self.started.fetch_add(1, Count::SeqCst);
             Ok(())
         }
+
+        fn sucrose_running(&self) -> bool {
+            self.asked.fetch_add(1, Count::SeqCst);
+            self.running
+        }
     }
 
     fn rust(version: &str) -> Installed {
         Installed::Rust {
             version: version.to_owned(),
         }
+    }
+
+    /// One of every `InstallError`, labelled with where the install ended.
+    fn every_error() -> Vec<(InstallError, UpdateEnd)> {
+        vec![
+            (InstallError::MissingRequired("sucrose.exe"), UpdateEnd::BeforeSwap),
+            (InstallError::Package(PackageError::NoTrailer), UpdateEnd::BeforeSwap),
+            (
+                InstallError::Io {
+                    action: "cannot write".to_owned(),
+                    source: std::io::Error::other("disk"),
+                },
+                UpdateEnd::BeforeSwap,
+            ),
+            (InstallError::Os("busy".to_owned()), UpdateEnd::BeforeSwap),
+            (InstallError::StartupUnreadable("priority"), UpdateEnd::BeforeSwap),
+            (InstallError::RuntimeRefused, UpdateEnd::BeforeSwap),
+            (InstallError::RuntimeFailed("1603".to_owned()), UpdateEnd::BeforeSwap),
+            (InstallError::AlreadyRunning, UpdateEnd::OtherSetup),
+            (InstallError::RolledBack("x".to_owned()), UpdateEnd::AfterSwap),
+            (InstallError::PermissionRefused, UpdateEnd::AfterSwap),
+        ]
+    }
+
+    /// A host whose install ends with `error`.
+    fn failing(error: InstallError, running: bool) -> FakeHost {
+        let mut host = FakeHost::ok(rust("26.12.1.1"));
+        host.running = running;
+        *host.outcome.lock().expect("outcome") = Some(Err(error));
+        host
+    }
+
+    #[test]
+    fn an_update_that_fails_before_the_swap_starts_sucrose_again() {
+        for (error, end) in every_error() {
+            if end != UpdateEnd::BeforeSwap {
+                continue;
+            }
+            let label = format!("{error:?}");
+            let host = failing(error, false);
+            assert_eq!(run_silent(&host, true), EXIT_FAILED, "{label}");
+            assert_eq!(host.installs.load(Count::SeqCst), 1, "{label}");
+            assert_eq!(
+                host.started.load(Count::SeqCst),
+                1,
+                "{label}: Sucrose is started again once"
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_that_fails_before_the_swap_leaves_a_running_sucrose_alone() {
+        for (error, end) in every_error() {
+            if end != UpdateEnd::BeforeSwap {
+                continue;
+            }
+            let label = format!("{error:?}");
+            let host = failing(error, true);
+            assert_eq!(run_silent(&host, true), EXIT_FAILED, "{label}");
+            assert_eq!(
+                host.started.load(Count::SeqCst),
+                0,
+                "{label}: a running service is left alone"
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_beside_another_setup_or_after_the_swap_starts_nothing() {
+        for (error, end) in every_error() {
+            if end == UpdateEnd::BeforeSwap {
+                continue;
+            }
+            let label = format!("{error:?}");
+            let host = failing(error, false);
+            assert_eq!(run_silent(&host, true), EXIT_FAILED, "{label}");
+            assert_eq!(host.started.load(Count::SeqCst), 0, "{label}");
+        }
+        // The end is decided from the error alone, for every variant.
+        for (error, end) in every_error() {
+            assert_eq!(UpdateEnd::of(&Err(error)), end);
+        }
+    }
+
+    #[test]
+    fn a_finished_update_exits_ok_and_starts_nothing_more() {
+        let host = FakeHost::ok(rust("26.12.1.1"));
+        assert_eq!(run_silent(&host, true), EXIT_OK);
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+        assert_eq!(finish_update(&host, UpdateEnd::Installed), EXIT_OK);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_failed_silent_install_that_is_no_update_starts_nothing() {
+        for (error, _) in every_error() {
+            let label = format!("{error:?}");
+            let host = failing(error, false);
+            assert_eq!(run_silent(&host, false), EXIT_FAILED, "{label}");
+            assert_eq!(host.started.load(Count::SeqCst), 0, "{label}");
+        }
+        let host = FakeHost::ok(Installed::None);
+        assert_eq!(run_silent(&host, false), EXIT_OK);
     }
 
     #[test]

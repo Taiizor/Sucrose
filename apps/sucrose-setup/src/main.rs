@@ -9,44 +9,13 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use sucrose_setup::{
     args::{self, Args},
-    install::{self, RealOs},
     layout::Layout,
-    payload,
-    ui::{self, RunOptions, host::RealHost, uninstall::RealUninstallHost},
+    ui::{self, EXIT_FAILED, EXIT_OK, RunOptions, host::RealHost, uninstall::RealUninstallHost},
     uninstall::{self, Choice, RealUninstallOs, UninstallOutcome},
 };
 
-/// The exit code of a completed install.
-const EXIT_OK: u8 = 0;
-/// The exit code of an install that failed or was refused (the previous install is as it was).
-const EXIT_FAILED: u8 = 1;
 /// The exit code for a command line that cannot be understood (the helper's value too).
 const EXIT_USAGE: u8 = 64;
-
-fn run(args: &[String], silent_update: bool) -> u8 {
-    tracing::info!("setup started args={} update={silent_update}", args.join(" "));
-    let layout = match Layout::for_current_user() {
-        Ok(layout) => layout,
-        Err(error) => {
-            tracing::error!(%error, "setup cannot find the install folder");
-            return EXIT_FAILED;
-        }
-    };
-    let mut package = match payload::open_own() {
-        Ok(package) => package,
-        Err(error) => {
-            tracing::error!(%error, "setup cannot read its package");
-            return EXIT_FAILED;
-        }
-    };
-    match install::run_install(&layout, &mut package, &RealOs::new(), &mut |_| {}) {
-        Ok(_) => EXIT_OK,
-        Err(error) => {
-            tracing::error!(%error, "setup failed");
-            EXIT_FAILED
-        }
-    }
-}
 
 /// The uninstall mode. A setup that lies inside the install root first starts a temporary copy of itself and ends; the copy removes
 /// (the quiet form keeps the data, like Keep Settings: the legacy quiet uninstall did nothing, D-10) and deletes itself after it ends.
@@ -111,7 +80,8 @@ fn main() -> ExitCode {
         return ExitCode::from(run_uninstall(&args, parsed));
     }
     if parsed.silent {
-        return ExitCode::from(run(&args, parsed.update));
+        tracing::info!("setup started args={} update={}", args.join(" "), parsed.update);
+        return ExitCode::from(ui::run_silent(&RealHost::new(), parsed.update));
     }
     tracing::info!("setup started args={} window", args.join(" "));
     ui::run_window(

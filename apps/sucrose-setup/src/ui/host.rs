@@ -93,4 +93,21 @@ impl Host for RealHost {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
+
+    fn sucrose_running(&self) -> bool {
+        let layout = match Self::layout() {
+            Ok(layout) => layout,
+            Err(error) => {
+                tracing::warn!(%error, "setup cannot find the install folder, it counts Sucrose as running");
+                return true;
+            }
+        };
+        match self.os.processes_under(&layout.app()) {
+            Ok(pids) => !pids.is_empty(),
+            Err(error) => {
+                tracing::warn!(%error, "setup cannot list the processes of the App folder, it counts Sucrose as running");
+                true
+            }
+        }
+    }
 }
