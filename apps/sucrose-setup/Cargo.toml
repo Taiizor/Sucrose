@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+sucrose-config = { workspace = true }
 sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
 sucrose-update = { workspace = true }

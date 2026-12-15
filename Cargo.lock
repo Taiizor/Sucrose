@@ -7867,6 +7867,7 @@ dependencies = [
 name = "sucrose-setup"
 version = "26.11.22+1"
 dependencies = [
+ "sucrose-config",
  "sucrose-log",
  "sucrose-platform",
  "sucrose-update",

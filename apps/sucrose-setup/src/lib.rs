@@ -8,6 +8,7 @@
 //! part of the install; the window and the uninstaller come with later plans.
 
 pub mod args;
+pub mod consent;
 pub mod install;
 pub mod layout;
 pub mod migrate;

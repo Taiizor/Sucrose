@@ -726,3 +726,43 @@ fn the_classic_leftovers_of_a_setup_that_was_cut_off_are_put_back() {
     );
     assert!(leftovers(root).is_empty(), "{:?}", leftovers(root));
 }
+
+/// Every Rust source file below `dir`.
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("a source folder").filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_legacy_entries_are_touched_only_by_the_setup() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for app in ["sucrose", "sucrose-portal"] {
+        sources(&apps.join(app).join("src"), &mut files);
+    }
+    assert!(
+        files.len() > 10,
+        "the service and the Portal sources were found: {}",
+        files.len()
+    );
+    for file in files {
+        let text = fs::read_to_string(&file).expect("a source file");
+        for name in [
+            "remove_legacy_run_value",
+            "remove_legacy_scheduler_task",
+            "UserinitReplaceLegacy",
+        ] {
+            assert!(
+                !text.contains(name),
+                "{} names {name}: only the setup may touch the C# entries",
+                file.display()
+            );
+        }
+    }
+}
