@@ -84,6 +84,8 @@ pub enum TrayAction {
     /// Create Log File, the other item of the Report Issue submenu: the service opens the native save dialog
     /// ([`pick_save_path`]) and bundles the logs where the person chooses (SVC-07).
     CreateLogFile,
+    /// Check for Updates: a manual check of the update module. Its label follows the check (Checking, Update Progress, Preparing).
+    CheckForUpdates,
     /// The exit item: Close Applications or Exit, by what its label says.
     Exit,
 }

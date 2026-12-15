@@ -2200,6 +2200,8 @@ struct TrayMemo {
     startable: Option<StartableCheck>,
     /// The folders cycling may pick from, for Change Wallpaper and the Portal's cycling view.
     cycle_themes: cycling::ThemeCache,
+    /// Where the update module is, for the Check for Updates item.
+    update: tray_menu::TrayUpdate,
 }
 
 /// One answer of the gate for the themes Open Wallpaper would start. The menu state is built after every loop event and
@@ -2387,6 +2389,7 @@ fn tray_state(
         startable_selected,
         app_exit: host.settings().general.app_exit,
         can_change,
+        update: memo.update,
     }
 }
 
@@ -4715,6 +4718,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     open_log_file_dialog(platform.capabilities().save_dialog, &notifier, &log_dialog);
                                 }
                                 // Open and the exit item are handled by their own arms above.
+                                TrayCommand::CheckForUpdates => {}
                                 TrayCommand::Open | TrayCommand::Exit => {}
                             }
                         }
@@ -12657,6 +12661,7 @@ mod tests {
             startable_selected: false,
             app_exit: true,
             can_change: false,
+            update: tray_menu::TrayUpdate::Idle,
         });
         menu.iter()
             .find_map(|entry| match entry {
@@ -12762,6 +12767,7 @@ mod tests {
             startable_selected: false,
             app_exit: true,
             can_change: false,
+            update: tray_menu::TrayUpdate::Idle,
         });
         assert_eq!(
             tray_menu::actions(&menu)
@@ -12788,6 +12794,7 @@ mod tests {
             startable_selected: true,
             app_exit: true,
             can_change: false,
+            update: tray_menu::TrayUpdate::Idle,
         };
         let before = tray_menu::build(&state(&fleet, &slots));
 
@@ -12842,6 +12849,7 @@ mod tests {
             startable_selected: false,
             app_exit: true,
             can_change: false,
+            update: tray_menu::TrayUpdate::Idle,
         };
 
         // The item stands for the one renderer of the span, whose surface is no monitor.

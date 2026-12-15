@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use sucrose_ipc::portal::PortalPage;
 pub use sucrose_ipc::portal::RuleState;
+use sucrose_ipc::portal::{PortalPage, UpdateStage, UpdateView};
 use sucrose_platform::{TrayAction, TrayEntry};
 
 use crate::{
@@ -50,6 +50,30 @@ pub struct TrayState {
     pub app_exit: bool,
     /// Whether Change Wallpaper is offered: cycling is on and a cycling step would change something now (see [`can_change`]).
     pub can_change: bool,
+    /// Where the update module is: the Check for Updates item follows it.
+    pub update: TrayUpdate,
+}
+
+/// Where the update module is, for the Check for Updates item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayUpdate {
+    /// No update runs: the item can be chosen.
+    #[default]
+    Idle,
+    /// The release list is being read.
+    Checking,
+    /// The package downloads: how far, in percent.
+    Progress(u8),
+    /// The package is being checked or the installer is being started.
+    Preparing,
+}
+
+impl TrayUpdate {
+    /// What the item says while the update module is at `view`.
+    pub fn of(view: &UpdateView) -> Self {
+        let _ = (view.stage, UpdateStage::Checking);
+        Self::Idle
+    }
 }
 
 /// What a state change does to the menu that is shown.
@@ -85,6 +109,8 @@ pub enum TrayCommand {
     OpenUrl(&'static str),
     /// Create Log File: the native save dialog, then the log bundle where the person chose (SVC-07).
     CreateLogFile,
+    /// Check for Updates: a manual check, and the Update window.
+    CheckForUpdates,
     /// The exit item.
     Exit,
 }
@@ -305,6 +331,7 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
         TrayAction::Customize(slot) => TrayCommand::Customize(customize_target(state, slot)),
         TrayAction::ReportIssue => TrayCommand::OpenUrl(REPORT_ISSUE_URL),
         TrayAction::CreateLogFile => TrayCommand::CreateLogFile,
+        TrayAction::CheckForUpdates => TrayCommand::Open,
         TrayAction::Exit => TrayCommand::Exit,
     }
 }
@@ -379,6 +406,7 @@ mod tests {
             startable_selected: false,
             app_exit: true,
             can_change: false,
+            update: TrayUpdate::Idle,
         }
     }
 
@@ -417,6 +445,193 @@ mod tests {
     impl Drop for English {
         fn drop(&mut self) {
             i18n::apply(ENGLISH, Source::Default);
+        }
+    }
+
+    fn update_item(update: TrayUpdate) -> (String, bool) {
+        let menu = build(&TrayState { update, ..state() });
+        let found = menu.iter().find_map(|entry| match entry {
+            TrayEntry::Item {
+                action: TrayAction::CheckForUpdates,
+                text,
+                enabled,
+            } => Some((text.clone(), *enabled)),
+            _ => None,
+        });
+        found.expect("the menu has a Check for Updates item")
+    }
+
+    #[test]
+    fn check_for_updates_sits_after_report_issue() {
+        for running in [Vec::new(), on(&["a", "b"])] {
+            let menu = build(&TrayState { running, ..state() });
+            let rows = menu.len();
+            assert!(
+                matches!(&menu[rows - 4], TrayEntry::Submenu { items, .. }
+                    if actions(items) == [TrayAction::CreateLogFile, TrayAction::ReportIssue]),
+                "the Report Issue submenu: {menu:?}"
+            );
+            assert!(
+                matches!(
+                    &menu[rows - 3],
+                    TrayEntry::Item {
+                        action: TrayAction::CheckForUpdates,
+                        ..
+                    }
+                ),
+                "item 11 follows Report Issue: {menu:?}"
+            );
+            assert_eq!(menu[rows - 2], TrayEntry::Separator);
+            assert!(matches!(
+                &menu[rows - 1],
+                TrayEntry::Item {
+                    action: TrayAction::Exit,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn the_update_item_says_checking_progress_and_preparing_disabled() {
+        assert_eq!(update_item(TrayUpdate::Idle), ("Check for Updates".to_owned(), true));
+        assert_eq!(
+            update_item(TrayUpdate::Checking),
+            ("Checking for Updates".to_owned(), false)
+        );
+        assert_eq!(
+            update_item(TrayUpdate::Progress(45)),
+            ("Update Progress 45%".to_owned(), false)
+        );
+        assert_eq!(update_item(TrayUpdate::Progress(0)).0, "Update Progress 0%");
+        assert_eq!(
+            update_item(TrayUpdate::Preparing),
+            ("Preparing Update".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn the_update_item_follows_the_stage_of_the_check() {
+        let view = |stage, done, total| UpdateView {
+            stage,
+            version: None,
+            done,
+            total,
+            failure: None,
+            manual: false,
+        };
+        assert_eq!(TrayUpdate::of(&view(UpdateStage::Checking, 0, 0)), TrayUpdate::Checking);
+        assert_eq!(TrayUpdate::of(&view(UpdateStage::Found, 0, 0)), TrayUpdate::Progress(0));
+        assert_eq!(
+            TrayUpdate::of(&view(UpdateStage::Downloading, 450, 1000)),
+            TrayUpdate::Progress(45)
+        );
+        assert_eq!(
+            TrayUpdate::of(&view(UpdateStage::Downloading, 5, 0)),
+            TrayUpdate::Progress(0),
+            "an unknown size shows no percent"
+        );
+        assert_eq!(
+            TrayUpdate::of(&view(UpdateStage::Downloading, 2000, 1000)),
+            TrayUpdate::Progress(100),
+            "never above 100"
+        );
+        assert_eq!(
+            TrayUpdate::of(&view(UpdateStage::Verifying, 0, 0)),
+            TrayUpdate::Preparing
+        );
+        assert_eq!(
+            TrayUpdate::of(&view(UpdateStage::Installing, 0, 0)),
+            TrayUpdate::Preparing
+        );
+        assert_eq!(TrayUpdate::of(&view(UpdateStage::UpToDate, 0, 0)), TrayUpdate::Idle);
+        assert_eq!(TrayUpdate::of(&view(UpdateStage::Failed, 0, 0)), TrayUpdate::Idle);
+    }
+
+    #[test]
+    fn an_update_relabel_never_rebuilds_the_menu() {
+        let states = [
+            TrayUpdate::Idle,
+            TrayUpdate::Checking,
+            TrayUpdate::Progress(7),
+            TrayUpdate::Progress(45),
+            TrayUpdate::Preparing,
+        ];
+        for running in [Vec::new(), on(&["a"])] {
+            for from in states {
+                for to in states {
+                    let old = build(&TrayState {
+                        running: running.clone(),
+                        update: from,
+                        ..state()
+                    });
+                    let new = build(&TrayState {
+                        running: running.clone(),
+                        update: to,
+                        ..state()
+                    });
+                    let expected = if from == to {
+                        MenuChange::Same
+                    } else {
+                        MenuChange::Relabel
+                    };
+                    assert_eq!(changes(&old, &new), expected, "{from:?} to {to:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn check_for_updates_routes_to_a_manual_check() {
+        for update in [TrayUpdate::Idle, TrayUpdate::Checking, TrayUpdate::Preparing] {
+            assert_eq!(
+                route(TrayAction::CheckForUpdates, &TrayState { update, ..state() }),
+                TrayCommand::CheckForUpdates
+            );
+        }
+    }
+
+    #[test]
+    fn the_update_labels_exist_in_every_language() {
+        let _english = English;
+        let keys = [
+            "Launcher.UpdateText",
+            "Launcher.UpdateText.Check",
+            "Launcher.UpdateText.Done",
+            "Launcher.UpdateText.Progress",
+        ];
+        for language in sucrose_core::language::ALL {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("locales")
+                .join(format!("launcher.{}.yml", language.code().to_lowercase()));
+            let text = std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+            for key in keys {
+                let line = text
+                    .lines()
+                    .find(|line| line.starts_with(&format!("\"{key}\":")))
+                    .unwrap_or_else(|| panic!("{} has no {key}", language.code()));
+                assert!(!line.trim_end().ends_with("\"\""), "{} {key} is empty", language.code());
+            }
+            let progress = text
+                .lines()
+                .find(|line| line.starts_with("\"Launcher.UpdateText.Progress\":"))
+                .expect("checked above");
+            assert!(
+                progress.contains("{0}"),
+                "{} keeps its {{0}}: {progress}",
+                language.code()
+            );
+
+            i18n::apply(language, Source::Default);
+            for key in keys {
+                assert_ne!(tr(key), key, "{} resolves {key}", language.code());
+            }
+            let (label, _) = update_item(TrayUpdate::Progress(45));
+            assert!(
+                label.contains("45%") && !label.contains("{0}"),
+                "{}: {label}",
+                language.code()
+            );
         }
     }
 
