@@ -1,0 +1,402 @@
+# Release packages for Windows x86, x64 and ARM64, signed through SignPath (SVC-04, D-06, D-14, D-064).
+#
+# Two signing requests per run: the four programs of each architecture first, then the installers that hold the signed
+# programs (the Authenticode signature of an installer covers its payload, so the payload must be final before it is
+# signed). Each request waits for the maintainer's approval in SignPath. Nothing is published: the signed .exe and .7z of
+# every architecture are workflow artifacts, and the release steps in docs/RELEASE.md go on from there (D-06).
+#
+# Triggers: a push to develop-rust that changes this file (test-signing, until the Foundation issues the release certificate)
+# and a pushed tag v<YY.M.D.R> (release-signing). There is no manual trigger: GitHub offers one only for a workflow that is on
+# the default branch (develop). Every push that changes this file starts a test-signing run, a real SignPath submission.
+name: Release
+
+on:
+  push:
+    branches: [develop-rust]
+    # Path filters are not applied to a tag push.
+    paths: [".github/workflows/release.yml"]
+    tags: ["v*.*.*.*"]
+
+# actions: read lets the SignPath action read the run and verify where the artifact comes from.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binaries:
+    name: binaries (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+          # D-027: Windows x86 is built on the x64 runner.
+          - arch: i686
+            target: i686-pc-windows-msvc
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $triple = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/$triple/rustup-init.exe" -OutFile $installer
+            & $installer -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
+          }
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          # tr -d '\r': on Windows the file can end its lines with CR.
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml names no channel"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustup default "$channel"
+      - name: Add the cargo target
+        if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      - name: Check CMake and Ninja (cef-dll-sys builds the CEF wrapper with them)
+        shell: pwsh
+        run: |
+          foreach ($tool in 'cmake', 'ninja') {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+              Write-Error "$tool is not on PATH: cef-dll-sys needs CMake and the Ninja generator to build the CEF wrapper (D-32)."
+              exit 1
+            }
+          }
+      # The same key rust.yml saves; a miss only means fetch-engines downloads the pinned (hash-checked) archive.
+      - name: Restore the pinned CEF
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/engines/cef
+            !target/engines/cef/downloads
+          key: cef-dist-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
+      - name: Fetch the pinned engines
+        run: cargo xtask fetch-engines --arch ${{ matrix.arch }}
+      - name: Resolve the version
+        id: version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(cargo xtask package --print-version)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the programs
+        shell: bash
+        run: cargo xtask package --arch ${{ matrix.arch }} --stage binaries --version "${{ steps.version.outputs.version }}" --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/binaries/*.exe
+          if-no-files-found: error
+
+  binaries-arm64:
+    name: binaries (aarch64)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $triple = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/$triple/rustup-init.exe" -OutFile $installer
+            & $installer -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
+          }
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          # tr -d '\r': on Windows the file can end its lines with CR.
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml names no channel"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustup default "$channel"
+      - name: Check CMake and Ninja (cef-dll-sys builds the CEF wrapper with them)
+        shell: pwsh
+        run: |
+          foreach ($tool in 'cmake', 'ninja') {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+              Write-Error "$tool is not on PATH: cef-dll-sys needs CMake and the Ninja generator to build the CEF wrapper (D-32)."
+              exit 1
+            }
+          }
+      - name: Restore the pinned CEF
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/engines/cef
+            !target/engines/cef/downloads
+          key: cef-dist-v1-${{ runner.os }}-aarch64-${{ hashFiles('xtask/engines.toml') }}
+      - name: Fetch the pinned engines
+        run: cargo xtask fetch-engines --arch aarch64
+      - name: Resolve the version
+        id: version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(cargo xtask package --print-version)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the programs
+        shell: bash
+        run: cargo xtask package --arch aarch64 --stage binaries --version "${{ steps.version.outputs.version }}" --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries-aarch64
+          path: dist/aarch64/binaries/*.exe
+          if-no-files-found: error
+
+  sign-binaries:
+    name: sign the programs
+    needs: [binaries, binaries-arm64]
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.gate.outputs.present }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-x86_64
+          path: signing/in/x86_64
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-i686
+          path: signing/in/i686
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-aarch64
+          path: signing/in/aarch64
+      # One artifact with a folder per architecture: one request and one approval for all three.
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: binaries-unsigned
+          path: signing/in
+          if-no-files-found: error
+      - name: Check that the SignPath token is set
+        id: gate
+        shell: bash
+        env:
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$SIGNPATH_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SIGNPATH_API_TOKEN is not set: the programs signing request is skipped and nothing is signed"
+          fi
+      - name: Submit the programs signing request
+        if: steps.gate.outputs.present == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: Sucrose
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          # A release request waits for the maintainer's approval in SignPath.
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed-binaries
+          parameters: |
+            version: "${{ needs.binaries.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        if: steps.gate.outputs.present == 'true'
+        with:
+          name: binaries-signed
+          path: signed-binaries
+          if-no-files-found: error
+
+  installers:
+    name: installer (${{ matrix.arch }})
+    needs: [binaries, sign-binaries]
+    if: needs.sign-binaries.outputs.signed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, i686, aarch64]
+    # The installer is assembled from files and never run, so the x64 runner makes all three.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $triple = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/$triple/rustup-init.exe" -OutFile $installer
+            & $installer -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
+          }
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          # tr -d '\r': on Windows the file can end its lines with CR.
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml names no channel"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustup default "$channel"
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-signed
+          path: signed
+      - name: Restore the pinned CEF
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/engines/cef
+            !target/engines/cef/downloads
+          key: cef-dist-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
+      - name: Fetch the pinned engines
+        run: cargo xtask fetch-engines --arch ${{ matrix.arch }}
+      - name: Build the installer from the signed programs
+        shell: bash
+        run: cargo xtask package --arch ${{ matrix.arch }} --stage installer --binaries "signed/${{ matrix.arch }}" --version "${{ needs.binaries.outputs.version }}" --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/*.exe
+          if-no-files-found: error
+
+  sign-installers:
+    name: sign the installers
+    needs: [binaries, installers]
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.gate.outputs.present }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-x86_64
+          path: signing/in/x86_64
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-i686
+          path: signing/in/i686
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-aarch64
+          path: signing/in/aarch64
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: installers-unsigned
+          path: signing/in
+          if-no-files-found: error
+      - name: Check that the SignPath token is set
+        id: gate
+        shell: bash
+        env:
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$SIGNPATH_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SIGNPATH_API_TOKEN is not set: the installers signing request is skipped and nothing is signed"
+          fi
+      - name: Submit the installers signing request
+        if: steps.gate.outputs.present == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: Sucrose
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          # A release request waits for the maintainer's approval in SignPath.
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed-installers
+          parameters: |
+            version: "${{ needs.binaries.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        if: steps.gate.outputs.present == 'true'
+        with:
+          name: installers-signed
+          path: signed-installers
+          if-no-files-found: error
+
+  archives:
+    name: archive (${{ matrix.arch }})
+    needs: [binaries, sign-installers]
+    if: needs.sign-installers.outputs.signed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, i686, aarch64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $triple = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/$triple/rustup-init.exe" -OutFile $installer
+            & $installer -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
+          }
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          # tr -d '\r': on Windows the file can end its lines with CR.
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml names no channel"
+            exit 1
+          fi
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustup default "$channel"
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers-signed
+          path: signed
+      # The .7z is made from the signed installer, so it holds the signed bytes.
+      - name: Make the .7z and read the package back
+        shell: bash
+        run: |
+          installer="$(ls signed/${{ matrix.arch }}/Sucrose_Bundle_*.exe)"
+          cargo xtask package --arch ${{ matrix.arch }} --stage archive --installer "$installer" --version "${{ needs.binaries.outputs.version }}" --out dist
+          cargo xtask verify-package "dist/${{ matrix.arch }}/$(basename "$installer")"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.arch }}
+          path: |
+            dist/${{ matrix.arch }}/Sucrose_Bundle_*.exe
+            dist/${{ matrix.arch }}/Sucrose_Bundle_*.7z
+          if-no-files-found: error
