@@ -139,7 +139,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 ### Tray and app lifecycle (`services.md` §3)
 
 - [x] **TRAY-01**: A tray icon with Quit is available while a wallpaper runs
-- [ ] **TRAY-02**: The full tray menu offers open, close/reload/change/customize wallpaper, settings, report, updates and exit, with a grayscale icon while paused (Win ✅ · mac ✅ · Linux ⚠️ GNOME needs AppIndicator)
+- [x] **TRAY-02**: The full tray menu offers open, close/reload/change/customize wallpaper, settings, report, updates and exit, with a grayscale icon while paused (Win ✅ · mac ✅ · Linux ⚠️ GNOME needs AppIndicator)
 - [x] **TRAY-03**: Sucrose can start with the OS (normal startup) (Win ✅ · mac ✅ LaunchAgent · Linux ✅ XDG autostart)
 - [x] **TRAY-04**: User can choose the priority and scheduled-task startup modes (Win ✅ · mac ? · Linux ?)
 - [x] **TRAY-05**: Exiting closes all Sucrose apps (Win ✅ · mac ✅ · Linux ✅)
@@ -148,8 +148,8 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 
 - [x] **SVC-01**: Wallpaper cycling with interval, random or sequential order and exclusions
 - [x] **SVC-02**: Discord Rich Presence, also detecting Discord Canary
-- [ ] **SVC-03**: Updates with Release/PreRelease channels, auto modes and the bandwidth limit; packages are signed and verified before install; Soferity only; the legacy limit-type bug is fixed (D-019, D-020)
-- [ ] **SVC-04**: Own installer and uninstaller signed through SignPath in GitHub Actions (D-14; development builds with local signtool); quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
+- [x] **SVC-03**: Updates with Release/PreRelease channels, auto modes and the bandwidth limit; packages are signed and verified before install; Soferity only; the legacy limit-type bug is fixed (D-019, D-020)
+- [x] **SVC-04**: Own installer and uninstaller signed through SignPath in GitHub Actions (D-14; development builds with local signtool); quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
 - [x] **SVC-05**: The crash dialog and crash reports respect the opt-out before anything is written (D-017)
 - [x] **SVC-06**: Telemetry (online, analytic, search, download, update) keeps the legacy payload structure with per-OS identity inputs and the existing opt-outs (D-018, D-024)
 - [x] **SVC-07**: Logs and a log bundle that excludes `Objectionable.json`
@@ -315,14 +315,14 @@ Which phases cover which requirements. Filled during roadmap creation.
 | UI-06 | Phase 5 | Complete |
 | UI-07 | Phase 3 | Complete |
 | TRAY-01 | Phase 2 | Complete |
-| TRAY-02 | Phase 5 | Pending |
+| TRAY-02 | Phase 5 | Complete |
 | TRAY-03 | Phase 3 | Complete |
 | TRAY-04 | Phase 5 | Complete |
 | TRAY-05 | Phase 3 | Complete |
 | SVC-01 | Phase 5 | Complete |
 | SVC-02 | Phase 5 | Complete |
-| SVC-03 | Phase 5 | Pending |
-| SVC-04 | Phase 5 | Pending |
+| SVC-03 | Phase 5 | Complete |
+| SVC-04 | Phase 5 | Complete |
 | SVC-05 | Phase 5 | Complete |
 | SVC-06 | Phase 5 | Complete |
 | SVC-07 | Phase 5 | Complete |

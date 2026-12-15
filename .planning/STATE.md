@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-98-PLAN.md
-last_updated: "2026-12-15T17:46:40.317Z"
+stopped_at: Completed 05-99-PLAN.md
+last_updated: "2026-12-15T19:33:31.519Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 05 execution started
-state_head: 8126d0bdaa09b80493f2172987cdfefc19966d4c
+state_head: cb962a85afd8277da74c62e959f3355e6feafa6f
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 269
-  completed_plans: 268
+  completed_plans: 269
   percent: 50
 ---
 
@@ -324,6 +324,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P96 | 14 min | 2 tasks | 14 files |
 | Phase 05 P97 | 11 min | 2 tasks | 14 files |
 | Phase 05 P98 | 290 min | 3 tasks | 7 files |
+| Phase 05 P99 | 85 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -718,6 +719,9 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-93: the C# trial package size is read from the live release list for the .exe asset (357,392,312 bytes); the 342,270,463 of the plan text is the .7z
 - [Phase 05]: 05-94: Portal.OtherAbout.CheckForUpdates reuses each language's legacy MenuUpdate text; .7z/.exe and four DA/DE setup texts listed under same-as-english
 - [Phase 05]: 05-98: SVC-06 and UI-04 Complete; SVC-03, SVC-04, TRAY-02 left to 05-99; PP deferred (sonra), the 05-98 packages were built before the K1 release keys
+- [Phase 05]: 05-99: SVC-03, SVC-04 and TRAY-02 are Complete (case 1); the conditional C7 update-window cell is judged not applicable because a Portal window was open at the check
+- [Phase 05]: 05-99: REQUIREMENTS.md SVC-04 reworded to the SignPath wording the maintainer confirmed on 2026-12-15 (05-CONTEXT D-01 item 3)
+- [Phase 05]: 05-99: the Sandbox generator takes the signed release installers and pins the classic keys below Properties (four generator defects fixed before the run)
 
 ### Pending Todos
 
@@ -817,6 +821,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T17:45:48.582Z
-Stopped at: Completed 05-98-PLAN.md
+Last session: 2026-12-15T19:33:03.950Z
+Stopped at: Completed 05-99-PLAN.md
 Resume file: None
