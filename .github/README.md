@@ -296,3 +296,16 @@
     <p>● Star this repository and share your experiences with Sucrose on social media.</p>
   </div>
 </div>
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Windows releases of Sucrose are built by GitHub Actions on GitHub-hosted runners from the source in this repository and signed through SignPath. Only Sucrose's own programs and installers are signed with this certificate; the engines Sucrose ships (libmpv, the Chromium Embedded Framework, libVLC) keep their upstream form and are never signed with it.
+
+Team roles:
+
+- Committers and reviewers: [Taiizor](https://github.com/Taiizor), the maintainer, and the contributors whose pull requests the maintainer reviews and merges.
+- Approvers: [Taiizor](https://github.com/Taiizor), the maintainer, approves every signing request by hand.
+
+Privacy policy: see the [privacy policy](https://github.com/Taiizor/Sucrose/blob/develop/.github/PRIVACY_POLICY.md). Sucrose sends nothing about you or your computer unless you allow it: the first start asks about error reports and usage statistics, both are off until you answer, and the installer offers the same two choices. Requests you start yourself, such as the store, the update check and downloads, are the exception.
