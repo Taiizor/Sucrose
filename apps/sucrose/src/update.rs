@@ -2211,7 +2211,13 @@ mod tests {
     #[test]
     fn a_default_build_reads_soferity_and_the_release_keys() {
         assert_eq!(release_base(), sucrose_store::SOFERITY);
-        assert!(std::ptr::eq(trusted_keys(), keys::RELEASE_KEYS));
+        // Compare the keys, not the addresses: RELEASE_KEYS is a const, so a non-empty set has no single address.
+        assert!(
+            trusted_keys()
+                .iter()
+                .map(|key| key.public)
+                .eq(keys::RELEASE_KEYS.iter().map(|key| key.public))
+        );
     }
 
     #[cfg(not(feature = "update-trial"))]
@@ -2314,7 +2320,13 @@ mod tests {
     #[cfg(not(feature = "update-trial"))]
     #[test]
     fn the_product_module_verifies_with_the_release_keys_only() {
-        assert!(std::ptr::eq(trusted_keys(), keys::RELEASE_KEYS));
+        // Compare the keys, not the addresses: RELEASE_KEYS is a const, so a non-empty set has no single address.
+        assert!(
+            trusted_keys()
+                .iter()
+                .map(|key| key.public)
+                .eq(keys::RELEASE_KEYS.iter().map(|key| key.public))
+        );
         for trusted in trusted_keys() {
             for test in TEST_KEYS.iter() {
                 assert_ne!(trusted.public, test.public, "a test key is trusted by the product");
