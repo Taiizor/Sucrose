@@ -10,9 +10,10 @@ use std::{
     fmt,
     rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering as AtomicOrdering},
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering},
     },
+    time::Duration,
 };
 
 use gpui_kit::assets::IconName;
@@ -331,6 +332,12 @@ impl StopGate {
     pub fn committed(&self) -> bool {
         self.0.load(AtomicOrdering::SeqCst) == GATE_COMMITTED
     }
+
+    /// Whether setup was stopped (before the swap): the install thread must not close anything or swap.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(AtomicOrdering::SeqCst) == GATE_STOPPED
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -420,6 +427,120 @@ pub fn run_silent(host: &dyn Host, update: bool) -> u8 {
         return finish_update(host, UpdateEnd::of(&result));
     }
     if result.is_ok() { EXIT_OK } else { EXIT_FAILED }
+}
+
+/// How long the setup waits for a stopped install to be quiet: [`crate::install::STOP_WAIT`] (10 s) plus the 5 s wait after a terminate
+/// plus a margin. It only matters when the install is inside its Closing stage; before it the gate keeps the thread from touching Sucrose.
+pub const QUIET_WAIT: Duration = Duration::from_secs(20);
+
+/// Whether `stage` comes before the Closing stage, so nothing was closed yet.
+const fn is_before_closing(stage: Stage) -> bool {
+    matches!(stage, Stage::Unpacking | Stage::Checking | Stage::InstallingRuntime)
+}
+
+#[derive(Debug, Default)]
+struct TrackerState {
+    /// The last stage the install thread entered (a stage the stopped gate parked at is not entered).
+    stage: Option<Stage>,
+    /// The stage the install thread parked at because setup was stopped.
+    parked: Option<Stage>,
+    /// How the install ended.
+    end: Option<UpdateEnd>,
+}
+
+/// What the install thread did, shared by the install thread, the window and `main`: after the window closes the setup asks it whether the
+/// install is quiet (parked or finished) before it decides whether Sucrose must be started again ([`finish_update`]).
+#[derive(Debug, Default)]
+pub struct RunTracker {
+    state: Mutex<TrackerState>,
+    changed: Condvar,
+}
+
+impl RunTracker {
+    fn state(&self) -> MutexGuard<'_, TrackerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The install thread entered `stage`.
+    pub fn enter(&self, stage: Stage) {
+        self.state().stage = Some(stage);
+        self.changed.notify_all();
+    }
+
+    /// The install thread parks at `stage` because setup was stopped; it never goes on.
+    pub fn park(&self, stage: Stage) {
+        self.state().parked = Some(stage);
+        self.changed.notify_all();
+    }
+
+    /// The install ended.
+    pub fn finish(&self, end: UpdateEnd) {
+        self.state().end = Some(end);
+        self.changed.notify_all();
+    }
+
+    /// The stage the install thread parked at, when it parked.
+    #[must_use]
+    pub fn parked_at(&self) -> Option<Stage> {
+        self.state().parked
+    }
+
+    /// How the install ended once the install thread is quiet, waiting at most `timeout` while it is inside the Closing stage or later.
+    ///
+    /// Finished: its end. Parked: before the swap. No install began, or none got to the Closing stage: before the swap at once (the
+    /// stopped gate parks the thread before it closes anything). Inside the Closing stage or later and not quiet when `timeout` ends:
+    /// a WARN, then before the swap for Closing and after the swap for a swap stage.
+    #[must_use]
+    pub fn wait_quiet(&self, timeout: Duration) -> UpdateEnd {
+        let quiet = |state: &TrackerState| {
+            state.end.is_some() || state.parked.is_some() || state.stage.is_none_or(is_before_closing)
+        };
+        let guard = self.state();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |state| !quiet(state))
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(end) = state.end {
+            return end;
+        }
+        if quiet(&state) {
+            return UpdateEnd::BeforeSwap;
+        }
+        tracing::warn!(stage = ?state.stage, "the install is not quiet after the wait, the setup decides without it");
+        if state.stage == Some(Stage::Closing) {
+            UpdateEnd::BeforeSwap
+        } else {
+            UpdateEnd::AfterSwap
+        }
+    }
+}
+
+/// The tracker of the latest install the window began (Try Again begins a new one).
+type TrackerSlot = Arc<Mutex<Option<Arc<RunTracker>>>>;
+
+/// How the window run ended.
+#[derive(Debug)]
+pub enum WindowEnd {
+    /// The window could not be created.
+    NotOpened,
+    /// The window was shown and closed; the tracker tells how its install ended.
+    Closed(Arc<RunTracker>),
+}
+
+/// What the setup does once its window run ended, and the exit code of the run. The exit code is 1 when nothing was installed and 0
+/// when an install happened (maintainer 2026-12-15, 'Kurulduysa 0'): a window that cannot open exits 1, except in an `--update` run, which
+/// installs with the silent engine and exits with that install's outcome; a window the person ends keeps 0 outside an update. An
+/// `--update` run whose install ended before the swap starts Sucrose again ([`finish_update`], G-05-11a).
+pub fn after_window(host: &dyn Host, end: WindowEnd, update: bool) -> u8 {
+    match end {
+        WindowEnd::NotOpened if update => {
+            tracing::warn!("setup window cannot open, the update installs without it");
+            run_silent(host, true)
+        }
+        WindowEnd::NotOpened => EXIT_FAILED,
+        WindowEnd::Closed(tracker) if update => finish_update(host, tracker.wait_quiet(QUIET_WAIT)),
+        WindowEnd::Closed(_) => EXIT_OK,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -550,15 +671,15 @@ fn run_install_thread(
     gate: &StopGate,
     choice: Option<ConsentChoice>,
     sender: &async_channel::Sender<Message>,
+    tracker: &RunTracker,
 ) {
     let mut stored = false;
     let result = host.install(&mut |stage| {
+        // Setup was stopped before the swap, or before it closed anything: the window is closing and the process ends with it.
         if starts_swap(stage) {
             if !gate.commit() {
-                // Setup was stopped before the swap: the window is closing and the process ends with it.
-                loop {
-                    std::thread::park();
-                }
+                tracker.park(stage);
+                park_for_good();
             }
             if !stored {
                 stored = true;
@@ -569,10 +690,23 @@ fn run_install_thread(
                     }
                 }
             }
+        } else if stage == Stage::Closing && gate.is_stopped() {
+            // A stop before the Closing stage closes nothing: Sucrose keeps running (G-05-11a).
+            tracker.park(stage);
+            park_for_good();
         }
+        tracker.enter(stage);
         let _ = sender.try_send(Message::Stage(stage));
     });
+    tracker.finish(UpdateEnd::of(&result));
     let _ = sender.try_send(Message::Finished(result));
+}
+
+/// Parks the install thread for good: the process ends with the window.
+fn park_for_good() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 /// The setup window: one entity, one page at a time.
@@ -592,11 +726,25 @@ pub struct SetupWindow {
     /// The privacy policy section, plain text lines.
     policy: String,
     run: Option<Task<()>>,
+    /// The tracker of the latest install this window began, for the end of an --update run.
+    tracker_slot: TrackerSlot,
 }
 
 impl SetupWindow {
     /// A window on the first page `startup` chose; a first state of Progress starts the install at once.
     pub fn new(host: Arc<dyn Host>, startup: Startup, texts: Texts, actions: Actions, cx: &mut Context<Self>) -> Self {
+        Self::with_tracker_slot(host, startup, texts, actions, TrackerSlot::default(), cx)
+    }
+
+    /// [`SetupWindow::new`] with the slot the tracker of each install is put in, so the process can ask how the install ended.
+    fn with_tracker_slot(
+        host: Arc<dyn Host>,
+        startup: Startup,
+        texts: Texts,
+        actions: Actions,
+        tracker_slot: TrackerSlot,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let updating = matches!(startup.state, State::Progress(ProgressPage { updating: true, .. }));
         let mut window = Self {
             host,
@@ -610,6 +758,7 @@ impl SetupWindow {
             updating,
             policy: policy::new_app_section(),
             run: None,
+            tracker_slot,
         };
         tracing::info!("setup page={}", window.state.page());
         if matches!(window.state, State::Progress(_)) {
@@ -643,6 +792,8 @@ impl SetupWindow {
         let host = Arc::clone(&self.host);
         let gate = Arc::clone(&self.gate);
         let choice = self.choice;
+        let tracker = Arc::new(RunTracker::default());
+        *self.tracker_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&tracker));
         self.run = Some(cx.spawn(async move |this, cx| {
             while let Ok(message) = receiver.recv().await {
                 if this.update(cx, |this, cx| this.on_message(message, cx)).is_err() {
@@ -651,7 +802,7 @@ impl SetupWindow {
             }
         }));
         (self.actions.spawn)(Box::new(move || {
-            run_install_thread(host.as_ref(), &gate, choice, &sender)
+            run_install_thread(host.as_ref(), &gate, choice, &sender, &tracker)
         }));
     }
 
@@ -862,11 +1013,16 @@ pub struct RunOptions {
     pub no_focus: bool,
 }
 
-/// Runs the setup window until it closes. The package is checked before the window opens ([`first_page`]), so a build without a payload
-/// opens on the error page without any access to the install folder.
-pub fn run_window(host: Arc<dyn Host>, options: RunOptions) {
+/// Runs the setup window until it closes and tells how the run ended ([`after_window`] decides what the process does then). The package is
+/// checked before the window opens ([`first_page`]), so a build without a payload opens on the error page without any access to the
+/// install folder.
+pub fn run_window(host: Arc<dyn Host>, options: RunOptions) -> WindowEnd {
     let startup = first_page(options.update, host.as_ref());
     tracing::info!(page = %startup.state.page(), update = options.update, "setup window starts");
+    let slot = TrackerSlot::default();
+    let not_opened = Arc::new(AtomicBool::new(false));
+    let slot_for_window = Arc::clone(&slot);
+    let not_opened_by_task = Arc::clone(&not_opened);
     gpui_kit::application().with_assets(SetupAssets).run(move |cx| {
         gpui_kit::init(cx);
         let language = crate::i18n::apply_os_language(sucrose_platform::current().os_ui_language(), cx);
@@ -877,7 +1033,8 @@ pub fn run_window(host: Arc<dyn Host>, options: RunOptions) {
         let page = startup.state.page();
         let window_options = window_options(texts, page, options.no_focus, cx);
         let task = gpui_kit::open_window(window_options, cx, move |window, cx| {
-            let entity = cx.new(|cx| SetupWindow::new(host, startup, texts, Actions::system(), cx));
+            let entity = cx
+                .new(|cx| SetupWindow::with_tracker_slot(host, startup, texts, Actions::system(), slot_for_window, cx));
             let weak = entity.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 weak.update(cx, |setup, _| setup.may_close()).unwrap_or(true)
@@ -893,11 +1050,22 @@ pub fn run_window(host: Arc<dyn Host>, options: RunOptions) {
             }
             Err(error) => {
                 tracing::error!(%error, "cannot open the setup window");
+                not_opened_by_task.store(true, AtomicOrdering::SeqCst);
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
+    if not_opened.load(AtomicOrdering::SeqCst) {
+        return WindowEnd::NotOpened;
+    }
+    // A window that never began an install (the error page of a damaged package) has an empty tracker: nothing was closed.
+    let tracker = slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap_or_default();
+    WindowEnd::Closed(tracker)
 }
 
 #[cfg(test)]
@@ -912,9 +1080,9 @@ pub(crate) mod tests {
     // Named imports, not `super::*`: the glob would bring GPUI's `test` macro in place of the standard `#[test]`.
     use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
     use super::{
-        Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, SetupWindow, State, StopGate, UpdateEnd,
-        WINDOW_WIDTH, compare_versions, error_page, finish_update, first_page, run_silent, stage_percent, starts_swap,
-        window_height,
+        Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, QUIET_WAIT, RunTracker, SetupWindow, State,
+        StopGate, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_page, finish_update,
+        first_page, run_install_thread, run_silent, stage_percent, starts_swap, window_height,
     };
     use sucrose_update::package::PackageError;
 
@@ -943,6 +1111,8 @@ pub(crate) mod tests {
         pub installs: AtomicUsize,
         /// What the fake process list says: a process runs from the App folder.
         pub running: bool,
+        /// The person presses Stop Setup right after the work of this stage.
+        pub stop_after: Option<(Stage, Arc<StopGate>)>,
     }
 
     impl FakeHost {
@@ -961,6 +1131,7 @@ pub(crate) mod tests {
                 asked: AtomicUsize::new(0),
                 installs: AtomicUsize::new(0),
                 running: false,
+                stop_after: None,
             }
         }
 
@@ -1012,6 +1183,11 @@ pub(crate) mod tests {
                 self.events.lock().expect("the events").push(format!("enter:{stage}"));
                 progress(*stage);
                 self.events.lock().expect("the events").push(format!("work:{stage}"));
+                if let Some((at, gate)) = &self.stop_after
+                    && at == stage
+                {
+                    gate.stop();
+                }
             }
             self.outcome.lock().expect("the outcome").take().unwrap_or_else(|| {
                 Ok(InstallReport {
@@ -1147,6 +1323,159 @@ pub(crate) mod tests {
         }
         let host = FakeHost::ok(Installed::None);
         assert_eq!(run_silent(&host, false), EXIT_OK);
+    }
+
+    use std::time::{Duration, Instant};
+
+    /// Runs the install thread of `host` on a thread of its own (a stopped one parks for good, like in the real process).
+    fn spawn_install(host: &Arc<FakeHost>, gate: &Arc<StopGate>, tracker: &Arc<RunTracker>) {
+        let (host, gate, tracker) = (Arc::clone(host), Arc::clone(gate), Arc::clone(tracker));
+        std::thread::spawn(move || {
+            let (sender, _receiver) = async_channel::unbounded::<Message>();
+            run_install_thread(host.as_ref(), &gate, None, &sender, &tracker);
+        });
+    }
+
+    /// Waits until the install thread parked; the stage it parked at.
+    fn wait_parked(tracker: &RunTracker) -> Stage {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if let Some(stage) = tracker.parked_at() {
+                return stage;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the install thread never parked");
+    }
+
+    fn events(host: &FakeHost) -> Vec<String> {
+        host.events.lock().expect("events").clone()
+    }
+
+    #[test]
+    fn a_window_that_cannot_open_installs_an_update_without_it() {
+        // The fallback installed the update: 0, and nothing is started.
+        let host = FakeHost::ok(rust("26.12.1.1"));
+        assert_eq!(after_window(&host, WindowEnd::NotOpened, true), EXIT_OK);
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+        // The fallback failed too: 1, and Sucrose is started again once.
+        let host = failing(InstallError::Package(PackageError::NoTrailer), false);
+        assert_eq!(after_window(&host, WindowEnd::NotOpened, true), EXIT_FAILED);
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
+        assert_eq!(host.started.load(Count::SeqCst), 1);
+        // No update: nothing was installed and nothing runs.
+        let host = FakeHost::ok(Installed::None);
+        assert_eq!(after_window(&host, WindowEnd::NotOpened, false), EXIT_FAILED);
+        assert_eq!(host.installs.load(Count::SeqCst), 0);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_stop_before_closing_parks_without_closing_sucrose() {
+        for running in [true, false] {
+            let mut host = FakeHost::ok(rust("26.12.1.1"));
+            host.running = running;
+            host.stages = vec![Stage::Unpacking, Stage::Closing, Stage::Finishing];
+            let host = Arc::new(host);
+            let (gate, tracker) = (Arc::new(StopGate::new()), Arc::new(RunTracker::default()));
+            assert!(gate.stop());
+            spawn_install(&host, &gate, &tracker);
+            assert_eq!(wait_parked(&tracker), Stage::Closing);
+            let events = events(&host);
+            assert!(events.contains(&"enter:closing".to_owned()), "{events:?}");
+            assert!(
+                !events.contains(&"work:closing".to_owned()),
+                "nothing was closed: {events:?}"
+            );
+            assert_eq!(tracker.wait_quiet(QUIET_WAIT), UpdateEnd::BeforeSwap);
+            let code = after_window(host.as_ref(), WindowEnd::Closed(Arc::clone(&tracker)), true);
+            assert_eq!(code, EXIT_FAILED);
+            assert_eq!(
+                host.started.load(Count::SeqCst),
+                usize::from(!running),
+                "Sucrose is started only when none runs (running={running})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_after_closing_brings_sucrose_back() {
+        let gate = Arc::new(StopGate::new());
+        let mut host = FakeHost::ok(rust("26.12.1.1"));
+        host.stages = vec![Stage::Unpacking, Stage::Closing, Stage::Finishing];
+        host.stop_after = Some((Stage::Closing, Arc::clone(&gate)));
+        let host = Arc::new(host);
+        let tracker = Arc::new(RunTracker::default());
+        spawn_install(&host, &gate, &tracker);
+        assert_eq!(
+            wait_parked(&tracker),
+            Stage::Finishing,
+            "the first swap stage parks as before"
+        );
+        let events = events(&host);
+        assert!(
+            events.contains(&"work:closing".to_owned()),
+            "Sucrose was closed: {events:?}"
+        );
+        assert!(!events.contains(&"work:finishing".to_owned()), "no swap: {events:?}");
+        assert_eq!(tracker.wait_quiet(QUIET_WAIT), UpdateEnd::BeforeSwap);
+        let code = after_window(host.as_ref(), WindowEnd::Closed(tracker), true);
+        assert_eq!(code, EXIT_FAILED);
+        assert_eq!(host.started.load(Count::SeqCst), 1, "Sucrose is started again once");
+    }
+
+    #[test]
+    fn a_closed_error_page_after_a_failed_update_brings_sucrose_back() {
+        let run = |host: &FakeHost, update: bool| {
+            let (gate, tracker) = (StopGate::new(), Arc::new(RunTracker::default()));
+            let (sender, _receiver) = async_channel::unbounded::<Message>();
+            run_install_thread(host, &gate, None, &sender, &tracker);
+            after_window(host, WindowEnd::Closed(tracker), update)
+        };
+        let host = failing(InstallError::Package(PackageError::NoTrailer), false);
+        assert_eq!(run(&host, true), EXIT_FAILED);
+        assert_eq!(host.started.load(Count::SeqCst), 1);
+        // A successful update exits 0 and starts nothing.
+        let host = FakeHost::ok(rust("26.12.1.1"));
+        assert_eq!(run(&host, true), EXIT_OK);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+        // A person who closes a window that is no update keeps exit code 0.
+        let host = failing(InstallError::Package(PackageError::NoTrailer), false);
+        assert_eq!(run(&host, false), EXIT_OK);
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+        // A window that never began an install (a damaged package) is before the swap too.
+        let host = FakeHost::ok(rust("26.12.1.1"));
+        let end = WindowEnd::Closed(Arc::new(RunTracker::default()));
+        assert_eq!(after_window(&host, end, true), EXIT_FAILED);
+        assert_eq!(host.started.load(Count::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_tracker_waits_only_inside_the_closing_stage_or_later() {
+        let short = Duration::from_millis(20);
+        let tracker = RunTracker::default();
+        assert_eq!(tracker.wait_quiet(short), UpdateEnd::BeforeSwap, "no install began");
+        tracker.enter(Stage::Checking);
+        assert_eq!(
+            tracker.wait_quiet(short),
+            UpdateEnd::BeforeSwap,
+            "nothing was closed yet"
+        );
+        tracker.enter(Stage::Closing);
+        assert_eq!(
+            tracker.wait_quiet(short),
+            UpdateEnd::BeforeSwap,
+            "a timeout inside Closing"
+        );
+        tracker.enter(Stage::Finishing);
+        assert_eq!(
+            tracker.wait_quiet(short),
+            UpdateEnd::AfterSwap,
+            "a timeout inside the swap"
+        );
+        tracker.finish(UpdateEnd::Installed);
+        assert_eq!(tracker.wait_quiet(short), UpdateEnd::Installed);
     }
 
     #[test]

@@ -84,12 +84,13 @@ fn main() -> ExitCode {
         return ExitCode::from(ui::run_silent(&RealHost::new(), parsed.update));
     }
     tracing::info!("setup started args={} window", args.join(" "));
-    ui::run_window(
-        Arc::new(RealHost::new()),
+    let host = Arc::new(RealHost::new());
+    let end = ui::run_window(
+        host.clone(),
         RunOptions {
             update: parsed.update,
             no_focus: parsed.no_focus,
         },
     );
-    ExitCode::from(EXIT_OK)
+    ExitCode::from(ui::after_window(host.as_ref(), end, parsed.update))
 }
