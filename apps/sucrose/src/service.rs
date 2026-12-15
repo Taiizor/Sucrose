@@ -153,6 +153,12 @@ enum Event {
         /// Where the main thread puts the answer for the launcher's connection.
         reply: Sender<LaunchReply>,
     },
+    /// A launcher (the setup at its Closing stage) asked the service to close every Sucrose application for its install
+    /// ([`Launch::CloseForUpdate`], 05-103). The answer goes back through `reply`.
+    SetupClose {
+        /// Where the main thread puts the answer for the launcher's connection.
+        reply: Sender<LaunchReply>,
+    },
     /// The library-ops worker finished a maintenance run.
     LibraryOps(LibraryDone),
     /// The library-ops worker finished a step of the library move.
@@ -4522,16 +4528,26 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         }
                     }
-                    // The Exit item, or the update module that started the installer: Close Applications either way, whatever AppExit says,
-                    // so that the installer finds no Sucrose process running.
-                    event @ (Event::Tray(TrayAction::Exit) | Event::Update(update::UpdateReport::Exit)) => {
+                    // The Exit item, the update module that started the installer, or the setup's close request: Close Applications in each
+                    // case, whatever AppExit says, so that the setup finds no Sucrose process running.
+                    event @ (Event::Tray(TrayAction::Exit)
+                    | Event::Update(update::UpdateReport::Exit)
+                    | Event::SetupClose { .. }) => {
                         let installing = matches!(event, Event::Update(_));
+                        let mut setup_closes = false;
+                        if let Event::SetupClose { reply } = event {
+                            tracing::info!("the setup asked Sucrose to close for its install");
+                            let answer = setup_close_reply(quitting, fleet.library_move.is_some());
+                            setup_closes = answer == LaunchReply::Closing;
+                            // The setup's connection thread may have given up waiting; nothing to do then.
+                            let _ = reply.send(answer);
+                        }
                         if quitting {
                             tracing::debug!("Exit chosen while the service stops, ignored");
                         } else if fleet.library_move.is_some() {
                             // Leaving in the middle of a move could leave the library split between two folders.
                             tracing::info!("Exit chosen while the library moves, ignored");
-                        } else if host.settings().general.app_exit || installing {
+                        } else if host.settings().general.app_exit || installing || setup_closes {
                             // Close Applications (TRAY-05): the renderers, the Portal, then the service.
                             quitting = true;
                             if installing {
@@ -5964,6 +5980,41 @@ fn read_connection(
     }
 }
 
+/// What a launcher's first message asks the main thread to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchRoute {
+    /// Open the Portal (or bring it to the front), on a page when given.
+    OpenPortal {
+        /// The page to show.
+        page: Option<PortalPage>,
+    },
+    /// Close every Sucrose application for the setup's install (05-103).
+    CloseForUpdate,
+    /// A message that is not a request: the connection is dropped.
+    Unexpected,
+}
+
+/// Maps a launcher's first message to what the main thread does with it; sends and writes nothing.
+fn launch_route(launch: Launch) -> LaunchRoute {
+    match launch {
+        Launch::OpenPortal { page } => LaunchRoute::OpenPortal { page },
+        Launch::CloseForUpdate => LaunchRoute::CloseForUpdate,
+        Launch::ForegroundGranted { .. } => LaunchRoute::Unexpected,
+    }
+}
+
+/// The answer to the setup's close request: `Closing` (also when the service is already quitting), or `Refused` while a library
+/// move runs, which keeps the service open as the tray's exit item does.
+fn setup_close_reply(quitting: bool, library_moving: bool) -> LaunchReply {
+    match (quitting, library_moving) {
+        (_, true) => LaunchReply::Refused {
+            reason: "a library move is under way".to_owned(),
+        },
+        // Already quitting: the close is under way, which is what the setup waits for.
+        (_, false) => LaunchReply::Closing,
+    }
+}
+
 /// How long a launcher waits for the service's answer; the main thread answers at once, so a longer wait means it is
 /// busy shutting down.
 const LAUNCH_REPLY_WAIT: Duration = Duration::from_secs(5);
@@ -5971,12 +6022,16 @@ const LAUNCH_REPLY_WAIT: Duration = Duration::from_secs(5);
 /// Serves one launcher's connection: hands its request to the main thread and writes the answer back. The connection
 /// ends with the launcher.
 fn serve_launcher(mut connection: Connection, notifier: &Notifier, launch: Launch) {
-    let Launch::OpenPortal { page } = launch else {
-        tracing::warn!("a launcher started with a foreground grant instead of a request, dropping the connection");
-        return;
-    };
     let (reply, answer) = crossbeam_channel::bounded(1);
-    if !notifier.send(Event::Launch { page, reply }) {
+    let sent = match launch_route(launch) {
+        LaunchRoute::OpenPortal { page } => notifier.send(Event::Launch { page, reply }),
+        LaunchRoute::CloseForUpdate => notifier.send(Event::SetupClose { reply }),
+        LaunchRoute::Unexpected => {
+            tracing::warn!("a launcher started with a foreground grant instead of a request, dropping the connection");
+            return;
+        }
+    };
+    if !sent {
         return;
     }
     let reply = answer
@@ -9651,6 +9706,38 @@ mod tests {
     use super::*;
     use crate::supervisor::ENGINE_MISSING;
     use sucrose_engine::Availability;
+
+    #[test]
+    fn a_setup_close_request_routes_to_close_applications() {
+        assert_eq!(
+            launch_route(Launch::OpenPortal { page: None }),
+            LaunchRoute::OpenPortal { page: None }
+        );
+        assert_eq!(
+            launch_route(Launch::OpenPortal {
+                page: Some(PortalPage::Update)
+            }),
+            LaunchRoute::OpenPortal {
+                page: Some(PortalPage::Update)
+            }
+        );
+        assert_eq!(launch_route(Launch::CloseForUpdate), LaunchRoute::CloseForUpdate);
+        assert_eq!(
+            launch_route(Launch::ForegroundGranted { page: None }),
+            LaunchRoute::Unexpected
+        );
+    }
+
+    #[test]
+    fn a_setup_close_request_is_answered_closing_or_refused_during_a_library_move() {
+        assert_eq!(setup_close_reply(false, false), LaunchReply::Closing);
+        assert_eq!(setup_close_reply(true, false), LaunchReply::Closing);
+        let refused = LaunchReply::Refused {
+            reason: "a library move is under way".to_owned(),
+        };
+        assert_eq!(setup_close_reply(false, true), refused);
+        assert_eq!(setup_close_reply(true, true), refused);
+    }
 
     /// A report in which every engine is installed, so a test is not at the mercy of the machine it runs on.
     fn installed_engines() -> EngineReport {

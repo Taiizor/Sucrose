@@ -75,6 +75,9 @@ pub enum Launch {
         /// The page to show.
         page: Option<PortalPage>,
     },
+    /// Sent by the setup at its Closing stage: the service closes every Sucrose application as Close Applications does, so the setup
+    /// can swap the program folder, as the legacy Bundle closed Sucrose itself (05-103). Appended after [`Launch::ForegroundGranted`].
+    CloseForUpdate,
 }
 
 /// The service's answer to a [`Launch`].
@@ -92,6 +95,8 @@ pub enum LaunchReply {
         /// One sentence saying why.
         reason: String,
     },
+    /// The service is closing for the setup ([`Launch::CloseForUpdate`]). Appended after [`LaunchReply::Refused`] (05-103).
+    Closing,
 }
 
 /// Messages from the Portal to the service, after its `PortalHello`.
@@ -3393,9 +3398,11 @@ mod tests {
     fn launch_and_its_reply_keep_their_wire_index() {
         assert_eq!(index(&Launch::OpenPortal { page: None }), 0);
         assert_eq!(index(&Launch::ForegroundGranted { page: None }), 1);
+        assert_eq!(index(&Launch::CloseForUpdate), 2);
         assert_eq!(index(&LaunchReply::Opened), 0);
         assert_eq!(index(&LaunchReply::PortalRunning { pid: 1 }), 1);
         assert_eq!(index(&LaunchReply::Refused { reason: String::new() }), 2);
+        assert_eq!(index(&LaunchReply::Closing), 3);
     }
 
     #[test]
