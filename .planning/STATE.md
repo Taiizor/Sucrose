@@ -3,15 +3,15 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-99-PLAN.md
-last_updated: "2026-12-15T19:33:31.519Z"
-last_activity: 2026-12-15
-last_activity_desc: "Round E executed (05-76..05-99); Round F not planned yet"
+stopped_at: Round E UAT diagnosed; gap plans 05-100..05-108 ready
+last_updated: "2026-12-15T22:04:02.706Z"
+last_activity: 2026-12-16
+last_activity_desc: "Round E UAT diagnosed; gap plans 05-100..05-108 planned"
 state_head: cb962a85afd8277da74c62e959f3355e6feafa6f
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 269
+  total_plans: 278
   completed_plans: 269
   percent: 50
 ---
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–E executed; Round F not planned yet)
-Plan: 99 of 99
-Status: Round E (packaging) executed: 05-76..05-99, one plan per wave on the main tree. Phase verification, code review and phase completion wait for Round F, the last round (05-CONTEXT D-01).
-Last activity: 2026-12-15 — Round E executed (`/gsd-execute-phase 5`). The 05-99 Windows Sandbox trials on the signed 05-98 packages marked SVC-03, SVC-04 and TRAY-02 Complete; the maintainer kept SVC-03 Complete although the separate Update window path was not run in the Sandbox. Orchestrator gate at df68b101: 4194 passed, 0 failed; build, clippy and fmt clean; machine state unchanged.
-Next step: `/gsd-verify-work 5` for the Round E findings (05-98 and 05-99 SUMMARYs, "Open findings for /gsd-verify-work"), then `/gsd-plan-phase 5` → Round F (DESK-10; D-055 S1 first). Before release-signing: the retention and deletion texts of the privacy policy (placeholders still in .github/PRIVACY_POLICY.md) and a release build that carries the K1 keys (the 05-98 packages were built from e15d907c with an empty RELEASE_KEYS). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`). The Round E commits since df31ef1b are not pushed yet (the maintainer pushes).
+Plan: 99 of 108
+Status: Round E (packaging) executed: 05-76..05-99. Round E UAT done; gap-closure plans 05-100..05-108 planned and checked (not executed). Phase verification, code review and phase completion wait for Round F, the last round (05-CONTEXT D-01).
+Last activity: 2026-12-16 — Round E UAT (`/gsd-verify-work 5`, 05-UAT.md tests 11-14): 9 passed, 5 issues (2 old and resolved), status diagnosed. Two fresh Windows Sandbox runs of the update trial: the service started the compact Update window with no Portal open (the 05-82 path), but no GPUI window could be drawn (Intel adapter E_OUTOFMEMORY, renderer failure on the NVIDIA adapter), the update installer could not open its window and Sucrose stayed closed. Gaps G-05-11a (installer failure leaves Sucrose closed), G-05-11b (no renderer fallback; the maintainer chose fallback rendering through a third gpui-pre fork crate), G-05-12 (compact window draws Maximize) and G-05-14 (tray INFO line at every download percent), diagnosed (.planning/debug/*) and planned as 05-100..05-108 (commits 53a103d2, 5a783225, 9a0295b6, 3879ac58; checker: two passes, a 5-group content pass, a guided extra round with narrow fix checks, all resolved).
+Next step: `/gsd-execute-phase 5 --gaps-only` (05-100..05-108, sequential; 05-106 stops for the maintainer's push approval of the public fork Taiizor/gpui-pre), then `/gsd-verify-work 5` (reconcile the gaps and re-run UAT tests 11 and 12 in the Sandbox with target/sandbox/round-e/uat-11c.wsb, the runbook in 05-108-SUMMARY; also click the setup window's title-bar close mark), then `/gsd-plan-phase 5` → Round F (DESK-10; D-055 S1 first). Machine findings of the Round E UAT for `/gsd-quick` before Round F planning (maintainer's choice): a second manual update check request 8 ms after the first ("update check already running"), the ignored desktop tests through TestService::start_migrated inheriting the maintainer's Update.Auto, and the apps/sucrose-setup consent tests writing their scratch folder below the workspace target. Before release-signing: the retention and deletion texts of the privacy policy (placeholders still in .github/PRIVACY_POLICY.md) and a release build that carries the K1 keys (the 05-98 packages were built from e15d907c with an empty RELEASE_KEYS). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`). The Round E commits since df31ef1b are not pushed yet (the maintainer pushes).
 
 Progress: [█████░░░░░] 50%
 
