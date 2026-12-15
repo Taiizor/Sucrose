@@ -68,6 +68,23 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Setup.Error.StartupUnreadable",
     "Setup.Error.RuntimeRefused",
     "Setup.Error.RuntimeFailed",
+    "Setup.Uninstall.Title",
+    "Setup.Uninstall.ChoiceDelete",
+    "Setup.Uninstall.ChoiceKeep",
+    "Setup.Uninstall.KeepSettings",
+    "Setup.Uninstall.DeleteSettings",
+    "Setup.Uninstall.KeepSucrose",
+    "Setup.Uninstall.PermissionNote",
+    "Setup.Uninstall.Removing",
+    "Setup.Uninstall.Removed",
+    "Setup.Uninstall.Close",
+    "Setup.Uninstall.NotInstalled.Title",
+    "Setup.Uninstall.NotInstalled.Body",
+    "Setup.Uninstall.Failed.Title",
+    "Setup.Uninstall.Failed.Body",
+    "Setup.Uninstall.EntryLeft.Title",
+    "Setup.Uninstall.EntryLeft.Body",
+    "Setup.Uninstall.CopyEntry",
 ];
 
 /// The start of a left-to-right embedding: a value (a version, a path) keeps its own direction inside a right-to-left sentence.

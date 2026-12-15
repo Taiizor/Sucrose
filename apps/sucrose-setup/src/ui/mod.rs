@@ -34,6 +34,7 @@ use pages::{ConsentPage, DonePage, ErrorKind, ErrorPage, ProgressPage, StartKind
 pub mod host;
 pub mod pages;
 pub mod policy;
+pub mod uninstall;
 
 /// The page shown; its name is what the setup log records (`setup page=<Page>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
