@@ -122,6 +122,9 @@ pub trait Host: Send + Sync + 'static {
     fn installed(&self) -> Installed;
     /// Whether a classic Priority startup entry exists (the permission notice).
     fn classic_priority(&self) -> bool;
+    /// Whether the Visual C++ runtime is missing or too old on this PC, so setup installs it (the permission notice). Only asked for the
+    /// start page.
+    fn runtime_missing(&self) -> bool;
     /// Whether the settings already hold an answer to the data question (or a migrated classic setting with both switches off).
     fn consent_answered(&self) -> bool;
     /// Runs the install (it takes the single-instance lock) and reports each stage.
@@ -202,6 +205,7 @@ pub fn first_page(update: bool, host: &dyn Host) -> Startup {
                     version: facts.version.clone(),
                 },
                 permission_notice: host.classic_priority(),
+                runtime_notice: host.runtime_missing(),
             }),
             Installed::Rust { version } => State::Start(StartPage {
                 kind: if compare_versions(&version, &facts.version) == Ordering::Equal {
@@ -213,6 +217,7 @@ pub fn first_page(update: bool, host: &dyn Host) -> Startup {
                     }
                 },
                 permission_notice: false,
+                runtime_notice: host.runtime_missing(),
             }),
         }
     };
@@ -643,7 +648,7 @@ impl SetupWindow {
         let State::Error(page) = &self.state else {
             return;
         };
-        let reason = crate::i18n::tr_in("en", page.kind.key());
+        let reason = crate::i18n::tr_with_in("en", page.kind.key(), &[("reason", &page.details)], false);
         let text = format!(
             "Sucrose Setup {}, {}\n{}\n{}",
             page.version, page.architecture, reason, page.details

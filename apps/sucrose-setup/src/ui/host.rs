@@ -5,6 +5,7 @@
 use std::process::Command;
 
 use sucrose_core::paths;
+use sucrose_platform::Arch;
 
 use super::{Host, PayloadFacts};
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
     install::{self, InstallError, InstallOs as _, InstallReport, RealOs, Stage},
     layout::{self, Installed, Layout},
     payload::{self, PayloadError},
-    startup,
+    prereq, startup,
 };
 
 /// The host on this computer.
@@ -54,6 +55,13 @@ impl Host for RealHost {
                 .legacy_priority_exists(&startup::launcher_exe(&layout))
                 .unwrap_or(false)
         })
+    }
+
+    fn runtime_missing(&self) -> bool {
+        // The setup is built for the processor it runs on, and so is the package it carries.
+        self.os
+            .runtime()
+            .is_some_and(|check| prereq::runtime_missing(Arch::current(), check))
     }
 
     fn consent_answered(&self) -> bool {

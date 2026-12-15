@@ -15,6 +15,7 @@
 "Setup.Start.Same.Body": "Version %{version} is already installed. Setup puts its files back and keeps your settings."
 "Setup.Start.Same.Primary": "Reinstall Sucrose"
 "Setup.Start.Permission": "Windows will ask for permission once, to remove the classic Sucrose from a Windows sign-in setting."
+"Setup.Start.RuntimeNotice": "Windows will ask for permission once, to install the Microsoft Visual C++ Runtime Sucrose needs."
 "Setup.Consent.Title": "Choose what Sucrose may send"
 "Setup.Consent.Body": "Sucrose can send error reports and usage statistics to the Sucrose team, so problems get found and fixed. Nothing is sent until you choose here, and both start off."
 "Setup.Consent.ReportData": "Automatic Error Reporting"

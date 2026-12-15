@@ -23,6 +23,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Setup.Start.Same.Body",
     "Setup.Start.Same.Primary",
     "Setup.Start.Permission",
+    "Setup.Start.RuntimeNotice",
     "Setup.Consent.Title",
     "Setup.Consent.Body",
     "Setup.Consent.ReportData",

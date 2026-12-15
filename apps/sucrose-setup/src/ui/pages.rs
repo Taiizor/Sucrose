@@ -45,6 +45,8 @@ pub struct StartPage {
     pub kind: StartKind,
     /// Whether the permission notice shows: a classic Priority startup entry exists, so Windows asks once.
     pub permission_notice: bool,
+    /// Whether the runtime notice shows: the Visual C++ runtime is missing or too old, so Windows asks once to install it.
+    pub runtime_notice: bool,
 }
 
 /// The consent page: the two switches, both off until the person turns one on.
@@ -306,6 +308,17 @@ impl SetupWindow {
                     .child(Alert::info(
                         "setup-permission-notice",
                         texts.tr("Setup.Start.Permission"),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if page.runtime_notice {
+            content.push(
+                div()
+                    .debug_selector(|| "setup-runtime".to_string())
+                    .child(Alert::info(
+                        "setup-runtime-notice",
+                        texts.tr("Setup.Start.RuntimeNotice"),
                     ))
                     .into_any_element(),
             );
