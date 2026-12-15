@@ -1,13 +1,13 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 5
+current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
 stopped_at: Completed 05-75-PLAN.md
-last_updated: "2026-12-15T01:05:55.722Z"
+last_updated: "2026-12-15T01:19:38.361Z"
 last_activity: 2026-12-15
-last_activity_desc: Round E (packaging) planned, 05-76..05-99; next is /gsd-execute-phase 5
-state_head: 6cb15ec82a83646015b6f5e111a6dabcaa61ab80
+last_activity_desc: Phase 05 execution started
+state_head: 3614bddc838b11a6a30f0b10847862728a14b27d
 progress:
   total_phases: 8
   completed_phases: 4
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-02)
 
 **Core value:** An existing user upgrades and loses nothing (themes, store, web wallpapers and their JavaScript API, settings migrated automatically) while the new app uses less memory and CPU than the C# one.
-**Current focus:** Phase 5 — M4 — Product features
+**Current focus:** Phase 05 — M4 — Product features
 
 ## Current Position
 
-Phase: 5 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E planned, not executed; Round F not planned yet)
-Plan: 75 of 99 planned plans executed (Round E, 05-76..05-99, planned 2026-12-15, not executed)
-Status: Round E (packaging) planned: 24 plans, 05-76..05-99, one plan per wave. 05-76 elevated helper `sucrose-elevate.exe` (D-054 option (a)); 05-77/05-78 update signature file and keys (D-063 format confirmed by the maintainer); 05-79..05-83 update check, Update post, resumable verified download, Update window, automatic modes, tray Check for Updates and the Other page Update group; 05-84 Stay Awake powercfg override ported as legacy (closes the 05-18 A10 decision; D-065); 05-85..05-91 installer and uninstaller (C# migration, `%LocalAppData%\Sucrose\App\` layout, consent page with the privacy policy, VC++ runtime from the setup, version resources); 05-92 x86/x64/ARM64 packages and the two-stage SignPath workflow (D-064); 05-93 Windows Sandbox trial generator; 05-94..05-97 translations; 05-98 checkpoint on the maintainer's machine (privacy texts, key generation, SignPath token and push, Stay Awake prompts, one real Update post with one Online and one Analytic post, `.sig` run) and 05-99 checkpoint in Windows Sandbox (11 steps, restart sign-in record, measurements, Turkish review). 05-98 completes SVC-06 and UI-04; 05-99 completes SVC-03, SVC-04 and TRAY-02. Scope and the 16 planner confirmations are in 05-CONTEXT D-01 "Round E scope" (all recommendations taken, 2026-12-15). Checks: one structural pass (0 issues), a 9-group content pass (8 blockers, ~34 warnings), revision by parallel revisers after the planner's context ran out, narrow fix checks all passed. Coverage gates: requirements 31/31, decisions 45/45. Phase verification waits for Round F (05-CONTEXT D-01)
-Last activity: 2026-12-15 - `/gsd-plan-phase 5` planned Round E (packaging), 05-76..05-99; maintainer answers recorded in 05-CONTEXT D-01 "Round E scope" (install layout `App\`, SignPath test-signing run, local update keys, real Update post, Stay Awake override ported, privacy texts at 05-98)
+Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
+Plan: 76 of 99
+Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
+Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
 Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
 
 Progress: [█████░░░░░] 50%
