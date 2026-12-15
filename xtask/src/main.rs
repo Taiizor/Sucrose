@@ -15,6 +15,7 @@ mod measure;
 mod media;
 mod package;
 mod pe_imports;
+mod serve_update;
 mod synth_library;
 mod update_keys;
 
@@ -32,6 +33,7 @@ tasks:
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
   package        build the release binaries of one Windows architecture and write its installer and .7z (--arch x86_64|i686|aarch64, --stage all|binaries|installer|archive, --binaries, --installer, --version <YY.M.D.R>, --print-version, --sign-dev, --out; D-06, D-14)
+  serve-update   serve the update trial's release list and files from a folder on 127.0.0.1 with Range (--root <dir>, --port <n>; the Sandbox trials, D-08)
   synth-library  write a synthetic library and prepared settings for UI runs (--out, --count, --seed, --force, --web-fixtures, --select, --engine <Type>=<EngineType>, --set <Section>.<Key>=<JSON value>)
   update-keys    make the active and the backup update key pair in a folder outside the workspace and print the two public keys (--out <dir>, --embed writes them into sucrose-update's RELEASE_KEYS; D-12)
   verify-package check an installer: trailer, payload files, machine types, version resources, signers (<installer>; the last line is package ok <file name>)
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
         Some("measure") => measure::run(&args[2..]),
         Some("media-fixtures") => media::run(&args[2..]),
         Some("package") => package::run(&args[2..]),
+        Some("serve-update") => serve_update::run(&args[2..]),
         Some("synth-library") => synth_library::run(&args[2..]),
         Some("verify-package") => package::run_verify(&args[2..]),
         Some("update-keys") => update_keys::run_keys(&args[2..]),

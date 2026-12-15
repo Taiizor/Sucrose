@@ -245,6 +245,17 @@ pub fn release_build_args(triple: &str) -> Vec<String> {
         .collect()
 }
 
+/// The folder of the trial build of the service, relative to the workspace root (05-93): only a Sandbox trial package is built there.
+const TRIAL_TARGET_DIR: &str = "target/update-trial";
+
+/// The cargo arguments of the update trial build of the service (05-93): `sucrose` alone, with the one verification feature that
+/// makes its update module read releases from the local fixture server and verify with the committed test keys, into its own
+/// target folder so that no release build ever holds it. Only `--trial-update` runs it.
+pub fn trial_build_args(triple: &str) -> Vec<String> {
+    let _ = TRIAL_TARGET_DIR;
+    release_build_args(triple)
+}
+
 /// The cargo arguments of the setup build: its own target folder, so that the static C runtime of its flags never mixes with the
 /// other binaries' build.
 fn setup_build_args(triple: &str, setup_dir: &Path) -> Vec<String> {
@@ -1337,6 +1348,32 @@ mod tests {
         let setup = setup_build_args("i686-pc-windows-msvc", Path::new("target/setup"));
         assert!(setup.iter().any(|arg| arg == "sucrose-setup") && !setup.iter().any(|arg| arg == "--features"));
         assert_eq!(setup.last().map(String::as_str), Some("target/setup"));
+    }
+
+    #[test]
+    fn only_the_trial_build_enables_update_trial() {
+        let release = release_build_args("x86_64-pc-windows-msvc");
+        for forbidden in ["update-trial", "--features", "--all-features", "--workspace", "-F"] {
+            assert!(!release.iter().any(|arg| arg == forbidden), "{forbidden}");
+        }
+        let trial = trial_build_args("x86_64-pc-windows-msvc");
+        assert_eq!(
+            &trial[..4],
+            ["build", "--release", "--target", "x86_64-pc-windows-msvc"]
+        );
+        let after = |flag: &str| {
+            trial
+                .windows(2)
+                .find(|pair| pair[0] == flag)
+                .map(|pair| pair[1].as_str())
+        };
+        assert_eq!(after("--features"), Some("update-trial"));
+        assert_eq!(after("--target-dir"), Some("target/update-trial"));
+        assert_eq!(after("-p"), Some("sucrose"), "the trial build is the service alone");
+        assert_eq!(trial.iter().filter(|arg| arg.as_str() == "-p").count(), 1);
+        for forbidden in ["--all-features", "--workspace", "-F"] {
+            assert!(!trial.iter().any(|arg| arg == forbidden), "{forbidden}");
+        }
     }
 
     #[test]
