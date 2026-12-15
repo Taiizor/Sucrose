@@ -1,7 +1,10 @@
-//! `sucrose-setup.exe`: the installer and the uninstaller. A silent start (`-s`, `/s`, `-silent`, `/silent`, D-06, and the updater's `--update`)
-//! installs without a window; any other start opens the setup window (05-88; `--no-focus` opens it without taking the focus, for
-//! automated checks). `--uninstall` (the target of the Uninstall entry's `UninstallString`; with `-s` the quiet form of
-//! `QuietUninstallString`) removes a Rust install (05-90, D-10) from a temporary copy of itself.
+//! `sucrose-setup.exe`: the installer and the uninstaller. A silent start (`-s`, `/s`, `-silent`, `/silent`, D-06, and the updater's
+//! `--update -s`) installs with no window; any other start opens the setup window (05-88; `--no-focus` opens it without taking the
+//! focus, for automated checks). `--update` alone is the updater's start: the window opens on its progress page, and the setup installs
+//! with the silent engine when the window cannot open. In an `--update` run every end before the swap starts the installed Sucrose again
+//! when none runs, and the exit code is 1 when nothing was installed and 0 when it installed (05-102, G-05-11a). `--uninstall` (the target
+//! of the Uninstall entry's `UninstallString`; with `-s` the quiet form of `QuietUninstallString`) removes a Rust install (05-90, D-10)
+//! from a temporary copy of itself.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
