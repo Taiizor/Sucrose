@@ -829,6 +829,8 @@ pub(crate) mod tests {
         pub payload: Result<PayloadFacts, String>,
         pub installed: Installed,
         pub priority: bool,
+        /// Whether the fake machine lacks the Visual C++ runtime (the start page notice).
+        pub runtime_missing: bool,
         pub answered: bool,
         pub stages: Vec<Stage>,
         pub outcome: Mutex<Option<Result<InstallReport, InstallError>>>,
@@ -846,6 +848,7 @@ pub(crate) mod tests {
                 payload,
                 installed,
                 priority: false,
+                runtime_missing: false,
                 answered: false,
                 stages: vec![Stage::Unpacking, Stage::Closing, Stage::Finishing, Stage::Shortcuts],
                 outcome: Mutex::new(None),
@@ -887,6 +890,11 @@ pub(crate) mod tests {
         fn classic_priority(&self) -> bool {
             self.asked.fetch_add(1, Count::SeqCst);
             self.priority
+        }
+
+        fn runtime_missing(&self) -> bool {
+            self.asked.fetch_add(1, Count::SeqCst);
+            self.runtime_missing
         }
 
         fn consent_answered(&self) -> bool {
@@ -961,7 +969,8 @@ pub(crate) mod tests {
                 kind: StartKind::Classic {
                     version: "26.12.15.1".to_owned()
                 },
-                permission_notice: false
+                permission_notice: false,
+                runtime_notice: false
             }
         );
         // Both the classic app and a Rust install: still the classic variant.
@@ -1128,6 +1137,97 @@ pub(crate) mod tests {
         let page = error_page(&io, &facts);
         assert_eq!(page.kind, ErrorKind::Files);
         assert!(page.details.contains("cannot write"), "{:?}", page.details);
+    }
+
+    #[test]
+    fn the_runtime_stage_has_its_line_and_its_error() {
+        use crate::i18n::{tr_in, tr_with_in};
+
+        assert_eq!(
+            tr_in("en", super::pages::stage_key(Stage::InstallingRuntime)),
+            "Installing the Microsoft Visual C++ Runtime…"
+        );
+        assert!(
+            stage_percent(Stage::Checking) < stage_percent(Stage::InstallingRuntime)
+                && stage_percent(Stage::InstallingRuntime) < stage_percent(Stage::Closing),
+            "the line sits between the check and the close"
+        );
+        assert!(
+            !starts_swap(Stage::InstallingRuntime),
+            "Stop Setup still works while the runtime installs"
+        );
+
+        // The notice shows only when the fake runtime check says missing, for each kind of start page.
+        assert_eq!(
+            tr_in("en", "Setup.Start.RuntimeNotice"),
+            "Windows will ask for permission once, to install the Microsoft Visual C++ Runtime Sucrose needs."
+        );
+        for installed in [
+            Installed::Classic,
+            Installed::Both,
+            rust("26.12.1.1"),
+            rust("26.12.15.1"),
+        ] {
+            for missing in [false, true] {
+                let mut host = FakeHost::ok(installed.clone());
+                host.runtime_missing = missing;
+                let State::Start(page) = first_page(false, &host).state else {
+                    panic!("an existing install opens on the start page");
+                };
+                assert_eq!(page.runtime_notice, missing, "{installed:?} missing={missing}");
+            }
+        }
+        // A first install and an update from the updater open no start page, so nothing asks the runtime there.
+        let mut host = FakeHost::ok(Installed::None);
+        host.runtime_missing = true;
+        assert_eq!(first_page(false, &host).state, State::Consent(ConsentPage::default()));
+        let mut host = FakeHost::ok(rust("26.12.1.1"));
+        host.runtime_missing = true;
+        assert_eq!(first_page(true, &host).state, State::Progress(ProgressPage::new(true)));
+        assert_eq!(host.asked(), 0);
+
+        // The two errors of the stage have their own kind and text; the failed one names its reason.
+        let facts = FakeHost::facts();
+        let page = error_page(&InstallError::RuntimeRefused, &facts);
+        assert_eq!(page.kind, ErrorKind::RuntimeRefused);
+        assert_eq!(
+            tr_in("en", page.kind.key()),
+            "Windows did not allow the Microsoft Visual C++ Runtime to be installed."
+        );
+        let page = error_page(
+            &InstallError::RuntimeFailed("the installer ended with exit code 1603".to_owned()),
+            &facts,
+        );
+        assert_eq!(page.kind, ErrorKind::RuntimeFailed);
+        assert_eq!(page.details, "the installer ended with exit code 1603");
+        assert_eq!(
+            tr_with_in("en", page.kind.key(), &[("reason", &page.details)], false),
+            "The Microsoft Visual C++ Runtime could not be installed: the installer ended with exit code 1603"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_start_page_shows_the_runtime_notice_below_the_priority_notice(cx: &mut TestAppContext) {
+        let mut host = FakeHost::ok(Installed::Classic);
+        host.priority = true;
+        host.runtime_missing = true;
+        let host = Arc::new(host);
+        let (_entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        let permission = window.debug_bounds("setup-permission").expect("the Priority notice");
+        let runtime = window.debug_bounds("setup-runtime").expect("the runtime notice");
+        assert!(
+            runtime.origin.y >= permission.origin.y + permission.size.height,
+            "the runtime notice is below"
+        );
+
+        let mut host = FakeHost::ok(rust("26.12.1.1"));
+        host.runtime_missing = false;
+        let host = Arc::new(host);
+        let (_entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert!(
+            window.debug_bounds("setup-runtime").is_none(),
+            "no notice while the runtime is there"
+        );
     }
 
     #[test]
