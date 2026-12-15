@@ -7,10 +7,12 @@
 //! set is [`keys::RELEASE_KEYS`], which is empty until the maintainer's own keys are committed: an empty set refuses
 //! every update (fail closed). The committed test key pair ([`keys::TEST_KEYS`]) exists only in tests and in builds
 //! that enable the `test-keys` feature; `signature::sign` and `UpdateSignature::to_json` exist only in tests and
-//! with the `signing` feature, so a product build holds no signing code.
+//! with the `signing` feature, so a product build holds no signing code. [`package`] is the format of the package the
+//! setup installs from (the setup stub with a zip payload, its file list and a trailer; SVC-04).
 
 pub mod keys;
 pub mod naming;
+pub mod package;
 pub mod release;
 pub mod signature;
 pub mod verify;

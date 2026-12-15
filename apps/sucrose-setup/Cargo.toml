@@ -1,0 +1,18 @@
+[package]
+name = "sucrose-setup"
+description = "The Sucrose installer and uninstaller: the setup stub that carries its own package, verifies it and installs it into the per-user App folder with a swap that rolls back (SVC-04, D-04, D-09)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sucrose-log = { workspace = true }
+sucrose-platform = { workspace = true }
+sucrose-update = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
