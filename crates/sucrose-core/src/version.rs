@@ -85,6 +85,19 @@ impl LegacyVersion {
     }
 }
 
+impl LegacyVersion {
+    /// Parses a build-time version override: exactly four numeric components `a.b.c.d`, each a plain number of at
+    /// most 65535 (the Windows file version limit), so the C# updater reads the same four numbers (Versionly.Clear).
+    pub fn from_four_parts(_text: &str) -> Result<Self, VersionError> {
+        Err(VersionError::ComponentCount)
+    }
+
+    /// Reads the version text of a build: the Cargo form `major.minor.patch[+revision]` or the four-part override.
+    pub fn from_build(text: &str) -> Result<Self, VersionError> {
+        Self::from_cargo(text)
+    }
+}
+
 /// The version of this build as the C# app would write it (D-029): the workspace version mapped onto four components.
 /// A version that cannot be mapped is the lowest one, so every theme with a newer `AppVersion` is refused loudly rather
 /// than accepted by accident; a unit test pins that the real one maps.
@@ -208,6 +221,50 @@ mod tests {
         ] {
             assert!(LegacyVersion::from_cargo(text).is_err(), "{text:?} must be refused");
         }
+    }
+
+    #[test]
+    fn app_version_reads_a_four_part_build_version() {
+        assert_eq!(
+            LegacyVersion::from_build("26.11.22.9"),
+            Ok(LegacyVersion::new(26, 11, 22, 9))
+        );
+        assert_eq!(
+            LegacyVersion::from_build("26.11.22+1"),
+            Ok(LegacyVersion::new(26, 11, 22, 1))
+        );
+        assert_eq!(
+            LegacyVersion::from_build(crate::VERSION).expect("the build version maps"),
+            app_version()
+        );
+    }
+
+    #[test]
+    fn a_build_version_without_four_numeric_parts_is_refused() {
+        // The control: a plain four-part version is accepted, so the refusals below are not a blanket refusal.
+        assert_eq!(
+            LegacyVersion::from_four_parts("26.11.22.1"),
+            Ok(LegacyVersion::new(26, 11, 22, 1))
+        );
+        for text in [
+            "",
+            "26.11.22",
+            "26.11.22.1.2",
+            "26.11.x.1",
+            "26.11.22.-1",
+            "26.11.22.",
+            "26.11.22+1",
+            "26.011.22.1",
+            "26.11.22.65536",
+            " 26.11.22.1",
+        ] {
+            assert!(
+                LegacyVersion::from_four_parts(text).is_err(),
+                "{text:?} must be refused"
+            );
+        }
+        assert!(LegacyVersion::from_build("26.11.22.1.2").is_err());
+        assert!(LegacyVersion::from_build("x").is_err());
     }
 
     #[test]
