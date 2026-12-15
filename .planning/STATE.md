@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-101-PLAN.md
-last_updated: "2026-12-15T22:54:43.116Z"
+stopped_at: Completed 05-102-PLAN.md
+last_updated: "2026-12-15T23:24:05.540Z"
 last_activity: 2026-12-16
 last_activity_desc: Gap round 05-100..05-108 execution started
-state_head: c0307e310a1e5836ccbab9309aea8bc1ddd17235
+state_head: 962030ae086f9c556e554ee314c78cf729421e36
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 278
-  completed_plans: 271
+  completed_plans: 272
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (gap round 05-100..05-108 after the Round E UAT; Round F not planned yet)
-Plan: 102 of 108
+Plan: 103 of 108
 Status: Executing the Round E gap plans 05-100..05-108 (`/gsd-execute-phase 5 --gaps-only`, sequential on the main tree; 05-106 stops for the maintainer's push approval of the public fork Taiizor/gpui-pre). Phase verification, code review and phase completion wait for Round F, the last round (05-CONTEXT D-01).
 Last activity: 2026-12-16 — gap round started: 05-100 (G-05-14, tray log level) dispatched
 Next step: `/gsd-execute-phase 5 --gaps-only` (05-100..05-108, sequential; 05-106 stops for the maintainer's push approval of the public fork Taiizor/gpui-pre), then `/gsd-verify-work 5` (reconcile the gaps and re-run UAT tests 11 and 12 in the Sandbox with target/sandbox/round-e/uat-11c.wsb, the runbook in 05-108-SUMMARY; also click the setup window's title-bar close mark), then `/gsd-plan-phase 5` → Round F (DESK-10; D-055 S1 first). Machine findings of the Round E UAT for `/gsd-quick` before Round F planning (maintainer's choice): a second manual update check request 8 ms after the first ("update check already running"), the ignored desktop tests through TestService::start_migrated inheriting the maintainer's Update.Auto, and the apps/sucrose-setup consent tests writing their scratch folder below the workspace target. Before release-signing: the retention and deletion texts of the privacy policy (placeholders still in .github/PRIVACY_POLICY.md) and a release build that carries the K1 keys (the 05-98 packages were built from e15d907c with an empty RELEASE_KEYS). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`). The Round E commits since df31ef1b are not pushed yet (the maintainer pushes).
@@ -327,6 +327,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P99 | 85 min | 3 tasks | 6 files |
 | Phase 05 P100 | 4 min | 2 tasks | 3 files |
 | Phase 05 P101 | 15 min | 2 tasks | 7 files |
+| Phase 05 P102 | 9 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -725,6 +726,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-99: REQUIREMENTS.md SVC-04 reworded to the SignPath wording the maintainer confirmed on 2026-12-15 (05-CONTEXT D-01 item 3)
 - [Phase 05]: 05-99: the Sandbox generator takes the signed release installers and pins the classic keys below Properties (four generator defects fixed before the run)
 - [Phase 05]: 05-100: percent-only tray relabels log at DEBUG via tray_menu::progress_only; no percent filter in update.rs
+- [Phase 05]: 05-102: an --update run of the setup starts the intact Sucrose again on every end before the swap when no process runs from App; exit code 1 when nothing was installed, 0 when installed (D-066 amended)
 
 ### Pending Todos
 
@@ -824,6 +826,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T22:53:49.614Z
-Stopped at: Completed 05-101-PLAN.md
+Last session: 2026-12-15T23:23:14.935Z
+Stopped at: Completed 05-102-PLAN.md
 Resume file: None
