@@ -3,7 +3,7 @@ status: diagnosed
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-15T20:45:43.288Z
+updated: 2026-12-15T20:48:09.936Z
 ---
 
 ## Current Test
@@ -78,9 +78,9 @@ evidence: "Logs copied from the Sandbox by the maintainer (target/sandbox/round-
 
 ### 12. The compact Update window's title bar matches the legacy Update window (05-81 finding)
 expected: The separate "Sucrose Update" window of test 11 shows only Minimize and Close in its title bar, like the legacy Update window (src/Update/Sucrose.Update/View/MainWindow.xaml: TitleBar ShowMaximize="False", ResizeMode="NoResize"); there is no Maximize button.
-result: blocked
-blocked_by: other
-reason: "Göremedim (= I could not see it), twice: no GPUI window could be drawn in either Sandbox session (test 11). Code reading: apps/sucrose-portal/src/dialogs/update.rs window_options sets is_resizable=false and is_minimizable=false, while the shared title bar draws its own window buttons (05-81 finding); the legacy window shows Minimize and Close. The eye check waits until a GPUI window can be drawn there (G-05-11b)."
+result: issue
+reported: "Eskisi gibi yap (Önerilen)" (= make it like the legacy window), the maintainer's decision after the code reading below; on screen: Göremedim (= I could not see it), twice: no GPUI window could be drawn in either Sandbox session (test 11). Code reading: apps/sucrose-portal/src/dialogs/update.rs window_options sets is_resizable=false and is_minimizable=false, while the shared title bar draws its own window buttons (05-81 finding); the legacy window shows Minimize and Close. The eye check waits until a GPUI window can be drawn there (G-05-11b).
+severity: cosmetic
 
 ### 13. A silent install starts Sucrose under the legacy start rule (05-99 finding 3)
 expected: After a silent install (-s, also the classic updater's /s) the setup starts the service, as the legacy Sucrose.Bundle starts the Launcher after every install, silent or not (src/Bundle/Sucrose.Bundle/Main.xaml.cs:619); the Portal then opens only under the legacy start rule (no selected wallpaper, or the tray icon hidden). In the 05-99 Sandbox no wallpaper was selected, so the Portal opened.
@@ -119,14 +119,16 @@ severity: minor
 - Commit-claim reconciliation (Round E): 05-76..05-99 are all consistent (plan_head_before..plan_head_after equals the claimed commits, after is an ancestor of HEAD). verify:pre gate api-coverage passed (74 capabilities, 20 opt-out). Automated UI verification: no Playwright or browser MCP applies to the native GPUI windows; 0 auto-verified, every checkpoint manual.
 - Tests 11 and 12 ran twice in fresh Windows Sandbox sessions on the 05-99 payload (target/sandbox/round-e/uat-11.wsb and uat-11b.wsb, outputs out-uat and out-uat2; the 05-99 records in out/ are untouched). Logs were copied by the maintainer with one cmd line (Log, Setting, app-files, tasklist into C:\Out\now). In both sessions the service side of the 05-82 path ran ('update window started pid=' right after the manual check with no Portal open) and the update was downloaded and verified, but no GPUI window could be drawn (see test 11). In 05-99, earlier the same day, the Portal created its device on the Intel adapter in the Sandbox, so the adapter failure depends on the host's state; the missing fallback and the missing recovery are product findings (G-05-11a, G-05-11b).
 
+- Maintainer decisions before the gap planner (2026-12-15, AskUserQuestion, all recommended): G-05-11a "Eski sıra + kurtarma (Önerilen)": the service no longer exits when it starts the installer; as in the legacy Bundle, the setup closes Sucrose itself right before its swap, and in --update mode the setup starts the intact Sucrose again on every end before the swap and falls back to its silent install when its window cannot open. G-05-11b "Tam yedek + log (Önerilen)": the full chain in the log, next-adapter and WARP fallback through a third crate of the gpui-pre fork (gpui-pre-d3d11, D-061 pattern) plus the fork's gpui-pre-windows open_window retry, a new decision entry and a measurement. Test 12 "Eskisi gibi yap (Önerilen)": recorded as a cosmetic issue (G-05-12) from the code reading; the eye check comes with the Sandbox re-run. Sandbox re-run "verify-work devamında (Önerilen)": the last gap plan rebuilds the Sandbox trial packages from the fixed code; the maintainer re-runs tests 11 and 12 in the next /gsd-verify-work 5.
+
 ## Summary
 
 total: 14
 passed: 9
-issues: 4
+issues: 5
 pending: 0
 skipped: 0
-blocked: 1
+blocked: 0
 
 ## Gaps
 
@@ -267,3 +269,21 @@ blocked: 1
     - "In the fork's gpui-pre-windows open_window: when creation fails while no window is open, log a WARN with the chain and the adapter, detach the GPU, attach the next-adapter session and create the window again, down to WARP"
     - "Record a new decision for the third fork crate and measure the cost of a window that opens after the failed adapter (MEASUREMENTS.md)"
   debug_session: .planning/debug/gpui-window-no-renderer-fallback.md
+
+- gap_id: G-05-12
+  truth: "The separate 'Sucrose Update' window shows only Minimize and Close in its title bar, like the legacy Update window (TitleBar ShowMaximize=False, ShowMinimize=True, ResizeMode=NoResize); there is no Maximize button"
+  status: failed
+  reason: "User reported: Eskisi gibi yap (Önerilen) (= make it like the legacy window), deciding on the code reading of 05-81's finding after the window could not be drawn in two Sandbox sessions"
+  severity: cosmetic
+  test: 12
+  root_cause: "Diagnosed by the orchestrator from code reading (05-81 finding): the compact window (apps/sucrose-portal/src/dialogs/update.rs window_options, around line 668) sets is_resizable=false and is_minimizable=false, so the OS-level Minimize is gone, while its drawn bar theme::title_bar() (apps/sucrose-portal/src/theme.rs:232, gpui-component 0.13.0 TitleBar) lays out its default window buttons (title_bar.rs around lines 145-170 and 385-396: Minimize, Maximize, Close) and offers only window_controls(visible) to switch all of them on or off. The legacy window had a working Minimize and Close and no Maximize (src/Update/Sucrose.Update/View/MainWindow.xaml: ShowMaximize=False, ShowMinimize=True, ResizeMode=NoResize). Not seen on screen yet."
+  artifacts:
+    - path: "apps/sucrose-portal/src/dialogs/update.rs"
+      issue: "window_options: is_minimizable=false (legacy minimizes) and the shared title bar draws Maximize"
+    - path: "apps/sucrose-portal/src/theme.rs"
+      issue: "title_bar() has no way to ask for Minimize and Close only"
+    - path: "gpui-component-0.13.0/src/title_bar.rs"
+      issue: "the button layout comes from the platform's default; window_controls(bool) turns all buttons on or off"
+  missing:
+    - "The compact Update window draws only Minimize and Close (no Maximize), its Minimize works (is_minimizable true) and it stays not resizable, as the legacy window; a GPUI test checks the bar's buttons"
+  debug_session: ""
