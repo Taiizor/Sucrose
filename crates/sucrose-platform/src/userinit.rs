@@ -390,9 +390,16 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
     };
     match outcome {
         Ok(_) => EXIT_DONE,
-        Err(UserinitError::NoUserinit | UserinitError::NotPlainString | UserinitError::BadPath) => EXIT_REFUSED,
-        Err(UserinitError::NotKept { restored: true }) => EXIT_NOT_KEPT,
-        Err(UserinitError::NotKept { restored: false } | UserinitError::Registry { .. }) => EXIT_REGISTRY,
+        Err(error) => exit_code(&error),
+    }
+}
+
+/// The exit code that tells the caller why a change of the Userinit value or of a machine key did not happen.
+fn exit_code(error: &UserinitError) -> u8 {
+    match error {
+        UserinitError::NoUserinit | UserinitError::NotPlainString | UserinitError::BadPath => EXIT_REFUSED,
+        UserinitError::NotKept { restored: true } => EXIT_NOT_KEPT,
+        UserinitError::NotKept { restored: false } | UserinitError::Registry { .. } => EXIT_REGISTRY,
     }
 }
 
@@ -411,7 +418,13 @@ pub trait MachineKeyStore {
     fn delete_root_if_empty(&mut self) -> Result<(), UserinitError>;
 }
 
-/// The work of `uninstall-machine`, the uninstaller's one elevated step. Not implemented yet.
+/// The work of `uninstall-machine`, the uninstaller's one elevated step (05-90): removes Sucrose's own token `exe` from the Userinit
+/// value (every other token stays), then the recorded power overrides ([`crate::power_override::remove_recorded`]), then the
+/// `UserinitBackup` key and `HKLM\Software\Sucrose` when nothing else is left in it. Every step is tried, and the exit code is the
+/// first failure's ([`EXIT_DONE`] when none failed). The one exception is the backup key: it holds the value from before Sucrose
+/// changed it, which is the way back while the token may still be there, so it stays when the token could not be removed. A value
+/// that is missing or not a plain string holds no token of ours, so that is not a failure. A process that is not elevated touches
+/// nothing, not even a read.
 pub fn uninstall_machine_with(
     elevated: bool,
     exe: &Path,
@@ -419,8 +432,33 @@ pub fn uninstall_machine_with(
     overrides: &mut impl crate::power_override::OverrideStore,
     keys: &mut impl MachineKeyStore,
 ) -> u8 {
-    let _ = (elevated, exe, userinit, overrides, keys);
-    EXIT_DONE
+    if !elevated {
+        return EXIT_NOT_ELEVATED;
+    }
+    let Some(ours) = exe.to_str() else {
+        return EXIT_REFUSED;
+    };
+    let mut first = EXIT_DONE;
+    let mut note = |code: u8| {
+        if first == EXIT_DONE {
+            first = code;
+        }
+    };
+    let token = match apply_with(userinit, |current| Ok(remove_tokens(current, ours))) {
+        Ok(_) | Err(UserinitError::NotPlainString) => EXIT_DONE,
+        Err(error) => exit_code(&error),
+    };
+    note(token);
+    note(crate::power_override::remove_recorded(true, overrides));
+    if token == EXIT_DONE {
+        note(keys.delete_backup().err().map_or(EXIT_DONE, |error| exit_code(&error)));
+    }
+    note(
+        keys.delete_root_if_empty()
+            .err()
+            .map_or(EXIT_DONE, |error| exit_code(&error)),
+    );
+    first
 }
 
 /// What an exit code of the elevated process means to the caller of [`crate::Platform::run_elevated`].

@@ -324,9 +324,33 @@ pub(crate) fn remove_gpu_preferences_under(prefix: &Path) -> Result<Vec<String>,
     super::gpu::remove_preferences_under(&prefix.to_string_lossy())
 }
 
+/// Which machine-wide entries of Sucrose exist, read without elevation (HKLM is readable by every user): the token of
+/// `service_exe` in the Userinit value, a recorded power override and the Userinit backup key.
 pub(crate) fn machine_entries(service_exe: &Path) -> Result<crate::install::MachineEntries, PlatformError> {
-    let _ = service_exe;
-    Ok(crate::install::MachineEntries::default())
+    use crate::power_override::{OVERRIDE_PROCESSES, OverrideStore as _};
+    use windows::Win32::System::Registry::KEY_QUERY_VALUE as QUERY;
+
+    let userinit_token = super::userinit::userinit_exists(service_exe)?;
+    let userinit_backup = super::userinit::open(super::userinit::BACKUP_KEY, QUERY)
+        .map_err(|error| PlatformError::Failed {
+            context: "installing",
+            message: error.to_string(),
+        })?
+        .is_some();
+    let recorded = super::power_override::WindowsOverrides
+        .recorded()
+        .map_err(|error| PlatformError::Failed {
+            context: "installing",
+            message: error.to_string(),
+        })?;
+    let power_overrides = recorded
+        .iter()
+        .any(|name| OVERRIDE_PROCESSES.iter().any(|known| known.eq_ignore_ascii_case(name)));
+    Ok(crate::install::MachineEntries {
+        userinit_token,
+        power_overrides,
+        userinit_backup,
+    })
 }
 
 pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {

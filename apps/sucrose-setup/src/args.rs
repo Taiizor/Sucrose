@@ -1,4 +1,5 @@
-//! The command line of the setup (D-06): the legacy silent flags, `--update` and `--no-focus` (the window opens without taking the focus).
+//! The command line of the setup (D-06): the legacy silent flags, `--update`, `--no-focus` (the window opens without taking the focus),
+//! and the uninstall mode `--uninstall` (with `-s` the quiet form) that the uninstaller's temporary copy gets `--relaunched` for.
 
 /// The flags that ask for a silent install, compared without regard to letter case.
 const SILENT_FLAGS: [&str; 4] = ["-s", "/s", "-silent", "/silent"];
@@ -6,6 +7,10 @@ const SILENT_FLAGS: [&str; 4] = ["-s", "/s", "-silent", "/silent"];
 const UPDATE_FLAG: &str = "--update";
 /// The flag that opens the window without taking the focus, for automated checks (like the Portal's).
 const NO_FOCUS_FLAG: &str = "--no-focus";
+/// The flag of the uninstall mode: the target of both uninstall strings of the Apps and features entry (05-90).
+const UNINSTALL_FLAG: &str = "--uninstall";
+/// The flag the first run of an uninstall passes to its temporary copy.
+const RELAUNCHED_FLAG: &str = "--relaunched";
 
 /// What the command line asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,9 +45,20 @@ pub fn parse(args: &[String]) -> Result<Args, ArgsError> {
             parsed.update = true;
         } else if arg == NO_FOCUS_FLAG {
             parsed.no_focus = true;
+        } else if arg == UNINSTALL_FLAG {
+            parsed.uninstall = true;
+        } else if arg == RELAUNCHED_FLAG {
+            parsed.relaunched = true;
         } else {
             return Err(ArgsError(arg.clone()));
         }
+    }
+    // The copy of an uninstall is not a mode of its own, and an update never uninstalls.
+    if parsed.relaunched && !parsed.uninstall {
+        return Err(ArgsError(RELAUNCHED_FLAG.to_owned()));
+    }
+    if parsed.uninstall && parsed.update {
+        return Err(ArgsError(UPDATE_FLAG.to_owned()));
     }
     Ok(parsed)
 }

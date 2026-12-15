@@ -14,7 +14,7 @@ use windows::{
         System::{
             Registry::{
                 HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE,
-                REG_SAM_FLAGS, REG_SZ, RegCreateKeyExW, RegOpenKeyExW,
+                REG_SAM_FLAGS, REG_SZ, RegCreateKeyExW, RegDeleteKeyExW, RegOpenKeyExW, RegQueryInfoKeyW,
             },
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
@@ -29,7 +29,10 @@ use super::{
 use crate::{
     AutostartState, ElevatedVerb, PlatformError,
     power_override::{add_recorded, remove_recorded},
-    userinit::{UserinitError, UserinitStore, decode_reg_sz, has_token, iso_utc, run_verb_with, token_exists},
+    userinit::{
+        MachineKeyStore, UserinitError, UserinitStore, decode_reg_sz, has_token, iso_utc, run_verb_with, token_exists,
+        uninstall_machine_with,
+    },
 };
 
 /// The key that holds the value Windows starts at sign-in.
@@ -37,7 +40,9 @@ const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlog
 /// The value of that key: a comma-separated list of programs, the first of which is `userinit.exe`.
 const USERINIT_VALUE: &str = "Userinit";
 /// Where the value before a change is saved (values `Userinit` and `Saved`).
-const BACKUP_KEY: &str = r"Software\Sucrose\UserinitBackup";
+pub(super) const BACKUP_KEY: &str = r"Software\Sucrose\UserinitBackup";
+/// The machine-wide key of Sucrose that holds the backup and the power override records.
+const SUCROSE_KEY: &str = r"Software\Sucrose";
 /// The backup's value that holds the time it was saved.
 const SAVED_VALUE: &str = "Saved";
 
@@ -171,6 +176,61 @@ impl UserinitStore for RegistryStore {
     }
 }
 
+/// Deletes the HKLM key `subkey` (64-bit view); a key that is not there is success. With `only_if_empty` it is deleted only when it
+/// holds no value and no subkey. A key with subkeys is never deleted by this call (the OS refuses it).
+fn delete_key(subkey: &str, only_if_empty: bool) -> Result<(), UserinitError> {
+    if only_if_empty {
+        let Some(key) = open(subkey, KEY_QUERY_VALUE)? else {
+            return Ok(());
+        };
+        let (mut subkeys, mut values) = (0_u32, 0_u32);
+        // SAFETY: only the two counts are asked for, through valid out pointers; `key` is open with KEY_QUERY_VALUE access.
+        let status = unsafe {
+            RegQueryInfoKeyW(
+                key.0,
+                None,
+                None,
+                None,
+                Some(&raw mut subkeys),
+                None,
+                None,
+                Some(&raw mut values),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(status_error("RegQueryInfoKeyW", status));
+        }
+        drop(key);
+        if subkeys != 0 || values != 0 {
+            return Ok(());
+        }
+    }
+    let name = wide(subkey);
+    // SAFETY: `name` is NUL-terminated and outlives the call; no handle to the key is open here.
+    let status = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(name.as_ptr()), KEY_WOW64_64KEY.0, None) };
+    if status != ERROR_SUCCESS && !is_missing(status) {
+        return Err(status_error("RegDeleteKeyExW", status));
+    }
+    Ok(())
+}
+
+/// The two machine keys of Sucrose behind [`MachineKeyStore`].
+struct RegistryKeys;
+
+impl MachineKeyStore for RegistryKeys {
+    fn delete_backup(&mut self) -> Result<(), UserinitError> {
+        delete_key(BACKUP_KEY, false)
+    }
+
+    fn delete_root_if_empty(&mut self) -> Result<(), UserinitError> {
+        delete_key(SUCROSE_KEY, true)
+    }
+}
+
 /// Whether this process runs with an elevated token. A token that cannot be read counts as not elevated.
 pub(crate) fn is_elevated() -> bool {
     let mut handle = HANDLE::default();
@@ -213,7 +273,19 @@ pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
         // The power overrides take no path at all: the names are constants of the pure plan.
         ElevatedVerb::PowerOverrideAdd => add_recorded(is_elevated(), &mut WindowsOverrides),
         ElevatedVerb::PowerOverrideRemove => remove_recorded(is_elevated(), &mut WindowsOverrides),
-        ElevatedVerb::UninstallMachine => crate::userinit::EXIT_REFUSED,
+        // The uninstaller's step: the token is `sucrose.exe` beside the helper, the overrides and keys are constants.
+        ElevatedVerb::UninstallMachine => {
+            let Ok(helper) = std::env::current_exe() else {
+                return crate::userinit::EXIT_REFUSED;
+            };
+            uninstall_machine_with(
+                is_elevated(),
+                &service_exe_beside(&helper),
+                &mut RegistryStore,
+                &mut WindowsOverrides,
+                &mut RegistryKeys,
+            )
+        }
     }
 }
 

@@ -1,17 +1,39 @@
-//! The uninstaller engine (SVC-04, D-10). Not implemented yet.
+//! The uninstaller engine (SVC-04, D-10): it acts only on a Rust install (`App\files.json` present), takes the installer's lock,
+//! stops the processes under the root, removes every startup entry, GPU-preference value, shortcut and machine-wide entry of
+//! Sucrose, the Uninstall entry, the root folder and, when chosen, the data folder.
+//!
+//! The engine reaches the OS only through [`UninstallOs`] (the real one, [`RealUninstallOs`], is a thin layer over
+//! `sucrose_platform` and std), so every test runs on a temp root with a fake and never touches a real install, the registry,
+//! the shortcuts or the data folder. The uninstaller runs from a temporary copy of the setup ([`relaunch_from_temp`]) because the
+//! setup of the install lives inside the folder that is deleted; the copy deletes itself after it ends ([`delete_copy_after_exit`]).
 
 use std::{
     any::Any,
-    fmt,
+    fmt, fs,
     path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use sucrose_platform::{
-    ElevateError,
-    install::{InstallFolders, MachineEntries},
+    ElevateError, ElevatedVerb,
+    autostart::SCHEDULER_TASK,
+    install::{self as platform, InstallFolders, MachineEntries, SHORTCUT_NAME, is_under},
 };
 
-use crate::layout::Layout;
+use crate::{install::RealOs, layout::Layout, startup};
+
+/// The argument the first run passes to its temporary copy.
+pub const RELAUNCHED_ARGUMENT: &str = "--relaunched";
+/// How often removing a folder is tried (a scanner or the shell may hold a handle for a moment), with [`REMOVE_PAUSE`] between.
+const REMOVE_TRIES: u32 = 5;
+const REMOVE_PAUSE: Duration = Duration::from_millis(300);
+/// The Userinit value as the details of an entry left name it.
+const USERINIT_SETTING: &str = r"HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit";
+/// The record key of the power overrides and the saved Userinit value, as the details name them.
+const POWER_SETTING: &str = r"HKLM\Software\Sucrose\PowerOverride";
+const BACKUP_SETTING: &str = r"HKLM\Software\Sucrose\UserinitBackup";
 
 /// The start of the name of the temporary copy the uninstaller runs from.
 pub const TEMP_COPY_PREFIX: &str = "Sucrose-Uninstall-";
@@ -143,22 +165,219 @@ pub trait UninstallOs {
     fn delete_after_exit(&self, file: &Path) -> Result<(), String>;
 }
 
-/// Whether `layout` holds a Rust install; the first look into the root.
+/// Whether `layout` holds a Rust install: `App\files.json` exists. This is the first look into the root; without it the
+/// uninstall logs `uninstall not installed` and changes nothing (T-05-191: a C# install is never removed by this program).
 pub fn rust_install_present(layout: &Layout, os: &dyn UninstallOs) -> bool {
-    let _ = (layout, os);
-    true
+    let present = os.manifest_exists(&layout.manifest_path());
+    if !present {
+        tracing::info!("uninstall not installed");
+    }
+    present
 }
 
-/// Uninstalls the Rust install of `layout`.
+fn failed(step: &str, error: &str) -> String {
+    tracing::error!(%error, "uninstall step={step} failed");
+    format!("{step}: {error}")
+}
+
+/// Notes the failure of `step` in `problems`; the uninstall goes on with the other steps and then keeps the install.
+fn record(problems: &mut Vec<String>, step: &str, result: Result<(), String>) {
+    if let Err(error) = result {
+        problems.push(failed(step, &error));
+    }
+}
+
+/// The data folder to remove for `choice`: none for Keep Settings; for Delete Settings the folder the OS names, when it is a
+/// folder that is none of the places this program must never remove (not absolute, a drive root, the install root or a folder that
+/// holds it or lies inside it).
+fn data_folder(layout: &Layout, choice: Choice, os: &dyn UninstallOs) -> Result<Option<PathBuf>, String> {
+    if choice == Choice::KeepSettings {
+        return Ok(None);
+    }
+    let Some(data) = os.data_dir() else {
+        return Ok(None);
+    };
+    let (data_text, root_text) = (data.to_string_lossy(), layout.root().to_string_lossy());
+    let unsafe_folder = !data.is_absolute()
+        || data.file_name().is_none()
+        || data.parent().is_none()
+        || data == layout.root()
+        || is_under(&data_text, &root_text)
+        || is_under(&root_text, &data_text);
+    if unsafe_folder {
+        tracing::error!("uninstall refuses the data folder");
+        return Err("the data folder is not a folder the uninstaller may remove".to_owned());
+    }
+    Ok(Some(data))
+}
+
+/// Removes the folder `path` with everything in it, trying again a few times when the OS refuses; a missing folder is success.
+fn remove_tree(path: &Path) -> Result<(), String> {
+    let mut last = String::new();
+    for attempt in 0..REMOVE_TRIES {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => last = error.to_string(),
+        }
+        if attempt + 1 < REMOVE_TRIES {
+            thread::sleep(REMOVE_PAUSE);
+        }
+    }
+    Err(format!("{}: {last}", path.display()))
+}
+
+/// The short names and the details of the machine-wide entries `entries`: one name per entry for the log, and one line per entry (its
+/// setting, and its value when it is the Userinit value) for the page and for Copy Entry Details.
+fn describe(entries: MachineEntries, os: &dyn UninstallOs) -> (String, String) {
+    let mut names = Vec::new();
+    let mut lines = Vec::new();
+    if entries.userinit_token {
+        names.push("Userinit");
+        let value = os.userinit_value().unwrap_or_else(|| "(unreadable)".to_owned());
+        lines.push(format!("{USERINIT_SETTING} = {value}"));
+    }
+    if entries.power_overrides {
+        names.push("PowerOverride");
+        lines.push(POWER_SETTING.to_owned());
+    }
+    if entries.userinit_backup {
+        names.push("UserinitBackup");
+        lines.push(BACKUP_SETTING.to_owned());
+    }
+    (names.join(","), lines.join("\n"))
+}
+
+/// The machine-wide step: one prompt, only when an unelevated read finds an entry (or cannot tell). Returns the details of what
+/// was left when the prompt was refused or the helper failed, which never stops the rest of the uninstall.
+fn machine_step(layout: &Layout, os: &dyn UninstallOs) -> Option<String> {
+    let entries = match os.machine_entries(&layout.service_exe()) {
+        Ok(entries) => Some(entries),
+        Err(error) => {
+            tracing::warn!(%error, "uninstall machine entries unreadable");
+            None
+        }
+    };
+    // A read that cannot tell is not "none": the helper's work is idempotent, so it is asked.
+    if entries.is_some_and(|known| !known.any()) {
+        return None;
+    }
+    let wanted = entries.unwrap_or(MachineEntries {
+        userinit_token: true,
+        power_overrides: true,
+        userinit_backup: true,
+    });
+    match os.uninstall_machine(&startup::helper_exe(layout)) {
+        Ok(()) => None,
+        Err(error) => {
+            let (names, details) = describe(wanted, os);
+            tracing::warn!(%error, "uninstall machine step not done");
+            tracing::warn!("uninstall entry left={names}");
+            Some(details)
+        }
+    }
+}
+
+/// Uninstalls the Rust install of `layout` (D-10). `quiet` is the form without a window (`--uninstall -s`); it only changes what is
+/// logged, because the engine itself shows nothing. Every outcome but [`UninstallOutcome::Removed`] is explained in the setup log.
 pub fn run_uninstall(layout: &Layout, choice: Choice, quiet: bool, os: &dyn UninstallOs) -> UninstallOutcome {
-    let _ = (layout, choice, quiet, os);
-    UninstallOutcome::Failed("not implemented".to_owned())
+    if !rust_install_present(layout, os) {
+        return UninstallOutcome::NotInstalled;
+    }
+    let held = match os.lock(&layout.lock_path()) {
+        Ok(held) => held,
+        Err(LockError::Held) => {
+            tracing::warn!("setup already running");
+            return UninstallOutcome::Failed("setup already running".to_owned());
+        }
+        Err(LockError::Failed(error)) => return UninstallOutcome::Failed(failed("lock", &error)),
+    };
+    let data = match data_folder(layout, choice, os) {
+        Ok(data) => data,
+        Err(error) => return UninstallOutcome::Failed(error),
+    };
+    tracing::info!("uninstall started choice={choice} quiet={quiet}");
+    remove_everything(layout, os, held, data.as_deref())
 }
 
-/// Starts a temporary copy of `exe` when it lies inside the root.
+fn remove_everything(layout: &Layout, os: &dyn UninstallOs, held: Held, data: Option<&Path>) -> UninstallOutcome {
+    let root = layout.root();
+    match os.processes_under(root) {
+        Ok(pids) if pids.is_empty() => {}
+        Ok(pids) => {
+            if let Err(error) = os.stop(&pids) {
+                return UninstallOutcome::Failed(failed("stop", &error));
+            }
+        }
+        Err(error) => return UninstallOutcome::Failed(failed("processes", &error)),
+    }
+    let mut problems = Vec::new();
+    if os.desktop_icons_hidden() {
+        record(&mut problems, "desktop icons", os.show_desktop_icons());
+    }
+    record(&mut problems, "startup value", os.disable_run_value());
+    record(&mut problems, "startup task", os.disable_task());
+    let entry_left = machine_step(layout, os);
+    match os.remove_gpu_values_under(root) {
+        Ok(names) => tracing::info!("uninstall gpu values={}", names.len()),
+        Err(error) => problems.push(failed("gpu preferences", &error)),
+    }
+    match os.shell_folders() {
+        Ok(folders) => {
+            for folder in [folders.desktop, folders.programs] {
+                let link = folder.join(SHORTCUT_NAME);
+                let ours = os
+                    .shortcut_target(&link)
+                    .is_some_and(|target| is_under(&target.to_string_lossy(), &root.to_string_lossy()));
+                if ours {
+                    record(&mut problems, "shortcut", os.remove_shortcut(&link));
+                }
+            }
+        }
+        Err(error) => problems.push(failed("shortcuts", &error)),
+    }
+    record(&mut problems, "uninstall entry", os.remove_uninstall_entry());
+    // Everything is removed but the folders. A step that failed keeps the install (its file list), so a second try finishes.
+    if let Some(problem) = problems.into_iter().next() {
+        return UninstallOutcome::Failed(problem);
+    }
+    // Windows cannot delete an open file: the lock is released right before the root, Setup.lock included, is deleted.
+    drop(held);
+    if let Err(error) = remove_tree(root) {
+        return UninstallOutcome::Failed(failed("install folder", &error));
+    }
+    if let Some(folder) = data
+        && let Err(error) = remove_tree(folder)
+    {
+        return UninstallOutcome::Failed(failed("data folder", &error));
+    }
+    tracing::info!("uninstall done");
+    entry_left.map_or(UninstallOutcome::Removed, UninstallOutcome::EntryLeft)
+}
+
+/// A name for a temporary copy that is not the name of another run's.
+fn unique_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("{:x}-{nanos:x}", std::process::id())
+}
+
+/// Whether the setup `exe` has to run from a temporary copy: it lies inside the install root and `args` do not carry `--relaunched`
+/// yet.
+#[must_use]
+pub fn runs_from_root(layout: &Layout, exe: &Path, args: &[String]) -> bool {
+    !args.iter().any(|arg| arg == RELAUNCHED_ARGUMENT)
+        && is_under(&exe.to_string_lossy(), &layout.root().to_string_lossy())
+}
+
+/// Starts a temporary copy of `exe` with `args` and `--relaunched` when `exe` lies inside the install root and `args` do not carry
+/// `--relaunched` already: the setup of an install is a file of the folder the uninstall deletes. Returns whether a copy was
+/// started, in which case the caller ends without taking any lock (the copy takes it). `temp` is the folder of the copy
+/// (`std::env::temp_dir()` in the program).
 ///
 /// # Errors
-/// The copy or its start failed.
+/// The copy could not be made or started; nothing is left behind then.
 pub fn relaunch_from_temp(
     layout: &Layout,
     exe: &Path,
@@ -166,12 +385,152 @@ pub fn relaunch_from_temp(
     temp: &Path,
     os: &dyn UninstallOs,
 ) -> Result<bool, String> {
-    let _ = (layout, exe, args, temp, os);
-    Ok(false)
+    if !runs_from_root(layout, exe, args) {
+        return Ok(false);
+    }
+    fs::create_dir_all(temp).map_err(|error| format!("the temporary folder: {error}"))?;
+    let copy = temp.join(format!("{TEMP_COPY_PREFIX}{}.exe", unique_id()));
+    fs::copy(exe, &copy).map_err(|error| format!("the temporary copy: {error}"))?;
+    let mut all = args.to_vec();
+    all.push(RELAUNCHED_ARGUMENT.to_owned());
+    if let Err(error) = os.start_detached(&copy, &all) {
+        let _ = fs::remove_file(&copy);
+        return Err(format!("the temporary copy cannot start: {error}"));
+    }
+    tracing::info!("uninstall relaunched from a temporary copy");
+    Ok(true)
 }
 
-/// Deletes the temporary copy `copy` after this process has ended.
+/// Asks the OS to delete the temporary copy `copy` after this process has ended. Only a file named like a copy
+/// (`Sucrose-Uninstall-*.exe`) that lies outside the install root is ever handed to the delete, so the setup of the install is
+/// never deleted by it. Returns whether the delete was started.
 pub fn delete_copy_after_exit(layout: &Layout, copy: &Path, os: &dyn UninstallOs) -> bool {
-    let _ = (layout, copy, os);
-    false
+    let named_like_a_copy = copy.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with(TEMP_COPY_PREFIX) && name.to_ascii_lowercase().ends_with(".exe")
+    });
+    if !named_like_a_copy || is_under(&copy.to_string_lossy(), &layout.root().to_string_lossy()) {
+        return false;
+    }
+    match os.delete_after_exit(copy) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "uninstall cannot delete its temporary copy");
+            false
+        }
+    }
+}
+
+/// The real OS: processes, GPU values and folders through the install layer of `sucrose_platform`, the rest through its other calls.
+#[derive(Debug, Default)]
+pub struct RealUninstallOs {
+    install: RealOs,
+}
+
+impl RealUninstallOs {
+    /// A layer over the real OS.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl UninstallOs for RealUninstallOs {
+    fn manifest_exists(&self, manifest: &Path) -> bool {
+        manifest.is_file()
+    }
+
+    fn lock(&self, path: &Path) -> Result<Held, LockError> {
+        // The file exists after an install; it is opened (and made when it is not there) the way the installer opens it.
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|error| LockError::Failed(error.to_string()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Box::new(file)),
+            Err(fs::TryLockError::WouldBlock) => Err(LockError::Held),
+            Err(fs::TryLockError::Error(error)) => Err(LockError::Failed(error.to_string())),
+        }
+    }
+
+    fn processes_under(&self, folder: &Path) -> Result<Vec<u32>, String> {
+        crate::install::InstallOs::processes_under(&self.install, folder)
+    }
+
+    fn stop(&self, pids: &[u32]) -> Result<(), String> {
+        crate::install::InstallOs::stop(&self.install, pids)
+    }
+
+    fn desktop_icons_hidden(&self) -> bool {
+        sucrose_platform::current().desktop_icons_visible() == Some(false)
+    }
+
+    fn show_desktop_icons(&self) -> Result<(), String> {
+        sucrose_platform::current()
+            .set_desktop_icons_visible(true)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn disable_run_value(&self) -> Result<(), String> {
+        sucrose_platform::disable_autostart().map_err(|error| error.to_string())
+    }
+
+    fn disable_task(&self) -> Result<(), String> {
+        sucrose_platform::disable_scheduler_task(SCHEDULER_TASK).map_err(|error| error.to_string())
+    }
+
+    fn machine_entries(&self, service_exe: &Path) -> Result<MachineEntries, String> {
+        platform::machine_entries(service_exe).map_err(|error| error.to_string())
+    }
+
+    fn userinit_value(&self) -> Option<String> {
+        sucrose_platform::userinit::current_value().ok()
+    }
+
+    fn uninstall_machine(&self, helper: &Path) -> Result<(), ElevateError> {
+        sucrose_platform::run_elevated_at(helper, ElevatedVerb::UninstallMachine)
+    }
+
+    fn remove_gpu_values_under(&self, folder: &Path) -> Result<Vec<String>, String> {
+        crate::install::InstallOs::remove_gpu_values_under(&self.install, folder)
+    }
+
+    fn shell_folders(&self) -> Result<InstallFolders, String> {
+        crate::install::InstallOs::shell_folders(&self.install)
+    }
+
+    fn shortcut_target(&self, link: &Path) -> Option<PathBuf> {
+        if !link.is_file() {
+            return None;
+        }
+        platform::shortcut_target(link).ok()
+    }
+
+    fn remove_shortcut(&self, link: &Path) -> Result<(), String> {
+        platform::remove_shortcut(link).map_err(|error| error.to_string())
+    }
+
+    fn remove_uninstall_entry(&self) -> Result<(), String> {
+        platform::remove_uninstall_entry().map_err(|error| error.to_string())
+    }
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        sucrose_core::paths::data_dir()
+    }
+
+    fn start_detached(&self, exe: &Path, args: &[String]) -> Result<(), String> {
+        let mut command = Command::new(exe);
+        command.args(args);
+        sucrose_platform::spawn_detached(&mut command)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn delete_after_exit(&self, file: &Path) -> Result<(), String> {
+        platform::delete_after_exit(file).map_err(|error| error.to_string())
+    }
 }

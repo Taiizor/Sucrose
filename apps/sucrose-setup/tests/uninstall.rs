@@ -131,6 +131,8 @@ struct FakeOs {
     gpu_names: Vec<String>,
     /// The shortcut files and where each points.
     shortcuts: RefCell<BTreeMap<PathBuf, PathBuf>>,
+    /// The GPU-preference names the engine had removed.
+    gpu_removed: RefCell<Vec<String>>,
     data: Option<PathBuf>,
     /// A call that fails, as it is named in the log of calls.
     fail: Option<&'static str>,
@@ -152,6 +154,7 @@ impl FakeOs {
             prompt: RefCell::new(Ok(())),
             gpu_names: Vec::new(),
             shortcuts: RefCell::new(BTreeMap::new()),
+            gpu_removed: RefCell::new(Vec::new()),
             data: Some(scratch.data()),
             fail: None,
             root_at_release: Rc::new(Cell::new(None)),
@@ -245,12 +248,14 @@ impl UninstallOs for FakeOs {
             return Err("gpu failed".to_owned());
         }
         let prefix = folder.to_string_lossy();
-        Ok(self
+        let removed: Vec<String> = self
             .gpu_names
             .iter()
             .filter(|name| is_under(name, &prefix))
             .cloned()
-            .collect())
+            .collect();
+        self.gpu_removed.borrow_mut().clone_from(&removed);
+        Ok(removed)
     }
 
     fn shell_folders(&self) -> Result<InstallFolders, String> {
@@ -602,13 +607,24 @@ fn gpu_values_under_the_root_are_removed_including_the_service_value() {
         "the values are chosen by the install root, which holds the DESK-12 value of App\\sucrose.exe: {:?}",
         os.calls()
     );
+    assert_eq!(
+        *os.gpu_removed.borrow(),
+        [
+            root.join("App").join("sucrose.exe").to_string_lossy().into_owned(),
+            root.join("App")
+                .join("sucrose-portal.exe")
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        "the service value and the Portal value go, the value of another folder stays"
+    );
 }
 
 #[test]
 fn shortcuts_that_point_elsewhere_are_kept() {
     let scratch = Scratch::new("shortcuts");
     let layout = rust_install(&scratch);
-    let mut os = FakeOs::new(&scratch);
+    let os = FakeOs::new(&scratch);
     let ours = scratch.desktop().join(SHORTCUT_NAME);
     let elsewhere = scratch.programs().join(SHORTCUT_NAME);
     os.shortcuts
