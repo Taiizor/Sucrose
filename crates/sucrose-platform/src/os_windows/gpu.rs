@@ -215,6 +215,11 @@ fn write_preference(subkey: &str, value_name: &str, ordinal: u32) -> Result<GpuP
     Ok(GpuPreferenceChange::Written)
 }
 
+pub(crate) fn remove_preferences_under(prefix: &str) -> Result<Vec<String>, PlatformError> {
+    let _ = prefix;
+    Err(PlatformError::Unsupported("installing"))
+}
+
 /// The OS enumeration order of the DXGI adapters is **not** evidence of which adapter a Direct3D device of this
 /// process gets: the per-app GPU preference may change what a default device picks without reordering this list. Use
 /// [`default_gpu_adapter`] for that.

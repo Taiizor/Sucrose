@@ -65,7 +65,7 @@ impl Drop for Key {
 }
 
 /// Opens the HKCU key `subkey`; `None` when it does not exist.
-fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, PlatformError> {
+pub(super) fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, PlatformError> {
     let subkey = wide(subkey);
     let mut handle = HKEY::default();
     // SAFETY: `subkey` is NUL-terminated and outlives the call; `handle` is a valid out pointer.
@@ -88,7 +88,7 @@ fn open(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<Key>, PlatformErro
 }
 
 /// Opens the HKCU key `subkey` for writing, creating it when it is missing.
-fn open_or_create(subkey: &str) -> Result<Key, PlatformError> {
+pub(super) fn open_or_create(subkey: &str) -> Result<Key, PlatformError> {
     let subkey = wide(subkey);
     let mut handle = HKEY::default();
     // SAFETY: `subkey` is NUL-terminated and outlives the call; no class, security attributes or disposition are
@@ -160,7 +160,7 @@ pub(super) fn read_value(key: &Key, name: &str) -> Result<Option<(REG_VALUE_TYPE
 }
 
 /// The text of a string value, or `None` when it is missing or of another type.
-fn read_text(key: &Key, name: &str) -> Result<Option<String>, PlatformError> {
+pub(super) fn read_text(key: &Key, name: &str) -> Result<Option<String>, PlatformError> {
     let Some((kind, bytes)) = read_value(key, name)? else {
         return Ok(None);
     };
@@ -186,7 +186,7 @@ pub(super) fn write_text(key: &Key, name: &str, text: &str) -> Result<(), Platfo
 }
 
 /// Deletes the value `name` of `key`; a missing value is success.
-fn delete_value(key: &Key, name: &str) -> Result<(), PlatformError> {
+pub(super) fn delete_value(key: &Key, name: &str) -> Result<(), PlatformError> {
     let name = wide(name);
     // SAFETY: `name` is NUL-terminated and outlives the call; `key` is an open key with KEY_SET_VALUE access.
     let status = unsafe { RegDeleteValueW(key.0, PCWSTR(name.as_ptr())) };
@@ -280,6 +280,17 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
         disabled_by_os: disabled,
         legacy_entry: false,
     }
+}
+
+/// Placeholder until task 2 of 05-85.
+pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
+    Err(PlatformError::Unsupported("installing"))
+}
+pub(crate) fn legacy_run_value_exists() -> Result<bool, PlatformError> {
+    Ok(false)
+}
+pub(crate) fn legacy_task_exists() -> Result<bool, PlatformError> {
+    Ok(false)
 }
 
 /// Whether the C# app has a start entry: its Run value, or its scheduled task. Read-only (D-08).

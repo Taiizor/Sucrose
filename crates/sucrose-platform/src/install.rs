@@ -112,8 +112,33 @@ impl UninstallValues {
     /// never starts an install (`-s` alone is the silent install flag of the Rust setup, D-06).
     #[must_use]
     pub fn entries(&self) -> Vec<(&'static str, UninstallValue)> {
-        let _ = self;
-        Vec::new()
+        let text = |value: &str| UninstallValue::Text(value.to_owned());
+        let path = |value: &Path| UninstallValue::Text(value.to_string_lossy().into_owned());
+        let setup = quoted(&self.setup_path);
+        vec![
+            ("NoModify", UninstallValue::Dword(1)),
+            ("NoRepair", UninstallValue::Dword(1)),
+            ("Contact", text(CONTACT)),
+            ("DisplayName", text(DISPLAY_NAME)),
+            ("URLInfoAbout", text(PROJECT_URL)),
+            ("EstimatedSize", UninstallValue::Dword(self.estimated_size_kb)),
+            ("URLUpdateInfo", text(PROJECT_URL)),
+            ("Publisher", text(PUBLISHER)),
+            ("Comments", text(COMMENTS)),
+            ("DisplayIcon", path(&self.display_icon)),
+            ("BundleVersion", text(&self.display_version)),
+            ("DisplayVersion", text(&self.display_version)),
+            ("PublisherName", text(PUBLISHER)),
+            (
+                "UninstallString",
+                UninstallValue::Text(format!("{setup} {UNINSTALL_ARGUMENT}")),
+            ),
+            ("InstallLocation", path(&self.install_location)),
+            (
+                "QuietUninstallString",
+                UninstallValue::Text(format!("{setup} {UNINSTALL_ARGUMENT} -s")),
+            ),
+        ]
     }
 }
 
@@ -134,8 +159,21 @@ fn normalized(text: &str) -> String {
 /// prefix that is empty or a drive root alone chooses nothing.
 #[must_use]
 pub fn is_under(path: &str, prefix: &str) -> bool {
-    let _ = (path, prefix);
-    false
+    let prefix = normalized(prefix);
+    // An empty prefix and a bare drive letter hold no separator: they would choose everything on the drive.
+    if !prefix.contains('\\') || has_dot_dot(&prefix) {
+        return false;
+    }
+    let path = normalized(path);
+    if has_dot_dot(&path) {
+        return false;
+    }
+    path.strip_prefix(prefix.as_str())
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+fn has_dot_dot(normalized_path: &str) -> bool {
+    normalized_path.split('\\').any(|part| part == "..")
 }
 
 /// Whether `link` names a shortcut file (`.lnk`): the only kind of file [`remove_shortcut`] deletes.
@@ -311,10 +349,13 @@ mod tests {
     }
 
     fn text(entries: &[(&'static str, UninstallValue)], name: &str) -> Option<String> {
-        entries.iter().find(|(known, _)| *known == name).and_then(|(_, value)| match value {
-            UninstallValue::Text(text) => Some(text.clone()),
-            UninstallValue::Dword(_) => None,
-        })
+        entries
+            .iter()
+            .find(|(known, _)| *known == name)
+            .and_then(|(_, value)| match value {
+                UninstallValue::Text(text) => Some(text.clone()),
+                UninstallValue::Dword(_) => None,
+            })
     }
 
     #[test]
@@ -322,13 +363,22 @@ mod tests {
         assert!(is_under(r"c:/a/sucrose/App/x.exe", r"C:\A\Sucrose"));
         assert!(is_under(r"C:\A\SUCROSE\x.exe", r"C:\A\Sucrose\"));
         assert!(is_under(r"\\?\C:\A\Sucrose\x.exe", r"C:\A\Sucrose"));
-        assert!(!is_under(r"C:\A\Sucrose", r"C:\A\Sucro"), "a part of a folder name is no folder");
+        assert!(
+            !is_under(r"C:\A\Sucrose", r"C:\A\Sucro"),
+            "a part of a folder name is no folder"
+        );
         assert!(!is_under(r"C:\A\Sucrose2\x.exe", r"C:\A\Sucrose"));
-        assert!(!is_under(r"C:\A\Sucrose", r"C:\A\Sucrose"), "the folder itself is not inside itself");
+        assert!(
+            !is_under(r"C:\A\Sucrose", r"C:\A\Sucrose"),
+            "the folder itself is not inside itself"
+        );
         assert!(!is_under(r"C:\A\Sucrose\..\Other\x.exe", r"C:\A\Sucrose"));
         assert!(!is_under(r"C:\A\Sucrose\x.exe", ""), "an empty prefix chooses nothing");
         assert!(!is_under(r"C:\A\Sucrose\x.exe", r"C:\"), "a drive root chooses nothing");
-        assert!(!is_under(r"C:\A\Sucrose\x.exe", r"C:"), "a drive letter chooses nothing");
+        assert!(
+            !is_under(r"C:\A\Sucrose\x.exe", r"C:"),
+            "a drive letter chooses nothing"
+        );
     }
 
     #[test]
@@ -375,7 +425,10 @@ mod tests {
         legacy.sort_unstable();
         assert_eq!(names, legacy);
         let dword = |name: &str| {
-            entries.iter().find(|(known, _)| *known == name).map(|(_, value)| value.clone())
+            entries
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| value.clone())
         };
         assert_eq!(dword("NoModify"), Some(UninstallValue::Dword(1)));
         assert_eq!(dword("NoRepair"), Some(UninstallValue::Dword(1)));
@@ -390,19 +443,37 @@ mod tests {
         );
         for name in ["UninstallString", "QuietUninstallString"] {
             let value = text(&entries, name).unwrap_or_default();
-            assert!(value.contains(" --uninstall"), "{name} names the uninstall mode: {value}");
-            assert!(!value.ends_with("exe\" -s"), "{name} is never the silent install flag alone: {value}");
+            assert!(
+                value.contains(" --uninstall"),
+                "{name} names the uninstall mode: {value}"
+            );
+            assert!(
+                !value.ends_with("exe\" -s"),
+                "{name} is never the silent install flag alone: {value}"
+            );
         }
         assert_eq!(text(&entries, "Publisher").as_deref(), Some("Taiizor"));
         assert_eq!(text(&entries, "PublisherName").as_deref(), Some("Taiizor"));
-        assert_eq!(text(&entries, "DisplayName").as_deref(), Some("Sucrose Wallpaper Engine"));
+        assert_eq!(
+            text(&entries, "DisplayName").as_deref(),
+            Some("Sucrose Wallpaper Engine")
+        );
         assert_eq!(text(&entries, "DisplayVersion").as_deref(), Some("26.12.15.0"));
         assert_eq!(text(&entries, "BundleVersion").as_deref(), Some("26.12.15.0"));
         assert_eq!(text(&entries, "InstallLocation").as_deref(), Some(r"C:\Apps\Sucrose"));
-        assert_eq!(text(&entries, "DisplayIcon").as_deref(), Some(r"C:\Apps\Sucrose\sucrose.exe"));
+        assert_eq!(
+            text(&entries, "DisplayIcon").as_deref(),
+            Some(r"C:\Apps\Sucrose\sucrose.exe")
+        );
         assert_eq!(text(&entries, "Contact").as_deref(), Some("taiizor@vegalya.com"));
-        assert_eq!(text(&entries, "URLInfoAbout").as_deref(), Some("https://github.com/Taiizor/Sucrose"));
-        assert_eq!(text(&entries, "URLUpdateInfo").as_deref(), Some("https://github.com/Taiizor/Sucrose"));
+        assert_eq!(
+            text(&entries, "URLInfoAbout").as_deref(),
+            Some("https://github.com/Taiizor/Sucrose")
+        );
+        assert_eq!(
+            text(&entries, "URLUpdateInfo").as_deref(),
+            Some("https://github.com/Taiizor/Sucrose")
+        );
     }
 
     #[test]
@@ -413,7 +484,10 @@ mod tests {
         );
         let parent = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
         let leaf = UNINSTALL_SUBKEY.strip_prefix(parent).unwrap_or_default();
-        assert_eq!(leaf, "Sucrose", "exactly one leaf below Uninstall, and it is Sucrose's own");
+        assert_eq!(
+            leaf, "Sucrose",
+            "exactly one leaf below Uninstall, and it is Sucrose's own"
+        );
         assert!(SHORTCUT_NAME.ends_with(".lnk"));
         // The public calls take no key name: the only registry argument anywhere in this module is the constant.
         assert!(is_shortcut_path(Path::new(SHORTCUT_NAME)));

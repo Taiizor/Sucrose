@@ -294,6 +294,10 @@ pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
     }
 }
 
+pub(super) fn delete_legacy_task() -> Result<(), PlatformError> {
+    Err(PlatformError::Unsupported("installing"))
+}
+
 /// Whether a task named `name` exists, whatever it starts: a missing task or folder is `Ok(false)`, and anything the
 /// Task Scheduler cannot answer is an error, never "absent".
 pub(super) fn exists(name: &str) -> Result<bool, PlatformError> {

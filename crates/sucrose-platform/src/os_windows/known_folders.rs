@@ -5,13 +5,15 @@
 use std::path::PathBuf;
 
 use sucrose_core::guard::{KnownFolder, KnownFolders};
+
+use crate::{PlatformError, install::InstallFolders};
 use windows::{
     Win32::{
         System::Com::CoTaskMemFree,
         UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile, FOLDERID_ProgramFiles,
-            FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, FOLDERID_Windows, KF_FLAG_DEFAULT,
-            SHGetKnownFolderPath,
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile,
+            FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, FOLDERID_Programs,
+            FOLDERID_Windows, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
         },
     },
     core::GUID,
@@ -27,6 +29,22 @@ pub(super) fn folder_path(id: &GUID) -> Option<PathBuf> {
     // SAFETY: `text` came from `SHGetKnownFolderPath`, which documents `CoTaskMemFree` as its release, and is freed once here.
     unsafe { CoTaskMemFree(Some(text.as_ptr().cast())) };
     path.filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
+/// The three folders the installer works in (05-85): LocalAppData, Desktop and the Start Menu Programs folder. Only the paths
+/// are read.
+pub(super) fn install_folders() -> Result<InstallFolders, PlatformError> {
+    let named = |id: &GUID, what: &str| {
+        folder_path(id).ok_or_else(|| PlatformError::Failed {
+            context: "known folders",
+            message: format!("the OS names no {what} folder"),
+        })
+    };
+    Ok(InstallFolders {
+        local_app_data: named(&FOLDERID_LocalAppData, "local app data")?,
+        desktop: named(&FOLDERID_Desktop, "desktop")?,
+        programs: named(&FOLDERID_Programs, "start menu programs")?,
+    })
 }
 
 /// The known folders of this machine, each only when the OS names it.
