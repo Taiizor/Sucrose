@@ -1,9 +1,11 @@
-//! The command line of the setup (D-06): the legacy silent flags and `--update`.
+//! The command line of the setup (D-06): the legacy silent flags, `--update` and `--no-focus` (the window opens without taking the focus).
 
 /// The flags that ask for a silent install, compared without regard to letter case.
 const SILENT_FLAGS: [&str; 4] = ["-s", "/s", "-silent", "/silent"];
 /// The flag the updater of the Rust app passes (05-82).
 const UPDATE_FLAG: &str = "--update";
+/// The flag that opens the window without taking the focus, for automated checks (like the Portal's).
+const NO_FOCUS_FLAG: &str = "--no-focus";
 
 /// What the command line asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -12,6 +14,8 @@ pub struct Args {
     pub silent: bool,
     /// The run was started by the updater of the Rust app (`--update`).
     pub update: bool,
+    /// Open the window without taking the focus (`--no-focus`).
+    pub no_focus: bool,
 }
 
 /// A command line the setup does not understand.
@@ -30,6 +34,8 @@ pub fn parse(args: &[String]) -> Result<Args, ArgsError> {
             parsed.silent = true;
         } else if arg == UPDATE_FLAG {
             parsed.update = true;
+        } else if arg == NO_FOCUS_FLAG {
+            parsed.no_focus = true;
         } else {
             return Err(ArgsError(arg.clone()));
         }
@@ -53,7 +59,8 @@ mod tests {
                 parsed(&[flag]).expect(flag),
                 Args {
                     silent: true,
-                    update: false
+                    update: false,
+                    no_focus: false
                 },
                 "{flag}"
             );
@@ -62,14 +69,24 @@ mod tests {
             parsed(&["--update", "-silent"]).expect("update"),
             Args {
                 silent: true,
-                update: true
+                update: true,
+                no_focus: false
             }
         );
         assert_eq!(
             parsed(&["--update"]).expect("update"),
             Args {
                 silent: false,
-                update: true
+                update: true,
+                no_focus: false
+            }
+        );
+        assert_eq!(
+            parsed(&["--no-focus"]).expect("no focus"),
+            Args {
+                silent: false,
+                update: false,
+                no_focus: true
             }
         );
         assert_eq!(parsed(&[]).expect("none"), Args::default());

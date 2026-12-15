@@ -7867,7 +7867,12 @@ dependencies = [
 name = "sucrose-setup"
 version = "26.11.22+1"
 dependencies = [
+ "async-channel",
+ "gpui-kit",
+ "gpui-pre",
+ "rust-i18n",
  "sucrose-config",
+ "sucrose-core",
  "sucrose-log",
  "sucrose-platform",
  "sucrose-update",
