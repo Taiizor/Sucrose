@@ -27,27 +27,44 @@ pub enum ConsentError {
     Store(#[from] StoreError),
 }
 
-/// Stores `choice` (RED stub).
+/// The name of the settings folder inside the data folder.
+const SETTING_FOLDER: &str = "Setting";
+
+/// Stores `choice` in the settings of the data folder `data_dir` (`<data_dir>\Setting\Sucrose.json`). When no `Sucrose.json` exists
+/// yet and `legacy_data_dir` names the C# data folder, its `Setting` files are migrated first, so the answer is added to the person's
+/// own settings and the service's own migration at its first start finds the file ready. The caller passes both folders: a test a
+/// temp folder, the setup the data folder of the user and of the C# app.
 ///
 /// # Errors
-/// None yet.
+/// [`ConsentError::Store`] when the settings file cannot be opened or written (a file of a newer build is kept as it is).
 pub fn store(data_dir: &Path, legacy_data_dir: Option<&Path>, choice: ConsentChoice) -> Result<(), ConsentError> {
-    let _ = (data_dir, legacy_data_dir, choice);
+    let legacy_setting = legacy_data_dir.map(|legacy| legacy.join(SETTING_FOLDER));
+    let legacy = legacy_setting.as_deref().zip(legacy_data_dir);
+    let (mut settings, _) = Store::open(&data_dir.join(SETTING_FOLDER), legacy)?;
+    settings.update(|settings| {
+        settings.general.consent_answered = true;
+        settings.general.exception_data = choice.error_reporting;
+        settings.general.telemetry_data = choice.usage_statistics;
+    })?;
+    tracing::info!("setup consent stored");
     Ok(())
 }
 
-/// Stores the window's answer (RED stub).
+/// What the window's answer means for the install: `Some(choice)` is stored, and a silent install (`silent`) or a window that was not
+/// answered (`picked` is `None`) stores nothing, so the Portal asks at its first start. Returns whether anything was stored.
 ///
 /// # Errors
-/// None yet.
+/// [`ConsentError::Store`] as [`store`].
 pub fn store_answer(
     data_dir: &Path,
     legacy_data_dir: Option<&Path>,
     silent: bool,
     picked: Option<ConsentChoice>,
 ) -> Result<bool, ConsentError> {
-    let _ = (data_dir, legacy_data_dir, silent, picked);
-    Ok(false)
+    match picked {
+        Some(choice) if !silent => store(data_dir, legacy_data_dir, choice).map(|()| true),
+        _ => Ok(false),
+    }
 }
 
 #[cfg(test)]
