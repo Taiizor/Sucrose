@@ -1492,7 +1492,11 @@ mod tests {
                 target.name,
                 target.review
             );
-            assert!(read_review(&root, target).is_ok(), "{}: the review file reads", target.name);
+            assert!(
+                read_review(&root, target).is_ok(),
+                "{}: the review file reads",
+                target.name
+            );
         }
     }
 
