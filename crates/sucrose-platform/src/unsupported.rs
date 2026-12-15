@@ -402,3 +402,82 @@ pub(crate) fn monotonic_ns() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
 }
+
+/// The installer's and uninstaller's OS calls: Windows only (D-002), so every call reports it, except the two reads of the C#
+/// app's start entries, which answer that there is none (the C# app never ran here).
+pub(crate) mod install {
+    use std::{path::Path, path::PathBuf, time::Duration};
+
+    use crate::{
+        PlatformError,
+        install::{InstallFolders, ProcessInfo, UninstallEntry, UninstallValues},
+    };
+
+    fn unsupported() -> PlatformError {
+        PlatformError::Unsupported("installing")
+    }
+
+    pub(crate) fn create_shortcut(_link: &Path, _target: &Path, _icon: &Path) -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn shortcut_target(_link: &Path) -> Result<PathBuf, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn remove_shortcut(_link: &Path) -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn install_folders() -> Result<InstallFolders, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn write_uninstall_entry(_values: &UninstallValues) -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn read_uninstall_entry() -> Result<Option<UninstallEntry>, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn remove_uninstall_entry() -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn processes_under(_folder: &Path) -> Result<Vec<ProcessInfo>, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn terminate(_pid: u32) -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn wait_gone(_pids: &[u32], _timeout: Duration) -> Result<bool, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn remove_gpu_preferences_under(_prefix: &Path) -> Result<Vec<String>, PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn remove_legacy_scheduler_task() -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn legacy_run_value_exists() -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
+    pub(crate) fn legacy_scheduler_task_exists() -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
+    pub(crate) fn delete_after_exit(_path: &Path) -> Result<(), PlatformError> {
+        Err(unsupported())
+    }
+}

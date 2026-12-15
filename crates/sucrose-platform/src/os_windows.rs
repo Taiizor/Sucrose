@@ -12,6 +12,7 @@ mod event_loop;
 mod foreground;
 mod gpu;
 mod installer;
+pub(crate) mod install;
 mod job;
 mod known_folders;
 mod language;

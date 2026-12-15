@@ -38,6 +38,7 @@ pub mod autostart;
 pub mod geometry;
 pub mod icon;
 pub mod input;
+pub mod install;
 pub mod layout;
 mod local_time;
 pub mod power_override;
