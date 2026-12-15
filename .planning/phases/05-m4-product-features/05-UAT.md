@@ -1,9 +1,9 @@
 ---
-status: partial
+status: diagnosed
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-15T20:24:16.573Z
+updated: 2026-12-15T20:45:43.288Z
 ---
 
 ## Current Test
@@ -205,8 +205,19 @@ blocked: 1
   reason: "User reported: Düzeltilsin (Önerilen) (= fix it), answering finding 05-99/4: the tray menu was rewritten and an INFO 'tray menu updated' line logged about every 250 ms during the 25 s update download"
   severity: minor
   test: 14
-  artifacts: []  # Filled by diagnosis
-  missing: []    # Filled by diagnosis
+  root_cause: "The service writes one INFO 'tray menu updated' line for every in-place relabel (refresh_tray, apps/sucrose/src/service.rs:2441-2462), and during a download the update item is relabelled once per new percent: the download callback (apps/sucrose/src/update.rs:773-781) reports every 250 ms (PROGRESS_EVERY, crates/sucrose-http/src/lib.rs:90), each report sets tray_memo.update = TrayUpdate::Progress(percent) (service.rs:4294-4295) and the refresh after every loop event (:5156-5167) relabels Check for Updates to 'Update Progress N%'. The text really changes each time (tray_menu::changes returns no change for equal entries and the platform sets only different texts); the log line lists action names only (tray_menu::actions, tray_menu.rs:321-331), so every line looks the same. 05-99 S7: 72 lines at 250 ms; UAT run: 17 progress lines plus the useful stage and Portal lines. The live percent is a Rust addition (05-UI-SPEC item 11); the legacy tray showed only 'Preparing Update'/'Checking for Updates'."
+  artifacts:
+    - path: "apps/sucrose/src/service.rs"
+      issue: "refresh_tray logs every relabel at INFO (:2441-2462); every progress report updates the tray memo (:4285-4296) and the menu refreshes after every event (:5156-5167)"
+    - path: "apps/sucrose/src/update.rs"
+      issue: "every 250 ms progress callback is forwarded without a percent filter (:766-783); store_ops.rs:828-845 already filters store installs"
+    - path: "apps/sucrose/src/tray_menu.rs"
+      issue: "the log names actions only (:321-331), so the changing text never shows"
+  missing:
+    - "Log a relabel at DEBUG when the only difference is the update item going from Progress(a) to Progress(b), decided in a pure, unit-tested function next to tray_menu::changes; keep INFO for every other relabel and every structure change (Portal register/disconnect, rules, language, AppExit, update stage changes; foundation.rs:135 asserts the language line)"
+    - "Optionally add the update state as a field of the line and a percent filter in update.rs like store_ops::progress_sender"
+    - "Update the 'Known noise' sentence in the TRAY-02 row of docs/FEATURES.md in the same change"
+  debug_session: .planning/debug/tray-menu-log-flood-during-update-download.md
 
 - gap_id: G-05-11a
   truth: "When the update installer cannot show its window or ends early, Sucrose does not stay closed: the installed Sucrose comes back (or the installer takes its silent path), as in the legacy app, where the installer itself stopped the old Sucrose only once it ran"
@@ -214,8 +225,25 @@ blocked: 1
   reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi. güncellemeleri denetle dediğimde sucrose kapandı (= neither the Portal nor the Update window opened; when I chose Check for Updates, Sucrose closed). Log: the service exits right after 'update installer started args=--update'; the setup logs 'cannot open the setup window error=Creating DirectX renderer' and ends; no sucrose process afterwards. Maintainer decision on this finding: 'Düzeltilsin (Önerilen)' (= fix it)."
   severity: major
   test: 11
-  artifacts: []  # Filled by diagnosis
-  missing: []    # Filled by diagnosis
+  root_cause: "Two causes together. (1) The service leaves at spawn: update::hand_over (apps/sucrose/src/update.rs:552-593) sends UpdateReport::Exit (:582) as soon as DetachedRunner::start returns Ok, which is only 'the process was created' (spawn_detached(...).map(drop), :185); the service runs Close Applications (service.rs:4517-4553) and exits (:4820-4821) without any sign that the installer runs. (2) The setup never brings Sucrose back when an --update run ends before its swap: --update without -s goes to the window (apps/sucrose-setup/src/main.rs:113-124), the install starts only inside the GPUI build closure (ui/mod.rs:787-788, begin_install :523-525), which gpui-pre calls only after Window::new succeeds; a renderer failure logs 'cannot open the setup window', quits (ui/mod.rs:801-805) and returns exit code 0 (main.rs:124) with nothing installed or started and no silent fallback. The 15 Err returns before the swap in install.rs, the Error page Close/Stop/close paths and the silent EXIT_FAILED path start nothing either; Sucrose is started only after the swap (install.rs:513), in the rollback (:685-687) and by the Done page button. Legacy did it the other way round: Sucrose.Update only started the Bundle (MainWindow.xaml.cs:210, :262), and the Bundle stopped the old Sucrose itself in Window_ContentRendered (Main.xaml.cs:564, TerminateProcess at :572/:576), so a Bundle that could not draw left Sucrose running."
+  artifacts:
+    - path: "apps/sucrose/src/update.rs"
+      issue: "hand_over asks for Exit right after the spawn (:574-582); the test at :1929-1986 locks this in"
+    - path: "apps/sucrose/src/service.rs"
+      issue: "Update Exit shares the Close Applications branch (:4517-4553), then the service exits (:4820)"
+    - path: "apps/sucrose-setup/src/ui/mod.rs"
+      issue: "the install depends on the window opening (:787-805, :523-525); Error, Stop and close paths do not restart Sucrose (:586-590, :634-639, :669-674)"
+    - path: "apps/sucrose-setup/src/main.rs"
+      issue: "no silent fallback for --update, exit code 0 after a window failure (:113-124), no restart after silent-run errors (:26-48); the doc comment at :1 is stale"
+    - path: "apps/sucrose-setup/src/install.rs"
+      issue: "Sucrose is started only after the swap (:513) and in the rollback (:685)"
+    - path: "docs/DECISIONS.md"
+      issue: "D-066 (5) describes the current hand-over; docs/FEATURES.md Updates row (155) too"
+  missing:
+    - "In --update mode the setup starts the intact App\\sucrose.exe again on every end before the swap, and falls back to its silent install engine when its window cannot open; a non-zero exit code when nothing was installed"
+    - "The service does not exit at spawn: the setup closes Sucrose at Stage::Closing as the legacy Bundle did (for example a close request over the existing launcher pipe to avoid the 10 s grace), and the service stays if the installer process ends first"
+    - "Change the update.rs hand-over test; add a setup test with a fake Host where an --update run that ends before the swap calls start_sucrose; fix D-066 (5), main.rs:1 and the FEATURES Updates row in the same change"
+  debug_session: .planning/debug/update-installer-failure-leaves-sucrose-closed.md
 
 - gap_id: G-05-11b
   truth: "When the hardware DirectX renderer cannot be created on one adapter, the Portal, the compact Update window and the setup window still open (next adapter, finally Windows' software rasterizer WARP), as the legacy WPF windows fell back to software rendering; the log names the inner cause, not only 'Creating DirectX renderer'"
@@ -223,5 +251,19 @@ blocked: 1
   reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi (= neither the Portal nor the Update window opened), in two fresh Windows Sandbox sessions: every GPUI start got 0x8007000E on the Intel adapter, created a Direct3D 11.1 device on the NVIDIA adapter and then failed with 'Creating DirectX renderer'. Maintainer decision on this finding: 'Yedek çizim + log (Önerilen)' (= fallback rendering plus the inner cause in the log; needs a change in the gpui-pre fork, D-059)."
   severity: major
   test: 11
-  artifacts: []  # Filled by diagnosis
-  missing: []    # Filled by diagnosis
+  root_cause: "Four causes. (1) Environment: in the Windows Sandbox (VGpu Default) D3D11CreateDevice on adapter 0 (Intel UHD) sometimes fails with E_OUTOFMEMORY (every start in both UAT runs; only the first Portal start after each install in 05-99). (2) GPUI then takes adapter 1 (NVIDIA RTX 3050 Laptop, a render-only Optimus GPU under GPU-PV): the device is created but D3D11Renderer::new fails every time (12 of 12 starts that reached NVIDIA failed, 17 of 17 on Intel opened; the 05-99 run had the same failure unnoticed). (3) No fallback in code: gpui-pre-d3d11 0.3.16 (crates.io, Cargo.lock:3207-3210) get_adapter (directx_devices.rs:105-140) accepts the first adapter on which D3D11CreateDevice succeeds, with no swap chain or DirectComposition step in that test; D3D11Session is made once per process (gpui_d3d11.rs:36-44, fork gpui-pre-windows attach_gpu platform.rs:426-452), create_renderer adds 'Creating DirectX renderer' (:51-65), open_window (fork platform.rs:775-787, window.rs:150, :577) does not retry, device-loss recovery re-picks the same adapter (:94-97); WARP (listed last) is reached only when every hardware adapter refuses the device. The only switch, GPUI_DISABLE_DIRECT_COMPOSITION, keeps the adapter and removes WS_EX_NOREDIRECTIONBITMAP (backdrops). (4) Sucrose's six window-open sites log the anyhow error with %error (Display), so only the outer context shows and the failing step and HRESULT are lost. Legacy WPF falls back to software rendering (the Watchdog even forces RenderMode.SoftwareOnly, src/Project/Sucrose.Watchdog/App.xaml.cs:53)."
+  artifacts:
+    - path: "gpui-pre-d3d11-0.3.16/src/directx_devices.rs"
+      issue: "adapter accepted on device creation alone (:105-193); no start index; WARP not forced as last resort"
+    - path: "gpui-pre-d3d11-0.3.16/src/gpui_d3d11.rs"
+      issue: "one session per process, no next-adapter constructor, recovery re-picks the same adapter (:36-65, :94-97)"
+    - path: "gpui-pre-windows (fork rev 6043e558) src/platform.rs, src/window.rs"
+      issue: "a renderer error ends window creation with no retry (platform.rs:775-787, window.rs:150, :577); detach_gpu/attach_gpu exist (:426-464); WindowParams is not Clone"
+    - path: "apps/sucrose-portal/src/main.rs:244, dialogs/update.rs:728, app/editor.rs:1055, crash_window.rs:445; apps/sucrose-setup/src/ui/mod.rs:803, ui/uninstall.rs:657"
+      issue: "log %error (outer context only) instead of the chain"
+  missing:
+    - "Log the full error chain at the six window-open sites (for example error = %format_args!(\"{error:#}\")), optionally with the adapter name"
+    - "Fork gpui-pre-d3d11 as a third crate of Taiizor/gpui-pre with the D-061 pattern (unchanged import commit, then the change, SUCROSE.md, [patch.crates-io] at the same rev, a guard test): devices remember their adapter index, the walk can start at a given index, the session gets a next-adapter constructor that recovery keeps, and WARP is created explicitly when the adapters run out"
+    - "In the fork's gpui-pre-windows open_window: when creation fails while no window is open, log a WARN with the chain and the adapter, detach the GPU, attach the next-adapter session and create the window again, down to WARP"
+    - "Record a new decision for the third fork crate and measure the cost of a window that opens after the failed adapter (MEASUREMENTS.md)"
+  debug_session: .planning/debug/gpui-window-no-renderer-fallback.md
