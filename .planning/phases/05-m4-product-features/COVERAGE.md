@@ -1,6 +1,6 @@
-# API Coverage — Phase 5 Rounds A, B, C and D (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives, Discord IPC)
+# API Coverage — Phase 5 Rounds A, B, C, D and E (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives, Discord IPC, the updater, the installer, SignPath)
 
-> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target), Round D 05-55..05-75 (the Online, Analytic and Exception posts, Discord IPC, the save dialog, the crash message box); Rounds E–F add the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
+> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target), Round D 05-55..05-75 (the Online, Analytic and Exception posts, Discord IPC, the save dialog, the crash message box), Round E 05-76..05-99 (the Update post, release downloads, the update signature, the installer and uninstaller OS calls, the Stay Awake override, SignPath, Windows Sandbox); Round F adds the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
 
 | capability | decision | reason |
 |---|---|---|
@@ -21,7 +21,7 @@
 | soferity v8: Telemetry/Online | INTEGRATE | 05-57 (SVC-06): Time 1, then every 120..150 s, after the consent answer; tests reach only the fake server (D-03) |
 | soferity v8: Telemetry/Analytic | INTEGRATE | 05-58 (SVC-06): the 99 legacy fields with the D-32 placeholders, until the first success, stops after 3 rejections; fake server only |
 | soferity v8: Exception/Throw | INTEGRATE | 05-59 (SVC-05): the legacy report, written and sent only with reporting on and answered; fake server only |
-| soferity v8: Telemetry/Update | OPT-OUT | not needed yet: Round E (SVC-03, the updater) |
+| soferity v8: Telemetry/Update | INTEGRATE | 05-79 (SVC-06): AppVersion and UpdateAutoType at each check after the consent answer; fake server in tests; one real post at 05-98 |
 | Discord IPC: handshake, SET_ACTIVITY (and a null activity to clear), close | INTEGRATE | 05-66 (SVC-02, D-34): presence only, own frame client over the discord-ipc-N pipes, Canary included |
 | Discord IPC: other RPC commands (subscribe, authorize, voice, guild reads) | OPT-OUT | explicitly out of scope: Sucrose only shows a presence (D-34) |
 | discord-rich-presence crate | OPT-OUT | not needed: an own client of the documented frames, testable against a fake pipe (planner proposal P5) |
@@ -41,7 +41,7 @@
 | Win32: HKLM Winlogon Userinit read, backup, write, read-back | INTEGRATE | 05-09 (D-36) |
 | Win32: SHGetSetSettings and the DefView 0x7402 toggle | INTEGRATE | 05-11 |
 | Win32: SetThreadExecutionState, SystemExecutionState read | INTEGRATE | 05-11 |
-| Win32: powercfg /requestsoverride | OPT-OUT | not decided yet: 05-18 A10 measured a display wake lock on both web engines with Stay Awake off; the maintainer decides to port or drop it (STATE Pending Todos) |
+| Win32: powercfg /requestsoverride | INTEGRATE | 05-84 (D-065): add and remove for sucrose.exe and msedgewebview2.exe through the helper, recorded under HKLM Software Sucrose PowerOverride |
 | Win32: IDesktopWallpaper wallpapers, position, slideshow status | INTEGRATE | 05-12 |
 | Win32: IDesktopWallpaper slideshow configuration | OPT-OUT | explicitly out of scope: Sucrose only turns the slideshow off (DESK-09) |
 | WinRT: LockScreen SetImageFileAsync and OriginalImageFile | INTEGRATE | spike S0, 05-19 |
@@ -59,3 +59,22 @@
 | OLE IDropTarget: other text, HTML, FileGroupDescriptorW virtual files | OPT-OUT | explicitly out of scope: the legacy library accepted files and URL text only |
 | Win32: recycle bin for a theme folder (trash crate) | INTEGRATE | 05-39 (D-27) |
 | Win32: SHGetKnownFolderPath for the folder guard's known folders | INTEGRATE | 05-46 (D-25: profile, Desktop, Documents, Downloads, Program Files x64 and x86, Windows; in sucrose-platform, reported as a capability; 05-48 takes Desktop from it) |
+| soferity v8: Release/<tag>/<name> asset downloads with Range | INTEGRATE | 05-80: resumable, rate-limited download (206 read on 2026-12-15 through Cloudflare) |
+| soferity v8: Kernel/Download controller route | OPT-OUT | not needed: the static Release route answers Range; the controller serves the same files without range processing |
+| ring: Ed25519 verify, PKCS#8 key generation and signing | INTEGRATE | 05-77, 05-78 (D-11, D-12); signing only in xtask and tests |
+| sevenz-rust2: read the one installer of an update archive; write it | INTEGRATE | 05-80 (read), 05-92 (write) |
+| Win32: WinVerifyTrust leaf signer of any trusted signature | INTEGRATE | 05-80 (D-11: SignPath Foundation when trusted) |
+| Win32: IShellLinkW and IPersistFile shortcuts | INTEGRATE | 05-85 (D-04 takeover, D-10 removal) |
+| Win32: HKCU Uninstall\Sucrose key | INTEGRATE | 05-85, 05-87, 05-90 (legacy values, removal) |
+| Win32: Toolhelp32, QueryFullProcessImageNameW, TerminateProcess | INTEGRATE | 05-85 (processes by image path) |
+| Task Scheduler COM: delete the C# task | INTEGRATE | 05-85, 05-87 (D-05 conversion, setup only) |
+| Win32: HKCU UserGpuPreferences values by folder prefix | INTEGRATE | 05-85, 05-87, 05-90 (D-10) |
+| embed-resource: VERSIONINFO and icon resources | INTEGRATE | 05-91 (the SignPath metadata condition) |
+| SignPath: submit-signing-request action, its token, project and policy inputs | INTEGRATE | 05-92 (D-14): api-token, organization-id, project-slug, policy, artifact configuration, artifact id, wait, output, version; run once at 05-98 |
+| SignPath: connector-url, github-token, skip-decompress and timeout inputs | OPT-OUT | not needed: the defaults fit (the GitHub.com connector, the workflow token) |
+| SignPath REST API outside the action (approvals, request queries) | OPT-OUT | explicitly out of scope: every release is approved by hand in SignPath (Foundation rule) |
+| GitHub Actions: upload-artifact v7 and download-artifact v8 | INTEGRATE | 05-92 |
+| GitHub Releases: create or publish a release | OPT-OUT | explicitly out of scope: publishing is the maintainer's release decision (D-06) |
+| Windows Sandbox: .wsb MappedFolders, LogonCommand, Networking | INTEGRATE | 05-93 (D-08), opened by the maintainer at 05-99 |
+| Windows Sandbox: wsb command line (start, exec, share) | OPT-OUT | not needed: the maintainer opens the .wsb; no agent drives the Sandbox (D-08) |
+| Microsoft Visual C++ Redistributable download and install | INTEGRATE | 05-89 (the setup, with the Microsoft signature check; ENG-06's address) |
