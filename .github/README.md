@@ -299,7 +299,7 @@
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by SignPath Foundation ([signpath.org](https://signpath.org/)).
 
 Windows releases of Sucrose are built by GitHub Actions on GitHub-hosted runners from the source in this repository and signed through SignPath. Only Sucrose's own programs and installers are signed with this certificate; the engines Sucrose ships (libmpv, the Chromium Embedded Framework, libVLC) keep their upstream form and are never signed with it.
 
