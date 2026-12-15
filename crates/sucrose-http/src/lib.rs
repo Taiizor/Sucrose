@@ -113,6 +113,8 @@ pub enum ErrorKind {
     Cancelled,
     /// The address is not https (or, in a test client, not the allowed origin), also after a redirect.
     Insecure,
+    /// A resumable download received no byte for the stall time.
+    Stalled,
     /// Anything else: a broken connection while reading, too many redirects, a file that cannot be written.
     Io,
 }
@@ -141,6 +143,9 @@ pub enum HttpError {
     /// The address (or a redirect target) is not allowed.
     #[error("the address is not allowed: {0}")]
     Insecure(String),
+    /// A resumable download received no byte for the stall time.
+    #[error("the download received no data for too long")]
+    Stalled,
     /// A broken connection, too many redirects or a file problem.
     #[error("{0}")]
     Io(String),
@@ -157,6 +162,7 @@ impl HttpError {
             Self::TooLarge { .. } => ErrorKind::TooLarge,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Insecure(_) => ErrorKind::Insecure,
+            Self::Stalled => ErrorKind::Stalled,
             Self::Io(_) => ErrorKind::Io,
         }
     }
@@ -446,6 +452,26 @@ impl Client {
                 Err(error)
             }
         }
+    }
+
+    /// RED stub of plan 05-80: the resumable download.
+    ///
+    /// # Errors
+    ///
+    /// Always, until the implementation of 05-80 lands.
+    #[allow(clippy::too_many_arguments, reason = "the stub keeps the final signature")]
+    pub fn download_resumable(
+        &self,
+        url: &str,
+        dest: &Path,
+        cap: u64,
+        cancel: &AtomicBool,
+        progress: Progress<'_>,
+        limit: &dyn Fn() -> Option<u64>,
+        stall: Duration,
+    ) -> Result<(), HttpError> {
+        let _ = (url, dest, cap, cancel, progress, limit, stall);
+        Err(HttpError::Io("not implemented".to_owned()))
     }
 
     /// Sends the GET and follows redirects, each hop checked against the address policy; returns the 2xx response. `total` is

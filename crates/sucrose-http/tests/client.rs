@@ -445,3 +445,155 @@ fn live_unresolved_host_is_unreachable() {
         "a failed lookup is tried again after 1 s and after 3 s"
     );
 }
+
+/// A body of `len` bytes that is not the same byte twice in a row, so a wrong offset shows.
+fn body_of(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|index| u8::try_from(index % 251).expect("a number below 251 is a byte"))
+        .collect()
+}
+
+/// `download_resumable` with the checks every test shares: nothing cancels it, no limit, five seconds of stall time.
+fn resume(client: &Client, url: &str, dest: &std::path::Path, limit: Option<u64>) -> Result<(), sucrose_http::HttpError> {
+    client.download_resumable(
+        url,
+        dest,
+        1 << 20,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+        &move || limit,
+        Duration::from_secs(5),
+    )
+}
+
+#[test]
+fn a_download_resumes_with_range_after_a_cut() {
+    let scratch = Scratch::new("resume");
+    let full = body_of(10_000);
+    let served = full.clone();
+    let server = FakeServer::start_handler(move |request| {
+        if request.headers.contains_key("range") {
+            Route::ranged(&served, request)
+        } else {
+            Route::truncated(served[..4_000].to_vec(), served.len())
+        }
+    });
+    let client = client_for(&server);
+    let dest = scratch.0.join("package.bin");
+    let part = scratch.0.join("package.bin.part");
+
+    let first = resume(&client, &server.at("/file"), &dest, None);
+
+    assert!(first.is_err(), "a body that ends early is an error");
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::metadata(&part).expect("the part stays for the resume").len(),
+        4_000
+    );
+    let mut last = (0, None);
+    client
+        .download_resumable(
+            &server.at("/file"),
+            &dest,
+            1 << 20,
+            &AtomicBool::new(false),
+            &mut |done, total| last = (done, total),
+            &|| None,
+            Duration::from_secs(5),
+        )
+        .expect("the resumed download completes");
+    assert_eq!(fs::read(&dest).expect("the file"), full);
+    assert!(!part.exists(), "the part is renamed into place");
+    assert_eq!(last, (10_000, Some(10_000)), "progress counts the bytes already on disk");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].headers.get("range"), None);
+    assert_eq!(
+        requests[1].headers.get("range").map(String::as_str),
+        Some("bytes=4000-")
+    );
+}
+
+#[test]
+fn a_server_that_ignores_range_starts_again_from_zero() {
+    let scratch = Scratch::new("ignore-range");
+    let full = body_of(5_000);
+    let served = full.clone();
+    let server = FakeServer::start_handler(move |_| Route::ok(served.clone()));
+    let dest = scratch.0.join("package.bin");
+    fs::write(scratch.0.join("package.bin.part"), b"leftover!!").expect("a part of an earlier run");
+
+    resume(&client_for(&server), &server.at("/file"), &dest, None).expect("the download completes");
+
+    assert_eq!(fs::read(&dest).expect("the file"), full, "the old bytes are not kept");
+    assert_eq!(
+        server.requests()[0].headers.get("range").map(String::as_str),
+        Some("bytes=10-")
+    );
+}
+
+#[test]
+fn a_range_answer_for_another_offset_starts_again() {
+    let scratch = Scratch::new("other-offset");
+    let full = body_of(5_000);
+    let served = full.clone();
+    let server = FakeServer::start_handler(move |request| {
+        if request.headers.contains_key("range") {
+            Route::partial(&served, 3)
+        } else {
+            Route::ok(served.clone())
+        }
+    });
+    let dest = scratch.0.join("package.bin");
+    fs::write(scratch.0.join("package.bin.part"), b"leftover!!").expect("a part of an earlier run");
+
+    resume(&client_for(&server), &server.at("/file"), &dest, None).expect("the download completes");
+
+    assert_eq!(fs::read(&dest).expect("the file"), full);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "the answer for offset 3 was thrown away and the file asked for again");
+    assert_eq!(requests[1].headers.get("range"), None);
+}
+
+#[test]
+fn the_rate_limit_keeps_the_average_under_the_limit() {
+    let scratch = Scratch::new("limit");
+    let full = body_of(300_000);
+    let served = full.clone();
+    let server = FakeServer::start_handler(move |_| Route::ok(served.clone()));
+    let dest = scratch.0.join("package.bin");
+    let limit = 200_000_u64;
+
+    let started = Instant::now();
+    resume(&client_for(&server), &server.at("/file"), &dest, Some(limit)).expect("the download completes");
+    let elapsed = started.elapsed();
+
+    assert_eq!(fs::read(&dest).expect("the file"), full);
+    // 300000 bytes at 200000 bytes a second take 1.5 s; the wait for the last piece is not made.
+    assert!(elapsed >= Duration::from_millis(1_200), "too fast for the limit: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "far too slow: {elapsed:?}");
+    let average = 300_000.0 / elapsed.as_secs_f64();
+    assert!(average <= 250_000.0, "the average rate {average} is over the limit");
+}
+
+#[test]
+fn a_download_without_a_byte_for_the_stall_time_fails_as_stalled() {
+    let scratch = Scratch::new("stall");
+    let server = FakeServer::start_handler(|_| Route::stalling(vec![7_u8; 10], 100, Duration::from_secs(3)));
+    let dest = scratch.0.join("package.bin");
+
+    let started = Instant::now();
+    let result = client_for(&server).download_resumable(
+        &server.at("/file"),
+        &dest,
+        1 << 20,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+        &|| None,
+        Duration::from_millis(300),
+    );
+
+    assert_eq!(kind_of(result), ErrorKind::Stalled);
+    assert!(started.elapsed() < Duration::from_secs(2), "the stall ends the download at once");
+    assert!(!dest.exists());
+}

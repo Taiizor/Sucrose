@@ -3132,6 +3132,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     match in_library.and_then(|()| host.apply(change.clone())) {
                                         Ok(stored) => {
                                             tracing::info!(setting = %describe(&stored), "setting changed");
+                                            // A download that runs reads its limit again within a second (the settings have no
+                                            // change for the limit yet, so this keeps the value of the settings in step).
+                                            updates.set_limit(update::limit_bytes(
+                                                host.settings().update.limit_value,
+                                                &host.settings().update.limit_type,
+                                            ));
                                             // Notification Area Icon: the tray appears or goes at once. Changes are
                                             // handled one at a time here, so quick toggles end in the last value.
                                             if let SettingChange::AppVisible(visible) = &stored {
@@ -3781,6 +3787,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         }),
                                     );
                                 }
+                                // Stop Update (SVC-03): the download of the check that runs ends and the check says Stopped.
+                                PortalRequest::StopUpdate => updates.stop(),
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();

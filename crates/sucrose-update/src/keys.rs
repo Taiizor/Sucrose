@@ -67,9 +67,10 @@ pub static TEST_KEYS: std::sync::LazyLock<[TrustedKey; 2]> = std::sync::LazyLock
     ]
 });
 
-/// The seed of a test key, so the tests can sign.
-#[cfg(test)]
-pub(crate) fn test_seed(role: KeyRole) -> [u8; 32] {
+/// The seed of a test key, so tests can sign. It exists only with `cfg(test)` or with both `test-keys` and `signing`, which no
+/// release build enables.
+#[cfg(any(test, all(feature = "test-keys", feature = "signing")))]
+pub fn test_seed(role: KeyRole) -> [u8; 32] {
     match role {
         KeyRole::Active => fixture_value("active.seed"),
         KeyRole::Backup => fixture_value("backup.seed"),

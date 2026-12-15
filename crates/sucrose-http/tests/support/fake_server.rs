@@ -333,6 +333,8 @@ pub struct Route {
     pub content_length: bool,
     /// A Content-Length that differs from the body (the connection then closes early or late).
     pub declared_length: Option<usize>,
+    /// How long the connection stays open after the body was sent, so a client waits for bytes that never come.
+    pub pause: Option<Duration>,
 }
 
 impl Route {
@@ -344,6 +346,7 @@ impl Route {
             body: body.into(),
             content_length: true,
             declared_length: None,
+            pause: None,
         }
     }
 
@@ -378,6 +381,44 @@ impl Route {
             declared_length: Some(declared),
             ..Self::ok(body)
         }
+    }
+
+    /// 200 that declares `declared` bytes, sends the body (fewer) and then keeps the connection open for `pause`.
+    pub fn stalling(body: impl Into<Vec<u8>>, declared: usize, pause: Duration) -> Self {
+        Self {
+            pause: Some(pause),
+            ..Self::truncated(body, declared)
+        }
+    }
+
+    /// 206 with the bytes of `full` from `start` on and the `Content-Range` that says so.
+    pub fn partial(full: &[u8], start: usize) -> Self {
+        Self {
+            status: 206,
+            headers: vec![(
+                "Content-Range".to_owned(),
+                format!("bytes {start}-{}/{}", full.len().saturating_sub(1), full.len()),
+            )],
+            ..Self::ok(full.get(start..).unwrap_or_default().to_vec())
+        }
+    }
+
+    /// What a file server answers: 206 from the offset of a `Range: bytes=N-` header, 416 for an offset past the end, else 200 with
+    /// the whole file.
+    pub fn ranged(full: &[u8], request: &Recorded) -> Self {
+        let Some(start) = request
+            .headers
+            .get("range")
+            .and_then(|value| value.strip_prefix("bytes="))
+            .and_then(|value| value.strip_suffix('-'))
+            .and_then(|value| value.parse::<usize>().ok())
+        else {
+            return Self::ok(full);
+        };
+        if start >= full.len() {
+            return Self::status(416);
+        }
+        Self::partial(full, start)
     }
 }
 
@@ -594,5 +635,8 @@ fn serve(mut stream: TcpStream, handler: &Handler, seen: &Mutex<Vec<Recorded>>) 
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.write_all(&route.body);
     let _ = stream.flush();
+    if let Some(pause) = route.pause {
+        thread::sleep(pause);
+    }
     let _ = stream.shutdown(Shutdown::Both);
 }

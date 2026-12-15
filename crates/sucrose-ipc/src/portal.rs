@@ -408,6 +408,10 @@ pub enum PortalRequest {
     /// Update post when the person allowed statistics, reads the release list and answers with [`PortalEvent::UpdateState`]. A check
     /// that runs is not started twice. Appended after [`PortalRequest::GetSystemSizes`] (protocol 18).
     CheckForUpdates,
+    /// Stop the update download (Round E, SVC-03): the download of the check that runs ends and the check reports
+    /// [`UpdateFailure::Stopped`]; with no check running it does nothing. Appended after [`PortalRequest::CheckForUpdates`]
+    /// (protocol 18, no bump).
+    StopUpdate,
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -632,6 +636,7 @@ impl PortalRequest {
             Self::ClearLibrary => "ClearLibrary",
             Self::GetSystemSizes => "GetSystemSizes",
             Self::CheckForUpdates => "CheckForUpdates",
+            Self::StopUpdate => "StopUpdate",
         }
     }
 }
@@ -2438,6 +2443,10 @@ mod tests {
         let bytes = postcard::to_stdvec(&request).expect("encode");
         assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
         assert_eq!(request.kind(), "CheckForUpdates");
+        let stop = PortalRequest::StopUpdate;
+        let bytes = postcard::to_stdvec(&stop).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), stop);
+        assert_eq!(stop.kind(), "StopUpdate");
 
         let stages = [
             UpdateStage::Checking,

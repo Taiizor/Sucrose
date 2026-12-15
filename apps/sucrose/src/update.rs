@@ -9,16 +9,18 @@
 //! only [`UpdateDeps::product`] builds the real ones, and only the service calls it. No line here names the installation ID.
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use sucrose_config::model::Settings;
 use sucrose_core::{
+    paths::cache_dir,
     settings::{UpdateChannelType, UpdateExtensionType},
     version::{LegacyVersion, app_version},
 };
@@ -29,11 +31,13 @@ use sucrose_http::{
 use sucrose_ipc::portal::{PortalEvent, UpdateFailure, UpdateStage, UpdateView};
 use sucrose_platform::{PlatformError, local_date_time};
 use sucrose_update::{
+    keys::{self, TrustedKey},
     naming::{ArchToken, Extension, this_build_arch},
     release::{Channel, Choice, choose, parse_releases},
 };
 
 use crate::{
+    governor::storage_bytes,
     modules::{module_off, start_module},
     privacy,
     settings_host::SettingsHost,
@@ -45,6 +49,34 @@ pub const MODULE: &str = "update";
 
 /// The most bytes of the release list that are read (the live list of six releases is about 22 KiB).
 const RELEASE_CAP: u64 = 4 * 1024 * 1024;
+
+/// The most bytes of a `.sig` file that are read, the same cap as the release list.
+const SIGNATURE_CAP: u64 = 4 * 1024 * 1024;
+
+/// The folder of the downloaded packages inside the cache folder (legacy `Cache/Bundle`); it is cleared when a check finds a release.
+pub const BUNDLE_DIR: &str = "Bundle";
+
+/// A download that receives no byte for this long fails as stalled (legacy stall watchdog).
+const STALL_AFTER: Duration = Duration::from_secs(5);
+
+/// The keys the product trusts for an update signature: `keys::RELEASE_KEYS` in every build, whatever features the workspace enables
+/// (D-11, T-05-221). Only unit tests build a module with another set.
+pub fn trusted_keys() -> &'static [TrustedKey] {
+    keys::RELEASE_KEYS
+}
+
+/// The bytes a second the download may use: `LimitValue` times its `LimitType` unit with base 1024 (legacy `GetLimit`), the integer
+/// part only. `None` means no limit: a value of 0, a limit of less than one byte (1 to 7 Bit) or one that does not fit an `i64`
+/// (legacy: the overflow is caught and gives 0).
+pub fn limit_bytes(value: u32, unit: &str) -> Option<u64> {
+    let bytes = storage_bytes(value, unit).trunc();
+    // 2^63 as a float is exact: anything from it on does not fit an i64.
+    if bytes < 1.0 || bytes >= 9_223_372_036_854_775_808.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the range was checked above")]
+    Some(bytes as u64)
+}
 
 /// Why a check runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +147,12 @@ pub struct UpdateDeps {
     pub sink: Box<dyn UpdateSink>,
     /// Where the release list comes from.
     pub source: Box<dyn ReleaseSource>,
+    /// The client of the `.sig` and package downloads.
+    pub client: Client,
+    /// The folder of the downloaded packages (`<data>/Cache/Bundle` in the product); `None` when the OS has no data folder.
+    pub bundle_root: Option<PathBuf>,
+    /// The keys an update signature must be signed with.
+    pub keys: &'static [TrustedKey],
 }
 
 impl UpdateDeps {
@@ -123,7 +161,12 @@ impl UpdateDeps {
         let client = Client::new(Some(user_agent));
         Self {
             sink: Box::new(HttpUpdateSink { client: client.clone() }),
-            source: Box::new(HttpReleaseSource { client }),
+            source: Box::new(HttpReleaseSource {
+                client: client.clone(),
+            }),
+            client,
+            bundle_root: cache_dir().map(|dir| dir.join(BUNDLE_DIR)),
+            keys: trusted_keys(),
         }
     }
 }
@@ -143,6 +186,8 @@ pub struct Snapshot {
     pub arch: Option<ArchToken>,
     /// The version this build runs.
     pub running: LegacyVersion,
+    /// The download limit in bytes a second when the check starts ([`limit_bytes`]).
+    pub limit: Option<u64>,
 }
 
 impl Snapshot {
@@ -161,6 +206,7 @@ impl Snapshot {
             },
             arch: this_build_arch(),
             running: app_version(),
+            limit: limit_bytes(settings.update.limit_value, &settings.update.limit_type),
         }
     }
 }
@@ -172,21 +218,50 @@ pub enum UpdateReport {
     State(UpdateView),
     /// The check started now: the loop saves this text as `Update.Time`.
     SaveTime(String),
+    /// A package is downloading (`true`) or no longer is (`false`): the loop saves it as `Update.State`.
+    SetState(bool),
 }
 
 /// Where the thread of a check puts its reports (the service sends them to its loop).
 pub type Report = Arc<dyn Fn(UpdateReport) + Send + Sync>;
 
+/// What the service tells a check that runs: stop, and the limit it reads again every second.
+#[derive(Clone, Default)]
+struct Control {
+    cancel: Arc<AtomicBool>,
+    /// The bytes a second, 0 for no limit.
+    limit: Arc<AtomicU64>,
+}
+
+impl Control {
+    fn limit(&self) -> Option<u64> {
+        Some(self.limit.load(Ordering::Relaxed)).filter(|limit| *limit > 0)
+    }
+}
+
 /// The update module: it holds nothing while no check runs.
 #[derive(Default)]
 pub struct UpdateModule {
     running: Arc<AtomicBool>,
+    control: Control,
 }
 
 impl UpdateModule {
     /// A module with no check running.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Ends the download of the check that runs (`StopUpdate`); with no check running it does nothing.
+    pub fn stop(&self) {
+        if self.running.load(Ordering::Acquire) {
+            self.control.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The limit a download that runs reads again within a second (`None`: no limit).
+    pub fn set_limit(&self, limit: Option<u64>) {
+        self.control.limit.store(limit.unwrap_or(0), Ordering::Relaxed);
     }
 
     /// Starts a check on a thread of its own; returns `false` when one runs already (it answers both, the log says so) or the
@@ -196,11 +271,14 @@ impl UpdateModule {
             tracing::info!("update check already running");
             return false;
         }
+        self.control.cancel.store(false, Ordering::SeqCst);
+        self.set_limit(snapshot.limit);
         let guard = RunGuard(Arc::clone(&self.running));
+        let control = self.control.clone();
         let started = start_module(MODULE, true, move || {
             thread::Builder::new()
                 .name("update".to_owned())
-                .spawn(move || run_check(kind, &snapshot, deps, &*report, guard))
+                .spawn(move || run_check(kind, &snapshot, deps, &*report, &control, guard))
                 .map(drop)
                 .map_err(|error| PlatformError::Failed {
                     context: "update thread",
@@ -232,14 +310,21 @@ fn view(stage: UpdateStage, version: Option<String>, failure: Option<UpdateFailu
 }
 
 /// The body of the thread.
-fn run_check(kind: CheckKind, snapshot: &Snapshot, deps: UpdateDeps, report: &dyn Fn(UpdateReport), guard: RunGuard) {
+fn run_check(
+    kind: CheckKind,
+    snapshot: &Snapshot,
+    deps: UpdateDeps,
+    report: &dyn Fn(UpdateReport),
+    control: &Control,
+    guard: RunGuard,
+) {
     tracing::info!(kind = kind.log_name(), "update check started");
     report(UpdateReport::State(view(UpdateStage::Checking, None, None, kind)));
     match check_time() {
         Some(time) => report(UpdateReport::SaveTime(time)),
         None => tracing::warn!("the time of the check cannot be shown, Update.Time is left as it is"),
     }
-    let end = check(kind, snapshot, deps);
+    let end = check(kind, snapshot, deps, report, control);
     tracing::info!(result = %end.log_text(), "update check");
     // The module is off before its last word, so a Portal that sees the answer can ask again at once.
     drop(guard);
@@ -273,7 +358,14 @@ impl Ended {
 }
 
 /// The check itself: the Update post (once, when allowed), then the read and the choice.
-fn check(kind: CheckKind, snapshot: &Snapshot, mut deps: UpdateDeps) -> Ended {
+fn check(
+    kind: CheckKind,
+    snapshot: &Snapshot,
+    mut deps: UpdateDeps,
+    report: &dyn Fn(UpdateReport),
+    control: &Control,
+) -> Ended {
+    let _ = (report, control);
     // A build for an architecture without a package can never install an update: nothing is posted or read.
     let Some(arch) = snapshot.arch else {
         return Ended::Failed(UpdateFailure::NoInstallerForArch);
@@ -329,6 +421,12 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
             }
             None
         }
+        UpdateReport::SetState(state) => {
+            if let Err(reason) = host.update(move |settings| apply_state(settings, state)) {
+                tracing::warn!(reason, "the update state was not saved");
+            }
+            None
+        }
     }
 }
 
@@ -337,23 +435,47 @@ fn apply_time(settings: &mut Settings, time: String) {
     settings.update.time = time;
 }
 
+/// Stores whether a package is downloading as `Update.State`.
+fn apply_state(settings: &mut Settings, state: bool) {
+    settings.update.state = state;
+}
+
 /// The check time as the settings keep it: the local time of the OS (legacy `DateTime.Now` text), or `None` when it cannot be shown.
 fn check_time() -> Option<String> {
     local_date_time(SystemTime::now())
 }
 
 #[cfg(test)]
+#[path = "../../../crates/sucrose-http/tests/support/fake_server.rs"]
+mod fake_server;
+
+#[cfg(test)]
 mod tests {
     use std::{
+        fs,
+        path::Path,
         sync::{Mutex, mpsc},
         time::{Duration, Instant},
     };
 
-    use sucrose_update::naming::{installer_name, parse_tag, release_text, signature_name};
+    use sha2::{Digest, Sha256};
+    use sucrose_update::{
+        keys::{KeyRole, TEST_KEYS, test_seed},
+        naming::{installer_name, parse_tag, release_text, signature_name},
+        signature::{SignedAsset, sign},
+    };
 
-    use super::*;
+    use super::{
+        fake_server::{FakeServer, Recorded, Route},
+        *,
+    };
+    use crate::crash::test_support::Scratch;
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    /// The release the download tests serve.
+    const TAG: &str = "v26.12.2.1";
+    const RELEASE: &str = "26.12.2.1";
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -389,7 +511,15 @@ mod tests {
         }
     }
 
-    fn deps(log: &Log, list: Result<Vec<u8>, HttpError>, gate: Option<mpsc::Receiver<()>>) -> UpdateDeps {
+    /// The deps of a check whose downloads go to `client`, into `<scratch>/Bundle`, verified with `keys`.
+    fn deps_with(
+        scratch: &Scratch,
+        log: &Log,
+        list: Result<Vec<u8>, HttpError>,
+        gate: Option<mpsc::Receiver<()>>,
+        client: Client,
+        keys: &'static [TrustedKey],
+    ) -> UpdateDeps {
         UpdateDeps {
             sink: Box::new(FakeSink {
                 log: Arc::clone(log),
@@ -400,7 +530,20 @@ mod tests {
                 answer: list,
                 gate,
             }),
+            client,
+            bundle_root: Some(scratch.0.join("Bundle")),
+            keys,
         }
+    }
+
+    /// The deps of a check that reads no package: its client reaches nothing but a closed local port.
+    fn deps(
+        scratch: &Scratch,
+        log: &Log,
+        list: Result<Vec<u8>, HttpError>,
+        gate: Option<mpsc::Receiver<()>>,
+    ) -> UpdateDeps {
+        deps_with(scratch, log, list, gate, Client::for_test("http://127.0.0.1:9"), &[])
     }
 
     fn running() -> LegacyVersion {
@@ -415,27 +558,33 @@ mod tests {
             extension: Extension::Executable,
             arch: Some(ArchToken::X64),
             running: running(),
+            limit: None,
         }
     }
 
     /// A release list whose newest stable release is `tag`; `with_assets` says whether it holds the files of x64.
     fn list(tag: &str, with_assets: bool) -> Vec<u8> {
+        let assets = with_assets.then_some(("https://example.invalid/installer", "https://example.invalid/signature", 10));
+        list_at(tag, assets)
+    }
+
+    /// A release list whose newest stable release is `tag`, with the installer and the signature file at these addresses.
+    fn list_at(tag: &str, files: Option<(&str, &str, usize)>) -> Vec<u8> {
         let text = release_text(parse_tag(tag).expect("tag")).expect("text");
-        let assets = if with_assets {
-            vec![
+        let assets = match files {
+            Some((installer, signature, size)) => vec![
                 serde_json::json!({
                     "name": installer_name(ArchToken::X64, &text, Extension::Executable),
-                    "size": 10,
-                    "browser_download_url": "https://example.invalid/installer",
+                    "size": size,
+                    "browser_download_url": installer,
                 }),
                 serde_json::json!({
                     "name": signature_name(ArchToken::X64, &text),
                     "size": 10,
-                    "browser_download_url": "https://example.invalid/signature",
+                    "browser_download_url": signature,
                 }),
-            ]
-        } else {
-            Vec::new()
+            ],
+            None => Vec::new(),
         };
         serde_json::to_vec(&serde_json::json!([{
             "tag_name": tag,
@@ -454,15 +603,14 @@ mod tests {
         (report, receiver)
     }
 
-    /// Every report up to and including the final state of the check.
-    fn until_final(receiver: &mpsc::Receiver<UpdateReport>) -> Vec<UpdateReport> {
+    /// Every report of the check, until its thread has ended (the thread owns the only sender, so the channel closes then).
+    fn collect_all(receiver: &mpsc::Receiver<UpdateReport>) -> Vec<UpdateReport> {
         let mut seen = Vec::new();
         loop {
-            let item = receiver.recv_timeout(WAIT).expect("the check reports in time");
-            let last = matches!(&item, UpdateReport::State(view) if view.stage != UpdateStage::Checking);
-            seen.push(item);
-            if last {
-                return seen;
+            match receiver.recv_timeout(WAIT) {
+                Ok(item) => seen.push(item),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return seen,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("the check ends in time, it reported {seen:?}"),
             }
         }
     }
@@ -472,19 +620,113 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::State(view) => Some((view.stage, view.failure, view.version.clone())),
-                UpdateReport::SaveTime(_) => None,
+                UpdateReport::SaveTime(_) | UpdateReport::SetState(_) => None,
             })
             .collect()
     }
 
+    /// The stages the check went through, one entry for each run of the same stage.
+    fn stages(reports: &[UpdateReport]) -> Vec<UpdateStage> {
+        let mut stages: Vec<UpdateStage> = states(reports).into_iter().map(|state| state.0).collect();
+        stages.dedup();
+        stages
+    }
+
     fn run(snapshot: Snapshot, list: Result<Vec<u8>, HttpError>) -> (Vec<UpdateReport>, Vec<String>) {
+        let scratch = Scratch::new("update-run");
         let log: Log = Arc::default();
         let (report, receiver) = collector();
         let mut module = UpdateModule::new();
-        assert!(module.start(CheckKind::Manual, snapshot, deps(&log, list, None), report));
-        let seen = until_final(&receiver);
+        assert!(module.start(CheckKind::Manual, snapshot, deps(&scratch, &log, list, None), report));
+        let seen = collect_all(&receiver);
         let calls = log.lock().expect("log").clone();
         (seen, calls)
+    }
+
+    fn test_keys() -> &'static [TrustedKey] {
+        &*TEST_KEYS
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn package(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| u8::try_from(index % 251).expect("a number below 251 is a byte"))
+            .collect()
+    }
+
+    fn installer() -> String {
+        installer_name(ArchToken::X64, RELEASE, Extension::Executable)
+    }
+
+    /// The `.sig` file of `release` for x64 that signs `bytes` as the installer, with the active test key.
+    fn signature_file(release: &str, bytes: &[u8]) -> String {
+        let asset = SignedAsset {
+            name: installer(),
+            size: bytes.len() as u64,
+            sha256: hex(bytes),
+        };
+        sign(&test_seed(KeyRole::Active), release, sucrose_update::signature::Arch::X64, vec![asset]).to_json()
+    }
+
+    /// A server with `/sig` (the `.sig` file of `sig_release` over `signed`) and `/package` (what `route` answers).
+    fn serve(
+        sig_release: &str,
+        signed: &[u8],
+        route: impl Fn(&Recorded) -> Route + Send + Sync + 'static,
+    ) -> FakeServer {
+        let sig = signature_file(sig_release, signed);
+        FakeServer::start_handler(move |request| match request.path.as_str() {
+            "/sig" => Route::ok(sig.clone()),
+            "/package" => route(request),
+            _ => Route::status(404),
+        })
+    }
+
+    /// The list of the release with its files on `server`; `size` is what the list says the installer has.
+    fn list_for(server: &FakeServer, size: usize) -> Vec<u8> {
+        list_at(TAG, Some((&server.at("/package"), &server.at("/sig"), size)))
+    }
+
+    /// A check against `server` with the given key set; the files it leaves are under `<scratch>/Bundle`.
+    fn run_against(
+        scratch: &Scratch,
+        server: &FakeServer,
+        size: usize,
+        keys: &'static [TrustedKey],
+    ) -> Vec<UpdateReport> {
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+        let deps = deps_with(
+            scratch,
+            &log,
+            Ok(list_for(server, size)),
+            None,
+            Client::for_test(&server.url()),
+            keys,
+        );
+        assert!(module.start(CheckKind::Manual, snapshot(false), deps, report));
+        collect_all(&receiver)
+    }
+
+    /// Every file under `folder`, however deep.
+    fn files_under(folder: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let Ok(entries) = fs::read_dir(folder) else {
+            return files;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
     }
 
     #[test]
@@ -529,11 +771,13 @@ mod tests {
 
     #[test]
     fn a_newer_release_for_this_architecture_is_found() {
+        // The addresses of this list lead nowhere a test client may go, so the download after the find fails; the find itself is
+        // reported first.
         let (seen, _) = run(snapshot(true), Ok(list("v26.12.2.1", true)));
 
-        assert_eq!(
-            states(&seen).last().expect("final"),
-            &(UpdateStage::Found, None, Some("26.12.2.1".to_owned()))
+        assert!(
+            states(&seen).contains(&(UpdateStage::Found, None, Some("26.12.2.1".to_owned()))),
+            "{seen:?}"
         );
     }
 
@@ -584,6 +828,7 @@ mod tests {
 
     #[test]
     fn a_second_check_while_one_runs_starts_nothing() {
+        let scratch = Scratch::new("update-second");
         let log: Log = Arc::default();
         let (report, receiver) = collector();
         let (release, gate) = mpsc::channel();
@@ -591,7 +836,7 @@ mod tests {
         assert!(module.start(
             CheckKind::Manual,
             snapshot(true),
-            deps(&log, Ok(list("v26.12.1.1", true)), Some(gate)),
+            deps(&scratch, &log, Ok(list("v26.12.1.1", true)), Some(gate)),
             Arc::clone(&report)
         ));
         // The first check is inside its read: it has posted and is waiting.
@@ -603,7 +848,7 @@ mod tests {
 
         let (second_log, second_deps) = {
             let second_log: Log = Arc::default();
-            (Arc::clone(&second_log), deps(&second_log, Ok(Vec::new()), None))
+            (Arc::clone(&second_log), deps(&scratch, &second_log, Ok(Vec::new()), None))
         };
         assert!(!module.start(CheckKind::Manual, snapshot(true), second_deps, report));
 
@@ -612,7 +857,7 @@ mod tests {
             "the second check did nothing"
         );
         release.send(()).expect("release");
-        let seen = until_final(&receiver);
+        let seen = collect_all(&receiver);
         assert_eq!(states(&seen).last().expect("final").0, UpdateStage::UpToDate);
         assert_eq!(
             log.lock()
@@ -627,17 +872,18 @@ mod tests {
 
     #[test]
     fn two_checks_send_two_posts_one_each() {
+        let scratch = Scratch::new("update-two");
         let log: Log = Arc::default();
-        let (report, receiver) = collector();
         let mut module = UpdateModule::new();
         for _ in 0..2 {
+            let (report, receiver) = collector();
             assert!(module.start(
                 CheckKind::Manual,
                 snapshot(true),
-                deps(&log, Ok(list("v26.12.1.1", true)), None),
-                Arc::clone(&report)
+                deps(&scratch, &log, Ok(list("v26.12.1.1", true)), None),
+                report
             ));
-            until_final(&receiver);
+            collect_all(&receiver);
         }
 
         let posts = log
@@ -656,7 +902,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::SaveTime(time) => Some(time.clone()),
-                UpdateReport::State(_) => None,
+                UpdateReport::State(_) | UpdateReport::SetState(_) => None,
             })
             .collect();
         assert_eq!(times.len(), 1, "one time for one check");
@@ -675,5 +921,189 @@ mod tests {
         apply_time(&mut settings, times[0].clone());
         assert_eq!(settings.update.time, times[0]);
         assert_ne!(settings.update.time, before);
+    }
+
+    #[test]
+    fn a_found_release_downloads_and_verifies_against_the_fake_server() {
+        let scratch = Scratch::new("update-download");
+        let bytes = package(300_000);
+        let served = bytes.clone();
+        let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+
+        let seen = run_against(&scratch, &server, bytes.len(), test_keys());
+
+        assert_eq!(
+            stages(&seen),
+            vec![
+                UpdateStage::Checking,
+                UpdateStage::Found,
+                UpdateStage::Downloading,
+                UpdateStage::Verifying
+            ],
+            "{seen:?}"
+        );
+        // Update.State is true while the package downloads and false after.
+        let marks: Vec<String> = seen
+            .iter()
+            .filter_map(|item| match item {
+                UpdateReport::SetState(state) => Some(format!("state:{state}")),
+                UpdateReport::State(view) if view.stage == UpdateStage::Downloading => Some("downloading".to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.first().map(String::as_str), Some("state:true"), "{marks:?}");
+        assert_eq!(marks.last().map(String::as_str), Some("state:false"), "{marks:?}");
+        assert!(marks[1..marks.len() - 1].iter().all(|mark| mark == "downloading"), "{marks:?}");
+        let last_download = seen
+            .iter()
+            .filter_map(|item| match item {
+                UpdateReport::State(view) if view.stage == UpdateStage::Downloading => Some((view.done, view.total)),
+                _ => None,
+            })
+            .next_back()
+            .expect("a download state");
+        assert_eq!(last_download, (300_000, 300_000));
+        let mut settings = Settings::default();
+        apply_state(&mut settings, true);
+        assert!(settings.update.state);
+        apply_state(&mut settings, false);
+        assert!(!settings.update.state);
+
+        let files = files_under(&scratch.0.join("Bundle"));
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].file_name().and_then(|name| name.to_str()), Some(installer().as_str()));
+        assert_eq!(fs::read(&files[0]).expect("the package"), bytes);
+        let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
+        assert_eq!(paths, vec!["/sig", "/package"], "the signature is read first");
+    }
+
+    #[test]
+    fn a_tampered_package_is_deleted_and_reported() {
+        let scratch = Scratch::new("update-tampered");
+        let signed = package(50_000);
+        let mut served = signed.clone();
+        served[20_000] ^= 1;
+        let server = serve(RELEASE, &signed, move |request| Route::ranged(&served, request));
+
+        let seen = run_against(&scratch, &server, signed.len(), test_keys());
+
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None)
+        );
+        assert!(stages(&seen).contains(&UpdateStage::Verifying), "the package was downloaded and looked at");
+        assert!(files_under(&scratch.0.join("Bundle")).is_empty(), "a refused package is deleted");
+        assert_eq!(
+            seen.iter().rev().find_map(|item| match item {
+                UpdateReport::SetState(state) => Some(*state),
+                _ => None,
+            }),
+            Some(false),
+            "Update.State is false again"
+        );
+    }
+
+    #[test]
+    fn stop_ends_the_download_and_reports_stopped() {
+        let scratch = Scratch::new("update-stop");
+        let signed = package(1_000);
+        let server = serve(RELEASE, &signed, |_| Route::stalling(vec![1_u8; 10], 1_000, Duration::from_secs(3)));
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+        let deps = deps_with(
+            &scratch,
+            &log,
+            Ok(list_for(&server, 1_000)),
+            None,
+            Client::for_test(&server.url()),
+            test_keys(),
+        );
+        let started = Instant::now();
+        assert!(module.start(CheckKind::Manual, snapshot(false), deps, report));
+        let deadline = Instant::now() + WAIT;
+        while !server.requests().iter().any(|request| request.path == "/package") {
+            assert!(Instant::now() < deadline, "the download reaches the package");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        module.stop();
+        let seen = collect_all(&receiver);
+
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::Stopped), None)
+        );
+        assert!(started.elapsed() < Duration::from_secs(2), "the stop is not held up by the server");
+        assert!(files_under(&scratch.0.join("Bundle")).is_empty());
+        module.stop();
+    }
+
+    #[test]
+    fn the_limit_is_limit_value_times_limit_type_and_0_is_none() {
+        assert_eq!(limit_bytes(800, "Kilobyte"), Some(819_200));
+        assert_eq!(limit_bytes(10, "Megabyte"), Some(10_485_760));
+        assert_eq!(limit_bytes(9, "Bit"), Some(1), "9 bits are 1.125 bytes, the integer part is 1");
+        assert_eq!(limit_bytes(7, "Bit"), None, "less than one byte is no limit");
+        assert_eq!(limit_bytes(0, "Kilobyte"), None);
+        assert_eq!(limit_bytes(99_999_999, "Yottabyte"), None, "a value that does not fit an i64 is no limit");
+        assert_eq!(limit_bytes(3, "Byte"), Some(3));
+        let mut settings = Settings::default();
+        settings.update.limit_value = 800;
+        settings.update.limit_type = "Kilobyte".to_owned();
+        assert_eq!(Snapshot::of(&settings).limit, Some(819_200));
+    }
+
+    #[test]
+    fn the_bundle_folder_is_cleared_when_a_check_starts() {
+        let scratch = Scratch::new("update-clear");
+        let bundle = scratch.0.join("Bundle");
+        fs::create_dir_all(bundle.join("old")).expect("an old folder");
+        fs::write(bundle.join("old").join("leftover.bin"), b"x").expect("an old file");
+        fs::write(bundle.join("stale.txt"), b"x").expect("a stale file");
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+        // The list names addresses the test client may not reach, so the check ends after it cleared the folder.
+        let deps = deps(&scratch, &log, Ok(list("v26.12.2.1", true)), None);
+        assert!(module.start(CheckKind::Manual, snapshot(false), deps, report));
+
+        let seen = collect_all(&receiver);
+
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::DownloadFailed), None)
+        );
+        assert!(!bundle.join("old").exists());
+        assert!(!bundle.join("stale.txt").exists());
+    }
+
+    #[test]
+    fn the_signature_is_checked_before_the_package_download() {
+        let scratch = Scratch::new("update-sig-first");
+        let bytes = package(10_000);
+        let served = bytes.clone();
+        // A signature of another release, and a set that holds no key (a product build before 05-98).
+        let server = serve("26.12.9.9", &bytes, move |request| Route::ranged(&served, request));
+
+        let seen = run_against(&scratch, &server, bytes.len(), &[]);
+
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None)
+        );
+        let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
+        assert_eq!(paths, vec!["/sig"], "no request for the package");
+        assert!(files_under(&scratch.0.join("Bundle")).is_empty());
+    }
+
+    #[test]
+    fn the_product_module_verifies_with_the_release_keys_only() {
+        assert!(std::ptr::eq(trusted_keys(), keys::RELEASE_KEYS));
+        for trusted in trusted_keys() {
+            for test in TEST_KEYS.iter() {
+                assert_ne!(trusted.public, test.public, "a test key is trusted by the product");
+            }
+        }
     }
 }

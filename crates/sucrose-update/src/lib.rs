@@ -13,6 +13,7 @@ pub mod keys;
 pub mod naming;
 pub mod release;
 pub mod signature;
+pub mod verify;
 
 /// Lower-case hex text of bytes.
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
