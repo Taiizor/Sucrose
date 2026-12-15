@@ -11,13 +11,14 @@ use std::{
 };
 
 use sucrose_platform::{
-    ElevateError,
+    Arch, ElevateError, VcRedist,
     install::{InstallFolders, UninstallValues, is_under},
 };
 use sucrose_setup::{
     install::{InstallError, InstallOs, InstallReport, Stage, run_install},
     layout::{CLASSIC_FOLDERS, Installed, Layout, REQUIRED_FILES, detect},
     payload,
+    prereq::{RunError, RuntimeCheck},
 };
 use sucrose_update::package::{
     Package, PackageError, PackageManifest, append_payload, open_payload, read_trailer, write_payload,
@@ -102,6 +103,89 @@ struct FakeOs {
     /// The program file and its bytes at the moment each start was asked for.
     started: RefCell<Vec<(PathBuf, Vec<u8>)>>,
     old_while_watching: RefCell<Vec<bool>>,
+    /// The runtime layer; `None` is an OS layer that offers none, so the stage is skipped (every older test).
+    runtime: Option<FakeRuntime>,
+}
+
+/// What the runtime stage asked of the machine, with scripted answers; nothing is downloaded and no installer runs.
+struct FakeRuntime {
+    root: PathBuf,
+    /// What the OS lists before the installer ran, and after it.
+    before: Option<VcRedist>,
+    after: Option<VcRedist>,
+    verify: Result<(), String>,
+    run: Result<i32, RunError>,
+    ran: Cell<bool>,
+    calls: RefCell<Vec<String>>,
+    /// Whether the downloaded file existed at the verify and at the run.
+    file_seen: RefCell<Vec<bool>>,
+    /// The bytes of `App\sucrose.exe` when the installer ran.
+    app_at_run: RefCell<Option<Vec<u8>>>,
+}
+
+fn listed(version: &str) -> Option<VcRedist> {
+    Some(VcRedist {
+        installed: true,
+        version: version.to_owned(),
+    })
+}
+
+fn not_listed() -> Option<VcRedist> {
+    Some(VcRedist {
+        installed: false,
+        version: String::new(),
+    })
+}
+
+impl FakeRuntime {
+    /// A PC without the runtime that has it once the installer ran.
+    fn missing(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            before: not_listed(),
+            after: listed("14.44.35211.0"),
+            verify: Ok(()),
+            run: Ok(0),
+            ran: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+            file_seen: RefCell::new(Vec::new()),
+            app_at_run: RefCell::new(None),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.borrow().clone()
+    }
+}
+
+impl RuntimeCheck for FakeRuntime {
+    fn installed(&self, arch: Arch) -> Option<VcRedist> {
+        assert_eq!(arch, Arch::X64, "the package says x64");
+        if self.ran.get() {
+            self.after.clone()
+        } else {
+            self.before.clone()
+        }
+    }
+
+    fn download(&self, url: &str, dest: &Path) -> Result<(), String> {
+        self.calls.borrow_mut().push(format!("download {url}"));
+        fs::write(dest, b"the runtime installer").map_err(|error| error.to_string())
+    }
+
+    fn verify(&self, path: &Path) -> Result<(), String> {
+        self.calls.borrow_mut().push("verify".to_owned());
+        self.file_seen.borrow_mut().push(path.is_file());
+        self.verify.clone()
+    }
+
+    fn run(&self, path: &Path, args: &str) -> Result<i32, RunError> {
+        self.calls.borrow_mut().push(format!("run {args}"));
+        self.file_seen.borrow_mut().push(path.is_file());
+        *self.app_at_run.borrow_mut() = fs::read(self.root.join("App").join("sucrose.exe")).ok();
+        self.ran.set(true);
+        self.run.clone()
+    }
 }
 
 impl FakeOs {
@@ -149,6 +233,10 @@ impl InstallOs for FakeOs {
         let bytes = fs::read(exe).map_err(|error| error.to_string())?;
         self.started.borrow_mut().push((exe.to_path_buf(), bytes));
         Ok(100 + u32::try_from(self.started.borrow().len()).unwrap_or(0))
+    }
+
+    fn runtime(&self) -> Option<&dyn RuntimeCheck> {
+        self.runtime.as_ref().map(|runtime| runtime as &dyn RuntimeCheck)
     }
 
     fn alive_after(&self, _pid: u32, _window: Duration) -> bool {
@@ -615,4 +703,189 @@ fn detect_names_none_rust_classic_and_both() {
         Installed::Classic,
         "an unreadable list is no Rust install"
     );
+}
+
+/// The names directly in the install root.
+fn root_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root)
+        .expect("the root")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_missing_runtime_is_installed_before_the_swap() {
+    let scratch = Scratch::new("runtime-ok");
+    let layout = installed_v1(&scratch);
+    let mut os = FakeOs::new(layout.root());
+    os.processes = vec![(7, layout.app().join("sucrose.exe"))];
+    os.runtime = Some(FakeRuntime::missing(layout.root()));
+    let mut stages = Vec::new();
+    let report = run_install(&layout, &mut package("2.0.0.1", &files("v2")), &os, &mut |stage| {
+        stages.push(stage)
+    })
+    .expect("the update with the runtime stage");
+    assert_eq!(report.version, "2.0.0.1");
+    assert_eq!(
+        stages,
+        [
+            Stage::Unpacking,
+            Stage::Checking,
+            Stage::InstallingRuntime,
+            Stage::Closing,
+            Stage::Finishing,
+            Stage::Shortcuts
+        ],
+        "the runtime comes after the files are checked and before anything is closed or swapped"
+    );
+    let runtime = os.runtime.as_ref().expect("the fake");
+    assert_eq!(
+        runtime.calls(),
+        [
+            "download https://aka.ms/vc14/vc_redist.x64.exe",
+            "verify",
+            "run /install /passive /norestart"
+        ],
+        "download, Microsoft signature, then the installer with the service's arguments"
+    );
+    assert_eq!(
+        *runtime.file_seen.borrow(),
+        [true, true],
+        "the file was there for both steps"
+    );
+    assert_eq!(
+        runtime.app_at_run.borrow().as_deref(),
+        Some(b"sucrose.exe of v1".as_slice()),
+        "the previous program files were still in place while the installer ran"
+    );
+    assert_eq!(
+        root_names(layout.root()),
+        ["App", "Setup.lock"],
+        "the downloaded installer and its folder are gone"
+    );
+    assert_eq!(
+        fs::read(layout.app().join("sucrose.exe")).expect("the new exe"),
+        b"sucrose.exe of v2"
+    );
+}
+
+#[test]
+fn a_refused_runtime_prompt_stops_before_the_swap() {
+    let scratch = Scratch::new("runtime-refused");
+    let layout = installed_v1(&scratch);
+    let before = tree(layout.root());
+    let mut os = FakeOs::new(layout.root());
+    os.processes = vec![(7, layout.app().join("sucrose.exe"))];
+    let mut runtime = FakeRuntime::missing(layout.root());
+    runtime.run = Err(RunError::Refused);
+    os.runtime = Some(runtime);
+    let mut stages = Vec::new();
+    let result = run_install(&layout, &mut package("2.0.0.1", &files("v2")), &os, &mut |stage| {
+        stages.push(stage)
+    });
+    assert!(matches!(result, Err(InstallError::RuntimeRefused)), "{result:?}");
+    assert_eq!(
+        stages.last(),
+        Some(&Stage::InstallingRuntime),
+        "it stopped in the runtime stage"
+    );
+    assert_eq!(tree(layout.root()), before, "the previous install is as it was");
+    assert_eq!(root_names(layout.root()), ["App", "Setup.lock"]);
+    assert!(os.stopped.borrow().is_empty(), "nothing was closed");
+    assert!(os.started.borrow().is_empty(), "nothing was started");
+}
+
+#[test]
+fn a_runtime_with_a_bad_signature_is_never_run() {
+    let scratch = Scratch::new("runtime-signature");
+    let layout = installed_v1(&scratch);
+    let before = tree(layout.root());
+    let mut os = FakeOs::new(layout.root());
+    let mut runtime = FakeRuntime::missing(layout.root());
+    runtime.verify = Err("the signer is not Microsoft Corporation".to_owned());
+    os.runtime = Some(runtime);
+    let result = install(&layout, &mut package("2.0.0.1", &files("v2")), &os);
+    let Err(InstallError::RuntimeFailed(reason)) = result else {
+        panic!("a bad signature is a failed runtime install, got {result:?}");
+    };
+    assert!(reason.contains("not Microsoft Corporation"), "{reason}");
+    let runtime = os.runtime.as_ref().expect("the fake");
+    assert_eq!(
+        runtime.calls(),
+        ["download https://aka.ms/vc14/vc_redist.x64.exe", "verify"],
+        "the installer was never run"
+    );
+    assert_eq!(tree(layout.root()), before);
+    assert_eq!(root_names(layout.root()), ["App", "Setup.lock"], "the file was deleted");
+    assert!(os.stopped.borrow().is_empty() && os.started.borrow().is_empty());
+}
+
+#[test]
+fn a_present_runtime_skips_the_stage() {
+    let scratch = Scratch::new("runtime-present");
+    let layout = Layout::new(scratch.root());
+    for found in [listed("14.40.33816.0"), listed("v14.44.35211.0"), None] {
+        let mut os = FakeOs::new(layout.root());
+        let mut runtime = FakeRuntime::missing(layout.root());
+        runtime.before = found.clone();
+        os.runtime = Some(runtime);
+        let mut stages = Vec::new();
+        run_install(&layout, &mut package("1.0.0.1", &files("v1")), &os, &mut |stage| {
+            stages.push(stage)
+        })
+        .expect("installs");
+        assert!(!stages.contains(&Stage::InstallingRuntime), "{found:?}: {stages:?}");
+        assert!(
+            os.runtime.as_ref().expect("the fake").calls().is_empty(),
+            "{found:?}: nothing is downloaded"
+        );
+    }
+    // Too old counts as missing.
+    let mut os = FakeOs::new(layout.root());
+    let mut runtime = FakeRuntime::missing(layout.root());
+    runtime.before = listed("14.38.33135.0");
+    os.runtime = Some(runtime);
+    let mut stages = Vec::new();
+    run_install(&layout, &mut package("1.0.0.2", &files("v1")), &os, &mut |stage| {
+        stages.push(stage)
+    })
+    .expect("installs");
+    assert!(
+        stages.contains(&Stage::InstallingRuntime),
+        "an old runtime is installed over"
+    );
+}
+
+#[test]
+fn the_runtime_exit_codes_and_a_runtime_that_stays_missing_are_judged_by_looking_again() {
+    let scratch = Scratch::new("runtime-codes");
+    let layout = Layout::new(scratch.root());
+    // 1638 and 3010 are accepted when the runtime is there afterwards.
+    for code in [0, 1638, 3010] {
+        let mut os = FakeOs::new(layout.root());
+        let mut runtime = FakeRuntime::missing(layout.root());
+        runtime.run = Ok(code);
+        os.runtime = Some(runtime);
+        install(&layout, &mut package("1.0.0.1", &files("v1")), &os).unwrap_or_else(|error| panic!("{code}: {error}"));
+    }
+    // Any other code fails.
+    let mut os = FakeOs::new(layout.root());
+    let mut runtime = FakeRuntime::missing(layout.root());
+    runtime.run = Ok(1603);
+    os.runtime = Some(runtime);
+    let result = install(&layout, &mut package("1.0.0.1", &files("v1")), &os);
+    assert!(
+        matches!(&result, Err(InstallError::RuntimeFailed(reason)) if reason.contains("1603")),
+        "{result:?}"
+    );
+    // An accepted code with the runtime still missing fails too.
+    let mut os = FakeOs::new(layout.root());
+    let mut runtime = FakeRuntime::missing(layout.root());
+    runtime.after = not_listed();
+    os.runtime = Some(runtime);
+    let result = install(&layout, &mut package("1.0.0.1", &files("v1")), &os);
+    assert!(matches!(result, Err(InstallError::RuntimeFailed(_))), "{result:?}");
 }

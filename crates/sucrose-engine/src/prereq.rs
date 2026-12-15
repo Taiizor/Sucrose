@@ -101,6 +101,29 @@ mod tests {
     }
 
     #[test]
+    fn the_vc_address_and_the_accepted_codes_are_the_service_ones() {
+        assert_eq!(
+            vc_redist_url(Arch::X86).as_deref(),
+            Some("https://aka.ms/vc14/vc_redist.x86.exe")
+        );
+        assert_eq!(
+            vc_redist_url(Arch::X64).as_deref(),
+            Some("https://aka.ms/vc14/vc_redist.x64.exe")
+        );
+        assert_eq!(
+            vc_redist_url(Arch::Arm64).as_deref(),
+            Some("https://aka.ms/vc14/vc_redist.arm64.exe")
+        );
+        assert_eq!(
+            vc_redist_url(Arch::Other),
+            None,
+            "a processor without a runtime has no address"
+        );
+        assert_eq!(VC_REDIST_ARGS, "/install /passive /norestart");
+        assert_eq!(ACCEPTED_EXIT_CODES, [0, 1638, 3010]);
+    }
+
+    #[test]
     fn the_thresholds_are_the_legacy_ones() {
         assert_eq!(VC_REDIST_MIN, "14.40.33816.0");
         assert_eq!(WEBVIEW2_FLOOR, "131.0.2903.70");
