@@ -95,6 +95,15 @@ const RETRY_WAITS: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3
 /// The size of one read of a download.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// How long a resumable download may take as a whole (its stall time, cap and cancel flag are what end it in practice).
+const RESUMABLE_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How often a resumable download looks at its cancel flag and its stall time while no byte arrives.
+const POLL_EVERY: Duration = Duration::from_millis(100);
+
+/// How often a resumable download asks for its rate limit again.
+const LIMIT_EVERY: Duration = Duration::from_secs(1);
+
 /// The progress callback of a download: bytes received and bytes expected, when known.
 pub type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>);
 
@@ -454,12 +463,24 @@ impl Client {
         }
     }
 
-    /// RED stub of plan 05-80: the resumable download.
+    /// GETs `url` into `dest` through `<dest>.part` and continues what an earlier call left: a `.part` file that exists is asked for
+    /// with `Range: bytes=<len>-`. A 206 whose `Content-Range` starts at that length is appended; a 200 starts the file again, and a
+    /// 206 for another start is thrown away and the file is asked for again from zero. The part is renamed on success and stays after a
+    /// failure that a later call can resume (a cut connection, a stall, a stop); a body over `cap` removes it. `cancel` is looked at
+    /// every 100 ms and before every read; `progress` counts the bytes already on disk, like [`Client::download_to`].
+    ///
+    /// `limit` is the most bytes a second the download may use (`None`: no limit); it is asked again every second, so a change takes
+    /// effect within one. The limit paces the writes, so the average rate never goes over it. A download that receives no byte for
+    /// `stall` fails with [`HttpError::Stalled`]. The whole request may take 24 hours: a limited download needs time that
+    /// [`MIN_BYTES_PER_SECOND`] does not give it, and the stall time, the cap and `cancel` are what end it.
     ///
     /// # Errors
     ///
-    /// Always, until the implementation of 05-80 lands.
-    #[allow(clippy::too_many_arguments, reason = "the stub keeps the final signature")]
+    /// An [`HttpError`] of the class that says what happened.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call carries the whole policy of a resumable, limited download"
+    )]
     pub fn download_resumable(
         &self,
         url: &str,
@@ -470,18 +491,97 @@ impl Client {
         limit: &dyn Fn() -> Option<u64>,
         stall: Duration,
     ) -> Result<(), HttpError> {
-        let _ = (url, dest, cap, cancel, progress, limit, stall);
-        Err(HttpError::Io("not implemented".to_owned()))
+        if cancel.load(Ordering::SeqCst) {
+            return Err(HttpError::Cancelled);
+        }
+        let part = part_path(dest);
+        let mut offset = fs::metadata(&part).map_or(0, |meta| meta.len());
+        if offset > cap {
+            let _ = fs::remove_file(&part);
+            offset = 0;
+        }
+        let (response, offset) = loop {
+            let from = (offset > 0).then_some(offset);
+            let response = match self.open_from(url, RESUMABLE_TOTAL, from) {
+                Ok(response) => response,
+                // The part is as long as the file or longer: nothing of it can be used.
+                Err(HttpError::Status(416)) if from.is_some() => {
+                    let _ = fs::remove_file(&part);
+                    offset = 0;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match (response.status().as_u16(), from) {
+                (206, Some(start)) if content_range(&response).is_some_and(|range| range.start == start) => {
+                    break (response, start);
+                }
+                (206, Some(_)) => {
+                    tracing::debug!("the server answered for another offset, the download starts again");
+                    drop(response);
+                    let _ = fs::remove_file(&part);
+                    offset = 0;
+                }
+                (206, None) => {
+                    return Err(HttpError::Io(
+                        "the server answered 206 to a request without Range".to_owned(),
+                    ));
+                }
+                _ => break (response, 0),
+            }
+        };
+        let range = content_range(&response);
+        let length = response.body().content_length();
+        // A decoded body is not as long as the Content-Length of the encoded one, so the length is compared only without it.
+        let encoded = response.headers().contains_key("content-encoding");
+        let total = if response.status().as_u16() == 206 {
+            range
+                .and_then(|range| range.total)
+                .or_else(|| length.map(|length| offset + length))
+        } else {
+            length
+        };
+        let total = total.filter(|_| !encoded);
+        if total.is_some_and(|total| total > cap) {
+            let _ = fs::remove_file(&part);
+            return Err(HttpError::TooLarge { cap });
+        }
+        let mut stream = Resumable {
+            part: &part,
+            offset,
+            cap,
+            total,
+            cancel,
+            limit,
+            stall,
+        };
+        match stream.run(response.into_body(), progress) {
+            Ok(()) => fs::rename(&part, dest).map_err(|error| {
+                let _ = fs::remove_file(&part);
+                HttpError::Io(format!("the file could not be moved into place: {error}"))
+            }),
+            Err(error) => {
+                if matches!(error, HttpError::TooLarge { .. }) {
+                    let _ = fs::remove_file(&part);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Sends the GET and follows redirects, each hop checked against the address policy; returns the 2xx response. `total` is
     /// how long a request of the chain may take, its body included (the budget runs on while the caller reads the body).
     fn open(&self, url: &str, total: Duration) -> Result<Response<Body>, HttpError> {
+        self.open_from(url, total, None)
+    }
+
+    /// [`Client::open`] that asks for the bytes from `from` on when it is set; every hop of a redirect carries the header.
+    fn open_from(&self, url: &str, total: Duration, from: Option<u64>) -> Result<Response<Body>, HttpError> {
         let mut current = url.to_owned();
         for followed in 0..=MAX_REDIRECTS {
             let uri = self.check(&current)?;
             let response = self
-                .request(&current, total)
+                .request(&current, total, from)
                 .call()
                 .map_err(|error| classify(error, || lookup_fails(&uri)))?;
             let status = response.status().as_u16();
@@ -509,8 +609,12 @@ impl Client {
     /// The GET of `url` that may take `total`. The agent carries [`TOTAL_TIMEOUT`], so a request with that total is an
     /// agent-level call, the only kind that lets ureq keep the TLS setup of the agent; only another total is set on the
     /// request itself ("Agent-level calls" in the crate doc).
-    fn request(&self, url: &str, total: Duration) -> RequestBuilder<WithoutBody> {
+    fn request(&self, url: &str, total: Duration, from: Option<u64>) -> RequestBuilder<WithoutBody> {
         let request = self.agent.get(url);
+        let request = match from {
+            Some(start) => request.header("Range", format!("bytes={start}-")),
+            None => request,
+        };
         if total == TOTAL_TIMEOUT {
             request
         } else {
@@ -716,6 +820,192 @@ fn stream_to(
     }
     progress(received, total);
     Ok(())
+}
+
+/// What a 206 says about the bytes it holds (`Content-Range: bytes <start>-<end>/<total>`).
+struct ContentRange {
+    start: u64,
+    total: Option<u64>,
+}
+
+fn content_range(response: &Response<Body>) -> Option<ContentRange> {
+    let value = response.headers().get("content-range")?.to_str().ok()?;
+    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, _end) = span.split_once('-')?;
+    Some(ContentRange {
+        start: start.trim().parse().ok()?,
+        total: total.trim().parse().ok(),
+    })
+}
+
+/// Reads the body in chunks and hands them over; an empty chunk is the end. It stops when the receiver is gone.
+fn read_chunks(mut reader: impl Read, sender: &mpsc::SyncSender<io::Result<Vec<u8>>>) {
+    loop {
+        let mut chunk = vec![0_u8; READ_CHUNK];
+        match reader.read(&mut chunk) {
+            Ok(count) => {
+                chunk.truncate(count);
+                if sender.send(Ok(chunk)).is_err() || count == 0 {
+                    return;
+                }
+            }
+            Err(error) => {
+                let _ = sender.send(Err(error));
+                return;
+            }
+        }
+    }
+}
+
+/// Spaces the writes of a limited download so the average rate stays under the limit.
+struct Pacer<'a> {
+    limit: &'a dyn Fn() -> Option<u64>,
+    current: Option<u64>,
+    read_at: Option<Instant>,
+    /// The moment the next piece may be written.
+    due: Instant,
+}
+
+impl<'a> Pacer<'a> {
+    fn new(limit: &'a dyn Fn() -> Option<u64>) -> Self {
+        Self {
+            limit,
+            current: None,
+            read_at: None,
+            due: Instant::now(),
+        }
+    }
+
+    /// The limit now; asked again when the last answer is a second old.
+    fn limit_now(&mut self) -> Option<u64> {
+        if self.read_at.is_none_or(|at| at.elapsed() >= LIMIT_EVERY) {
+            self.current = (self.limit)().filter(|limit| *limit > 0);
+            self.read_at = Some(Instant::now());
+        }
+        self.current
+    }
+
+    /// How many of `available` bytes to write next: a quarter of the limit at most, so a low limit still moves in small steps.
+    fn piece(&mut self, available: usize) -> usize {
+        match self.limit_now() {
+            Some(limit) => available.min(usize::try_from((limit / 4).max(1)).unwrap_or(usize::MAX)),
+            None => available,
+        }
+    }
+
+    /// Waits until the next piece may be written; `Cancelled` when the flag is set meanwhile.
+    fn wait(&self, cancel: &AtomicBool) -> Result<(), HttpError> {
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(HttpError::Cancelled);
+            }
+            let now = Instant::now();
+            if self.due <= now {
+                return Ok(());
+            }
+            thread::sleep((self.due - now).min(Duration::from_millis(50)));
+        }
+    }
+
+    /// Books `written` bytes: the next piece waits as long as they take at the limit. A line that is not limited books nothing.
+    fn spent(&mut self, written: usize) {
+        let now = Instant::now();
+        match self.current {
+            Some(limit) => {
+                let nanos = u128::from(written as u64) * 1_000_000_000 / u128::from(limit);
+                self.due = self.due.max(now) + Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+            }
+            None => self.due = now,
+        }
+    }
+}
+
+/// One resumable download that was answered: where its bytes go and what limits it.
+struct Resumable<'a> {
+    part: &'a Path,
+    /// The bytes already in the part.
+    offset: u64,
+    cap: u64,
+    /// The size of the whole file, when the server said.
+    total: Option<u64>,
+    cancel: &'a AtomicBool,
+    limit: &'a dyn Fn() -> Option<u64>,
+    stall: Duration,
+}
+
+impl Resumable<'_> {
+    /// Copies the body into the part (appending when `offset` is not 0), paced and watched for a stall.
+    fn run(&mut self, body: Body, progress: Progress<'_>) -> Result<(), HttpError> {
+        let write_error = |error: io::Error| HttpError::Io(format!("the file could not be written: {error}"));
+        let mut out = if self.offset > 0 {
+            fs::OpenOptions::new().append(true).open(self.part)
+        } else {
+            File::create(self.part)
+        }
+        .map_err(write_error)?;
+        let reader = body
+            .into_with_config()
+            .limit((self.cap - self.offset).saturating_add(1))
+            .reader();
+        // The read runs on a thread of its own so a server that sends nothing cannot hold this one past the stall time; the
+        // small queue keeps the thread from running ahead of a paced writer.
+        let (sender, receiver) = mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
+        thread::Builder::new()
+            .name("download-read".to_owned())
+            .spawn(move || read_chunks(reader, &sender))
+            .map_err(|error| HttpError::Io(format!("the download could not start: {error}")))?;
+        let poll = self.stall.min(POLL_EVERY).max(Duration::from_millis(1));
+        let mut pacer = Pacer::new(self.limit);
+        let mut received = self.offset;
+        let mut last_byte = Instant::now();
+        let mut last_report: Option<Instant> = None;
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(HttpError::Cancelled);
+            }
+            let chunk = match receiver.recv_timeout(poll) {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(error)) => return Err(read_error(error)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if last_byte.elapsed() >= self.stall {
+                        return Err(HttpError::Stalled);
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(HttpError::Io("the download broke off".to_owned()));
+                }
+            };
+            if chunk.is_empty() {
+                break;
+            }
+            let mut rest = chunk.as_slice();
+            while !rest.is_empty() {
+                let piece = pacer.piece(rest.len());
+                pacer.wait(self.cancel)?;
+                if received + piece as u64 > self.cap {
+                    return Err(HttpError::TooLarge { cap: self.cap });
+                }
+                out.write_all(&rest[..piece]).map_err(write_error)?;
+                received += piece as u64;
+                rest = &rest[piece..];
+                pacer.spent(piece);
+                if last_report.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                    last_report = Some(Instant::now());
+                    progress(received, self.total);
+                }
+            }
+            // Time spent waiting for the pacer is not time without bytes.
+            last_byte = Instant::now();
+        }
+        out.flush().map_err(write_error)?;
+        drop(out);
+        if self.total.is_some_and(|total| total != received) {
+            return Err(HttpError::Io(format!("{received} of {:?} bytes arrived", self.total)));
+        }
+        progress(received, self.total);
+        Ok(())
+    }
 }
 
 /// Resolves a `Location` value against the address that was fetched.
@@ -985,7 +1275,7 @@ mod tests {
         // an agent-level call has none. Nothing is sent here.
         let own_config = |total: Duration| {
             !client
-                .request("https://example.com/file", total)
+                .request("https://example.com/file", total, None)
                 .extensions_ref()
                 .expect("the address is valid")
                 .is_empty()

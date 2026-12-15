@@ -454,7 +454,12 @@ fn body_of(len: usize) -> Vec<u8> {
 }
 
 /// `download_resumable` with the checks every test shares: nothing cancels it, no limit, five seconds of stall time.
-fn resume(client: &Client, url: &str, dest: &std::path::Path, limit: Option<u64>) -> Result<(), sucrose_http::HttpError> {
+fn resume(
+    client: &Client,
+    url: &str,
+    dest: &std::path::Path,
+    limit: Option<u64>,
+) -> Result<(), sucrose_http::HttpError> {
     client.download_resumable(
         url,
         dest,
@@ -486,10 +491,7 @@ fn a_download_resumes_with_range_after_a_cut() {
 
     assert!(first.is_err(), "a body that ends early is an error");
     assert!(!dest.exists());
-    assert_eq!(
-        fs::metadata(&part).expect("the part stays for the resume").len(),
-        4_000
-    );
+    assert_eq!(fs::metadata(&part).expect("the part stays for the resume").len(), 4_000);
     let mut last = (0, None);
     client
         .download_resumable(
@@ -504,7 +506,11 @@ fn a_download_resumes_with_range_after_a_cut() {
         .expect("the resumed download completes");
     assert_eq!(fs::read(&dest).expect("the file"), full);
     assert!(!part.exists(), "the part is renamed into place");
-    assert_eq!(last, (10_000, Some(10_000)), "progress counts the bytes already on disk");
+    assert_eq!(
+        last,
+        (10_000, Some(10_000)),
+        "progress counts the bytes already on disk"
+    );
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].headers.get("range"), None);
@@ -551,7 +557,11 @@ fn a_range_answer_for_another_offset_starts_again() {
 
     assert_eq!(fs::read(&dest).expect("the file"), full);
     let requests = server.requests();
-    assert_eq!(requests.len(), 2, "the answer for offset 3 was thrown away and the file asked for again");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the answer for offset 3 was thrown away and the file asked for again"
+    );
     assert_eq!(requests[1].headers.get("range"), None);
 }
 
@@ -570,7 +580,10 @@ fn the_rate_limit_keeps_the_average_under_the_limit() {
 
     assert_eq!(fs::read(&dest).expect("the file"), full);
     // 300000 bytes at 200000 bytes a second take 1.5 s; the wait for the last piece is not made.
-    assert!(elapsed >= Duration::from_millis(1_200), "too fast for the limit: {elapsed:?}");
+    assert!(
+        elapsed >= Duration::from_millis(1_200),
+        "too fast for the limit: {elapsed:?}"
+    );
     assert!(elapsed < Duration::from_secs(10), "far too slow: {elapsed:?}");
     let average = 300_000.0 / elapsed.as_secs_f64();
     assert!(average <= 250_000.0, "the average rate {average} is over the limit");
@@ -594,6 +607,9 @@ fn a_download_without_a_byte_for_the_stall_time_fails_as_stalled() {
     );
 
     assert_eq!(kind_of(result), ErrorKind::Stalled);
-    assert!(started.elapsed() < Duration::from_secs(2), "the stall ends the download at once");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the stall ends the download at once"
+    );
     assert!(!dest.exists());
 }

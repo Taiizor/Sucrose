@@ -25,15 +25,16 @@ use sucrose_core::{
     version::{LegacyVersion, app_version},
 };
 use sucrose_http::{
-    Client, HttpError,
+    Client, ErrorKind, HttpError,
     soferity::{DownloadPostError, UpdateTelemetry, post_update},
 };
 use sucrose_ipc::portal::{PortalEvent, UpdateFailure, UpdateStage, UpdateView};
 use sucrose_platform::{PlatformError, local_date_time};
 use sucrose_update::{
     keys::{self, TrustedKey},
-    naming::{ArchToken, Extension, this_build_arch},
-    release::{Channel, Choice, choose, parse_releases},
+    naming::{ArchToken, Extension, release_text, this_build_arch},
+    release::{Asset, Channel, Choice, choose, parse_releases},
+    verify,
 };
 
 use crate::{
@@ -74,7 +75,11 @@ pub fn limit_bytes(value: u32, unit: &str) -> Option<u64> {
     if bytes < 1.0 || bytes >= 9_223_372_036_854_775_808.0 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the range was checked above")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the range was checked above"
+    )]
     Some(bytes as u64)
 }
 
@@ -161,9 +166,7 @@ impl UpdateDeps {
         let client = Client::new(Some(user_agent));
         Self {
             sink: Box::new(HttpUpdateSink { client: client.clone() }),
-            source: Box::new(HttpReleaseSource {
-                client: client.clone(),
-            }),
+            source: Box::new(HttpReleaseSource { client: client.clone() }),
             client,
             bundle_root: cache_dir().map(|dir| dir.join(BUNDLE_DIR)),
             keys: trusted_keys(),
@@ -335,7 +338,8 @@ fn run_check(
 /// How a check ended.
 enum Ended {
     UpToDate(LegacyVersion),
-    Found(LegacyVersion),
+    /// The package of this release is downloaded and every check accepted it; it is in the bundle folder.
+    Verified(LegacyVersion),
     Failed(UpdateFailure),
 }
 
@@ -343,7 +347,7 @@ impl Ended {
     fn log_text(&self) -> String {
         match self {
             Self::UpToDate(version) => format!("up-to-date {version}"),
-            Self::Found(version) => format!("found {version}"),
+            Self::Verified(version) => format!("verified {version}"),
             Self::Failed(failure) => format!("failed {failure:?}"),
         }
     }
@@ -351,7 +355,7 @@ impl Ended {
     fn into_view(self, kind: CheckKind) -> UpdateView {
         match self {
             Self::UpToDate(version) => view(UpdateStage::UpToDate, Some(version.to_string()), None, kind),
-            Self::Found(version) => view(UpdateStage::Found, Some(version.to_string()), None, kind),
+            Self::Verified(version) => view(UpdateStage::Verifying, Some(version.to_string()), None, kind),
             Self::Failed(failure) => view(UpdateStage::Failed, None, Some(failure), kind),
         }
     }
@@ -365,7 +369,6 @@ fn check(
     report: &dyn Fn(UpdateReport),
     control: &Control,
 ) -> Ended {
-    let _ = (report, control);
     // A build for an architecture without a package can never install an update: nothing is posted or read.
     let Some(arch) = snapshot.arch else {
         return Ended::Failed(UpdateFailure::NoInstallerForArch);
@@ -387,9 +390,171 @@ fn check(
     };
     match choose(&list, snapshot.channel, snapshot.running, arch, snapshot.extension) {
         Choice::UpToDate => Ended::UpToDate(snapshot.running),
-        Choice::Update { version, .. } => Ended::Found(version),
+        Choice::Update {
+            version,
+            installer,
+            signature,
+        } => {
+            report(UpdateReport::State(view(
+                UpdateStage::Found,
+                Some(version.to_string()),
+                None,
+                kind,
+            )));
+            download(kind, arch, &deps, version, (&installer, &signature), report, control)
+        }
         Choice::NoAssetForArch => Ended::Failed(UpdateFailure::NoInstallerForArch),
     }
+}
+
+/// The folder a package is downloaded into: a new folder named by the clock and the process, inside the cleared bundle folder.
+fn prepare_folder(root: &std::path::Path) -> std::io::Result<PathBuf> {
+    // Step 1 of the legacy update: whatever an earlier check left in the bundle folder goes.
+    match std::fs::remove_dir_all(root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let folder = root.join(format!("{nanos:x}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// The download and the checks of a release that was found: the files are kept only when every check accepted them (D-11).
+fn download(
+    kind: CheckKind,
+    arch: ArchToken,
+    deps: &UpdateDeps,
+    version: LegacyVersion,
+    (installer, signature): (&Asset, &Asset),
+    report: &dyn Fn(UpdateReport),
+    control: &Control,
+) -> Ended {
+    let Some(release) = release_text(version) else {
+        return Ended::Failed(UpdateFailure::ReleasesUnreadable);
+    };
+    let Some(root) = deps.bundle_root.as_deref() else {
+        tracing::warn!("the update has no folder to download into");
+        return Ended::Failed(UpdateFailure::TemporaryFolder);
+    };
+    let folder = match prepare_folder(root) {
+        Ok(folder) => folder,
+        Err(error) => {
+            tracing::warn!(%error, "the update folder cannot be prepared");
+            return Ended::Failed(UpdateFailure::TemporaryFolder);
+        }
+    };
+    let ended = fetch_and_verify(
+        kind,
+        arch,
+        deps,
+        (version, &release),
+        (installer, signature),
+        &folder,
+        report,
+        control,
+    );
+    if !matches!(ended, Ended::Verified(_)) {
+        // A package no check accepted, or none at all, is not kept.
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    ended
+}
+
+/// The signature file first, then the package, then the checks of the package.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the steps of one update share what the check found"
+)]
+fn fetch_and_verify(
+    kind: CheckKind,
+    arch: ArchToken,
+    deps: &UpdateDeps,
+    (version, release): (LegacyVersion, &str),
+    (installer, signature): (&Asset, &Asset),
+    folder: &std::path::Path,
+    report: &dyn Fn(UpdateReport),
+    control: &Control,
+) -> Ended {
+    let refused = |reason: &dyn std::fmt::Display| {
+        tracing::warn!(reason = %reason, "update verification failed");
+        Ended::Failed(UpdateFailure::VerificationFailed)
+    };
+    // Nothing of the package is requested before the signature file accepts the release (D-11).
+    let sig_bytes = match deps.client.get_bytes(&signature.url, SIGNATURE_CAP) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, "the update signature file was not downloaded");
+            return Ended::Failed(UpdateFailure::DownloadFailed);
+        }
+    };
+    let (signed, role) = match verify::check_signature(&sig_bytes, deps.keys, release, arch) {
+        Ok(checked) => checked,
+        Err(error) => return refused(&error),
+    };
+    let Some(asset) = signed.assets.iter().find(|asset| asset.name == installer.name) else {
+        return refused(&"the signature does not name the installer");
+    };
+
+    let dest = folder.join(&installer.name);
+    let shown = |stage: UpdateStage, done: u64, total: u64| UpdateView {
+        stage,
+        version: Some(version.to_string()),
+        done,
+        total,
+        failure: None,
+        manual: kind.manual(),
+    };
+    if let Ok(part) = std::fs::metadata(folder.join(format!("{}.part", installer.name))) {
+        tracing::info!(at = part.len(), "update download resumed");
+    }
+    tracing::info!("update download started");
+    report(UpdateReport::SetState(true));
+    report(UpdateReport::State(shown(UpdateStage::Downloading, 0, asset.size)));
+    let result = deps.client.download_resumable(
+        &installer.url,
+        &dest,
+        asset.size,
+        &control.cancel,
+        &mut |done, total| {
+            report(UpdateReport::State(shown(
+                UpdateStage::Downloading,
+                done,
+                total.unwrap_or(asset.size),
+            )));
+        },
+        &|| control.limit(),
+        STALL_AFTER,
+    );
+    report(UpdateReport::SetState(false));
+    if let Err(error) = result {
+        return match error.kind() {
+            ErrorKind::Cancelled => {
+                tracing::info!("update stopped");
+                Ended::Failed(UpdateFailure::Stopped)
+            }
+            // More bytes than the signature says: a package of another size is refused like any other check.
+            ErrorKind::TooLarge => refused(&error),
+            _ => {
+                tracing::warn!(%error, "the update package was not downloaded");
+                Ended::Failed(UpdateFailure::DownloadFailed)
+            }
+        };
+    }
+
+    report(UpdateReport::State(shown(
+        UpdateStage::Verifying,
+        asset.size,
+        asset.size,
+    )));
+    if let Err(error) = verify::verify_package(&signed, &dest) {
+        return refused(&error);
+    }
+    tracing::info!(role = ?role, "update verified");
+    Ended::Verified(version)
 }
 
 /// The Update post of one check: sent once, only when the person answered the data question and allowed statistics (D-42). A
@@ -564,7 +729,11 @@ mod tests {
 
     /// A release list whose newest stable release is `tag`; `with_assets` says whether it holds the files of x64.
     fn list(tag: &str, with_assets: bool) -> Vec<u8> {
-        let assets = with_assets.then_some(("https://example.invalid/installer", "https://example.invalid/signature", 10));
+        let assets = with_assets.then_some((
+            "https://example.invalid/installer",
+            "https://example.invalid/signature",
+            10,
+        ));
         list_at(tag, assets)
     }
 
@@ -668,7 +837,13 @@ mod tests {
             size: bytes.len() as u64,
             sha256: hex(bytes),
         };
-        sign(&test_seed(KeyRole::Active), release, sucrose_update::signature::Arch::X64, vec![asset]).to_json()
+        sign(
+            &test_seed(KeyRole::Active),
+            release,
+            sucrose_update::signature::Arch::X64,
+            vec![asset],
+        )
+        .to_json()
     }
 
     /// A server with `/sig` (the `.sig` file of `sig_release` over `signed`) and `/package` (what `route` answers).
@@ -848,7 +1023,10 @@ mod tests {
 
         let (second_log, second_deps) = {
             let second_log: Log = Arc::default();
-            (Arc::clone(&second_log), deps(&scratch, &second_log, Ok(Vec::new()), None))
+            (
+                Arc::clone(&second_log),
+                deps(&scratch, &second_log, Ok(Vec::new()), None),
+            )
         };
         assert!(!module.start(CheckKind::Manual, snapshot(true), second_deps, report));
 
@@ -953,7 +1131,10 @@ mod tests {
             .collect();
         assert_eq!(marks.first().map(String::as_str), Some("state:true"), "{marks:?}");
         assert_eq!(marks.last().map(String::as_str), Some("state:false"), "{marks:?}");
-        assert!(marks[1..marks.len() - 1].iter().all(|mark| mark == "downloading"), "{marks:?}");
+        assert!(
+            marks[1..marks.len() - 1].iter().all(|mark| mark == "downloading"),
+            "{marks:?}"
+        );
         let last_download = seen
             .iter()
             .filter_map(|item| match item {
@@ -971,7 +1152,10 @@ mod tests {
 
         let files = files_under(&scratch.0.join("Bundle"));
         assert_eq!(files.len(), 1, "{files:?}");
-        assert_eq!(files[0].file_name().and_then(|name| name.to_str()), Some(installer().as_str()));
+        assert_eq!(
+            files[0].file_name().and_then(|name| name.to_str()),
+            Some(installer().as_str())
+        );
         assert_eq!(fs::read(&files[0]).expect("the package"), bytes);
         let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
         assert_eq!(paths, vec!["/sig", "/package"], "the signature is read first");
@@ -991,8 +1175,14 @@ mod tests {
             states(&seen).last().expect("final"),
             &(UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None)
         );
-        assert!(stages(&seen).contains(&UpdateStage::Verifying), "the package was downloaded and looked at");
-        assert!(files_under(&scratch.0.join("Bundle")).is_empty(), "a refused package is deleted");
+        assert!(
+            stages(&seen).contains(&UpdateStage::Verifying),
+            "the package was downloaded and looked at"
+        );
+        assert!(
+            files_under(&scratch.0.join("Bundle")).is_empty(),
+            "a refused package is deleted"
+        );
         assert_eq!(
             seen.iter().rev().find_map(|item| match item {
                 UpdateReport::SetState(state) => Some(*state),
@@ -1007,7 +1197,9 @@ mod tests {
     fn stop_ends_the_download_and_reports_stopped() {
         let scratch = Scratch::new("update-stop");
         let signed = package(1_000);
-        let server = serve(RELEASE, &signed, |_| Route::stalling(vec![1_u8; 10], 1_000, Duration::from_secs(3)));
+        let server = serve(RELEASE, &signed, |_| {
+            Route::stalling(vec![1_u8; 10], 1_000, Duration::from_secs(3))
+        });
         let log: Log = Arc::default();
         let (report, receiver) = collector();
         let mut module = UpdateModule::new();
@@ -1034,7 +1226,10 @@ mod tests {
             states(&seen).last().expect("final"),
             &(UpdateStage::Failed, Some(UpdateFailure::Stopped), None)
         );
-        assert!(started.elapsed() < Duration::from_secs(2), "the stop is not held up by the server");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stop is not held up by the server"
+        );
         assert!(files_under(&scratch.0.join("Bundle")).is_empty());
         module.stop();
     }
@@ -1043,10 +1238,18 @@ mod tests {
     fn the_limit_is_limit_value_times_limit_type_and_0_is_none() {
         assert_eq!(limit_bytes(800, "Kilobyte"), Some(819_200));
         assert_eq!(limit_bytes(10, "Megabyte"), Some(10_485_760));
-        assert_eq!(limit_bytes(9, "Bit"), Some(1), "9 bits are 1.125 bytes, the integer part is 1");
+        assert_eq!(
+            limit_bytes(9, "Bit"),
+            Some(1),
+            "9 bits are 1.125 bytes, the integer part is 1"
+        );
         assert_eq!(limit_bytes(7, "Bit"), None, "less than one byte is no limit");
         assert_eq!(limit_bytes(0, "Kilobyte"), None);
-        assert_eq!(limit_bytes(99_999_999, "Yottabyte"), None, "a value that does not fit an i64 is no limit");
+        assert_eq!(
+            limit_bytes(99_999_999, "Yottabyte"),
+            None,
+            "a value that does not fit an i64 is no limit"
+        );
         assert_eq!(limit_bytes(3, "Byte"), Some(3));
         let mut settings = Settings::default();
         settings.update.limit_value = 800;
