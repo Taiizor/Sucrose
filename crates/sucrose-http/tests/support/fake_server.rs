@@ -51,9 +51,40 @@ pub fn online_rules(request: &Recorded) -> Route {
     Route::ok("{\"Success\":true}")
 }
 
-/// What the server's `UpdateTelemetryController` answers to `POST /v8/Telemetry/Update/<guid>`.
+/// What the server's `UpdateTelemetryController` answers to `POST /v8/Telemetry/Update/<guid>`: 415 without a JSON body, 422 for the
+/// zero GUID, an invalid User-Agent, a missing field, an empty `AppVersion` or `UpdateAutoType`, an `AppVersion` of more than 15 and
+/// an `UpdateAutoType` of more than 25 UTF-16 code units, else 200. A test passes it to [`FakeServer::start_handler`].
 pub fn update_rules(request: &Recorded) -> Route {
-    let _ = request;
+    let Some(guid) = request.path.strip_prefix("/v8/Telemetry/Update/") else {
+        return Route::status(404);
+    };
+    if request.method != "POST" {
+        return Route::status(405);
+    }
+    if !request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        return Route::status(415);
+    }
+    let agent_ok = request
+        .headers
+        .get("user-agent")
+        .is_some_and(|agent| sucrose_http::is_valid_user_agent(agent));
+    if guid == sucrose_http::soferity::ZERO_GUID || !agent_ok {
+        return Route::status(422);
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&request.body) else {
+        return Route::status(422);
+    };
+    let (Some(version), Some(auto_type)) = (value["AppVersion"].as_str(), value["UpdateAutoType"].as_str()) else {
+        return Route::status(422);
+    };
+    let units = |text: &str| text.encode_utf16().count();
+    if version.is_empty() || auto_type.is_empty() || units(version) > 15 || units(auto_type) > 25 {
+        return Route::status(422);
+    }
     Route::ok("{\"Success\":true}")
 }
 

@@ -233,10 +233,89 @@ fn view(stage: UpdateStage, version: Option<String>, failure: Option<UpdateFailu
 
 /// The body of the thread.
 fn run_check(kind: CheckKind, snapshot: &Snapshot, deps: UpdateDeps, report: &dyn Fn(UpdateReport), guard: RunGuard) {
-    // RED: nothing is done yet.
-    let _ = (kind, snapshot, deps, report);
+    tracing::info!(kind = kind.log_name(), "update check started");
+    report(UpdateReport::State(view(UpdateStage::Checking, None, None, kind)));
+    match check_time() {
+        Some(time) => report(UpdateReport::SaveTime(time)),
+        None => tracing::warn!("the time of the check cannot be shown, Update.Time is left as it is"),
+    }
+    let end = check(kind, snapshot, deps);
+    tracing::info!(result = %end.log_text(), "update check");
+    // The module is off before its last word, so a Portal that sees the answer can ask again at once.
     drop(guard);
     module_off(MODULE);
+    report(UpdateReport::State(end.into_view(kind)));
+}
+
+/// How a check ended.
+enum Ended {
+    UpToDate(LegacyVersion),
+    Found(LegacyVersion),
+    Failed(UpdateFailure),
+}
+
+impl Ended {
+    fn log_text(&self) -> String {
+        match self {
+            Self::UpToDate(version) => format!("up-to-date {version}"),
+            Self::Found(version) => format!("found {version}"),
+            Self::Failed(failure) => format!("failed {failure:?}"),
+        }
+    }
+
+    fn into_view(self, kind: CheckKind) -> UpdateView {
+        match self {
+            Self::UpToDate(version) => view(UpdateStage::UpToDate, Some(version.to_string()), None, kind),
+            Self::Found(version) => view(UpdateStage::Found, Some(version.to_string()), None, kind),
+            Self::Failed(failure) => view(UpdateStage::Failed, None, Some(failure), kind),
+        }
+    }
+}
+
+/// The check itself: the Update post (once, when allowed), then the read and the choice.
+fn check(kind: CheckKind, snapshot: &Snapshot, mut deps: UpdateDeps) -> Ended {
+    // A build for an architecture without a package can never install an update: nothing is posted or read.
+    let Some(arch) = snapshot.arch else {
+        return Ended::Failed(UpdateFailure::NoInstallerForArch);
+    };
+    post(kind, snapshot, deps.sink.as_mut());
+    let bytes = match deps.source.fetch() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, "the release list was not read");
+            return Ended::Failed(UpdateFailure::NoConnection);
+        }
+    };
+    let list = match parse_releases(&bytes) {
+        Ok(list) => list,
+        Err(error) => {
+            tracing::warn!(%error, "the release list cannot be read");
+            return Ended::Failed(UpdateFailure::ReleasesUnreadable);
+        }
+    };
+    match choose(&list, snapshot.channel, snapshot.running, arch, snapshot.extension) {
+        Choice::UpToDate => Ended::UpToDate(snapshot.running),
+        Choice::Update { version, .. } => Ended::Found(version),
+        Choice::NoAssetForArch => Ended::Failed(UpdateFailure::NoInstallerForArch),
+    }
+}
+
+/// The Update post of one check: sent once, only when the person answered the data question and allowed statistics (D-42). A
+/// refusal or a failure is logged and the check goes on; the ID is never logged.
+fn post(kind: CheckKind, snapshot: &Snapshot, sink: &mut dyn UpdateSink) {
+    if !snapshot.may_post {
+        tracing::info!(reason = "statistics are not allowed", "update post skipped");
+        return;
+    }
+    let payload = UpdateTelemetry {
+        app_version: snapshot.running.to_string(),
+        update_auto_type: kind.post_name().to_owned(),
+    };
+    match sink.post_update(&snapshot.identity, &payload) {
+        Ok(status) => tracing::info!(status, "update post"),
+        Err(DownloadPostError::NotSent(what)) => tracing::info!(reason = what, "update post skipped"),
+        Err(DownloadPostError::Http(error)) => tracing::info!(reason = %error, "update post failed"),
+    }
 }
 
 /// Applies what the thread of a check reported on the service loop, the only settings writer (D-032): the time is saved, and

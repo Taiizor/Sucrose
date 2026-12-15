@@ -189,20 +189,47 @@ pub struct UpdateTelemetry {
 }
 
 impl UpdateTelemetry {
-    /// Not written yet.
+    /// Checks what the server's `UpdateTelemetryController` checks: both fields present and not empty, `AppVersion` of at most 15
+    /// and `UpdateAutoType` of at most 25 characters (UTF-16 code units, as C# counts).
+    ///
+    /// # Errors
+    ///
+    /// The JSON name of the first field the server would refuse.
     pub fn validate(&self) -> Result<(), &'static str> {
-        Ok(())
+        let fields = [
+            ("AppVersion", &self.app_version, 15),
+            ("UpdateAutoType", &self.update_auto_type, 25),
+        ];
+        if let Some((name, ..)) = fields.iter().find(|(_, value, _)| value.is_empty()) {
+            return Err(name);
+        }
+        match fields
+            .iter()
+            .find(|(_, value, limit)| value.encode_utf16().count() > *limit)
+        {
+            Some((name, ..)) => Err(name),
+            None => Ok(()),
+        }
     }
 }
 
-/// Not written yet.
+/// Sends the Update post of one check for updates to `<base>/v8/Telemetry/Update/<guid>` and returns the status the server
+/// answered. The post is validated first and never tried again; the all-zero GUID, which the server refuses, is never sent.
+///
+/// # Errors
+///
+/// [`DownloadPostError::NotSent`] before any request, or [`DownloadPostError::Http`] with the request's error.
 pub fn post_update(
-    _client: &Client,
-    _base: &str,
-    _guid: &str,
-    _payload: &UpdateTelemetry,
+    client: &Client,
+    base: &str,
+    guid: &str,
+    payload: &UpdateTelemetry,
 ) -> Result<u16, DownloadPostError> {
-    Err(DownloadPostError::NotSent("todo"))
+    if guid == ZERO_GUID || !is_guid_text(guid) {
+        return Err(DownloadPostError::NotSent("identity"));
+    }
+    payload.validate().map_err(DownloadPostError::NotSent)?;
+    send(client, base, "Update", guid, payload)
 }
 
 /// Sends one crash report to `<base>/v8/Exception/Throw/<guid>` and returns the status the server answered. `report` is the JSON text of
