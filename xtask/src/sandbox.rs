@@ -437,6 +437,7 @@ fn steps(names: &Names) -> Vec<(String, String)> {
          $e=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
          Register-ScheduledTask -TaskPath '\\Sucrose\\' -TaskName 'Autorun for Sucrose' -Action $x -Trigger $t -Settings $e -Description 'Sucrose Wallpaper Engine' -Force *> 'C:\\Out\\@N@\\task-create.txt'",
     ));
+    s.line(r#"schtasks /Query /TN "\Sucrose\Autorun for Sucrose" /V /FO LIST > "%OUT%\task-created.txt" 2>&1"#);
     s.line(ps(&csharp_set_code(",@('General.json','RunStartup',3)")));
     s.line(ps(
         "if(-not (Get-Process -Name 'Sucrose.Launcher' -ErrorAction SilentlyContinue)){ Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Sucrose\\Sucrose.Launcher\\Sucrose.Launcher.exe') }",
@@ -1217,6 +1218,12 @@ mod tests {
         let names = names(true);
         let first = script("1-classic.cmd", &names);
         assert!(first.contains("Register-ScheduledTask"), "{first}");
+        assert!(
+            first.contains(
+                r#"schtasks /Query /TN "\Sucrose\Autorun for Sucrose" /V /FO LIST > "%OUT%\task-created.txt""#
+            ),
+            "step 1 records the task it registered right away"
+        );
         let record = script("3-record.cmd", &names);
         assert!(
             record.contains(r#"/TN "\Sucrose\Sucrose.Service" /V /FO LIST"#),
