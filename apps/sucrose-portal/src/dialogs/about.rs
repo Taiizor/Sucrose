@@ -1,13 +1,18 @@
-//! The About dialog (UI-05): the author's blurb, the product name, the version and the plain links. It has no
-//! "Last Checked" line, no partners and no update status until the updater exists (Phase 5); no donate entry, GitHub
-//! sign-in or token field (D-020, D-023).
+//! The About dialog (UI-05): the author's blurb, the product name, the version, when updates were last checked, a Check for Updates
+//! button (it starts a check and opens the Update window, Round E) and the plain links. It has no partners; no donate entry,
+//! GitHub sign-in or token field (D-020, D-023).
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, button::Button, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sucrose_ipc::portal::PortalRequest;
 
-use super::{ABOUT_WIDTH, body, close_footer, link_row, urls};
-use crate::{i18n::tr, ipc::ServiceLink};
+use super::{ABOUT_WIDTH, body, close_footer, link_row, update, urls};
+use crate::{
+    i18n::{isolated_value, tr},
+    ipc::ServiceLink,
+};
 
 /// One link row: its element id, icon, the key of its title and the target.
 struct AboutLink {
@@ -67,22 +72,96 @@ pub fn version_line(version: &str) -> String {
     tr("Portal.OtherAbout.Update").replace("{0}", version)
 }
 
-/// The stored time of the last check as the line shows it (RED stub).
-pub fn last_checked_text(_stored: &str) -> Option<String> {
-    None
+/// "Last Checked: {0}" in the current language with the time as one run of its own (legacy `Portal.OtherAbout.Update.Description`).
+pub fn last_checked_line(time: &str) -> String {
+    tr("Portal.OtherAbout.Update.Description").replace("{0}", &isolated_value(time))
+}
+
+/// The date and time of the last check as the line shows them, from the text the settings keep (`Update.Time`): `None` for no check
+/// yet (empty, or the legacy minimum date), the ISO text of a legacy file as "date time", and any other text (the service writes
+/// the local time in the user's own format) unchanged.
+pub fn last_checked_text(stored: &str) -> Option<String> {
+    let text = stored.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match iso_parts(text) {
+        Some((date, _)) if date.starts_with("0001-01-01") => None,
+        Some((date, time)) => Some(format!("{date} {time}")),
+        None => Some(text.to_owned()),
+    }
+}
+
+/// The date and the time of day of an ISO text `YYYY-MM-DDTHH:MM:SS` that may go on with a fraction or an offset.
+fn iso_parts(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 19 || !text.is_char_boundary(19) {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    let shaped = digits(0..4)
+        && bytes[4] == b'-'
+        && digits(5..7)
+        && bytes[7] == b'-'
+        && digits(8..10)
+        && matches!(bytes[10], b'T' | b' ')
+        && digits(11..13)
+        && bytes[13] == b':'
+        && digits(14..16)
+        && bytes[16] == b':'
+        && digits(17..19);
+    let rest = &text[19..];
+    let ends_well = rest.is_empty() || rest.starts_with(['.', '+', '-', 'Z']);
+    (shaped && ends_well).then(|| (&text[..10], &text[11..19]))
 }
 
 /// Opens the About dialog.
-pub fn open(_link: ServiceLink, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, window, cx| {
+pub fn open(link: ServiceLink, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let version = crate::version_text();
         let muted = cx.theme().muted_foreground;
+        let last_checked = update::last_checked(cx).and_then(|stored| last_checked_text(&stored));
+        let link = link.clone();
         let intro = v_flex()
             .gap_2()
             .pb_2()
             .child(div().text_color(muted).text_sm().child(tr("Portal.OtherAbout.About")))
             .child(div().text_2xl().font_semibold().child(crate::window_title()))
-            .child(div().text_sm().child(version_line(&version)))
+            .child(
+                div()
+                    .debug_selector(|| "about-version".to_string())
+                    .text_sm()
+                    .child(version_line(&version)),
+            )
+            .when_some(last_checked, |column, time| {
+                column.child(
+                    div()
+                        .debug_selector(|| "about-last-checked".to_string())
+                        .text_sm()
+                        .text_color(muted)
+                        .child(last_checked_line(&time)),
+                )
+            })
+            .child(
+                // The wrapper gives the view tests the button's bounds and keeps it as wide as its label.
+                div()
+                    .flex_none()
+                    .self_start()
+                    .pt_1()
+                    .debug_selector(|| "about-check-updates".to_string())
+                    .child(
+                        Button::new("about-check-updates")
+                            .outline()
+                            .icon(IconName::RefreshCw)
+                            .label(tr("Portal.OtherAbout.CheckForUpdates"))
+                            .on_click(move |_, window, cx| {
+                                // About gives way to the Update window; the check starts as it opens.
+                                link.send(PortalRequest::CheckForUpdates);
+                                window.close_dialog(cx);
+                                update::open_modal(link.clone(), window, cx);
+                            }),
+                    ),
+            )
             .into_any_element();
         let rows = std::iter::once(intro).chain(
             links(&version)

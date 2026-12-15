@@ -631,11 +631,31 @@ pub fn open_modal(link: ServiceLink, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// What the Portal knows of when updates were last checked (RED stub).
-pub fn remember_time(_text: &str, _cx: &mut App) {}
+/// When updates were last checked, as text: what the settings kept (`Update.Time`) until a check of this run stamps it.
+#[derive(Default)]
+struct Checked(String);
+
+impl Global for Checked {}
+
+/// Keeps the stored `Update.Time` the service reported (a Welcome or a new view of the settings).
+pub fn remember_time(text: &str, cx: &mut App) {
+    cx.set_global(Checked(text.to_owned()));
+}
+
+/// The text of the last check's time, when the Portal knows one: the stored text or the stamp of a check of this run. About formats it.
+#[must_use]
+pub fn last_checked(cx: &App) -> Option<String> {
+    cx.try_global::<Checked>().map(|checked| checked.0.clone())
+}
 
 /// The service reported a state: it is kept for a window opened later, and an open dialog shows it.
 pub fn on_state(view: UpdateView, window: &mut Window, cx: &mut App) {
+    // A check starts: the service saves the time it began (Update.Time); About shows it without asking for the settings again.
+    if view.stage == UpdateStage::Checking
+        && let Some(now) = sucrose_platform::local_date_time(std::time::SystemTime::now())
+    {
+        remember_time(&now, cx);
+    }
     cx.set_global(Latest(Some(view.clone())));
     if let Some(dialog) = cx.try_global::<Open>().and_then(|open| open.0.clone()) {
         dialog.update(cx, |dialog, cx| dialog.set_view(view, cx));
@@ -1106,6 +1126,34 @@ mod tests {
             UpdateStage::Downloading
         );
         assert!(sent(&requests).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn update_a_check_stamps_the_last_checked_time_and_other_states_do_not(cx: &mut TestAppContext) {
+        use gpui_kit::{AppContext as _, Context, Render, Window, base::Root, div};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+                div()
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, window) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Host), window, cx));
+        window.update(|window, cx| {
+            assert_eq!(
+                super::last_checked(cx),
+                None,
+                "nothing is known before the settings arrive"
+            );
+            super::remember_time("0001-01-01T00:00:00", cx);
+            super::on_state(view(UpdateStage::UpToDate, Some("26.12.2.1"), 0, 0, None), window, cx);
+            assert_eq!(super::last_checked(cx).as_deref(), Some("0001-01-01T00:00:00"));
+            super::on_state(initial_view(None), window, cx);
+            let stamp = super::last_checked(cx).expect("a check stamps the time");
+            assert_ne!(stamp, "0001-01-01T00:00:00");
+            assert!(stamp.chars().any(|character| character.is_ascii_digit()), "{stamp}");
+        });
     }
 
     #[test]

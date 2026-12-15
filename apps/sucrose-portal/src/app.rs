@@ -744,6 +744,7 @@ impl PortalApp {
         self.system.update(cx, |page, cx| page.load(cx));
         // What the crash dialog will need if the Portal panics now (SVC-05, D-31).
         crate::crash::update_context(&settings);
+        update::remember_time(&settings.update_time, cx);
         self.settings = Some(settings);
         self.runtime = Some(runtime);
         // The language that started the Portal came from the same stored value, so this applies only
@@ -1109,6 +1110,7 @@ impl PortalApp {
                     } else {
                         self.other
                             .update(cx, |page, cx| page.replace_settings(&settings, window, cx));
+                        update::remember_time(&settings.update_time, cx);
                         self.settings = Some(settings);
                     }
                 }
