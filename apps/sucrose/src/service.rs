@@ -3848,6 +3848,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // Check for Updates (SVC-03): one check at a time on a thread of its own; the Update post, the time and the
                                 // states come back to this loop as Event::Update.
                                 PortalRequest::CheckForUpdates => {
+                                    // The Portal shows the dialog itself: no second window for this check.
+                                    update_window.asked();
                                     if !start_update(&mut updates, CheckKind::Manual, &host, &notifier)
                                         && let Some(event) = last_update.shown()
                                     {
@@ -4274,6 +4276,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             last_update.note(&event);
                             let step = match &event {
                                 PortalEvent::UpdateState(view) => {
+                                    tray_memo.update = tray_menu::TrayUpdate::of(view);
                                     update_window.on_state(view, host.settings().update.auto_type)
                                 }
                                 _ => update::WindowStep::None,
@@ -4718,7 +4721,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     open_log_file_dialog(platform.capabilities().save_dialog, &notifier, &log_dialog);
                                 }
                                 // Open and the exit item are handled by their own arms above.
-                                TrayCommand::CheckForUpdates => {}
+                                // Check for Updates (TRAY-02): a manual check; its first state brings the Update window up (a Portal
+                                // that is open shows the dialog, otherwise the compact window starts).
+                                TrayCommand::CheckForUpdates => {
+                                    if !start_update(&mut updates, CheckKind::Manual, &host, &notifier)
+                                        && let Some(event) = last_update.shown()
+                                    {
+                                        portals.send(event);
+                                    }
+                                }
                                 TrayCommand::Open | TrayCommand::Exit => {}
                             }
                         }
@@ -13020,6 +13031,7 @@ mod tests {
                 TrayAction::Settings,
                 TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
+                TrayAction::CheckForUpdates,
                 TrayAction::Exit
             ]
         );

@@ -71,8 +71,20 @@ pub enum TrayUpdate {
 impl TrayUpdate {
     /// What the item says while the update module is at `view`.
     pub fn of(view: &UpdateView) -> Self {
-        let _ = (view.stage, UpdateStage::Checking);
-        Self::Idle
+        match view.stage {
+            UpdateStage::Checking => Self::Checking,
+            UpdateStage::Found => Self::Progress(0),
+            UpdateStage::Downloading => {
+                let percent = if view.total == 0 {
+                    0
+                } else {
+                    (u128::from(view.done) * 100 / u128::from(view.total)).min(100)
+                };
+                Self::Progress(u8::try_from(percent).unwrap_or(100))
+            }
+            UpdateStage::Verifying | UpdateStage::Installing => Self::Preparing,
+            UpdateStage::UpToDate | UpdateStage::Failed => Self::Idle,
+        }
     }
 }
 
@@ -126,8 +138,8 @@ fn suffixed(text: &str, state_key: &str) -> String {
 
 /// The menu for `state`, in the order of the UI-SPEC table: Open Sucrose; Close and Reload while a wallpaper runs (every
 /// monitor, D-33) and Customize Wallpaper while a running theme has properties, or Open Wallpaper while none runs and a
-/// theme can start; Settings and Report Issue; the exit item. Change Wallpaper follows Reload while cycling can change
-/// something (D-20); Check for Updates comes with its own round.
+/// theme can start; Settings and Report Issue; Check for Updates; the exit item. Change Wallpaper follows Reload while cycling can change
+/// something (D-20).
 pub fn build(state: &TrayState) -> Vec<TrayEntry> {
     let running = !state.running.is_empty();
     let mut entries = vec![item(TrayAction::Open, tr("Launcher.OpenText"), !state.portal_running)];
@@ -187,6 +199,7 @@ pub fn build(state: &TrayState) -> Vec<TrayEntry> {
         !state.portal_running,
     ));
     entries.push(report_issue_entry());
+    entries.push(update_entry(state.update));
     entries.push(TrayEntry::Separator);
     entries.push(item(
         TrayAction::Exit,
@@ -207,6 +220,21 @@ fn report_issue_entry() -> TrayEntry {
             item(TrayAction::ReportIssue, tr("Launcher.OpenReportText"), true),
         ],
     }
+}
+
+/// Check for Updates (UI-SPEC "Tray menu" item 11): chosen while no update runs; while one does it says where it is and cannot be
+/// chosen. The item keeps its place in every state, so a change of label is never a rebuild.
+fn update_entry(update: TrayUpdate) -> TrayEntry {
+    let (text, enabled) = match update {
+        TrayUpdate::Idle => (tr("Launcher.UpdateText"), true),
+        TrayUpdate::Checking => (tr("Launcher.UpdateText.Check"), false),
+        TrayUpdate::Progress(percent) => (
+            tr("Launcher.UpdateText.Progress").replace("{0}", &format!("{percent}%")),
+            false,
+        ),
+        TrayUpdate::Preparing => (tr("Launcher.UpdateText.Done"), false),
+    };
+    item(TrayAction::CheckForUpdates, text, enabled)
 }
 
 /// How many characters of a theme title the Customize submenu shows, the ellipsis included.
@@ -331,7 +359,7 @@ pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
         TrayAction::Customize(slot) => TrayCommand::Customize(customize_target(state, slot)),
         TrayAction::ReportIssue => TrayCommand::OpenUrl(REPORT_ISSUE_URL),
         TrayAction::CreateLogFile => TrayCommand::CreateLogFile,
-        TrayAction::CheckForUpdates => TrayCommand::Open,
+        TrayAction::CheckForUpdates => TrayCommand::CheckForUpdates,
         TrayAction::Exit => TrayCommand::Exit,
     }
 }
@@ -652,6 +680,7 @@ mod tests {
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
                 None, // the Report Issue submenu
+                Some((TrayAction::CheckForUpdates, "Check for Updates".to_owned(), true)),
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -693,6 +722,7 @@ mod tests {
                 TrayAction::Settings,
                 TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
+                TrayAction::CheckForUpdates,
                 TrayAction::Exit
             ]
         );
@@ -711,6 +741,7 @@ mod tests {
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
                 None, // the Report Issue submenu
+                Some((TrayAction::CheckForUpdates, "Check for Updates".to_owned(), true)),
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -972,6 +1003,7 @@ mod tests {
                 None,
                 Some((TrayAction::Settings, "Settings".to_owned(), true)),
                 None, // the Report Issue submenu
+                Some((TrayAction::CheckForUpdates, "Check for Updates".to_owned(), true)),
                 None,
                 Some((TrayAction::Exit, "Close Applications".to_owned(), true)),
             ]
@@ -1024,6 +1056,7 @@ mod tests {
                 TrayAction::Settings,
                 TrayAction::CreateLogFile,
                 TrayAction::ReportIssue,
+                TrayAction::CheckForUpdates,
                 TrayAction::Exit
             ],
             "the log names every entry of the submenu"

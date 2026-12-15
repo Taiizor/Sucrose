@@ -204,15 +204,24 @@ pub enum WindowStep {
 #[derive(Debug, Default)]
 pub struct WindowGate {
     raised: bool,
+    /// The Portal asked for the check that starts next: its own dialog is the window.
+    asked: bool,
 }
 
 impl WindowGate {
+    /// A Portal asked for a check (its Check for Updates button, or the Focus the service sent it): it shows the dialog itself, so
+    /// the service raises no window for this check.
+    pub fn asked(&mut self) {
+        self.asked = true;
+        self.raised = true;
+    }
+
     /// What to do with the window for `view`, a state of a check made in `mode`.
     pub fn on_state(&mut self, view: &UpdateView, mode: UpdateAutoType) -> WindowStep {
         let outcome = match view.stage {
             UpdateStage::Checking => {
                 // A new check: the window of the one before is none of its business.
-                self.raised = false;
+                self.raised = std::mem::take(&mut self.asked);
                 Outcome::Started
             }
             UpdateStage::Found | UpdateStage::Downloading | UpdateStage::Verifying | UpdateStage::Installing => {
@@ -1818,6 +1827,39 @@ mod tests {
         assert_eq!(
             gate.on_state(&view_of(Failed, true), UpdateAutoType::UpdateSilent),
             WindowStep::Raise
+        );
+    }
+
+    #[test]
+    fn a_check_the_portal_asked_for_raises_no_second_window() {
+        let mut gate = WindowGate::default();
+        gate.asked();
+        assert_eq!(
+            gate.on_state(&view_of(UpdateStage::Checking, true), UpdateAutoType::SemiSilent),
+            WindowStep::None
+        );
+        assert_eq!(
+            gate.on_state(&view_of(UpdateStage::Failed, true), UpdateAutoType::SemiSilent),
+            WindowStep::None,
+            "its own dialog shows the error"
+        );
+        // The next check is the service's own again.
+        assert_eq!(
+            gate.on_state(&view_of(UpdateStage::Checking, true), UpdateAutoType::SemiSilent),
+            WindowStep::Raise
+        );
+
+        // A request during a check that runs: the window is the Portal's from then on.
+        let mut gate = WindowGate::default();
+        let visible = UpdateAutoType::UpdateSilent;
+        assert_eq!(
+            gate.on_state(&view_of(UpdateStage::Checking, false), visible),
+            WindowStep::None
+        );
+        gate.asked();
+        assert_eq!(
+            gate.on_state(&view_of(UpdateStage::Failed, true), visible),
+            WindowStep::None
         );
     }
 
