@@ -1,5 +1,10 @@
 //! The command line of the setup (D-06): the legacy silent flags and `--update`.
 
+/// The flags that ask for a silent install, compared without regard to letter case.
+const SILENT_FLAGS: [&str; 4] = ["-s", "/s", "-silent", "/silent"];
+/// The flag the updater of the Rust app passes (05-82).
+const UPDATE_FLAG: &str = "--update";
+
 /// What the command line asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Args {
@@ -18,8 +23,18 @@ pub struct ArgsError(pub String);
 ///
 /// # Errors
 /// The first argument that is none of the flags.
-pub fn parse(_args: &[String]) -> Result<Args, ArgsError> {
-    Err(ArgsError(String::new()))
+pub fn parse(args: &[String]) -> Result<Args, ArgsError> {
+    let mut parsed = Args::default();
+    for arg in args {
+        if SILENT_FLAGS.iter().any(|flag| arg.eq_ignore_ascii_case(flag)) {
+            parsed.silent = true;
+        } else if arg == UPDATE_FLAG {
+            parsed.update = true;
+        } else {
+            return Err(ArgsError(arg.clone()));
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]

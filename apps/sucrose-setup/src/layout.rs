@@ -134,6 +134,16 @@ pub enum Installed {
 
 /// What the install root `root` holds.
 #[must_use]
-pub fn detect(_root: &Path) -> Installed {
-    Installed::None
+pub fn detect(root: &Path) -> Installed {
+    let rust = std::fs::read(Layout::new(root).manifest_path())
+        .ok()
+        .and_then(|bytes| PackageManifest::from_json(&bytes).ok())
+        .map(|manifest| manifest.version);
+    let classic = CLASSIC_FOLDERS.iter().any(|name| root.join(name).is_dir());
+    match (rust, classic) {
+        (Some(_), true) => Installed::Both,
+        (Some(version), false) => Installed::Rust { version },
+        (None, true) => Installed::Classic,
+        (None, false) => Installed::None,
+    }
 }
