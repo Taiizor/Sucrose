@@ -1,0 +1,11 @@
+# TEST KEY PAIR - NOT A RELEASE KEY.
+# These two Ed25519 key pairs (an active and a backup key) exist only so that the unit tests, the xtask
+# update-sign command in test mode and the update-trial build can sign and verify a package. The seeds are
+# public here on purpose: anyone can sign with them, so no release build ever trusts them
+# (keys::RELEASE_KEYS never contains one, and keys::TEST_KEYS is compiled only with cfg(test) or the
+# test-keys feature). The maintainer's real keys are made by the maintainer and are not in this repository (D-12).
+# Format: one name=value pair per line, 64 lower-case hex characters each.
+active.seed=6305c0f78fa06c20857b74068453df85dda3be662321a0913f0eaae32dc92bf9
+active.public=cc509f42a11957744e08185ecbe29a2b1ea251717097615d61982cbe5c2c59ed
+backup.seed=49973b3afabe32cfd8ba915e3a52fc395d741cf9aef0d7824129766cc40f3ef4
+backup.public=051d50aa665d6043ed6f7d741371c3c6b51c9e4a153c9f1a2d770cb4183e11c2

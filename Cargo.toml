@@ -30,6 +30,8 @@ sucrose-platform = { path = "crates/sucrose-platform" }
 # STOR-01, FMT-05: the store protocol (index, Pattern, per-card reads) and the legacy Cache/Store layout; platform-neutral, through sucrose-http.
 sucrose-store = { path = "crates/sucrose-store" }
 sucrose-sysinfo = { path = "crates/sucrose-sysinfo" }
+# SVC-03, D-11, D-12: the update signature file and its verification against the embedded public keys; platform-neutral.
+sucrose-update = { path = "crates/sucrose-update" }
 
 anyhow = "1"
 # Awaitable channel from the Portal's IPC threads to the GPUI thread (crossbeam receivers cannot be awaited); GPUI already depends on it.
@@ -67,6 +69,8 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 raw-window-handle = "0.6.2"
 # WAPI-05: the real FFT of the audio visualizer (the legacy one used MathNet's); verdict OK in the 04-RESEARCH package audit.
 realfft = "3.5.1"
+# D-11: the Ed25519 of the update signature (sucrose-update); already in Cargo.lock at 0.17.14 through rustls, so it adds no package.
+ring = "0.17.14"
 rust-i18n = "4.2.4"
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: object keys keep the order they were read or inserted in, which the legacy page calls rely on (Newtonsoft writes properties in declaration order, plan 04-09); indexmap is already in the lock file.
