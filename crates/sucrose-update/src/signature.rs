@@ -409,10 +409,12 @@ mod tests {
     #[test]
     fn an_empty_trusted_key_set_refuses_every_signature() {
         assert_eq!(verify(&signed_by(KeyRole::Active), &[]), Err(SigError::NoTrustedKey));
-        assert_eq!(
+        // A test-key signature never verifies against the release set: refused as NoTrustedKey while the set is
+        // empty and as UnknownKey once the maintainer's keys are embedded (05-98 K1).
+        assert!(matches!(
             verify(&signed_by(KeyRole::Active), crate::keys::RELEASE_KEYS),
-            Err(SigError::NoTrustedKey)
-        );
+            Err(SigError::NoTrustedKey | SigError::UnknownKey)
+        ));
     }
 
     #[test]
