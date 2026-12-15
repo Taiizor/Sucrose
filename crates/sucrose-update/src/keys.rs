@@ -23,9 +23,9 @@ pub struct TrustedKey {
     pub public: [u8; 32],
 }
 
-/// The keys a product build trusts (D-12). Empty until the maintainer's own active and backup public keys are
-/// committed here at plan 05-98; an empty set refuses every update, so a build before then fails closed. A test key
-/// never belongs in it (`the_release_keys_never_contain_a_test_key`).
+/// The keys a product build trusts (D-12): the maintainer's own active and backup public keys, committed here at plan
+/// 05-98 (K1). A build with an empty set would refuse every update (fail closed). A test key never belongs in it
+/// (`the_release_keys_never_contain_a_test_key`).
 pub const RELEASE_KEYS: &[TrustedKey] = &[
     TrustedKey {
         role: KeyRole::Active,
