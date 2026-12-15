@@ -102,6 +102,7 @@ use crate::{
         Debounce, SlotMap, TOPOLOGY_DEBOUNCE, TOPOLOGY_SETTLE, TimerCommand, primary, web_profile_owner, with_area,
     },
     tray_menu::{self, MenuChange, RunningWallpaper, TrayCommand, TrayState},
+    update::{self, CheckKind, UpdateDeps, UpdateModule},
 };
 
 /// What the threads of the service tell its main thread.
@@ -170,6 +171,8 @@ enum Event {
     /// The system worker answered a job (Round D, SVC-07) or read a restore (SVC-08), or the main loop asked itself to reset: see
     /// [`SystemReport`].
     System(SystemReport),
+    /// The update module reported (Round E, SVC-03): a stage of the check for the Portal, or the check time to save.
+    Update(update::UpdateReport),
     /// The person chose where the tray's Create Log File writes the bundle in the native save dialog.
     LogFile(PathBuf),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
@@ -2752,6 +2755,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The keep-awake thread exists only while Stay Awake is on and the OS can keep the system awake (D-008, D-002):
     // otherwise nothing is created, and the module says so once.
     let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
+    // The update module exists only while a check runs (D-008): nothing is created until the Portal asks for one.
+    let mut updates = UpdateModule::new();
+    module_off(update::MODULE);
     // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
     // otherwise nothing is created, and the module says so once.
     let mut telemetry = TelemetryHost::start(host.settings());
@@ -3762,6 +3768,19 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         library,
                                     ));
                                 }
+                                // Check for Updates (SVC-03): one check at a time on a thread of its own; the Update post, the time and the
+                                // states come back to this loop as Event::Update.
+                                PortalRequest::CheckForUpdates => {
+                                    let reporter = notifier.clone();
+                                    updates.start(
+                                        CheckKind::Manual,
+                                        update::Snapshot::of(host.settings()),
+                                        UpdateDeps::product(&host.settings().general.user_agent),
+                                        Arc::new(move |report| {
+                                            reporter.send(Event::Update(report));
+                                        }),
+                                    );
+                                }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();
@@ -4167,6 +4186,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         let job = system_ops::bundle_job(&path.to_string_lossy());
                         if let Some(answer) = system.submit(job, SystemActionView::LogBundle) {
                             portals.send(answer);
+                        }
+                    }
+                    Event::Update(report) => {
+                        // The check time is saved here, on the only settings writer (D-032); a state goes to the Portal as it is.
+                        if let Some(event) = update::handle_report(&mut host, report) {
+                            portals.send(event);
                         }
                     }
                     Event::Theme(event) => {

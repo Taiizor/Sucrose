@@ -51,6 +51,12 @@ pub fn online_rules(request: &Recorded) -> Route {
     Route::ok("{\"Success\":true}")
 }
 
+/// What the server's `UpdateTelemetryController` answers to `POST /v8/Telemetry/Update/<guid>`.
+pub fn update_rules(request: &Recorded) -> Route {
+    let _ = request;
+    Route::ok("{\"Success\":true}")
+}
+
 /// What the server's `AnalyticTelemetryController` answers to `POST /v8/Telemetry/Analytic/<guid>`: 415 without a JSON body, 422 for the
 /// zero GUID, an invalid User-Agent, a missing or mistyped field, an empty required text, a text over its length (UTF-16 code units, as
 /// C# counts) and a number outside its range, else 200. Written from the controller, not from the Rust payload type.

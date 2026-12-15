@@ -404,6 +404,10 @@ pub enum PortalRequest {
     /// the System page is visible; a request that finds a sizes job queued or running is answered by that job. Appended after
     /// [`PortalRequest::ClearLibrary`].
     GetSystemSizes,
+    /// Check for Updates (Round E, SVC-03): the service starts its update module (D-008), which saves `Update.Time`, sends the
+    /// Update post when the person allowed statistics, reads the release list and answers with [`PortalEvent::UpdateState`]. A check
+    /// that runs is not started twice. Appended after [`PortalRequest::GetSystemSizes`] (protocol 18).
+    CheckForUpdates,
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -627,6 +631,7 @@ impl PortalRequest {
             Self::ClearStore => "ClearStore",
             Self::ClearLibrary => "ClearLibrary",
             Self::GetSystemSizes => "GetSystemSizes",
+            Self::CheckForUpdates => "CheckForUpdates",
         }
     }
 }
@@ -878,6 +883,69 @@ pub enum PortalEvent {
     /// The folder sizes of the System page (Round D, SVC-08): the answer to a [`PortalRequest::GetSystemSizes`]. Appended after
     /// [`PortalEvent::Cycling`].
     SystemSizes(SystemSizesView),
+    /// Where an update check or an update is (Round E, SVC-03): one event for each stage the service enters, with how it ended.
+    /// Appended after [`PortalEvent::SystemSizes`] (protocol 18).
+    UpdateState(UpdateView),
+}
+
+/// The stage of an update (Round E, SVC-03). The enum is appended whole in protocol 18 so the Update window can draw every
+/// state; the service enters only the stages its build has reached.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStage {
+    /// The release list is being read.
+    Checking,
+    /// Nothing newer is installable.
+    UpToDate,
+    /// A newer release with a package for this computer exists.
+    Found,
+    /// The package is being downloaded.
+    Downloading,
+    /// The package is being checked (size, hash, signature, version, architecture).
+    Verifying,
+    /// The installer is being started.
+    Installing,
+    /// The check or the update ended in an error: see [`UpdateView::failure`].
+    Failed,
+}
+
+/// Why an update check or an update failed (the error cases of the UI-SPEC "Updater" copy). Appended whole in protocol 18.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateFailure {
+    /// The update server could not be reached.
+    NoConnection,
+    /// The release list could not be read.
+    ReleasesUnreadable,
+    /// The release has no installer for this computer's architecture.
+    NoInstallerForArch,
+    /// The download failed or stalled.
+    DownloadFailed,
+    /// The person stopped the download.
+    Stopped,
+    /// The package did not pass the security check and was deleted.
+    VerificationFailed,
+    /// The installer could not be started.
+    InstallerNotStarted,
+    /// The temporary folder could not be prepared.
+    TemporaryFolder,
+}
+
+/// What the Portal shows of an update check or an update (Round E, SVC-03).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct UpdateView {
+    /// Where the check or the update is.
+    pub stage: UpdateStage,
+    /// The version the stage is about, in the legacy four-number text: the version this build runs for
+    /// [`UpdateStage::UpToDate`], the release for [`UpdateStage::Found`] and the stages after it; `None` while checking and for a
+    /// check that failed.
+    pub version: Option<String>,
+    /// Bytes downloaded so far (0 outside [`UpdateStage::Downloading`]).
+    pub done: u64,
+    /// Bytes the download will have (0 when unknown).
+    pub total: u64,
+    /// Why it failed; `Some` exactly for [`UpdateStage::Failed`].
+    pub failure: Option<UpdateFailure>,
+    /// Whether the person asked for it (a check of their own) rather than the start-time check.
+    pub manual: bool,
 }
 
 /// What the System page shows of the folders it can clear (SVC-08): measured on the system worker without following links.
@@ -2360,8 +2428,60 @@ mod tests {
     }
 
     #[test]
-    fn portal_protocol_version_is_17() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 17);
+    fn protocol_version_is_18_for_round_e() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 18);
+    }
+
+    #[test]
+    fn update_requests_and_events_round_trip() {
+        let request = PortalRequest::CheckForUpdates;
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "CheckForUpdates");
+
+        let stages = [
+            UpdateStage::Checking,
+            UpdateStage::UpToDate,
+            UpdateStage::Found,
+            UpdateStage::Downloading,
+            UpdateStage::Verifying,
+            UpdateStage::Installing,
+            UpdateStage::Failed,
+        ];
+        let failures = [
+            UpdateFailure::NoConnection,
+            UpdateFailure::ReleasesUnreadable,
+            UpdateFailure::NoInstallerForArch,
+            UpdateFailure::DownloadFailed,
+            UpdateFailure::Stopped,
+            UpdateFailure::VerificationFailed,
+            UpdateFailure::InstallerNotStarted,
+            UpdateFailure::TemporaryFolder,
+        ];
+        let mut views: Vec<UpdateView> = stages
+            .into_iter()
+            .map(|stage| UpdateView {
+                stage,
+                version: Some("26.11.22.1".to_owned()),
+                done: 1024,
+                total: 4096,
+                failure: None,
+                manual: true,
+            })
+            .collect();
+        views.extend(failures.into_iter().map(|failure| UpdateView {
+            stage: UpdateStage::Failed,
+            version: None,
+            done: 0,
+            total: 0,
+            failure: Some(failure),
+            manual: false,
+        }));
+        for view in views {
+            let event = PortalEvent::UpdateState(view);
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
     }
 
     #[test]

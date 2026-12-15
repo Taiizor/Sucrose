@@ -7632,6 +7632,7 @@ dependencies = [
  "sucrose-platform",
  "sucrose-store",
  "sucrose-sysinfo",
+ "sucrose-update",
  "sysinfo 0.40.4",
  "tracing",
  "tracing-subscriber",

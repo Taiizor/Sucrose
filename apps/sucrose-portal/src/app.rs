@@ -1116,6 +1116,10 @@ impl PortalApp {
                     tracing::trace!(?sizes, "the service sent the system sizes");
                     self.system.update(cx, |page, cx| page.on_sizes(sizes, cx));
                 }
+                // Where an update check is (SVC-03): the Update window of 05-81 draws it; nothing keeps it yet.
+                PortalEvent::UpdateState(view) => {
+                    tracing::debug!(stage = ?view.stage, failure = ?view.failure, "the service sent an update state");
+                }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {
                     tracing::debug!(

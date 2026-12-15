@@ -45,6 +45,7 @@ mod theme_ops;
 mod theme_preview;
 mod topology;
 mod tray_menu;
+mod update;
 
 use std::process::ExitCode;
 

@@ -29,6 +29,7 @@ sucrose-log = { workspace = true }
 sucrose-platform = { workspace = true }
 sucrose-store = { workspace = true }
 sucrose-sysinfo = { workspace = true }
+sucrose-update = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }
 zip = { workspace = true }

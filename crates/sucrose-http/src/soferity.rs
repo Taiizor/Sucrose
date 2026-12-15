@@ -178,6 +178,33 @@ pub fn post_online(
     send(client, base, "Online", guid, payload)
 }
 
+/// The payload of the Update post (legacy `UpdateTelemetryData`); the JSON names and their order are the legacy ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct UpdateTelemetry {
+    /// The version of this app, as the C# app writes it (at most 15 characters).
+    pub app_version: String,
+    /// How the check was started: a legacy `UpdateAutoType` name (at most 25 characters).
+    pub update_auto_type: String,
+}
+
+impl UpdateTelemetry {
+    /// Not written yet.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+/// Not written yet.
+pub fn post_update(
+    _client: &Client,
+    _base: &str,
+    _guid: &str,
+    _payload: &UpdateTelemetry,
+) -> Result<u16, DownloadPostError> {
+    Err(DownloadPostError::NotSent("todo"))
+}
+
 /// Sends one crash report to `<base>/v8/Exception/Throw/<guid>` and returns the status the server answered. `report` is the JSON text of
 /// the legacy `ThrowExceptionData` (`sucrose_core::crash_report::CrashReport`, which the caller has validated); an empty one and the
 /// all-zero GUID, which the server refuses, are never sent. The post is made once; what to do with the report after a refusal or a

@@ -28,8 +28,8 @@ use sucrose_http::{
     is_valid_user_agent,
     soferity::{
         DownloadPostError, DownloadTelemetry, OnlineTelemetry, ReportPayload, SearchTelemetry, UPLOAD_MAX_BYTES,
-        ZERO_GUID, check_report, check_upload, post_download, post_exception, post_online, post_report, post_search,
-        post_upload,
+        UpdateTelemetry, ZERO_GUID, check_report, check_upload, post_download, post_exception, post_online,
+        post_report, post_search, post_update, post_upload,
     },
 };
 
@@ -604,6 +604,120 @@ fn the_fake_server_refuses_an_online_post_like_the_controller() {
     assert_eq!(
         client
             .post_json_with_status(&url(ZERO_GUID), &body("{\"AppVersion\":\"1.0\",\"Time\":5}"), 1024)
+            .expect_err("zero guid"),
+        HttpError::Status(422)
+    );
+}
+
+fn update_payload(auto_type: &str) -> UpdateTelemetry {
+    UpdateTelemetry {
+        app_version: "26.11.22.1".to_owned(),
+        update_auto_type: auto_type.to_owned(),
+    }
+}
+
+#[test]
+fn update_post_reaches_the_fake_server_with_the_installation_id() {
+    let server = FakeServer::start_handler(fake_server::update_rules);
+    let client = client_for(&server);
+
+    let status = post_update(&client, &server.url(), GUID, &update_payload("Visible")).expect("the server accepts it");
+
+    assert_eq!(status, 200);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "one post, no retry");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, format!("/v8/Telemetry/Update/{GUID}"));
+    assert!(is_valid_user_agent(&request.headers["user-agent"]));
+    let text = String::from_utf8(request.body.clone()).expect("the body is text");
+    assert!(
+        text.find("\"AppVersion\":").expect("AppVersion") < text.find("\"UpdateAutoType\":").expect("UpdateAutoType"),
+        "the fields are in the legacy order: {text}"
+    );
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["AppVersion"], "26.11.22.1");
+    assert_eq!(value["UpdateAutoType"], "Visible");
+}
+
+#[test]
+fn update_fields_outside_the_controller_rules_are_not_sent() {
+    let server = FakeServer::start_handler(fake_server::update_rules);
+    let client = client_for(&server);
+    let with = |app_version: &str, auto_type: &str| UpdateTelemetry {
+        app_version: app_version.to_owned(),
+        update_auto_type: auto_type.to_owned(),
+    };
+
+    assert_eq!(with("", "Visible").validate(), Err("AppVersion"));
+    assert_eq!(with(&"x".repeat(16), "Visible").validate(), Err("AppVersion"));
+    assert_eq!(with("1.0", "").validate(), Err("UpdateAutoType"));
+    assert_eq!(with("1.0", &"x".repeat(26)).validate(), Err("UpdateAutoType"));
+    assert_eq!(with(&"x".repeat(15), &"y".repeat(25)).validate(), Ok(()));
+    for refused in [
+        with("", "Visible"),
+        with(&"x".repeat(16), "Visible"),
+        with("1.0", ""),
+        with("1.0", &"x".repeat(26)),
+    ] {
+        assert!(matches!(
+            post_update(&client, &server.url(), GUID, &refused),
+            Err(DownloadPostError::NotSent(_))
+        ));
+    }
+    assert_eq!(
+        post_update(&client, &server.url(), ZERO_GUID, &update_payload("Visible")),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert_eq!(
+        post_update(&client, &server.url(), "../../x", &update_payload("Visible")),
+        Err(DownloadPostError::NotSent("identity"))
+    );
+    assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn the_fake_server_refuses_an_update_post_like_the_controller() {
+    let server = FakeServer::start_handler(fake_server::update_rules);
+    let client = client_for(&server);
+    let url = |guid: &str| server.at(&format!("/v8/Telemetry/Update/{guid}"));
+    let body = |text: &str| text.as_bytes().to_vec();
+
+    assert_eq!(
+        client
+            .post_json_with_status(
+                &url(GUID),
+                &body("{\"AppVersion\":\"1.0\",\"UpdateAutoType\":\"SemiSilent\"}"),
+                1024
+            )
+            .expect("ok")
+            .0,
+        200
+    );
+    for refused in [
+        "{\"AppVersion\":\"\",\"UpdateAutoType\":\"Visible\"}",
+        "{\"AppVersion\":\"1234567890123456\",\"UpdateAutoType\":\"Visible\"}",
+        "{\"AppVersion\":\"1.0\",\"UpdateAutoType\":\"\"}",
+        "{\"AppVersion\":\"1.0\",\"UpdateAutoType\":\"12345678901234567890123456\"}",
+        "{\"AppVersion\":\"1.0\"}",
+        "{\"UpdateAutoType\":\"Visible\"}",
+        "not json",
+    ] {
+        assert_eq!(
+            client
+                .post_json_with_status(&url(GUID), &body(refused), 1024)
+                .expect_err(refused),
+            HttpError::Status(422),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        client
+            .post_json_with_status(
+                &url(ZERO_GUID),
+                &body("{\"AppVersion\":\"1.0\",\"UpdateAutoType\":\"Visible\"}"),
+                1024
+            )
             .expect_err("zero guid"),
         HttpError::Status(422)
     );
