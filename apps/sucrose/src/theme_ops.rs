@@ -3400,8 +3400,10 @@ mod tests {
     }
 
     /// A worker whose answers are collected; `shell` gives the OS thumbnail.
-    fn collecting_worker() -> (ThemeWorker, Arc<Mutex<Vec<PortalEvent>>>, Scratch) {
-        let scratch = Scratch::new("create-worker");
+    /// A worker whose answers the test collects. `name` names its own scratch folder: tests run in parallel in one
+    /// process, and a shared folder would be removed under another test by `Scratch::new` and `Drop`.
+    fn collecting_worker(name: &str) -> (ThemeWorker, Arc<Mutex<Vec<PortalEvent>>>, Scratch) {
+        let scratch = Scratch::new(name);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         let worker = ThemeWorker::new(
@@ -3491,7 +3493,7 @@ mod tests {
     fn theme_ops_cancel_after_done_does_nothing() {
         let scratch = Scratch::new("create-cancel-late");
         let library = scratch.path("Library");
-        let (worker, seen, _bin) = collecting_worker();
+        let (worker, seen, _bin) = collecting_worker("create-worker");
 
         // No create runs: the request is ignored and the next create is not stopped by it.
         worker.cancel_create();
@@ -3792,7 +3794,7 @@ mod tests {
 
     #[test]
     fn theme_ops_save_runs_on_the_worker_in_order_with_the_other_jobs() {
-        let (worker, seen, scratch) = collecting_worker();
+        let (worker, seen, scratch) = collecting_worker("save-worker");
         let library = scratch.path("Library");
         theme_to_edit(&library, "Queued", 5);
 
@@ -3985,7 +3987,7 @@ mod tests {
 
     #[test]
     fn theme_ops_export_runs_on_the_worker_in_order_with_the_other_jobs() {
-        let (worker, seen, scratch) = collecting_worker();
+        let (worker, seen, scratch) = collecting_worker("export-worker");
         let library = scratch.path("Library");
         theme_to_export(&library, "Queued");
         fs::create_dir_all(scratch.path("Out")).expect("the destination folder");
