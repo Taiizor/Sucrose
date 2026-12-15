@@ -41,6 +41,67 @@ struct Section {
     virtual_address: u32,
     span: u32,
     raw_offset: u32,
+    raw_size: u32,
+}
+
+/// The parts of the headers every reader here needs: the sections and where the data directories are.
+struct Headers {
+    sections: Vec<Section>,
+    /// The file offset of the first data directory.
+    directories: usize,
+    directory_count: usize,
+    /// The file offset of the optional header.
+    optional: usize,
+}
+
+impl Headers {
+    /// The RVA and size of data directory `index`; `(0, 0)` when the image has fewer directories.
+    fn directory(&self, bytes: &[u8], index: usize) -> Result<(u32, u32), String> {
+        if index >= self.directory_count {
+            return Ok((0, 0));
+        }
+        let at = self.directories + index * 8;
+        Ok((u32_at(bytes, at)?, u32_at(bytes, at + 4)?))
+    }
+}
+
+/// Reads the DOS, PE and section headers of a PE32 or PE32+ image.
+fn headers(bytes: &[u8]) -> Result<Headers, String> {
+    if bytes_at(bytes, 0, 2)? != b"MZ" {
+        return Err("not a PE file: no MZ header".to_owned());
+    }
+    let pe = u32_at(bytes, 0x3C)? as usize;
+    if bytes_at(bytes, pe, 4)? != b"PE\0\0" {
+        return Err("not a PE file: no PE signature".to_owned());
+    }
+    let section_count = usize::from(u16_at(bytes, pe + 6)?);
+    let optional_size = usize::from(u16_at(bytes, pe + 20)?);
+    let optional = pe + 24;
+    let directories = match u16_at(bytes, optional)? {
+        0x10B => optional + 96,
+        0x20B => optional + 112,
+        magic => return Err(format!("not a PE32 or PE32+ image (optional header magic {magic:#x})")),
+    };
+    let directory_count = u32_at(bytes, directories - 4)? as usize;
+    let table = optional + optional_size;
+    let mut sections = Vec::with_capacity(section_count);
+    for index in 0..section_count {
+        let at = table + index * 40;
+        let virtual_size = u32_at(bytes, at + 8)?;
+        let raw_size = u32_at(bytes, at + 16)?;
+        sections.push(Section {
+            virtual_address: u32_at(bytes, at + 12)?,
+            span: virtual_size.max(raw_size),
+            raw_offset: u32_at(bytes, at + 20)?,
+            raw_size,
+        });
+    }
+    Ok(Headers {
+        sections,
+        directories,
+        directory_count,
+        optional,
+    })
 }
 
 /// The file offset of the relative virtual address `rva`.
@@ -71,59 +132,26 @@ fn name_at(bytes: &[u8], offset: usize) -> Result<String, String> {
 /// # Errors
 /// A file that is not a PE image, or one that ends inside a structure the reader follows.
 pub fn imports(bytes: &[u8]) -> Result<Vec<String>, String> {
-    if bytes_at(bytes, 0, 2)? != b"MZ" {
-        return Err("not a PE file: no MZ header".to_owned());
-    }
-    let pe = u32_at(bytes, 0x3C)? as usize;
-    if bytes_at(bytes, pe, 4)? != b"PE\0\0" {
-        return Err("not a PE file: no PE signature".to_owned());
-    }
-    let section_count = usize::from(u16_at(bytes, pe + 6)?);
-    let optional_size = usize::from(u16_at(bytes, pe + 20)?);
-    let optional = pe + 24;
-    let directories = match u16_at(bytes, optional)? {
-        0x10B => optional + 96,
-        0x20B => optional + 112,
-        magic => return Err(format!("not a PE32 or PE32+ image (optional header magic {magic:#x})")),
-    };
-    let directory_count = u32_at(bytes, directories - 4)? as usize;
-    let directory = |index: usize| -> Result<(u32, u32), String> {
-        if index >= directory_count {
-            return Ok((0, 0));
-        }
-        let at = directories + index * 8;
-        Ok((u32_at(bytes, at)?, u32_at(bytes, at + 4)?))
-    };
-    let table = optional + optional_size;
-    let mut sections = Vec::with_capacity(section_count);
-    for index in 0..section_count {
-        let at = table + index * 40;
-        let virtual_size = u32_at(bytes, at + 8)?;
-        let raw_size = u32_at(bytes, at + 16)?;
-        sections.push(Section {
-            virtual_address: u32_at(bytes, at + 12)?,
-            span: virtual_size.max(raw_size),
-            raw_offset: u32_at(bytes, at + 20)?,
-        });
-    }
-
+    let header = headers(bytes)?;
+    let sections = &header.sections;
+    let directory = |index: usize| header.directory(bytes, index);
     let mut names = Vec::new();
     let (import_rva, _) = directory(1)?;
     if import_rva != 0 {
-        let mut at = rva_to_offset(&sections, import_rva)?;
+        let mut at = rva_to_offset(sections, import_rva)?;
         for _ in 0..MAX_DESCRIPTORS {
             let descriptor = bytes_at(bytes, at, 20)?;
             if descriptor.iter().all(|byte| *byte == 0) {
                 break;
             }
             let name_rva = u32_at(bytes, at + 12)?;
-            names.push(name_at(bytes, rva_to_offset(&sections, name_rva)?)?);
+            names.push(name_at(bytes, rva_to_offset(sections, name_rva)?)?);
             at += 20;
         }
     }
     let (delay_rva, _) = directory(13)?;
     if delay_rva != 0 {
-        let mut at = rva_to_offset(&sections, delay_rva)?;
+        let mut at = rva_to_offset(sections, delay_rva)?;
         for _ in 0..MAX_DESCRIPTORS {
             let descriptor = bytes_at(bytes, at, 32)?;
             if descriptor.iter().all(|byte| *byte == 0) {
@@ -133,11 +161,106 @@ pub fn imports(bytes: &[u8]) -> Result<Vec<String>, String> {
             if u32_at(bytes, at)? & 1 == 0 {
                 return Err("a delay-load descriptor with virtual addresses is not supported".to_owned());
             }
-            names.push(name_at(bytes, rva_to_offset(&sections, u32_at(bytes, at + 4)?)?)?);
+            names.push(name_at(bytes, rva_to_offset(sections, u32_at(bytes, at + 4)?)?)?);
             at += 32;
         }
     }
     Ok(names)
+}
+
+/// The machine type of a COFF header for an x86 image.
+pub const MACHINE_I386: u16 = 0x14C;
+/// The machine type of an x64 image.
+pub const MACHINE_AMD64: u16 = 0x8664;
+/// The machine type of an ARM64 image.
+pub const MACHINE_ARM64: u16 = 0xAA64;
+
+/// The machine type field of the COFF header: which processor the image is built for.
+///
+/// # Errors
+/// A file that is not a PE image, or one that ends inside its headers.
+pub fn machine(bytes: &[u8]) -> Result<u16, String> {
+    if bytes_at(bytes, 0, 2)? != b"MZ" {
+        return Err("not a PE file: no MZ header".to_owned());
+    }
+    let pe = u32_at(bytes, 0x3C)? as usize;
+    if bytes_at(bytes, pe, 4)? != b"PE\0\0" {
+        return Err("not a PE file: no PE signature".to_owned());
+    }
+    u16_at(bytes, pe + 4)
+}
+
+/// The name of a machine type as Sucrose writes architectures: `x64`, `x86` or `ARM64`; the hex value for another one.
+#[must_use]
+pub fn machine_name(machine: u16) -> String {
+    match machine {
+        MACHINE_AMD64 => "x64".to_owned(),
+        MACHINE_I386 => "x86".to_owned(),
+        MACHINE_ARM64 => "ARM64".to_owned(),
+        other => format!("machine {other:#x}"),
+    }
+}
+
+/// The bytes of the section that holds the resource directory (where the version information of an image lives), `None`
+/// for an image without resources.
+///
+/// # Errors
+/// A file that is not a PE image, or one whose resource directory is in no section or ends outside the file.
+pub fn resource_bytes(bytes: &[u8]) -> Result<Option<&[u8]>, String> {
+    let header = headers(bytes)?;
+    let (rva, _) = header.directory(bytes, 2)?;
+    if rva == 0 {
+        return Ok(None);
+    }
+    let section = header
+        .sections
+        .iter()
+        .find(|section| rva >= section.virtual_address && rva - section.virtual_address < section.span)
+        .ok_or_else(|| format!("the resource directory {rva:#x} is in no section"))?;
+    bytes_at(bytes, section.raw_offset as usize, section.raw_size as usize).map(Some)
+}
+
+/// `image` without its Authenticode signature: the certificate table cut off and its data directory and the checksum zeroed.
+/// An image without a certificate table is returned unchanged. A signing tool adds its table at the end of the file, so
+/// this gives back the image a payload can be appended to (the installer is signed after its payload is written).
+///
+/// # Errors
+/// A file that is not a PE image, or a certificate table that does not end the file.
+pub fn strip_signature(image: &[u8]) -> Result<Vec<u8>, String> {
+    let header = headers(image)?;
+    let entry = header.directories + 4 * 8;
+    if header.directory_count <= 4 {
+        return Ok(image.to_vec());
+    }
+    let (offset, size) = (u32_at(image, entry)? as usize, u32_at(image, entry + 4)? as usize);
+    if offset == 0 || size == 0 {
+        return Ok(image.to_vec());
+    }
+    if offset.checked_add(size) != Some(image.len()) {
+        return Err("the certificate table does not end the file".to_owned());
+    }
+    let mut stripped = image[..offset].to_vec();
+    stripped[entry..entry + 8].fill(0);
+    // The checksum field: zero means "not computed", which every user-mode loader accepts.
+    stripped[header.optional + 64..header.optional + 68].fill(0);
+    Ok(stripped)
+}
+
+/// Whether `name` is a library of the Visual C++ runtime (`VCRUNTIME140*.dll`, `MSVCP140*.dll`) that a PC without the
+/// redistributable does not have.
+fn is_vc_runtime(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".dll") && (name.starts_with("vcruntime140") || name.starts_with("msvcp140"))
+}
+
+/// Checks that no import is a Visual C++ runtime library (the setup is built with the static runtime so that the installer and
+/// the uninstaller start on a PC without it).
+///
+/// # Errors
+/// The imports that are runtime libraries, as written in the image.
+pub fn check_no_vc_runtime(imports: &[String]) -> Result<(), Vec<String>> {
+    let refused: Vec<String> = imports.iter().filter(|name| is_vc_runtime(name)).cloned().collect();
+    if refused.is_empty() { Ok(()) } else { Err(refused) }
 }
 
 /// The libraries of this machine's KnownDLLs list (lower case), read with `reg.exe query` from the 64-bit and the 32-bit key.
@@ -197,27 +320,34 @@ pub fn check_against(imports: &[String], known: &[String]) -> Result<(), Vec<Str
     if refused.is_empty() { Ok(()) } else { Err(refused) }
 }
 
-/// The task `check-imports <exe>...`: prints each executable's imported libraries and `ok`, or `not allowed: <name>` for each
-/// library outside the allow-list, and fails.
+/// The task `check-imports [--no-vc-runtime] <exe>...`: prints each executable's imported libraries and `ok`, or
+/// `not allowed: <name>` for each library outside the allow-list, and fails. With `--no-vc-runtime` the only rule is that no
+/// library of the Visual C++ runtime is imported (the setup, 05-92), which needs no registry and runs on every OS.
 pub fn run(args: &[String]) -> std::process::ExitCode {
     use std::process::ExitCode;
+    let no_vc_runtime = args.iter().any(|arg| arg == "--no-vc-runtime");
+    let args: Vec<String> = args.iter().filter(|arg| *arg != "--no-vc-runtime").cloned().collect();
     if args.is_empty() {
-        eprintln!("usage: cargo xtask check-imports <exe>...");
+        eprintln!("usage: cargo xtask check-imports [--no-vc-runtime] <exe>...");
         return ExitCode::FAILURE;
     }
-    if !cfg!(windows) {
+    if !no_vc_runtime && !cfg!(windows) {
         eprintln!("check-imports runs on Windows only: the KnownDLLs list is read from the registry");
         return ExitCode::FAILURE;
     }
-    let known = match known_dlls() {
-        Ok(known) => known,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
+    let known = if no_vc_runtime {
+        Vec::new()
+    } else {
+        match known_dlls() {
+            Ok(known) => known,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
         }
     };
     let mut failed = false;
-    for path in args {
+    for path in &args {
         println!("{path}");
         let names = match std::fs::read(path)
             .map_err(|error| format!("cannot read {path}: {error}"))
@@ -233,7 +363,12 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
         for name in &names {
             println!("  {name}");
         }
-        match check_against(&names, &known) {
+        let verdict = if no_vc_runtime {
+            check_no_vc_runtime(&names)
+        } else {
+            check_against(&names, &known)
+        };
+        match verdict {
             Ok(()) => println!("ok"),
             Err(refused) => {
                 for name in refused {
@@ -346,6 +481,90 @@ mod tests {
             "the table ends inside the file"
         );
         assert!(imports(&bytes[..0x50]).is_err(), "the headers end inside the file");
+    }
+
+    #[test]
+    fn the_machine_type_is_read() {
+        let mut bytes = image(true, &["KERNEL32.dll"]);
+        put_u16(&mut bytes, 0x44, MACHINE_AMD64);
+        assert_eq!(machine(&bytes), Ok(MACHINE_AMD64));
+        assert_eq!(machine_name(MACHINE_AMD64), "x64");
+        put_u16(&mut bytes, 0x44, MACHINE_I386);
+        assert_eq!(machine(&bytes).map(machine_name), Ok("x86".to_owned()));
+        put_u16(&mut bytes, 0x44, MACHINE_ARM64);
+        assert_eq!(machine(&bytes).map(machine_name), Ok("ARM64".to_owned()));
+        put_u16(&mut bytes, 0x44, 0x1c0);
+        assert_eq!(machine(&bytes).map(machine_name), Ok("machine 0x1c0".to_owned()));
+        assert!(machine(b"not a program at all, just text, longer than the header").is_err());
+        assert!(machine(&bytes[..0x40]).is_err(), "the PE signature is outside the file");
+    }
+
+    #[test]
+    fn no_vc_runtime_refuses_vcruntime_and_msvcp() {
+        assert_eq!(
+            check_no_vc_runtime(&strings(&["KERNEL32.dll", "ntdll.dll", "dwmapi.dll"])),
+            Ok(())
+        );
+        assert_eq!(
+            check_no_vc_runtime(&strings(&[
+                "KERNEL32.dll",
+                "VCRUNTIME140.dll",
+                "vcruntime140_1.DLL",
+                "MSVCP140.dll",
+                "msvcp140_2.dll",
+                "api-ms-win-crt-runtime-l1-1-0.dll",
+            ])),
+            Err(strings(&[
+                "VCRUNTIME140.dll",
+                "vcruntime140_1.DLL",
+                "MSVCP140.dll",
+                "msvcp140_2.dll"
+            ]))
+        );
+        // Only the runtime of Visual C++ 14: another library that merely starts alike is not one.
+        assert_eq!(check_no_vc_runtime(&strings(&["vcruntime.dll", "msvcrt.dll"])), Ok(()));
+        // The same check reads the names out of a real image.
+        let bytes = image(false, &["KERNEL32.dll", "VCRUNTIME140.dll"]);
+        let names = imports(&bytes).expect("imports");
+        assert_eq!(check_no_vc_runtime(&names), Err(strings(&["VCRUNTIME140.dll"])));
+    }
+
+    #[test]
+    fn the_signature_of_an_image_is_cut_off_and_an_unsigned_one_is_left_alone() {
+        let unsigned = image(true, &["KERNEL32.dll"]);
+        assert_eq!(strip_signature(&unsigned), Ok(unsigned.clone()));
+        let certificate_entry = 0x58 + 112 + 4 * 8;
+        let mut signed = unsigned.clone();
+        put_u32(&mut signed, 0x58 + 64, 0xDEAD_BEEF);
+        put_u32(
+            &mut signed,
+            certificate_entry,
+            u32::try_from(unsigned.len()).expect("small"),
+        );
+        put_u32(&mut signed, certificate_entry + 4, 16);
+        signed.extend_from_slice(&[0xAB; 16]);
+        let stripped = strip_signature(&signed).expect("strip");
+        assert_eq!(stripped.len(), unsigned.len());
+        assert_eq!(
+            stripped, unsigned,
+            "the checksum and the certificate entry are zero again"
+        );
+        // A table that does not end the file is not one this cuts blindly.
+        put_u32(&mut signed, certificate_entry + 4, 8);
+        assert!(strip_signature(&signed).is_err());
+        assert!(strip_signature(b"MZ").is_err());
+    }
+
+    #[test]
+    fn the_section_with_the_resources_is_found() {
+        let mut bytes = image(true, &["KERNEL32.dll"]);
+        assert_eq!(resource_bytes(&bytes), Ok(None));
+        put_u32(&mut bytes, 0x58 + 112 + 2 * 8, 0x1000);
+        put_u32(&mut bytes, 0x58 + 112 + 2 * 8 + 4, 16);
+        let section = resource_bytes(&bytes).expect("section").expect("resources");
+        assert_eq!(section, &bytes[0x400..]);
+        put_u32(&mut bytes, 0x58 + 112 + 2 * 8, 0x9000);
+        assert!(resource_bytes(&bytes).is_err(), "an address in no section");
     }
 
     #[test]

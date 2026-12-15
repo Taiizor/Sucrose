@@ -1,0 +1,34 @@
+Source code offer for the libmpv library shipped with Sucrose
+=========================================================
+
+Sucrose ships libmpv-2.dll, built by the shinchiro/mpv-winbuild-cmake recipe:
+
+  Recipe repository : https://github.com/shinchiro/mpv-winbuild-cmake
+  Release tag       : 20261111
+  Commit            : bcde6b93cc
+  mpv               : v0.42.0-38-gbcde6b93c (client API 2.6)
+
+The library is built with mpv's GPL option and FFmpeg's --enable-gpl, so it is licensed under the
+GNU General Public License, version 2 or later. The text of version 2 is in libmpv-GPL-2.0.txt in
+this folder. Sucrose itself is licensed under the GNU General Public License, version 3 only
+(Sucrose-GPL-3.0.txt).
+
+Where the corresponding source code is
+--------------------------------------
+The recipe above pins every component it builds (mpv, FFmpeg and the libraries they link) to the
+tags and commits listed in that commit of its repository, and downloads them from their upstream
+repositories:
+
+  mpv               : https://github.com/mpv-player/mpv
+  FFmpeg            : https://git.ffmpeg.org/ffmpeg.git (mirror: https://github.com/FFmpeg/FFmpeg)
+  Build recipe      : https://github.com/shinchiro/mpv-winbuild-cmake (the commit above)
+
+Building the same binary means checking out the recipe at the release tag and running its build.
+
+Written offer
+-------------
+If you received this program from Sucrose, you may also ask for a complete machine-readable copy of
+the corresponding source code of libmpv-2.dll. Send the request to the Sucrose project at
+https://github.com/Taiizor/Sucrose/issues, naming the package file you received. The source is
+provided for a charge no more than the cost of physically performing the distribution. This offer is
+valid for at least three years after the release you received.

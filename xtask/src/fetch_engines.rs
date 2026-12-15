@@ -320,7 +320,7 @@ fn host_arch() -> Option<&'static str> {
 }
 
 /// The Rust target triple whose build folder holds the executables of an architecture.
-fn triple(arch: &str) -> &'static str {
+pub(crate) fn triple(arch: &str) -> &'static str {
     match arch {
         "i686" => "i686-pc-windows-msvc",
         "aarch64" => "aarch64-pc-windows-msvc",
@@ -858,7 +858,7 @@ pub fn cef_fetched(target_dir: &Path) -> bool {
     host_arch().is_none_or(|arch| dist_fetched(target_dir, arch))
 }
 
-fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
+pub(crate) fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
     // The architectures the cef dependency is enabled for (crates/sucrose-engine-cef/Cargo.toml).
     if !matches!(arch, "i686" | "x86_64" | "aarch64") {
         return true;
@@ -867,6 +867,39 @@ fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
         pins.iter()
             .filter(|pin| pin.is_cef() && pin.arch == arch)
             .all(|pin| cef_dist_dir(pin, target_dir).join("archive.json").is_file())
+    })
+}
+
+/// Where `fetch-engines` keeps the files of one architecture, for the package (05-92): the libmpv DLL, the extracted CEF dist and
+/// the extracted libVLC dist (`libvlc.dll`, `libvlccore.dll`, `plugins/` and the `COPYING.txt` of its archive).
+pub(crate) struct EngineFolders {
+    pub libmpv_dll: PathBuf,
+    pub cef_dist: PathBuf,
+    pub vlc_dist: PathBuf,
+}
+
+/// The engine folders of `arch` (a manifest name: `x86_64`, `i686` or `aarch64`) below `target_dir`; nothing is read from disk.
+///
+/// # Errors
+/// An architecture the manifest pins no CEF for.
+pub(crate) fn engine_folders(arch: &str, target_dir: &Path) -> Result<EngineFolders, String> {
+    let pins = parse_manifest(MANIFEST)?;
+    let cef = pins
+        .iter()
+        .find(|pin| pin.is_cef() && pin.arch == arch)
+        .ok_or_else(|| format!("no CEF is pinned for {arch}"))?;
+    let libmpv = pins
+        .iter()
+        .find(|pin| pin.name == "libmpv" && pin.arch == arch)
+        .ok_or_else(|| format!("no libmpv is pinned for {arch}"))?;
+    let vlc = pins
+        .iter()
+        .find(|pin| pin.is_libvlc() && pin.arch == arch)
+        .ok_or_else(|| format!("no libVLC is pinned for {arch}"))?;
+    Ok(EngineFolders {
+        libmpv_dll: target_dir.join("engines").join(&libmpv.arch).join(libmpv.file()),
+        cef_dist: cef_dist_dir(cef, target_dir),
+        vlc_dist: vlc_cache_dir(vlc, target_dir).join("dist"),
     })
 }
 

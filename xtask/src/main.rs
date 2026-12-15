@@ -13,6 +13,7 @@ mod localize;
 mod lockscreen_spike;
 mod measure;
 mod media;
+mod package;
 mod pe_imports;
 mod synth_library;
 mod update_keys;
@@ -23,15 +24,17 @@ tasks:
   audio-probe    read the audio sessions of the Sucrose process tree: level, peak, audible (read-only; --label, --duration-ms, --interval-ms, --out)
   bindgen-mpv    regenerate the libmpv bindings from client.h (needs --features bindgen)
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
-  check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054)
+  check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054); --no-vc-runtime fails only on a Visual C++ runtime import (the setup)
   ci             run the checks CI runs: fmt, clippy, test (and check-imports on the elevated helper on Windows)
   fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --arch, --from, --print-sha256)
   lockscreen-spike  package: build the DESK-10 lock screen spike (exp/LockScreen) with the static C runtime and write target/lockscreen-spike/package (DLL, spike.exe, runbook, test PNG, SHA256SUMS.txt); installs nothing
   localize       convert the legacy XAML strings of the 25 languages to the rust-i18n YAML of the Portal and the service (--lang <XX>|all, --target portal|service, --check; --review-check, --review-mark <xx>, --review-clear <xx>)
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
+  package        build the release binaries of one Windows architecture and write its installer and .7z (--arch x86_64|i686|aarch64, --stage all|binaries|installer|archive, --binaries, --installer, --version <YY.M.D.R>, --print-version, --sign-dev, --out; D-06, D-14)
   synth-library  write a synthetic library and prepared settings for UI runs (--out, --count, --seed, --force, --web-fixtures, --select, --engine <Type>=<EngineType>, --set <Section>.<Key>=<JSON value>)
   update-keys    make the active and the backup update key pair in a folder outside the workspace and print the two public keys (--out <dir>, --embed writes them into sucrose-update's RELEASE_KEYS; D-12)
+  verify-package check an installer: trailer, payload files, machine types, version resources, signers (<installer>; the last line is package ok <file name>)
   update-sign    write the .sig file of a release (--release <YY.M.D.R>, --arch x64|x86|ARM64, <asset>...; the key file comes from SUCROSE_UPDATE_KEY, or --test-key uses the committed test key)
   update-verify  check a .sig file and its assets against the embedded release keys (<sig> <asset>...; --test-keys uses the committed test pair instead)
 ";
@@ -49,7 +52,9 @@ fn main() -> ExitCode {
         Some("lockscreen-spike") => lockscreen_spike::run(&args[2..]),
         Some("measure") => measure::run(&args[2..]),
         Some("media-fixtures") => media::run(&args[2..]),
+        Some("package") => package::run(&args[2..]),
         Some("synth-library") => synth_library::run(&args[2..]),
+        Some("verify-package") => package::run_verify(&args[2..]),
         Some("update-keys") => update_keys::run_keys(&args[2..]),
         Some("update-sign") => update_keys::run_sign(&args[2..]),
         Some("update-verify") => update_keys::run_verify(&args[2..]),
