@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-85-PLAN.md
-last_updated: "2026-12-15T05:45:23.856Z"
+stopped_at: Completed 05-86-PLAN.md
+last_updated: "2026-12-15T06:18:04.356Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 05 execution started
-state_head: 9457e4b98c67b26d6db4c63d8f74a61f52fe037a
+state_head: 23a36033b0364803726a5960e343806158c9dd04
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 269
-  completed_plans: 255
+  completed_plans: 256
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
-Plan: 86 of 99
+Plan: 87 of 99
 Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
 Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
 Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
@@ -311,6 +311,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P83 | 21 min | 2 tasks | 9 files |
 | Phase 05 P84 | 18 min | 2 tasks | 18 files |
 | Phase 05 P85 | 20 min | 2 tasks | 12 files |
+| Phase 05 P86 | 19 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -693,6 +694,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-81: the compact Update window takes only running states until it has asked for its check; Stop Download only sends StopUpdate and the window shows Stopped
 - [Phase 05]: 05-83: UpdateLimit accepts Kilobyte, Megabyte, Gigabyte or the stored unit, so a migrated Terabyte keeps its value editable
 - [Phase 05]: D-065: the Stay Awake override is carried over (sucrose.exe and msedgewebview2.exe, recorded under HKLM Software Sucrose PowerOverride, exact removal)
+- [Phase 05]: D-066: per-user install in LocalAppData\Sucrose\App with stage, verify and swap; package = setup stub + zip payload + files.json + trailer found before the Authenticode certificate table (05-86)
 
 ### Pending Todos
 
@@ -792,6 +794,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T05:44:50.897Z
-Stopped at: Completed 05-85-PLAN.md
+Last session: 2026-12-15T06:17:16.041Z
+Stopped at: Completed 05-86-PLAN.md
 Resume file: None
