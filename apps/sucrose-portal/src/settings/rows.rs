@@ -119,7 +119,7 @@ pub struct SettingRowSpec {
 /// ported or not in the table fails. The plan that lands the last row of a round moves `CURRENT_ROUND` to that round (and
 /// the pin in `setting_rows_only_the_rounds_up_to_the_current_one_are_required` with it); Round E's last row moves it to
 /// `RoundE`, and UI-04 is complete then.
-pub const CURRENT_ROUND: Owner = Owner::RoundD;
+pub const CURRENT_ROUND: Owner = Owner::RoundE;
 
 const fn row(page: Page, key: &'static str, owner: Owner, note: &'static str) -> SettingRowSpec {
     SettingRowSpec { page, key, owner, note }
