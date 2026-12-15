@@ -497,4 +497,14 @@ mod tests {
             Err(PlatformError::Failed { .. })
         ));
     }
+
+    #[test]
+    fn the_legacy_entries_are_the_csharp_names() {
+        use crate::autostart::{LEGACY_RUN_VALUE, LEGACY_SCHEDULER_TASK, RUN_VALUE_NAME, SCHEDULER_TASK};
+
+        assert_eq!(LEGACY_RUN_VALUE, "Sucrose");
+        assert_eq!(LEGACY_SCHEDULER_TASK, r"\Sucrose\Autorun for Sucrose");
+        assert_ne!(LEGACY_RUN_VALUE, RUN_VALUE_NAME, "Sucrose's own value is another one");
+        assert_ne!(LEGACY_SCHEDULER_TASK, SCHEDULER_TASK, "Sucrose's own task is another one");
+    }
 }

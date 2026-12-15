@@ -21,6 +21,8 @@ pub const SCHEDULER_TASK: &str = r"\Sucrose\Sucrose.Service";
 /// The task of the C# app (Scheduler startup of the classic app). Only looked up by the check for C# start entries;
 /// the task calls of this crate refuse it, like every name that is not Sucrose's own ([`scheduler_task_parts`]).
 pub const LEGACY_SCHEDULER_TASK: &str = r"\Sucrose\Autorun for Sucrose";
+/// The Run value of the C# app. Only the setup's migration reads it and removes it (05-85).
+pub const LEGACY_RUN_VALUE: &str = "";
 /// What a test puts after [`SCHEDULER_TASK`], followed by its process id, to get a task of its own next to the real one.
 const SCHEDULER_TEST_MARK: &str = ".Test-";
 /// The description Sucrose's task carries, the legacy one.

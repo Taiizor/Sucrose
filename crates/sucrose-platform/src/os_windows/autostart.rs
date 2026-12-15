@@ -282,6 +282,14 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
     }
 }
 
+/// What the query of the C# task says, from the exit code of the query (pure: no query is run here). Exit code 0 means the
+/// task exists, any other exit code that it does not; no exit code (the query did not start or gave no answer in
+/// time) is an error, never "absent".
+pub(crate) fn task_query_answer(exit: Option<i32>) -> Result<bool, PlatformError> {
+    let _ = exit;
+    Ok(true)
+}
+
 /// Placeholder until task 2 of 05-85.
 pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
     Err(PlatformError::Unsupported("installing"))
@@ -385,6 +393,14 @@ mod tests {
 
         assert!(result.is_err(), "an entry that is still active is not a success");
         assert!(!flag_called.get(), "the flag stays while the Run value is there");
+    }
+
+    #[test]
+    fn the_legacy_task_query_answer_is_present_absent_or_unknown() {
+        assert_eq!(task_query_answer(Some(0)), Ok(true));
+        assert_eq!(task_query_answer(Some(1)), Ok(false));
+        assert_eq!(task_query_answer(Some(-2_147_024_894)), Ok(false));
+        assert!(matches!(task_query_answer(None), Err(PlatformError::Failed { .. })));
     }
 
     #[test]
