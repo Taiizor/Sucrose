@@ -1,9 +1,9 @@
 ---
-status: complete
+status: partial
 phase: 05-m4-product-features
-source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md]
+source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-10T17:56:56.735Z
+updated: 2026-12-15T20:24:16.573Z
 ---
 
 ## Current Test
@@ -69,6 +69,31 @@ expected: In the same run, with ExceptionData on, the service sends the crash re
 result: pass
 evidence: "Same run and answer as test 9: crash report switch reporting=on 17:55:08.443Z, exception post status=200 17:55:09.914Z, crash report deleted reason=sent 17:55:09.914Z; Cache/Report empty afterwards; the maintainer found the Exception record (UserName '-', the crash-test panic) on the server."
 
+### 11. The compact Update window opens when no Portal window is open (05-99 finding 2, SVC-03)
+expected: In a fresh Windows Sandbox (target/sandbox/round-e/uat-11.wsb: the 05-99 payload read-only, a new output folder out-uat), step 7 installs the trial package 26.11.22.1 silently and serves 26.11.22.2 on 127.0.0.1:8787. After the maintainer closes the Portal window the start rule opened, "Check for Updates" in the tray opens a separate small "Sucrose Update" window (not the Portal) that shows the check, the found 26.11.22.2 and the download; the setup then shows its update page and Sucrose comes back as 26.11.22.2. The Service log has "update window started pid=" after "update check started kind=\"manual\"".
+result: issue
+reported: "ne yükleme sonrası portal açıldı ne de update penceresi. güncellemeleri denetle dediğimde sucrose kapandı" (= neither the Portal after the install nor the Update window opened; when I chose Check for Updates, Sucrose closed)
+severity: major
+evidence: "Logs copied from the Sandbox by the maintainer (target/sandbox/round-e/out-uat/now; times UTC). Service: start rule open_portal=true (no wallpaper) 20:05:28Z; 'started the Portal' 20:05:29Z, 20:06:56Z (tray Open) and 20:07:10Z (tray Settings), each 'the portal disconnected' about 6 s later; 20:07:31.990Z update check started kind=manual, 20:07:31.994Z update window started pid=2484 (no Portal open: the 05-82 path ran), download started, 20:07:37Z update verified role=Active, result=verified 26.11.22.2, 20:07:45Z update installer started args=--update, the service exited for it. Portal (all four starts, including UpdateWindow pid 2484): Using GPU Intel(R) UHD Graphics, ERROR 0x8007000E (not enough memory resources), Using GPU NVIDIA GeForce RTX 3050 Laptop GPU, Created device with Direct3D 11.1 feature level, then ERROR 'cannot open the Portal window error=Creating DirectX renderer' (the Update window: 'cannot open the Update window error=Creating DirectX renderer'). Setup: 20:07:45Z setup started args=--update window, the same GPU lines, 20:07:50Z ERROR 'cannot open the setup window error=Creating DirectX renderer'; nothing after it, no sucrose process came back (measure.csv). In the 05-99 run the Portal created its device on the Intel adapter. So in this Sandbox session no GPUI window could be drawn; the service side of the compact-window path ran as designed. Also seen: the tray menu logged 'tray menu updated' about every 250 ms during the download (test 14); only one manual check request this time (no 'already running' line). Second attempt at the maintainer's request ('Yeni Sandbox ile tekrar'; fresh Sandbox uat-11b.wsb, output out-uat2), reported 'Yine açılmadı' (= again nothing opened): the same result, start rule open_portal=true 20:21:25Z, Portal 6808 failed at 20:21:28Z, 20:22:34.740Z update check started kind=manual, 20:22:34.742Z update window started pid=7364, its window failed at 20:22:37Z ('cannot open the Update window error=Creating DirectX renderer'), 20:22:43Z installer started and the service exited, setup window failed at 20:22:45Z, Sucrose did not come back; every GPUI start again got 0x8007000E on the Intel adapter and failed to create the renderer on the NVIDIA adapter."
+
+### 12. The compact Update window's title bar matches the legacy Update window (05-81 finding)
+expected: The separate "Sucrose Update" window of test 11 shows only Minimize and Close in its title bar, like the legacy Update window (src/Update/Sucrose.Update/View/MainWindow.xaml: TitleBar ShowMaximize="False", ResizeMode="NoResize"); there is no Maximize button.
+result: blocked
+blocked_by: other
+reason: "Göremedim (= I could not see it), twice: no GPUI window could be drawn in either Sandbox session (test 11). Code reading: apps/sucrose-portal/src/dialogs/update.rs window_options sets is_resizable=false and is_minimizable=false, while the shared title bar draws its own window buttons (05-81 finding); the legacy window shows Minimize and Close. The eye check waits until a GPUI window can be drawn there (G-05-11b)."
+
+### 13. A silent install starts Sucrose under the legacy start rule (05-99 finding 3)
+expected: After a silent install (-s, also the classic updater's /s) the setup starts the service, as the legacy Sucrose.Bundle starts the Launcher after every install, silent or not (src/Bundle/Sucrose.Bundle/Main.xaml.cs:619); the Portal then opens only under the legacy start rule (no selected wallpaper, or the tray icon hidden). In the 05-99 Sandbox no wallpaper was selected, so the Portal opened.
+result: pass
+source: maintainer decision
+decision: "Eskisi gibi kalsın (Önerilen)" (= keep it as the legacy app does), AskUserQuestion on 2026-12-15 with the legacy reference above; no code change.
+
+### 14. An update download does not flood the Service log through the tray menu (05-99 finding 4)
+expected: While an update downloads, the tray's progress item follows the percent without the service writing an INFO "tray menu updated" line at every percent step; in the 05-99 S7 run the menu was rewritten and logged about every 250 ms, about 100 lines in the 25 s download.
+result: issue
+reported: "Düzeltilsin (Önerilen)" (= fix it): the maintainer's answer to finding 05-99/4 as it was put to them (the tray menu rewritten and an INFO 'tray menu updated' line logged about every 250 ms during the 25 s download, about 100 lines)
+severity: minor
+
 ## Notes
 
 - Maintainer answers to the gap planner's confirmations (2026-12-08): a word longer than a 260 px tooltip line is broken so the whole text stays visible ("Tamamı görünsün"; legacy WrapWithOverflow clipped it); a wrapped tooltip takes the direction of its own text, like the legacy card lines ("Metnin kendi yönü"; LibraryCard.xaml.cs:100-101, StoreCard.xaml.cs:505-506); the properties editor's control labels, which are drawn as plain theme text, go through own_direction in the same fix ("Ekle").
@@ -89,14 +114,19 @@ evidence: "Same run and answer as test 9: crash report switch reporting=on 17:55
 - Build: release of HEAD 42c46ad7 (code at f5b184ca), `cargo build --release -p sucrose -p sucrose-portal` exit 0, up to date, on 2026-12-10T17:45Z.
 - Not a test of this session: Rust CI on develop-rust is still red on ubuntu and macOS after the 42c46ad7 push (run 1b642cc7 contains e42e257c): `sucrose-config` tests/migrate.rs `a_file_that_is_empty_while_the_c_sharp_app_writes_it_is_retried` (left 100, right 12); for /gsd-debug or /gsd-quick before /gsd-ship.
 
+- Round E session (2026-12-15, `/gsd-verify-work 5`): scope chosen by the maintainer, "Kısa UAT (Önerilen)": the Round E requirements (SVC-03, SVC-04, SVC-06, TRAY-02, UI-04) are all Complete through 05-98 and 05-99; this session covers the user-visible open findings of their SUMMARYs: the compact Update window path that 05-99 could not run (tests 11 and 12, one Windows Sandbox run), the silent-install Portal start (test 13, decision) and the tray log during a download (test 14). The other human checkpoints of 05-76..05-99 (the coverage `present[]` entries) were run in the 05-98 and 05-99 maintainer runs, or are reviews the maintainer already answered (D-063, D-064, the Turkish strings), and are not tests of this session. 05-81, 05-82, 05-83, 05-86, 05-88 and 05-89 have no coverage block (legacy mode).
+- Machine findings, maintainer's choice "Sonra /gsd-quick (Önerilen)": not tests of this session, listed as open work in STATE.md for /gsd-quick (or /gsd-debug) before Round F planning: (a) a second manual update check request 8 ms after the first is refused with "update check already running" (05-98 finding e, 05-99 finding 5); (b) the ignored desktop tests started through TestService::start_migrated inherit the maintainer's own Update.Auto, so such a run can start a real automatic check and, with consent and TelemetryData on, a real Update post (05-82); (c) apps/sucrose-setup consent.rs tests write their scratch folder below the workspace target and fail on a read-only checkout (05-98 finding b).
+- Commit-claim reconciliation (Round E): 05-76..05-99 are all consistent (plan_head_before..plan_head_after equals the claimed commits, after is an ancestor of HEAD). verify:pre gate api-coverage passed (74 capabilities, 20 opt-out). Automated UI verification: no Playwright or browser MCP applies to the native GPUI windows; 0 auto-verified, every checkpoint manual.
+- Tests 11 and 12 ran twice in fresh Windows Sandbox sessions on the 05-99 payload (target/sandbox/round-e/uat-11.wsb and uat-11b.wsb, outputs out-uat and out-uat2; the 05-99 records in out/ are untouched). Logs were copied by the maintainer with one cmd line (Log, Setting, app-files, tasklist into C:\Out\now). In both sessions the service side of the 05-82 path ran ('update window started pid=' right after the manual check with no Portal open) and the update was downloaded and verified, but no GPUI window could be drawn (see test 11). In 05-99, earlier the same day, the Portal created its device on the Intel adapter in the Sandbox, so the adapter failure depends on the host's state; the missing fallback and the missing recovery are product findings (G-05-11a, G-05-11b).
+
 ## Summary
 
-total: 10
-passed: 8
-issues: 2
+total: 14
+passed: 9
+issues: 4
 pending: 0
 skipped: 0
-blocked: 0
+blocked: 1
 
 ## Gaps
 
@@ -168,3 +198,30 @@ blocked: 0
   missing:
     - "Expected behaviour matching legacy: no code change; record it in docs/GPUI.md (unless the maintainer wants a different look: fade/clip the end instead of the ellipsis, or two-line descriptions)"
   debug_session: .planning/debug/cjk-ellipsis-cuts-early.md
+
+- gap_id: G-05-14
+  truth: "While an update downloads, the tray's progress item follows the percent without the service writing an INFO 'tray menu updated' line at every percent step (05-99 S7: about every 250 ms, about 100 lines in a 25 s download)"
+  status: failed
+  reason: "User reported: Düzeltilsin (Önerilen) (= fix it), answering finding 05-99/4: the tray menu was rewritten and an INFO 'tray menu updated' line logged about every 250 ms during the 25 s update download"
+  severity: minor
+  test: 14
+  artifacts: []  # Filled by diagnosis
+  missing: []    # Filled by diagnosis
+
+- gap_id: G-05-11a
+  truth: "When the update installer cannot show its window or ends early, Sucrose does not stay closed: the installed Sucrose comes back (or the installer takes its silent path), as in the legacy app, where the installer itself stopped the old Sucrose only once it ran"
+  status: failed
+  reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi. güncellemeleri denetle dediğimde sucrose kapandı (= neither the Portal nor the Update window opened; when I chose Check for Updates, Sucrose closed). Log: the service exits right after 'update installer started args=--update'; the setup logs 'cannot open the setup window error=Creating DirectX renderer' and ends; no sucrose process afterwards. Maintainer decision on this finding: 'Düzeltilsin (Önerilen)' (= fix it)."
+  severity: major
+  test: 11
+  artifacts: []  # Filled by diagnosis
+  missing: []    # Filled by diagnosis
+
+- gap_id: G-05-11b
+  truth: "When the hardware DirectX renderer cannot be created on one adapter, the Portal, the compact Update window and the setup window still open (next adapter, finally Windows' software rasterizer WARP), as the legacy WPF windows fell back to software rendering; the log names the inner cause, not only 'Creating DirectX renderer'"
+  status: failed
+  reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi (= neither the Portal nor the Update window opened), in two fresh Windows Sandbox sessions: every GPUI start got 0x8007000E on the Intel adapter, created a Direct3D 11.1 device on the NVIDIA adapter and then failed with 'Creating DirectX renderer'. Maintainer decision on this finding: 'Yedek çizim + log (Önerilen)' (= fallback rendering plus the inner cause in the log; needs a change in the gpui-pre fork, D-059)."
+  severity: major
+  test: 11
+  artifacts: []  # Filled by diagnosis
+  missing: []    # Filled by diagnosis
