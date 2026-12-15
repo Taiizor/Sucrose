@@ -1071,7 +1071,7 @@ fn obtain_archive(pin: &Pin, from: Option<&Path>, archive: &Path) -> Result<(), 
 
 /// Downloads `url` through the shared client (validated TLS, https only, SEC-01, D-40); the cap is the pinned size and the
 /// SHA256 check after it stays the authority (T-02-01).
-fn download(url: &str, size: u64, dest: &Path) -> Result<(), String> {
+pub(crate) fn download(url: &str, size: u64, dest: &Path) -> Result<(), String> {
     println!("downloading {url} ({} MiB)", size >> 20);
     let client = sucrose_http::Client::new(None);
     client

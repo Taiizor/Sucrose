@@ -214,10 +214,6 @@ fn respond(root: &Path, request: &Request) -> Response {
 }
 
 /// The v8 release list of one release whose files the server holds: `browser_download_url` is `<base>/Release/<tag>/<name>`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Sandbox generator of the same plan writes the list with it")
-)]
 pub(crate) fn release_json(base: &str, tag: &str, files: &[(String, u64)]) -> String {
     let base = base.trim_end_matches('/');
     let assets: Vec<serde_json::Value> = files

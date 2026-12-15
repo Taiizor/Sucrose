@@ -289,6 +289,35 @@ pub fn trial_build_args(triple: &str) -> Vec<String> {
     .collect()
 }
 
+/// The installer, archive and signature file names of the x64 package of `version`: the Sandbox trial packages (05-93) are x64.
+pub fn package_names_of_trial(version: &str) -> (String, String, String) {
+    package_names(TARGETS[0], version)
+}
+
+/// Builds the update trial package of `version` for x64 into `out` (the files land in `<out>/x86_64`) and returns the installer and
+/// the archive. The service in it is the trial build; nothing is signed here, the trial's `.sig` comes from the test key.
+pub fn build_trial_package(version: &str, out: &Path) -> Result<(PathBuf, PathBuf), String> {
+    if !cfg!(windows) {
+        return Err("package runs on Windows only".to_owned());
+    }
+    let version = resolve_version(Some(version))?;
+    let options = Options {
+        target: TARGETS[0],
+        stage: Stage::All,
+        binaries: None,
+        installer: None,
+        version: Some(version.clone()),
+        print_version: false,
+        sign_dev: false,
+        trial_update: true,
+        out: out.to_path_buf(),
+    };
+    execute(&options, &version)?;
+    let (installer, archive, _) = package_names(options.target, &version);
+    let folder = out.join(options.target.arch);
+    Ok((folder.join(installer), folder.join(archive)))
+}
+
 /// The cargo arguments of the programs a trial package takes from the ordinary release build: the Portal and the elevated helper.
 /// The service comes from [`trial_build_args`].
 fn trial_companion_args(triple: &str) -> Vec<String> {

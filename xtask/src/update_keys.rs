@@ -99,6 +99,17 @@ fn keys_command(args: &[String], root: &Path) -> Outcome<String> {
     generate_keys(&out, root, embed)
 }
 
+/// Signs the assets of the Sandbox update trial with the committed test key (never a release key): the same as
+/// `update-sign --test-key --release <release> --arch x64 <asset>...`. The `.sig` file is written next to the first asset; its name is returned.
+pub(crate) fn sign_with_test_key(release: &str, assets: &[PathBuf]) -> Result<String, String> {
+    let mut args: Vec<String> = ["--test-key", "--release", release, "--arch", "x64"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    args.extend(assets.iter().map(|asset| asset.display().to_string()));
+    sign_command(&args, &workspace_root()).map(|name| name.trim().to_owned())
+}
+
 fn sign_command(args: &[String], root: &Path) -> Outcome<String> {
     let mut test_key = false;
     let mut release: Option<String> = None;
