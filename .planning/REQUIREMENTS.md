@@ -131,7 +131,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **UI-01**: The Portal has a window backdrop (Mica/Acrylic on Windows) and a background image with stretch and opacity on every OS
 - [x] **UI-02**: User can pick light or dark, or follow the OS theme
 - [x] **UI-03**: The Portal has header actions, search, a status bar (memory, quotes with copy) and command-line page arguments
-- [ ] **UI-04**: The settings pages General, Personal, Performance, Wallpaper, System and Other cover every key in `portal.md` §4
+- [x] **UI-04**: The settings pages General, Personal, Performance, Wallpaper, System and Other cover every key in `portal.md` §4
 - [x] **UI-05**: Help and About dialogs and the tray hint dialog exist; plain links (wiki, report an issue) stay (D-020)
 - [x] **UI-06**: The UI is available in the 25 existing languages, converted by `xtask`, with RTL for Arabic and Hebrew and a live language switch (D-015)
 - [x] **UI-07**: Browsing the library and store keeps memory bounded: thumbnails are decoded at card size, the cache is bounded, and images no longer shown are released from GPUI (`docs/GPUI.md`, prototype lesson). Measured as part of MEAS-02
@@ -151,7 +151,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [ ] **SVC-03**: Updates with Release/PreRelease channels, auto modes and the bandwidth limit; packages are signed and verified before install; Soferity only; the legacy limit-type bug is fixed (D-019, D-020)
 - [ ] **SVC-04**: Own installer and uninstaller signed with signtool; quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
 - [x] **SVC-05**: The crash dialog and crash reports respect the opt-out before anything is written (D-017)
-- [ ] **SVC-06**: Telemetry (online, analytic, search, download, update) keeps the legacy payload structure with per-OS identity inputs and the existing opt-outs (D-018, D-024)
+- [x] **SVC-06**: Telemetry (online, analytic, search, download, update) keeps the legacy payload structure with per-OS identity inputs and the existing opt-outs (D-018, D-024)
 - [x] **SVC-07**: Logs and a log bundle that excludes `Objectionable.json`
 - [x] **SVC-08**: User can back up, restore and reset settings, and clear the cache, store, library and logs
 
@@ -310,7 +310,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | UI-01 | Phase 3 | Complete |
 | UI-02 | Phase 3 | Complete |
 | UI-03 | Phase 3 | Complete |
-| UI-04 | Phase 5 | Pending |
+| UI-04 | Phase 5 | Complete |
 | UI-05 | Phase 3 | Complete |
 | UI-06 | Phase 5 | Complete |
 | UI-07 | Phase 3 | Complete |
@@ -324,7 +324,7 @@ Which phases cover which requirements. Filled during roadmap creation.
 | SVC-03 | Phase 5 | Pending |
 | SVC-04 | Phase 5 | Pending |
 | SVC-05 | Phase 5 | Complete |
-| SVC-06 | Phase 5 | Pending |
+| SVC-06 | Phase 5 | Complete |
 | SVC-07 | Phase 5 | Complete |
 | SVC-08 | Phase 5 | Complete |
 | FMT-01 | Phase 3 | Complete |
