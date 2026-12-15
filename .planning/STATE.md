@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-93-PLAN.md
-last_updated: "2026-12-15T10:54:15.863Z"
+stopped_at: Completed 05-94-PLAN.md
+last_updated: "2026-12-15T11:21:23.537Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 05 execution started
-state_head: a871ec5744c9f0a4a220816d41b48feb3ee17686
+state_head: 9219ac9a22d8c97569712ca775efc371c811124c
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 269
-  completed_plans: 263
+  completed_plans: 264
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
-Plan: 94 of 99
+Plan: 95 of 99
 Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
 Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
 Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
@@ -319,6 +319,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P91 | 16 min | 2 tasks | 14 files |
 | Phase 05 P92 | 29 min | 3 tasks | 13 files |
 | Phase 05 P93 | 48 min | 2 tasks | 9 files |
+| Phase 05 P94 | 17 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -711,6 +712,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-92: D-064 release signing through SignPath Foundation; one SignPath request per stage covers all three architectures (two approvals per release); the installer stage cuts the signature off the signed setup to get the unsigned stub
 - [Phase 05]: 05-93: Sandbox trial packages are cached in target/sandbox/trial-build and package --trial-update writes to target/package-trial, so a trial package never lands next to the real 26.11.22.1 package
 - [Phase 05]: 05-93: the C# trial package size is read from the live release list for the .exe asset (357,392,312 bytes); the 342,270,463 of the plan text is the .7z
+- [Phase 05]: 05-94: Portal.OtherAbout.CheckForUpdates reuses each language's legacy MenuUpdate text; .7z/.exe and four DA/DE setup texts listed under same-as-english
 
 ### Pending Todos
 
@@ -810,6 +812,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T10:53:55.098Z
-Stopped at: Completed 05-93-PLAN.md
+Last session: 2026-12-15T11:21:02.704Z
+Stopped at: Completed 05-94-PLAN.md
 Resume file: None
