@@ -42,6 +42,11 @@ embed-resource = { workspace = true }
 
 [features]
 crash-test = []
+# Verification only (SVC-03, D-08): the update module reads the release list and the packages from the local fixture server
+# `cargo xtask serve-update` (http://127.0.0.1:8787) and verifies the `.sig` file with the committed test key pair instead of the
+# release keys. Off by default; no CI job and no release build turns it on, `cargo xtask sandbox` builds it into target/update-trial
+# for the Windows Sandbox update trial only.
+update-trial = ["sucrose-update/test-keys", "sucrose-http/test-support"]
 
 # Verification only (SVC-02): the Discord module tests serve a pipe of their own on Windows; they never touch a real discord-ipc pipe.
 [dev-dependencies]

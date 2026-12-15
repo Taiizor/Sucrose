@@ -80,6 +80,12 @@ impl PublisherCheck for PlatformPublisher {
     }
 }
 
+/// The address the release list and the packages are read from: Soferity, or with the `update-trial` feature (verification only, built
+/// into `target/update-trial` for the Sandbox trial) the local fixture server of `cargo xtask serve-update`.
+pub const fn release_base() -> &'static str {
+    sucrose_store::SOFERITY
+}
+
 /// The keys the product trusts for an update signature: `keys::RELEASE_KEYS` in every build, whatever features the workspace enables
 /// (D-11, T-05-221). Only unit tests build a module with another set.
 pub fn trusted_keys() -> &'static [TrustedKey] {
@@ -272,11 +278,13 @@ impl UpdateSink for HttpUpdateSink {
 /// The real source: a read of the live release list (reads are allowed in every build).
 struct HttpReleaseSource {
     client: Client,
+    /// Where the list is read from: [`release_base`] in the product.
+    base: String,
 }
 
 impl ReleaseSource for HttpReleaseSource {
     fn fetch(&mut self) -> Result<Vec<u8>, HttpError> {
-        let url = format!("{}/v8/Kernel/Release", sucrose_store::SOFERITY);
+        let url = format!("{}/v8/Kernel/Release", self.base);
         self.client.get_bytes(&url, RELEASE_CAP)
     }
 }
@@ -303,11 +311,20 @@ impl UpdateDeps {
     /// The real sink and source of the product; `user_agent` is `General.UserAgent`. Only the service calls it.
     pub fn product(user_agent: &str) -> Self {
         let client = Client::new(Some(user_agent));
+        Self::http(release_base(), client, cache_dir().map(|dir| dir.join(BUNDLE_DIR)))
+    }
+
+    /// The real sink, source, publisher check and runner over `client`, reading the list from `base` into `bundle_root`, verified with
+    /// [`trusted_keys`]. [`UpdateDeps::product`] is its one caller in the service; the trial test calls it with a fixture server's address.
+    fn http(base: &str, client: Client, bundle_root: Option<PathBuf>) -> Self {
         Self {
             sink: Box::new(HttpUpdateSink { client: client.clone() }),
-            source: Box::new(HttpReleaseSource { client: client.clone() }),
+            source: Box::new(HttpReleaseSource {
+                client: client.clone(),
+                base: base.to_owned(),
+            }),
             client,
-            bundle_root: cache_dir().map(|dir| dir.join(BUNDLE_DIR)),
+            bundle_root,
             keys: trusted_keys(),
             publisher: Box::new(PlatformPublisher),
             runner: Box::new(DetachedRunner),
@@ -2153,6 +2170,121 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "update-trial")]
+    #[test]
+    fn the_update_trial_build_reads_the_local_server_and_the_test_keys() {
+        assert_eq!(release_base(), "http://127.0.0.1:8787");
+        assert!(
+            std::ptr::eq(trusted_keys(), test_keys()),
+            "the trial build verifies with the test keys"
+        );
+    }
+
+    #[cfg(not(feature = "update-trial"))]
+    #[test]
+    fn a_default_build_reads_soferity_and_the_release_keys() {
+        assert_eq!(release_base(), sucrose_store::SOFERITY);
+        assert!(std::ptr::eq(trusted_keys(), keys::RELEASE_KEYS));
+    }
+
+    #[cfg(not(feature = "update-trial"))]
+    #[test]
+    fn a_default_build_refuses_a_test_key_signature() {
+        use sucrose_update::{naming::Extension, signature::Arch};
+
+        let assets = vec![
+            SignedAsset {
+                name: installer(),
+                size: 10,
+                sha256: hex(b"installer"),
+            },
+            SignedAsset {
+                name: installer_name(ArchToken::X64, RELEASE, Extension::Compressed),
+                size: 20,
+                sha256: hex(b"archive"),
+            },
+        ];
+        let signed = sign(&test_seed(KeyRole::Active), RELEASE, Arch::X64, assets).to_json();
+
+        // The positive control: the same file verifies against the active public key of the fixture.
+        let own = [TrustedKey {
+            role: KeyRole::Active,
+            public: TEST_KEYS[0].public,
+        }];
+        assert!(verify::check_signature(signed.as_bytes(), &own, RELEASE, Arch::X64).is_ok());
+
+        let refused = verify::check_signature(signed.as_bytes(), trusted_keys(), RELEASE, Arch::X64);
+        assert!(
+            refused.is_err(),
+            "a test key signs nothing the product accepts: {refused:?}"
+        );
+    }
+
+    /// The serve-update layout (the release list at `/v8/Kernel/Release`, the files at `/Release/<tag>/<name>` with Range) on a
+    /// fixture server; the addresses in the list are built from the `Host` header of the request.
+    #[cfg(feature = "update-trial")]
+    #[test]
+    fn a_trial_check_against_serve_update_reaches_installing() {
+        let bytes = package(40_000);
+        let sig = signature_file(RELEASE, &bytes);
+        let served = bytes.clone();
+        let sig_name = signature_name(ArchToken::X64, RELEASE);
+        let server = FakeServer::start_handler(move |request| {
+            let Some(host) = request.headers.get("host") else {
+                return Route::status(400);
+            };
+            let files = format!("/Release/{TAG}/");
+            if request.path == "/v8/Kernel/Release" {
+                let base = format!("http://{host}{files}");
+                Route::ok(list_at(
+                    TAG,
+                    Some((
+                        &format!("{base}{}", installer()),
+                        &format!("{base}{sig_name}"),
+                        served.len(),
+                    )),
+                ))
+            } else if request.path == format!("{files}{}", installer()) {
+                Route::ranged(&served, request)
+            } else if request.path == format!("{files}{sig_name}") {
+                Route::ok(sig.clone())
+            } else {
+                Route::status(404)
+            }
+        });
+        let scratch = Scratch::new("update-trial-check");
+        let runner = RecordingRunner::default();
+        let mut deps = UpdateDeps::http(
+            &server.url(),
+            Client::for_test(&server.url()),
+            Some(scratch.0.join("Bundle")),
+        );
+        deps.runner = Box::new(runner.clone());
+        deps.publisher = Box::new(FakePublisher(Ok(None)));
+        deps.sink = Box::new(FakeSink {
+            log: Log::default(),
+            answer: Ok(200),
+        });
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+
+        assert!(module.start(CheckKind::Manual, snapshot(false), deps, report));
+        let seen = collect_all(&receiver);
+
+        let runs = runner.runs.lock().expect("runs").clone();
+        assert_eq!(runs.len(), 1, "the installer started once: {seen:?}");
+        assert_eq!(fs::read(&runs[0].0).expect("the package"), bytes);
+        let last_state = seen
+            .iter()
+            .rposition(|item| matches!(item, UpdateReport::State(_)))
+            .expect("a state");
+        assert!(
+            matches!(&seen[last_state], UpdateReport::State(view) if view.stage == UpdateStage::Installing),
+            "{seen:?}"
+        );
+    }
+
+    #[cfg(not(feature = "update-trial"))]
     #[test]
     fn the_product_module_verifies_with_the_release_keys_only() {
         assert!(std::ptr::eq(trusted_keys(), keys::RELEASE_KEYS));

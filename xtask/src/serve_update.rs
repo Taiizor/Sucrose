@@ -198,11 +198,23 @@ fn file_response(path: &Path, range: Option<&str>, content_type: &'static str) -
 }
 
 /// What the server answers to `request`.
-fn respond(_root: &Path, _request: &Request) -> Response {
-    Response::status(404)
+fn respond(root: &Path, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return Response::status(405);
+    }
+    let path = request.path.split('?').next().unwrap_or_default();
+    if path == RELEASE_LIST {
+        return file_response(&root.join(LIST_FILE), None, "application/json");
+    }
+    let prefix = format!("/{RELEASE_FILES}/");
+    match path.strip_prefix(prefix.as_str()).and_then(|rest| resolve(root, rest)) {
+        Some(file) => file_response(&file, request.range.as_deref(), "application/octet-stream"),
+        None => Response::status(404),
+    }
 }
 
 /// The v8 release list of one release whose files the server holds: `browser_download_url` is `<base>/Release/<tag>/<name>`.
+#[expect(dead_code, reason = "the Sandbox generator of the same plan writes the list with it")]
 pub(crate) fn release_json(base: &str, tag: &str, files: &[(String, u64)]) -> String {
     let base = base.trim_end_matches('/');
     let assets: Vec<serde_json::Value> = files
