@@ -13,7 +13,7 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use gpui_kit::*;
-use sucrose_core::settings::EngineType;
+use sucrose_core::settings::{EngineType, UpdateAutoType, UpdateChannelType, UpdateExtensionType};
 use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuntimeState, SettingChange};
 
 use super::{
@@ -66,6 +66,38 @@ pub const AGENT_MAX_CHARS: usize = 100;
 
 /// The shortest and the longest Discord refresh interval in seconds (legacy `DiscordRefreshDelay`).
 const DISCORD_DELAY: (u32, u32) = (60, 3600);
+
+/// The range of the Download Bandwidth Limit (`Update.LimitValue`); 0 means no limit.
+const UPDATE_LIMIT: (u32, u32) = (0, 99_999_999);
+
+/// The options of the Update Channel select: Default is the release channel, Developer the pre-release one.
+pub fn channel_choices() -> Vec<Choice<UpdateChannelType>> {
+    Vec::new()
+}
+
+/// The options of the Update Method select, each with the extension of its package after the legacy name.
+pub fn method_choices() -> Vec<Choice<UpdateExtensionType>> {
+    Vec::new()
+}
+
+/// The options of the "How the Check Will be Performed" select, in the legacy order.
+pub fn mode_choices() -> Vec<Choice<UpdateAutoType>> {
+    Vec::new()
+}
+
+/// The options of the bandwidth limit unit select: Kilobyte, Megabyte and Gigabyte per second, and the `stored` unit too when
+/// a legacy file holds another one, so the select shows what is stored until the user picks one of the three.
+pub fn limit_choices(stored: &str) -> Vec<Choice<String>> {
+    let _ = stored;
+    Vec::new()
+}
+
+/// Whether the "How the Check Will be Performed" select is disabled: while Automatic Update is off, and while the service is
+/// not reachable.
+pub fn mode_disabled(auto: bool, state: ControlState) -> bool {
+    let _ = (auto, state);
+    false
+}
 
 /// What the Internet Agent field shows for `value`, the `User-Agent` of Sucrose's own HTTP requests: a value of at most
 /// [`AGENT_MAX_CHARS`] characters as it is, a longer one cut to its first `AGENT_MAX_CHARS - 1` characters and an ellipsis
@@ -131,6 +163,16 @@ pub struct OtherPage {
     port: PortField,
     /// The Discord Refresh Interval field (60..=3600 seconds).
     discord_delay: NumberField,
+    /// The Update Channel select.
+    update_channel: ChoiceSelect<UpdateChannelType>,
+    /// The Update Method select.
+    update_method: ChoiceSelect<UpdateExtensionType>,
+    /// The Download Bandwidth Limit field (0..=99999999).
+    update_limit: NumberField,
+    /// The unit select of the Download Bandwidth Limit.
+    update_unit: ChoiceSelect<String>,
+    /// The "How the Check Will be Performed" select.
+    update_mode: ChoiceSelect<UpdateAutoType>,
     /// The read-only Internet Agent field.
     agent: Entity<InputState>,
     /// The read-only Installation ID field (D-43).
@@ -177,6 +219,11 @@ impl OtherPage {
         });
         let port = PortField::new(window, cx);
         let discord_delay = NumberField::new(DISCORD_DELAY.0, DISCORD_DELAY.1, window, cx);
+        let update_channel = choice_select(channel_choices(), None, window, cx);
+        let update_method = choice_select(method_choices(), None, window, cx);
+        let update_limit = NumberField::new(UPDATE_LIMIT.0, UPDATE_LIMIT.1, window, cx);
+        let update_unit = choice_select(limit_choices(""), None, window, cx);
+        let update_mode = choice_select(mode_choices(), None, window, cx);
         let agent = cx.new(|cx| InputState::new(window, cx));
         let installation_id = cx.new(|cx| InputState::new(window, cx));
         // Enter and leaving the field commit what was typed (UI-SPEC: not per keystroke).
@@ -203,6 +250,11 @@ impl OtherPage {
             chosen: None,
             port,
             discord_delay,
+            update_channel,
+            update_method,
+            update_limit,
+            update_unit,
+            update_mode,
             agent,
             installation_id,
             clipboard: system_clipboard(),
@@ -304,6 +356,12 @@ impl OtherPage {
             self.link
                 .send(PortalRequest::Change(SettingChange::DiscordDelay(delay)));
         }
+    }
+
+    /// Commits the Download Bandwidth Limit field: the clamped value is shown and sent with the stored unit when it differs from
+    /// the stored value; an empty field reverts.
+    fn commit_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = (window, cx);
     }
 
     /// The Debugging Port field, for the live switch test.
@@ -741,6 +799,7 @@ pub const KEYS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, WebViewLive};
+    use sucrose_core::settings::{UpdateAutoType, UpdateChannelType, UpdateExtensionType};
 
     use gpui_kit::component::{WindowExt as _, input::SelectAll};
     use gpui_kit::{Focusable as _, SharedString};
@@ -1311,5 +1370,340 @@ mod tests {
         page.update_in(window, |page, window, cx| page.replace_settings(&renewed, window, cx));
         assert_eq!(field.read_with(window, |state, _| state.value()).as_ref(), NEW_ID);
         assert_eq!(copied.borrow().len(), 1);
+    }
+
+    /// Settings with every Update control away from its legacy default, for the Update group tests.
+    fn update_settings() -> PortalSettings {
+        PortalSettings {
+            update_channel: UpdateChannelType::Release,
+            update_extension: UpdateExtensionType::Executable,
+            update_limit_value: 7,
+            update_limit_type: "Gigabyte".to_owned(),
+            update_auto: true,
+            update_auto_type: UpdateAutoType::SemiSilent,
+            ..settings()
+        }
+    }
+
+    /// Confirms `value` in `select` the way a click on its option does.
+    fn pick<T: Clone + PartialEq + 'static>(
+        window: &mut gpui_kit::VisualTestContext,
+        select: &super::ChoiceSelect<T>,
+        value: T,
+    ) {
+        use gpui_kit::component::select::SelectEvent;
+        select.update(window, |_, cx| cx.emit(SelectEvent::Confirm(Some(value))));
+        window.run_until_parked();
+    }
+
+    /// The value `select` shows.
+    fn shown<T: Clone + PartialEq + 'static>(
+        window: &mut gpui_kit::VisualTestContext,
+        select: &super::ChoiceSelect<T>,
+    ) -> Option<T> {
+        select.read_with(window, |state, _| state.selected_value().cloned())
+    }
+
+    /// The texts a select offers, as a listener hears them.
+    fn titles<T: Clone + PartialEq + 'static>(choices: &[super::Choice<T>]) -> Vec<String> {
+        use gpui_kit::component::select::SelectItem as _;
+        choices.iter().map(|choice| choice.title().to_string()).collect()
+    }
+
+    #[test]
+    fn other_update_options_read_as_the_legacy_texts() {
+        assert_eq!(titles(&super::channel_choices()), ["Default", "Developer"]);
+        assert_eq!(
+            titles(&super::method_choices()),
+            ["Compressed (.7z)", "Executable (.exe)"]
+        );
+        assert_eq!(
+            titles(&super::mode_choices()),
+            [
+                "Visible",
+                "Sometimes Visible",
+                "Update Invisible",
+                "Completely Invisible"
+            ]
+        );
+        assert_eq!(
+            titles(&super::limit_choices("Megabyte")),
+            ["Kilobyte per second", "Megabyte per second", "Gigabyte per second"]
+        );
+        // A legacy unit the Portal does not offer is listed after the three until the user picks one of them.
+        assert_eq!(
+            titles(&super::limit_choices("Terabyte")),
+            [
+                "Kilobyte per second",
+                "Megabyte per second",
+                "Gigabyte per second",
+                "Terabyte per second"
+            ]
+        );
+        assert!(super::mode_disabled(false, super::ControlState::Enabled));
+        assert!(!super::mode_disabled(true, super::ControlState::Enabled));
+        assert!(super::mode_disabled(true, super::ControlState::Disabled));
+        assert!(super::mode_disabled(true, super::ControlState::Loading));
+    }
+
+    #[gpui_kit::test]
+    fn other_update_group_draws_its_rows_in_the_legacy_order(cx: &mut gpui_kit::TestAppContext) {
+        let (_page, window, _queue, _copied) = data_page(cx, &update_settings(), true);
+        test_log::start();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let log = test_log::take();
+        let drawn = crate::settings::rows::drawn(&log);
+        let update = [
+            "Portal.OtherSettingPage.Channel",
+            "Portal.OtherSettingPage.Update",
+            "Portal.OtherSettingPage.Update.Limit",
+            "Portal.OtherSettingPage.Auto",
+            "Portal.OtherSettingPage.Auto.Update",
+        ];
+        let first = drawn
+            .iter()
+            .position(|key| *key == update[0])
+            .expect("the Update group is drawn");
+        assert_eq!(
+            drawn[first..first + 5],
+            update,
+            "in the legacy order, with nothing between"
+        );
+        let before = drawn.iter().position(|key| *key == "Portal.OtherSettingPage.Agent");
+        let after = drawn.iter().position(|key| *key == "Portal.OtherSettingPage.Developer");
+        assert!(before.is_some_and(|at| at < first), "after Priority: {drawn:?}");
+        assert!(after.is_some_and(|at| at > first + 4), "before Developer: {drawn:?}");
+        // The rows of Update Module and Update Server are not drawn (D-13, D-020).
+        for hidden in ["Portal.OtherSettingPage.Module", "Portal.OtherSettingPage.Server"] {
+            assert!(!drawn.contains(&hidden), "{hidden}");
+        }
+        // The footer label of the limit is the legacy text without its colon.
+        assert!(
+            log.iter()
+                .any(|(note, text)| note == crate::settings::row::SHOWN_NOTE && text == "Download Bandwidth Limit"),
+            "{log:?}"
+        );
+        for name in [
+            "update-channel",
+            "update-method",
+            "update-limit",
+            "update-unit",
+            "update-auto",
+            "update-mode",
+        ] {
+            assert!(window.debug_bounds(name).is_some(), "no {name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn other_update_channel_method_and_mode_send_their_changes(cx: &mut gpui_kit::TestAppContext) {
+        let (page, window, queue, _copied) = data_page(cx, &update_settings(), true);
+        let (channel, method, mode) = page.read_with(window, |page, _| {
+            (
+                page.update_channel.clone(),
+                page.update_method.clone(),
+                page.update_mode.clone(),
+            )
+        });
+        // The controls show what the service reported.
+        assert_eq!(shown(window, &channel), Some(UpdateChannelType::Release));
+        assert_eq!(shown(window, &method), Some(UpdateExtensionType::Executable));
+        assert_eq!(shown(window, &mode), Some(UpdateAutoType::SemiSilent));
+
+        pick(window, &channel, UpdateChannelType::PreRelease);
+        assert_eq!(
+            changes(&queue),
+            [SettingChange::UpdateChannel(UpdateChannelType::PreRelease)]
+        );
+        pick(window, &method, UpdateExtensionType::Compressed);
+        assert_eq!(
+            changes(&queue),
+            [SettingChange::UpdateExtension(UpdateExtensionType::Compressed)]
+        );
+        pick(window, &mode, UpdateAutoType::CompleteSilent);
+        assert_eq!(
+            changes(&queue),
+            [SettingChange::UpdateAutoType(UpdateAutoType::CompleteSilent)]
+        );
+        press(window, "update-auto");
+        assert_eq!(changes(&queue), [SettingChange::UpdateAuto(false)]);
+
+        // The page keeps showing what the service broadcast: a broadcast moves the controls, and a refusal (the same settings
+        // again) puts them back.
+        let changed = PortalSettings {
+            update_channel: UpdateChannelType::PreRelease,
+            update_auto: false,
+            update_auto_type: UpdateAutoType::Visible,
+            ..update_settings()
+        };
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(
+                &changed,
+                &SettingChange::UpdateChannel(UpdateChannelType::PreRelease),
+                window,
+                cx,
+            );
+        });
+        assert_eq!(shown(window, &channel), Some(UpdateChannelType::PreRelease));
+        assert_eq!(shown(window, &mode), Some(UpdateAutoType::Visible));
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(
+                &update_settings(),
+                &SettingChange::UpdateChannel(UpdateChannelType::PreRelease),
+                window,
+                cx,
+            );
+        });
+        assert_eq!(shown(window, &channel), Some(UpdateChannelType::Release));
+
+        // While the service is unreachable the switch sends nothing.
+        let (_page, window, queue, _copied) = data_page(cx, &update_settings(), false);
+        press(window, "update-auto");
+        assert!(changes(&queue).is_empty(), "a disabled switch sends nothing");
+    }
+
+    #[gpui_kit::test]
+    fn other_update_limit_unit_is_the_update_limit_type(cx: &mut gpui_kit::TestAppContext) {
+        // The legacy row read the unit from the download unit of the network rule; here the two differ and the row shows its own.
+        let mut stored = update_settings();
+        stored.performance.download_type = "Kilobyte".to_owned();
+        stored.performance.upload_type = "Kilobyte".to_owned();
+        let (page, window, queue, _copied) = data_page(cx, &stored, true);
+        let unit = page.read_with(window, |page, _| page.update_unit.clone());
+        assert_eq!(shown(window, &unit), Some("Gigabyte".to_owned()));
+        assert_eq!(
+            page.read_with(window, |page, cx| page.update_limit.state.read(cx).value())
+                .as_ref(),
+            "7"
+        );
+
+        // Picking a unit sends it with the value of the field.
+        pick(window, &unit, "Megabyte".to_owned());
+        assert_eq!(
+            changes(&queue),
+            [SettingChange::UpdateLimit {
+                value: 7,
+                unit: "Megabyte".to_owned()
+            }]
+        );
+
+        // The value is clamped to 0..=99999999 and sent with the stored unit, only when it differs from the stored one.
+        let commit = |window: &mut gpui_kit::VisualTestContext, text: &'static str| {
+            page.update_in(window, |page, window, cx| {
+                page.update_limit
+                    .state
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+                page.commit_limit(window, cx);
+            });
+        };
+        let limit = |value: u32, unit: &str| SettingChange::UpdateLimit {
+            value,
+            unit: unit.to_owned(),
+        };
+        commit(window, "99999999");
+        assert_eq!(changes(&queue), [limit(99_999_999, "Gigabyte")]);
+        commit(window, "0");
+        assert_eq!(changes(&queue), [limit(0, "Gigabyte")], "0 is no limit and is sent");
+        commit(window, "7");
+        assert!(changes(&queue).is_empty(), "the stored value is not sent again");
+        commit(window, "");
+        assert!(changes(&queue).is_empty(), "an empty field reverts");
+        assert_eq!(
+            page.read_with(window, |page, cx| page.update_limit.state.read(cx).value())
+                .as_ref(),
+            "7"
+        );
+
+        // A migrated unit the Portal does not offer is shown as stored, and the value can change in it.
+        let terabyte = PortalSettings {
+            update_limit_type: "Terabyte".to_owned(),
+            ..stored.clone()
+        };
+        page.update_in(window, |page, window, cx| page.replace_settings(&terabyte, window, cx));
+        assert_eq!(shown(window, &unit), Some("Terabyte".to_owned()));
+        commit(window, "5");
+        assert_eq!(changes(&queue), [limit(5, "Terabyte")]);
+        // Choosing one of the three replaces it, and once the service broadcast that the old one is no longer offered.
+        pick(window, &unit, "Kilobyte".to_owned());
+        assert_eq!(changes(&queue), [limit(7, "Kilobyte")]);
+        let kilobyte = PortalSettings {
+            update_limit_type: "Kilobyte".to_owned(),
+            ..stored.clone()
+        };
+        page.update_in(window, |page, window, cx| {
+            page.on_setting(&kilobyte, &limit(7, "Kilobyte"), window, cx);
+        });
+        assert_eq!(shown(window, &unit), Some("Kilobyte".to_owned()));
+
+        // While the service is unreachable the field sends nothing and shows the stored value again.
+        let (page, window, queue, _copied) = data_page(cx, &stored, false);
+        page.update_in(window, |page, window, cx| {
+            page.update_limit
+                .state
+                .update(cx, |state, cx| state.set_value("9", window, cx));
+            page.commit_limit(window, cx);
+        });
+        assert!(changes(&queue).is_empty());
+        assert_eq!(
+            page.read_with(window, |page, cx| page.update_limit.state.read(cx).value())
+                .as_ref(),
+            "7"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn rtl_other_update_group_mirrors(cx: &mut gpui_kit::TestAppContext) {
+        for (code, rtl) in [("EN", false), ("DE", false), ("AR", true), ("HE", true)] {
+            cx.update(gpui_kit::init);
+            cx.update(|cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            let (link, _queue) = ServiceLink::recording();
+            let (page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+            window.simulate_resize(gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(2400.)));
+            page.update_in(window, |page, window, cx| {
+                page.set_connected(true, cx);
+                page.load(&update_settings(), window, cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            fn bounds(
+                window: &mut gpui_kit::VisualTestContext,
+                code: &str,
+                name: &'static str,
+            ) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+                window.debug_bounds(name).unwrap_or_else(|| panic!("{code}: no {name}"))
+            }
+            // The selects of the rows sit at the end edge: the left half in a right-to-left layout.
+            for name in ["update-channel", "update-method", "update-mode"] {
+                let select = bounds(window, code, name);
+                assert_eq!(select.center().x < gpui_kit::px(500.), rtl, "{code}: {name} {select:?}");
+                assert!(
+                    select.left() >= gpui_kit::px(0.) && select.right() <= gpui_kit::px(1000.),
+                    "{code}: {name}"
+                );
+            }
+            // The number comes first and its unit follows it, from the start edge.
+            let (limit, unit) = (
+                bounds(window, code, "update-limit"),
+                bounds(window, code, "update-unit"),
+            );
+            if rtl {
+                assert!(
+                    unit.right() <= limit.left() + gpui_kit::px(0.5),
+                    "{code}: {limit:?} {unit:?}"
+                );
+            } else {
+                assert!(
+                    limit.right() <= unit.left() + gpui_kit::px(0.5),
+                    "{code}: {limit:?} {unit:?}"
+                );
+            }
+        }
     }
 }

@@ -566,6 +566,11 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::DiscordConnect(value) => settings.hook.discord_connect = *value,
         SettingChange::DiscordRefresh(value) => settings.hook.discord_refresh_connect = *value,
         SettingChange::DiscordDelay(value) => settings.hook.discord_refresh_delay = *value,
+        SettingChange::UpdateChannel(_)
+        | SettingChange::UpdateExtension(_)
+        | SettingChange::UpdateLimit { .. }
+        | SettingChange::UpdateAuto(_)
+        | SettingChange::UpdateAutoType(_) => {}
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,
@@ -711,6 +716,12 @@ fn view_of(settings: &Settings) -> PortalSettings {
         discord_refresh: settings.hook.discord_refresh_connect,
         discord_delay: settings.hook.discord_refresh_delay,
         update_time: settings.update.time.clone(),
+        update_channel: settings.update.channel_type,
+        update_extension: settings.update.extension_type,
+        update_limit_value: settings.update.limit_value,
+        update_limit_type: clip(&settings.update.limit_type),
+        update_auto: settings.update.auto,
+        update_auto_type: settings.update.auto_type,
     }
 }
 
@@ -1663,6 +1674,144 @@ mod tests {
         assert_eq!(json["Hook"]["DiscordConnect"], false);
         assert_eq!(json["Hook"]["DiscordRefreshConnect"], false);
         assert_eq!(json["Hook"]["DiscordRefreshDelay"], 3600);
+    }
+
+    /// The `Update` section of the settings file `host` wrote.
+    fn update_section(scratch: &Scratch) -> serde_json::Value {
+        let file = scratch.0.join(sucrose_config::store::SETTINGS_FILE);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).expect("the file exists")).expect("JSON");
+        json["Update"].clone()
+    }
+
+    #[test]
+    fn update_changes_are_stored_under_the_legacy_update_keys() {
+        use sucrose_core::settings::{UpdateAutoType, UpdateChannelType, UpdateExtensionType};
+
+        let scratch = Scratch::new("update-keys");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let shown = host.view();
+        assert_eq!(shown.update_channel, UpdateChannelType::Release);
+        assert_eq!(shown.update_extension, UpdateExtensionType::Executable);
+        assert_eq!(
+            (shown.update_limit_value, shown.update_limit_type.as_str()),
+            (500, "Megabyte")
+        );
+        assert!(shown.update_auto);
+        assert_eq!(shown.update_auto_type, UpdateAutoType::SemiSilent);
+
+        let changes = [
+            SettingChange::UpdateChannel(UpdateChannelType::PreRelease),
+            SettingChange::UpdateExtension(UpdateExtensionType::Compressed),
+            SettingChange::UpdateLimit {
+                value: 250,
+                unit: "Kilobyte".to_owned(),
+            },
+            SettingChange::UpdateAuto(false),
+            SettingChange::UpdateAutoType(UpdateAutoType::UpdateSilent),
+        ];
+        for change in changes {
+            assert_eq!(host.apply(change.clone()), Ok(change));
+        }
+        let shown = host.view();
+        assert_eq!(shown.update_channel, UpdateChannelType::PreRelease);
+        assert_eq!(shown.update_extension, UpdateExtensionType::Compressed);
+        assert_eq!(
+            (shown.update_limit_value, shown.update_limit_type.as_str()),
+            (250, "Kilobyte")
+        );
+        assert!(!shown.update_auto);
+        assert_eq!(shown.update_auto_type, UpdateAutoType::UpdateSilent);
+        let section = update_section(&scratch);
+        assert_eq!(section["ChannelType"], "PreRelease");
+        assert_eq!(section["ExtensionType"], "Compressed");
+        assert_eq!(section["LimitValue"], 250);
+        assert_eq!(section["LimitType"], "Kilobyte");
+        assert_eq!(section["Auto"], false);
+        assert_eq!(section["AutoType"], "UpdateSilent");
+        // Update Module and Update Server are not touched (D-13, D-020).
+        assert!(section.get("ModuleType").is_some() && section.get("ServerType").is_some());
+    }
+
+    #[test]
+    fn the_limit_value_is_clamped_and_the_unit_is_one_of_three() {
+        let scratch = Scratch::new("update-limit");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        let limit = |value: u32, unit: &str| SettingChange::UpdateLimit {
+            value,
+            unit: unit.to_owned(),
+        };
+
+        // 0 is no limit and stays 0; the top of the range is stored unchanged; one past it is clamped back.
+        for (sent, stored) in [
+            (0, 0),
+            (99_999_999, 99_999_999),
+            (100_000_000, 99_999_999),
+            (u32::MAX, 99_999_999),
+        ] {
+            assert_eq!(
+                host.apply(limit(sent, "Megabyte")),
+                Ok(limit(stored, "Megabyte")),
+                "{sent}"
+            );
+            assert_eq!(host.view().update_limit_value, stored, "{sent}");
+        }
+        assert_eq!(update_section(&scratch)["LimitValue"], 99_999_999);
+
+        // Kilobyte, Megabyte and Gigabyte are accepted.
+        for unit in ["Kilobyte", "Megabyte", "Gigabyte"] {
+            assert_eq!(host.apply(limit(7, unit)), Ok(limit(7, unit)));
+            assert_eq!(host.view().update_limit_type, unit);
+        }
+        // Any other unit from a Portal is refused, the stored one stays and nothing is written: the legacy ones the Portal
+        // does not offer, one that is no storage type at all, and one with the wrong case.
+        let before = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the file exists");
+        for unit in ["Bit", "Byte", "Terabyte", "Yottabyte", "Furlong", "", "megabyte"] {
+            assert!(host.apply(limit(1, unit)).is_err(), "{unit:?}");
+            assert_eq!(host.view().update_limit_type, "Gigabyte", "{unit:?}");
+            assert_eq!(host.view().update_limit_value, 7, "{unit:?}");
+        }
+        let after = fs::read(scratch.0.join(sucrose_config::store::SETTINGS_FILE)).expect("the file exists");
+        assert_eq!(before, after, "a refused unit writes nothing");
+    }
+
+    #[test]
+    fn a_migrated_terabyte_unit_is_kept_until_changed() {
+        use sucrose_core::settings::UpdateChannelType;
+
+        let scratch = Scratch::new("update-terabyte");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        host.update(|settings| {
+            settings.update.limit_type = "Terabyte".to_owned();
+            settings.update.limit_value = 3;
+        })
+        .expect("stored");
+        let limit = |value: u32, unit: &str| SettingChange::UpdateLimit {
+            value,
+            unit: unit.to_owned(),
+        };
+        assert_eq!(
+            (host.view().update_limit_value, host.view().update_limit_type),
+            (3, "Terabyte".to_owned()),
+            "the Portal is told what is stored"
+        );
+
+        // Other update changes leave the unit alone, and the value can change in the unit that is stored.
+        host.apply(SettingChange::UpdateChannel(UpdateChannelType::PreRelease))
+            .expect("stored");
+        host.apply(SettingChange::UpdateAuto(false)).expect("stored");
+        assert_eq!(host.view().update_limit_type, "Terabyte");
+        assert_eq!(host.apply(limit(9, "Terabyte")), Ok(limit(9, "Terabyte")));
+        assert_eq!(update_section(&scratch)["LimitType"], "Terabyte");
+
+        // Another unit the Portal does not offer is still refused, and picking one of the three replaces it for good.
+        assert!(host.apply(limit(9, "Petabyte")).is_err());
+        assert_eq!(host.view().update_limit_type, "Terabyte");
+        assert_eq!(host.apply(limit(9, "Gigabyte")), Ok(limit(9, "Gigabyte")));
+        assert!(
+            host.apply(limit(9, "Terabyte")).is_err(),
+            "the old unit is not stored any more"
+        );
+        assert_eq!(update_section(&scratch)["LimitType"], "Gigabyte");
     }
 
     #[test]

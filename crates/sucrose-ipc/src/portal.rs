@@ -18,6 +18,7 @@ use sucrose_core::{
     settings::{
         Backdrop, CycleMonitorType, DisplayScreenType, EngineType, FullScreenAction, FullScreenScope, InputModuleType,
         InputType, PauseKind, RuleCondition, ScreenArea, SortKind, SortMode, Stretch, ThemeMode, TransitionCycleType,
+        UpdateAutoType, UpdateChannelType, UpdateExtensionType,
     },
     theme::{LocalizedText, WallpaperType},
 };
@@ -1744,6 +1745,25 @@ pub enum SettingChange {
     /// Seconds between two refreshes (`Hook.DiscordRefreshDelay`), clamped to 60..=3600. Appended after
     /// [`SettingChange::DiscordRefresh`].
     DiscordDelay(u32),
+    /// Update Channel (`Update.ChannelType`; Round E, SVC-03): Default is `Release`, Developer is `PreRelease`. Appended after
+    /// [`SettingChange::DiscordDelay`].
+    UpdateChannel(UpdateChannelType),
+    /// Update Method (`Update.ExtensionType`): the package kind a download fetches. Appended after
+    /// [`SettingChange::UpdateChannel`].
+    UpdateExtension(UpdateExtensionType),
+    /// Download Bandwidth Limit (`Update.LimitValue` and `Update.LimitType`), sent together: `value` is clamped to
+    /// 0..=99999999 (0 means no limit) and `unit` is Kilobyte, Megabyte or Gigabyte, or the unit already stored (a larger unit
+    /// a legacy file holds is kept until the user picks one). Appended after [`SettingChange::UpdateExtension`].
+    UpdateLimit {
+        /// The limit per second in `unit`; 0 is no limit.
+        value: u32,
+        /// One of the [`STORAGE_UNITS`] names.
+        unit: String,
+    },
+    /// Automatic Update on or off (`Update.Auto`). Appended after [`SettingChange::UpdateLimit`].
+    UpdateAuto(bool),
+    /// How the Check Will be Performed (`Update.AutoType`). Appended after [`SettingChange::UpdateAuto`].
+    UpdateAutoType(UpdateAutoType),
 }
 
 /// The hosts the ping of the network rule can go to, as the legacy `PingType` keys.
@@ -2022,6 +2042,20 @@ pub struct PortalSettings {
     /// When updates were last checked, as the settings keep the text (`Update.Time`; Round E, SVC-03): the local date and time of
     /// the check, or [`LEGACY_MIN_TIME`] when none was made. Read-only: no `SettingChange` names it. Appended after `discord_delay`.
     pub update_time: String,
+    /// The release channel updates come from (`Update.ChannelType`; Round E, SVC-03). Appended after `update_time`.
+    pub update_channel: UpdateChannelType,
+    /// The package kind an update downloads (`Update.ExtensionType`). Appended after `update_channel`.
+    pub update_extension: UpdateExtensionType,
+    /// The download limit in `update_limit_type` units per second, 0..=99999999 (`Update.LimitValue`); 0 is no limit. Appended
+    /// after `update_extension`.
+    pub update_limit_value: u32,
+    /// The unit of the download limit as the legacy storage type name (`Update.LimitType`); a legacy file can hold a larger
+    /// unit than the Portal offers. Appended after `update_limit_value`.
+    pub update_limit_type: String,
+    /// Whether updates are checked automatically (`Update.Auto`). Appended after `update_limit_type`.
+    pub update_auto: bool,
+    /// How visible an automatic check is (`Update.AutoType`). Appended after `update_auto`.
+    pub update_auto_type: UpdateAutoType,
 }
 
 /// The `Update.Time` text of a settings file that never saw a check: the legacy minimum date and time.
@@ -2099,6 +2133,12 @@ impl Default for PortalSettings {
             discord_refresh: true,
             discord_delay: 60,
             update_time: LEGACY_MIN_TIME.to_owned(),
+            update_channel: UpdateChannelType::default(),
+            update_extension: UpdateExtensionType::default(),
+            update_limit_value: 500,
+            update_limit_type: "Megabyte".to_owned(),
+            update_auto: true,
+            update_auto_type: UpdateAutoType::default(),
         }
     }
 }
@@ -2180,6 +2220,11 @@ impl PortalSettings {
             SettingChange::DiscordConnect(value) => self.discord_connect = *value,
             SettingChange::DiscordRefresh(value) => self.discord_refresh = *value,
             SettingChange::DiscordDelay(value) => self.discord_delay = *value,
+            SettingChange::UpdateChannel(_)
+            | SettingChange::UpdateExtension(_)
+            | SettingChange::UpdateLimit { .. }
+            | SettingChange::UpdateAuto(_)
+            | SettingChange::UpdateAutoType(_) => {}
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)
@@ -4663,6 +4708,70 @@ mod tests {
                 discord_connect: false,
                 discord_refresh: false,
                 discord_delay: 3600,
+                ..PortalSettings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_update_setting_changes_round_trip() {
+        let changes = [
+            SettingChange::UpdateChannel(UpdateChannelType::PreRelease),
+            SettingChange::UpdateExtension(UpdateExtensionType::Compressed),
+            SettingChange::UpdateLimit {
+                value: 99_999_999,
+                unit: "Gigabyte".to_owned(),
+            },
+            SettingChange::UpdateAuto(false),
+            SettingChange::UpdateAutoType(UpdateAutoType::CompleteSilent),
+        ];
+        for change in &changes {
+            let request = PortalRequest::Change(change.clone());
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+            assert_eq!(request.kind(), "Change");
+            let event = PortalEvent::Changed(change.clone());
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+
+        // The view starts with the legacy defaults (the legacy page showed Default, Executable, 500 Megabyte, on and Sometimes
+        // Visible), and each change sets exactly its own fields.
+        let mut shown = PortalSettings::default();
+        assert_eq!(shown.update_channel, UpdateChannelType::Release);
+        assert_eq!(shown.update_extension, UpdateExtensionType::Executable);
+        assert_eq!(
+            (shown.update_limit_value, shown.update_limit_type.as_str()),
+            (500, "Megabyte")
+        );
+        assert!(shown.update_auto);
+        assert_eq!(shown.update_auto_type, UpdateAutoType::SemiSilent);
+        for change in &changes {
+            shown.apply(change);
+        }
+        assert_eq!(
+            shown,
+            PortalSettings {
+                update_channel: UpdateChannelType::PreRelease,
+                update_extension: UpdateExtensionType::Compressed,
+                update_limit_value: 99_999_999,
+                update_limit_type: "Gigabyte".to_owned(),
+                update_auto: false,
+                update_auto_type: UpdateAutoType::CompleteSilent,
+                ..PortalSettings::default()
+            }
+        );
+        // The limit changes value and unit together and leaves every other field alone.
+        let mut limit = PortalSettings::default();
+        limit.apply(&SettingChange::UpdateLimit {
+            value: 0,
+            unit: "Kilobyte".to_owned(),
+        });
+        assert_eq!(
+            limit,
+            PortalSettings {
+                update_limit_value: 0,
+                update_limit_type: "Kilobyte".to_owned(),
                 ..PortalSettings::default()
             }
         );
