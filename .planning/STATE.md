@@ -6,7 +6,7 @@ status: executing
 stopped_at: Completed 05-99-PLAN.md
 last_updated: "2026-12-15T19:33:31.519Z"
 last_activity: 2026-12-15
-last_activity_desc: Phase 05 execution started
+last_activity_desc: "Round E executed (05-76..05-99); Round F not planned yet"
 state_head: cb962a85afd8277da74c62e959f3355e6feafa6f
 progress:
   total_phases: 8
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 
 ## Current Position
 
-Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
+Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–E executed; Round F not planned yet)
 Plan: 99 of 99
-Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
-Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
-Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
+Status: Round E (packaging) executed: 05-76..05-99, one plan per wave on the main tree. Phase verification, code review and phase completion wait for Round F, the last round (05-CONTEXT D-01).
+Last activity: 2026-12-15 — Round E executed (`/gsd-execute-phase 5`). The 05-99 Windows Sandbox trials on the signed 05-98 packages marked SVC-03, SVC-04 and TRAY-02 Complete; the maintainer kept SVC-03 Complete although the separate Update window path was not run in the Sandbox. Orchestrator gate at df68b101: 4194 passed, 0 failed; build, clippy and fmt clean; machine state unchanged.
+Next step: `/gsd-verify-work 5` for the Round E findings (05-98 and 05-99 SUMMARYs, "Open findings for /gsd-verify-work"), then `/gsd-plan-phase 5` → Round F (DESK-10; D-055 S1 first). Before release-signing: the retention and deletion texts of the privacy policy (placeholders still in .github/PRIVACY_POLICY.md) and a release build that carries the K1 keys (the 05-98 packages were built from e15d907c with an empty RELEASE_KEYS). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`). The Round E commits since df31ef1b are not pushed yet (the maintainer pushes).
 
 Progress: [█████░░░░░] 50%
 
