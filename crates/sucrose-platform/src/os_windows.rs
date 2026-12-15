@@ -123,6 +123,7 @@ impl Platform for Current {
             shell_thumbnail: true,
             known_folders: true,
             save_dialog: true,
+            system_window_buttons: false,
         }
     }
 
@@ -757,6 +758,11 @@ mod tests {
     #[test]
     fn windows_reports_that_a_window_can_start_hidden() {
         assert!(Current.capabilities().hidden_window_start);
+    }
+
+    #[test]
+    fn windows_lets_the_app_draw_its_window_buttons() {
+        assert!(!Current.capabilities().system_window_buttons);
     }
 
     #[test]

@@ -358,6 +358,10 @@ pub struct Capabilities {
     /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows only until Phases 6 and 7
     /// add their own; where this is `false` the item does nothing and says so in the log, never faked (D-002).
     pub save_dialog: bool,
+    /// The OS draws the minimize, zoom and close buttons of a window whose title bar the app draws: the macOS traffic
+    /// lights. Where this is `true` a drawn title bar must not draw buttons of its own; where it is `false` (Windows and
+    /// Linux) the app draws them, as the compact Update window does (G-05-12).
+    pub system_window_buttons: bool,
 }
 
 /// A picture the OS shell made of a file ([`Platform::shell_thumbnail`]): straight (not premultiplied) RGBA, `width * height * 4`
@@ -1214,5 +1218,10 @@ mod tests {
     #[test]
     fn a_platform_that_says_nothing_cannot_start_a_window_hidden() {
         assert!(!super::Capabilities::default().hidden_window_start);
+    }
+
+    #[test]
+    fn a_platform_that_says_nothing_leaves_the_window_buttons_to_the_app() {
+        assert!(!super::Capabilities::default().system_window_buttons);
     }
 }

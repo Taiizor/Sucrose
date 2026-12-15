@@ -577,7 +577,7 @@ impl Render for UpdateDialog {
                     this.on_escape(window, cx);
                 }
             }))
-            .child(theme::title_bar().child(theme::title_text(tr("Update.WindowTitle"))))
+            .child(window_title_bar(&this))
             .child(
                 v_flex()
                     .flex_1()
@@ -590,6 +590,43 @@ impl Render for UpdateDialog {
             )
             .into_any_element()
     }
+}
+
+/// The title bar of the compact window: the title, then Minimize and Close, no Maximize (the window is not resizable), as the legacy
+/// Update window (MainWindow.xaml: ResizeMode NoResize, ShowMaximize False, ShowMinimize True; G-05-12). The component's own window
+/// controls are off. Where the OS draws the window buttons itself (`system_window_buttons`, the macOS traffic lights) none are
+/// drawn here. Close goes through [`UpdateDialog::close`], the path of the OS close, so a download in progress stops with it.
+/// In a right-to-left layout the buttons sit at the left edge with Close outermost: the row is reversed and the component's
+/// left padding, which keeps the end controls away from the edge on Linux, is dropped.
+fn window_title_bar(dialog: &Entity<UpdateDialog>) -> TitleBar {
+    let bar = theme::title_bar().window_controls(false);
+    let mut row = theme::row()
+        .w_full()
+        .h_full()
+        .items_center()
+        .child(theme::title_text(tr("Update.WindowTitle")));
+    if sucrose_platform::current().capabilities().system_window_buttons {
+        return bar.child(row);
+    }
+    let bar = if theme::direction().is_rtl() {
+        // The component's left padding would keep the buttons off the left edge on Linux.
+        bar.pl(px(0.)) // rtl: physical
+    } else {
+        bar
+    };
+    let dialog = dialog.clone();
+    row = row
+        .child(theme::title_button(
+            theme::TitleButton::Minimize,
+            "update-title-minimize",
+            |window, _| window.minimize_window(),
+        ))
+        .child(theme::title_button(
+            theme::TitleButton::Close,
+            "update-title-close",
+            move |window, cx| dialog.update(cx, |dialog, cx| dialog.close(window, cx)),
+        ));
+    bar.child(row)
 }
 
 /// The modal dialog that is open, if any; the Portal's event handler routes the service's states to it.
@@ -663,14 +700,15 @@ pub fn on_state(view: UpdateView, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The options of the compact window: 480 px wide, no minimize or maximize, centred, without focus when an automated check asks.
+/// The options of the compact window: 480 px wide, minimizable but neither resizable nor maximizable (Minimize and Close in its bar, as
+/// the legacy window: MainWindow.xaml 21 and 54-55), centred, without focus when an automated check asks.
 fn window_options(no_focus: bool, cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: None,
         is_resizable: false,
-        is_minimizable: false,
+        is_minimizable: true,
         focus: !no_focus,
         titlebar: Some(TitlebarOptions {
             title: Some(tr_plain("Update.WindowTitle").into()),
@@ -1184,6 +1222,79 @@ mod tests {
                 .debug_bounds(name)
                 .unwrap_or_else(|| panic!("{code}: the window has {name}"))
         })
+    }
+
+    /// The window buttons are drawn only where the OS does not draw them itself: the tests read the same capability as the bar.
+    fn app_draws_window_buttons() -> bool {
+        !sucrose_platform::current().capabilities().system_window_buttons
+    }
+
+    #[gpui_kit::test]
+    fn update_window_title_bar_draws_minimize_and_close_without_maximize(cx: &mut TestAppContext) {
+        let width = f32::from(px(WINDOW_WIDTH));
+        for code in ["EN", "AR"] {
+            let (_dialog, window, _requests) = drawn(code, initial_view(None), cx);
+            let minimize = window.debug_bounds("update-title-minimize");
+            let close = window.debug_bounds("update-title-close");
+            if !app_draws_window_buttons() {
+                assert!(
+                    minimize.is_none() && close.is_none(),
+                    "{code}: the OS draws the buttons"
+                );
+                continue;
+            }
+            let (minimize, close) = (
+                minimize.unwrap_or_else(|| panic!("{code}: Minimize is drawn")),
+                close.unwrap_or_else(|| panic!("{code}: Close is drawn")),
+            );
+            if code == "EN" {
+                assert!(minimize.right() <= close.left(), "English: Minimize is left of Close");
+                assert!(
+                    (f32::from(close.right()) - width).abs() < 0.5,
+                    "English: Close ends at the window's right edge, so no Maximize is to its right"
+                );
+            } else {
+                assert!(close.right() <= minimize.left(), "{code}: Close is left of Minimize");
+                assert!(
+                    f32::from(close.left()).abs() < 0.5,
+                    "{code}: Close starts at the window's left edge"
+                );
+            }
+            assert!(
+                window.debug_bounds("window-title").is_some(),
+                "{code}: the title is drawn"
+            );
+        }
+        i18n::test_log::set_locale("en");
+    }
+
+    #[gpui_kit::test]
+    fn update_window_title_close_stops_a_download_and_closes_the_window(cx: &mut TestAppContext) {
+        let (_dialog, window, requests) =
+            drawn("EN", view(UpdateStage::Downloading, Some("26.12.3.1"), 1, 10, None), cx);
+        if !app_draws_window_buttons() {
+            assert!(window.debug_bounds("update-title-close").is_none());
+            return;
+        }
+        assert_eq!(window.update(|_, cx| cx.windows().len()), 1);
+        let at = window
+            .debug_bounds("update-title-close")
+            .expect("Close is drawn")
+            .center();
+        window.simulate_click(at, Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(sent(&requests), [PortalRequest::StopUpdate]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 0, "the window is gone");
+    }
+
+    #[gpui_kit::test]
+    fn update_window_minimizes_but_does_not_resize(cx: &mut TestAppContext) {
+        let options = cx.update(|cx| super::window_options(false, cx));
+        assert!(options.is_minimizable, "Minimize works");
+        assert!(!options.is_resizable, "the window cannot be resized or maximized");
+        assert!(options.focus);
+        let quiet = cx.update(|cx| super::window_options(true, cx));
+        assert!(!quiet.focus);
     }
 
     #[gpui_kit::test]

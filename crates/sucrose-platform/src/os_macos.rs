@@ -22,6 +22,7 @@ impl Platform for Current {
         Capabilities {
             autostart: true,
             recycle_bin: true,
+            system_window_buttons: true,
             ..Capabilities::default()
         }
     }

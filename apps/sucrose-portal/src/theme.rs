@@ -7,7 +7,8 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar, h_flex, tooltip::Tooltip,
+    ActiveTheme as _, Icon, Sizable as _, TITLE_BAR_HEIGHT, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar,
+    h_flex, tooltip::Tooltip,
 };
 use gpui_kit::*;
 use sucrose_core::{
@@ -249,6 +250,91 @@ pub fn title_text(title: impl IntoElement) -> Div {
             .text_xs()
             .child(title),
     )
+}
+
+/// Which window button [`title_button`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleButton {
+    /// Minimize the window.
+    Minimize,
+    /// Close the window.
+    Close,
+}
+
+/// A window button drawn by the app inside a [`title_bar`] whose own window controls are off (`window_controls(false)`):
+/// as wide as the bar is high ([`TITLE_BAR_HEIGHT`], gpui-component's own constant), the small window icon, the theme's secondary
+/// colors on hover and press (the danger colors for Close), as gpui-component's own controls. `selector` is the debug selector
+/// the tests find it by; `on_click` is what the click does.
+///
+/// The left mouse down is stopped (`prevent_default` and `stop_propagation`, as gpui-component's Linux controls do) and the
+/// action runs on the click. On Windows the bar's Drag area is inserted before the areas of its children and the hit test
+/// answers the first area under the pointer, so over a child of the bar it answers `HTCAPTION`; gpui-pre-windows forwards that
+/// non-client mouse down to GPUI and starts the window move only when no listener stopped it. A gpui-component `Button`
+/// only prevents the default, so inside the bar it can start a window move instead of a click (docs/GPUI.md).
+pub fn title_button(
+    kind: TitleButton,
+    selector: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    TitleButtonView {
+        kind,
+        selector,
+        on_click: std::rc::Rc::new(on_click),
+    }
+}
+
+/// The element behind [`title_button`]; it reads the theme when it is drawn.
+#[derive(IntoElement)]
+struct TitleButtonView {
+    kind: TitleButton,
+    selector: &'static str,
+    on_click: ClickAction,
+}
+
+/// What a [`title_button`] does on a click.
+type ClickAction = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl RenderOnce for TitleButtonView {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme();
+        let (icon, hover_bg, active_bg, hover_fg) = match self.kind {
+            TitleButton::Minimize => (
+                IconName::WindowMinimize,
+                colors.secondary_hover,
+                colors.secondary_active,
+                colors.secondary_foreground,
+            ),
+            TitleButton::Close => (
+                IconName::WindowClose,
+                colors.danger,
+                colors.danger_active,
+                colors.danger_foreground,
+            ),
+        };
+        let selector = self.selector;
+        let on_click = self.on_click;
+        div()
+            .id(selector)
+            .debug_selector(move || selector.to_string())
+            .flex()
+            .w(TITLE_BAR_HEIGHT)
+            .h_full()
+            .flex_shrink_0()
+            .justify_center()
+            .items_center()
+            .text_color(colors.foreground)
+            .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+            .active(move |style| style.bg(active_bg).text_color(hover_fg))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx);
+            })
+            .child(Icon::new(icon).small())
+    }
 }
 
 /// Styling helpers by logical edge: `start` is the left edge in LTR and the right edge in RTL, `end` the opposite. They read
