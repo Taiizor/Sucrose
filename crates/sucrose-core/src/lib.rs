@@ -33,5 +33,10 @@ pub const APP_NAME: &str = "Sucrose";
 /// Product name shown to users.
 pub const APP_LONG_NAME: &str = "Sucrose Wallpaper Engine";
 
-/// Version of the running build.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version of the running build: the four-part `SUCROSE_BUILD_VERSION` a packaging build sets (05-91; the build script of each
+/// binary refuses a malformed one), else the workspace version. `option_env!` is tracked by cargo, so changing the variable
+/// rebuilds this crate and everything that depends on it.
+pub const VERSION: &str = match option_env!("SUCROSE_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};

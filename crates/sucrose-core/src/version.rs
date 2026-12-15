@@ -88,21 +88,38 @@ impl LegacyVersion {
 impl LegacyVersion {
     /// Parses a build-time version override: exactly four numeric components `a.b.c.d`, each a plain number of at
     /// most 65535 (the Windows file version limit), so the C# updater reads the same four numbers (Versionly.Clear).
-    pub fn from_four_parts(_text: &str) -> Result<Self, VersionError> {
-        Err(VersionError::ComponentCount)
+    pub fn from_four_parts(text: &str) -> Result<Self, VersionError> {
+        let parts: Vec<&str> = text.split('.').collect();
+        if parts.len() != 4 {
+            return Err(VersionError::ComponentCount);
+        }
+        let mut components = [0; 4];
+        for (slot, part) in components.iter_mut().zip(parts) {
+            let plain = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+            if !plain || (part.len() > 1 && part.starts_with('0')) {
+                return Err(VersionError::Component);
+            }
+            *slot = part
+                .parse::<u16>()
+                .map(i32::from)
+                .map_err(|_| VersionError::Component)?;
+        }
+        let [major, minor, build, revision] = components;
+        Ok(Self::new(major, minor, build, revision))
     }
 
     /// Reads the version text of a build: the Cargo form `major.minor.patch[+revision]` or the four-part override.
     pub fn from_build(text: &str) -> Result<Self, VersionError> {
-        Self::from_cargo(text)
+        Self::from_cargo(text).or_else(|_| Self::from_four_parts(text))
     }
 }
 
-/// The version of this build as the C# app would write it (D-029): the workspace version mapped onto four components.
+/// The version of this build as the C# app would write it (D-029): the workspace version, or the four-part
+/// `SUCROSE_BUILD_VERSION` of a packaging build, mapped onto four components.
 /// A version that cannot be mapped is the lowest one, so every theme with a newer `AppVersion` is refused loudly rather
 /// than accepted by accident; a unit test pins that the real one maps.
 pub fn app_version() -> LegacyVersion {
-    LegacyVersion::from_cargo(crate::VERSION).unwrap_or_default()
+    LegacyVersion::from_build(crate::VERSION).unwrap_or_default()
 }
 
 /// The original text: only the components that exist, so `parse(text)` prints back as `text`.

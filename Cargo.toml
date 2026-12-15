@@ -43,6 +43,8 @@ bzip2 = "0.6.1"
 cef = { version = "=156.7.0", default-features = false }
 crossbeam-channel = "0.5.17"
 dirs = "6"
+# Build dependency of the four binaries (05-91): compiles the VERSIONINFO resource and icon that SignPath enforces (D-14). Already in Cargo.lock through gpui-pre (3.0.12), so no new package.
+embed-resource = "3.0.12"
 # D-056: 0.13 pins gpui-pre / gpui-pre-windows 0.3.16, which carry Zed #67281 (right-to-left glyph order in DirectWrite runs) and #67847 (native window teardown order). 0.12 is skipped: its gpui-pre 0.3.15 predates both.
 gpui-kit = "=0.13.0"
 # Test builds of the Portal only: GPUI test context and Window::has_image_atlas_entry. The same crate gpui-kit builds on, kept in lockstep with the gpui-pre version gpui-kit 0.13 pins (one gpui-pre in Cargo.lock), so only its test-support dependencies are new.

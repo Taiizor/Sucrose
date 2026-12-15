@@ -7612,6 +7612,7 @@ version = "26.11.22+1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "embed-resource",
  "image",
  "interprocess",
  "rust-i18n",
