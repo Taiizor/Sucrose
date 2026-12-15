@@ -30,6 +30,7 @@ mod notices;
 mod os_wallpaper;
 mod placement;
 mod portal_link;
+mod power_override;
 mod privacy;
 mod render;
 mod service;

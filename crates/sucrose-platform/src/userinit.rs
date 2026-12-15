@@ -34,6 +34,10 @@ pub enum ElevatedVerb {
     UserinitAdd,
     /// Removes Sucrose's own path from the Userinit value.
     UserinitRemove,
+    /// Writes and records the power override of the web engines' processes (Stay Awake off, [`crate::power_override`]).
+    PowerOverrideAdd,
+    /// Removes the power overrides Sucrose recorded (Stay Awake on, [`crate::power_override`]).
+    PowerOverrideRemove,
 }
 
 impl ElevatedVerb {
@@ -43,15 +47,22 @@ impl ElevatedVerb {
         match self {
             Self::UserinitAdd => "userinit-add",
             Self::UserinitRemove => "userinit-remove",
+            Self::PowerOverrideAdd => "power-override-add",
+            Self::PowerOverrideRemove => "power-override-remove",
         }
     }
 
     /// The verb an argument names; nothing else is a verb, so a path or any other text is refused.
     #[must_use]
     pub fn parse(arg: &str) -> Option<Self> {
-        [Self::UserinitAdd, Self::UserinitRemove]
-            .into_iter()
-            .find(|verb| verb.as_arg() == arg)
+        [
+            Self::UserinitAdd,
+            Self::UserinitRemove,
+            Self::PowerOverrideAdd,
+            Self::PowerOverrideRemove,
+        ]
+        .into_iter()
+        .find(|verb| verb.as_arg() == arg)
     }
 }
 
@@ -313,10 +324,13 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
     let Some(ours) = exe.to_str() else {
         return EXIT_REFUSED;
     };
-    let outcome = apply_with(store, |current| match verb {
-        ElevatedVerb::UserinitAdd => add_token(current, ours),
-        ElevatedVerb::UserinitRemove => Ok(remove_tokens(current, ours)),
-    });
+    // The power overrides are not the Userinit value's work ([`crate::power_override`]): such a verb never reaches the store.
+    let transform: fn(&str, &str) -> Result<String, UserinitError> = match verb {
+        ElevatedVerb::UserinitAdd => add_token,
+        ElevatedVerb::UserinitRemove => |current, ours| Ok(remove_tokens(current, ours)),
+        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove => return EXIT_REFUSED,
+    };
+    let outcome = apply_with(store, |current| transform(current, ours));
     match outcome {
         Ok(_) => EXIT_DONE,
         Err(UserinitError::NoUserinit | UserinitError::NotPlainString | UserinitError::BadPath) => EXIT_REFUSED,
@@ -541,7 +555,12 @@ mod tests {
     fn userinit_a_process_that_is_not_elevated_touches_nothing() {
         let mut store = Memory::new(DEFAULT);
 
-        for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+        for verb in [
+            ElevatedVerb::UserinitAdd,
+            ElevatedVerb::UserinitRemove,
+            ElevatedVerb::PowerOverrideAdd,
+            ElevatedVerb::PowerOverrideRemove,
+        ] {
             assert_eq!(
                 run_verb_with(verb, false, Path::new(OURS), &mut store),
                 EXIT_NOT_ELEVATED
@@ -549,6 +568,18 @@ mod tests {
         }
 
         assert!(store.calls.is_empty(), "not even a read: {:?}", store.calls);
+    }
+
+    #[test]
+    fn userinit_a_power_verb_never_reaches_the_userinit_value() {
+        let mut store = Memory::new(DEFAULT);
+
+        for verb in [ElevatedVerb::PowerOverrideAdd, ElevatedVerb::PowerOverrideRemove] {
+            assert_eq!(run_verb_with(verb, true, Path::new(OURS), &mut store), EXIT_REFUSED);
+        }
+
+        assert!(store.calls.is_empty(), "not even a read: {:?}", store.calls);
+        assert_eq!(store.value, DEFAULT);
     }
 
     #[test]
@@ -805,7 +836,28 @@ mod tests {
         ] {
             assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
         }
-        for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+        assert_eq!(
+            ElevatedVerb::parse("power-override-add"),
+            Some(ElevatedVerb::PowerOverrideAdd)
+        );
+        assert_eq!(
+            ElevatedVerb::parse("power-override-remove"),
+            Some(ElevatedVerb::PowerOverrideRemove)
+        );
+        for other in [
+            "power-override-add ",
+            "POWER-OVERRIDE-ADD",
+            "power-override-add=sucrose.exe",
+            "power-override",
+        ] {
+            assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
+        }
+        for verb in [
+            ElevatedVerb::UserinitAdd,
+            ElevatedVerb::UserinitRemove,
+            ElevatedVerb::PowerOverrideAdd,
+            ElevatedVerb::PowerOverrideRemove,
+        ] {
             assert_eq!(ElevatedVerb::parse(verb.as_arg()), Some(verb));
         }
     }

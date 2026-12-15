@@ -40,6 +40,7 @@ pub mod icon;
 pub mod input;
 pub mod layout;
 mod local_time;
+pub mod power_override;
 pub mod userinit;
 
 pub use app::{AppWindow, AppWindowError};

@@ -50,7 +50,18 @@ mod tests {
             parse_args(&args(&["--elevated", "userinit-remove"])),
             Some(ElevatedVerb::UserinitRemove)
         );
+        assert_eq!(
+            parse_args(&args(&["--elevated", "power-override-add"])),
+            Some(ElevatedVerb::PowerOverrideAdd)
+        );
+        assert_eq!(
+            parse_args(&args(&["--elevated", "power-override-remove"])),
+            Some(ElevatedVerb::PowerOverrideRemove)
+        );
         for bad in [
+            &["--elevated", "power-override-add", "sucrose.exe"][..],
+            &["--elevated", "power-override-add=sucrose.exe"],
+            &["--elevated", "power-override"],
             &[][..],
             &["--elevated"],
             &[r"C:\x"],

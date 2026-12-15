@@ -156,7 +156,12 @@ fn priority_startup_is_unsupported_where_there_is_no_userinit_value() {
     let exe = std::env::current_exe().expect("the test executable");
 
     // No elevated step exists here: asking for one is an error, never a prompt and never a pretended success.
-    for verb in [ElevatedVerb::UserinitAdd, ElevatedVerb::UserinitRemove] {
+    for verb in [
+        ElevatedVerb::UserinitAdd,
+        ElevatedVerb::UserinitRemove,
+        ElevatedVerb::PowerOverrideAdd,
+        ElevatedVerb::PowerOverrideRemove,
+    ] {
         assert!(platform.run_elevated(verb).is_err(), "{verb:?}");
     }
     assert_eq!(
