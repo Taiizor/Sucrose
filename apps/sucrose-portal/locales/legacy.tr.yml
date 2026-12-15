@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Arayüzü Yenile"
 "Property.RestoreTip": "Varsayılana Döndür"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Çıkış"
 "Watchdog.ErrorEmpty": "Maalesef hata detayları yakalanamadı."
 "Watchdog.ErrorMessage": "Beklenmeyen bir hata oluştu:"

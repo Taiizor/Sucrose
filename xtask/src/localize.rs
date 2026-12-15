@@ -91,7 +91,8 @@ const PREFIXES: &[&str] = &[
     "Watchdog.",
 ];
 /// Single keys of the Portal's String Inventory that have no common prefix.
-const EXACT_KEYS: &[&str] = &["Portal.Release", "Portal.Copyright"];
+/// The Update window's title is the one legacy key of the Update resources the Portal uses (Round E, 05-81).
+const EXACT_KEYS: &[&str] = &["Portal.Release", "Portal.Copyright", "Update.WindowTitle"];
 /// Legacy keys whose English text the Portal words differently (Phase 3: the corrupt themes go to the system bin, not
 /// away for good). They are left out of the generated files and defined in the Portal's hand-written `sucrose.en.yml`
 /// instead, so no key is defined in two files.
@@ -182,6 +183,8 @@ const PORTAL: Target = Target {
         "src/Library/Sucrose.Resources/Locales/Property",
         // The crash dialog (Round D, SVC-05): the legacy Watchdog texts.
         "src/Library/Sucrose.Resources/Locales/Watchdog",
+        // The Update window (Round E, SVC-03): the legacy window title (the exact key of EXACT_KEYS).
+        "src/Library/Sucrose.Resources/Locales/Update",
     ],
     neutral: &["Portal.xaml"],
     generated: "legacy",
@@ -1464,11 +1467,64 @@ mod tests {
         }
     }
 
+    /// The English keys (or key prefixes) of Round E that wait for their 24 translations (05-94..05-97). Until then a Rust-only
+    /// translation file of the Portal (`sucrose.<xx>.yml`) or of the setup (`setup.<xx>.yml`) that lacks one of these keys is
+    /// expected, and `cargo xtask localize --check` still reports it (the app shows the English text). Each Round E plan that adds a
+    /// Portal or setup key appends it here, or a prefix only its new keys share, in the task that adds the key. 05-98 removes this
+    /// list, [`is_awaiting_translation`] and their test, and the plain test of the committed files comes back.
+    const AWAITING_TRANSLATION: &[&str] = &[
+        // 05-81: the Update window and About's Check for Updates button (the window title is a legacy key and comes translated).
+        "Portal.Update.",
+        "Portal.OtherAbout.CheckForUpdates",
+    ];
+
+    /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
+    fn is_awaiting_translation(_problem: &str, _awaited: &[&str]) -> bool {
+        false
+    }
+
+    #[test]
+    fn an_awaited_translation_is_told_from_any_other_problem() {
+        let awaited = ["Portal.Example.New", "Setup.Example."];
+        let missing = "is missing (a Rust-only language file has every key of the English file)";
+        // A translation file of the Portal or of the setup lacking a listed key, whole or by prefix, is awaited.
+        for line in [
+            format!("sucrose.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.zh.yml: Portal.Example.New {missing}"),
+            format!("setup.zh.yml: Setup.Example.Notice {missing}"),
+            format!("setup.de.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(is_awaiting_translation(&line, &awaited), "{line}");
+        }
+        // Another file, another key, another message, a language that is not one, or a line without a file part is not.
+        for line in [
+            format!("service.ar.yml: Portal.Example.New {missing}"),
+            format!("legacy.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.en.yml: Portal.Example.New {missing}"),
+            format!("setup.en.yml: Setup.Example.Notice {missing}"),
+            format!("sucrose.ar.yml: Portal.LibraryPage.TryAgain {missing}"),
+            "sucrose.ar.yml: Portal.Example.New has an empty text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New is the English text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New lacks the placeholder {0}".to_owned(),
+            format!("sucrose.arx.yml: Portal.Example.New {missing}"),
+            format!("sucrose.a.yml: Portal.Example.New {missing}"),
+            format!("sucrose.ar.yaml: Portal.Example.New {missing}"),
+            format!("Portal.Example.New {missing}"),
+            format!("apps/sucrose-portal/translation-review.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(!is_awaiting_translation(&line, &awaited), "{line}");
+        }
+    }
+
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found = problems(&root, target).unwrap();
+            let found: Vec<String> = problems(&root, target)
+                .unwrap()
+                .into_iter()
+                .filter(|problem| !is_awaiting_translation(problem, AWAITING_TRANSLATION))
+                .collect();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }

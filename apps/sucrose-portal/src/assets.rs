@@ -93,6 +93,7 @@ gpui_kit::assets::icon_assets!(
         Settings,
         Shapes,
         Shield,
+        ShieldCheck,
         Share2,
         Shirt,
         Skull,

@@ -74,6 +74,8 @@ impl Mode {
             PortalPage::Wallpaper => Self::Settings(SettingsTab::Wallpaper),
             PortalPage::System => Self::Settings(SettingsTab::System),
             PortalPage::Other => Self::Settings(SettingsTab::Other),
+            // The Update window is a dialog over whatever is shown, not a mode: the library stays when nothing else was asked.
+            PortalPage::Update => Self::Library,
         }
     }
 

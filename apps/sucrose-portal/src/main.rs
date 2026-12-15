@@ -6,6 +6,9 @@
 //! `--crash` is what a crashed Portal starts (alone, or with `--no-focus` for automated checks): the same executable as the separate
 //! process of the crash dialog (SVC-05, D-31). It takes the crash details on its stdin, has no service link and installs no panic hook.
 //!
+//! `UpdateWindow` opens only the Update window (SVC-03): it connects to the service for the update state, asks for a check unless one runs,
+//! and ends when the window closes (alone, or with `--no-focus` for automated checks).
+//!
 //! `--editor-only` is what the service passes when the tray's Customize Wallpaper starts the Portal: on an OS that can open
 //! a window hidden the main window stays hidden and only the properties editor shows (TRAY-02).
 
@@ -56,8 +59,8 @@ struct Args {
 }
 
 /// Reads the arguments (without the program name). Only `--no-focus`, `--editor-only`, `--crash`, `GeneralSetting`, `SystemSetting`,
-/// `PerformanceSetting`, `WallpaperSetting` and `OtherSetting` are accepted, one page at most and each flag once; `SystemSetting` opens the System
-/// page (UI-03, 05-69). `--editor-only` comes alone: with a page it contradicts itself, and the later
+/// `PerformanceSetting`, `WallpaperSetting`, `OtherSetting` and `UpdateWindow` are accepted, one page at most and each flag once; `SystemSetting` opens the System
+/// page (UI-03, 05-69); `UpdateWindow` is a mode of its own (the compact Update window, 05-81) that takes only `--no-focus` beside it. `--editor-only` comes alone: with a page it contradicts itself, and the later
 /// show of the window takes the focus, which `--no-focus` forbids.
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut page = None;
@@ -74,13 +77,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "PerformanceSetting" if page.is_none() => page = Some(PortalPage::Performance),
             "WallpaperSetting" if page.is_none() => page = Some(PortalPage::Wallpaper),
             "OtherSetting" if page.is_none() => page = Some(PortalPage::Other),
+            "UpdateWindow" if page.is_none() => page = Some(PortalPage::Update),
             "--no-focus" | "--editor-only" | "--crash" | "GeneralSetting" | "SystemSetting" | "PerformanceSetting"
-            | "WallpaperSetting" | "OtherSetting" => {
+            | "WallpaperSetting" | "OtherSetting" | "UpdateWindow" => {
                 return Err(format!("{arg} is given more than once"));
             }
             _ => {
                 return Err(format!(
-                    "unknown argument {arg:?}; use --no-focus, --editor-only, --crash, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting or OtherSetting"
+                    "unknown argument {arg:?}; use --no-focus, --editor-only, --crash, GeneralSetting, SystemSetting, PerformanceSetting, WallpaperSetting, OtherSetting or UpdateWindow"
                 ));
             }
         }
@@ -171,6 +175,11 @@ fn main() -> anyhow::Result<ExitCode> {
     }) {
         tracing::info!(existing_pid, "already open");
         return Ok(ExitCode::SUCCESS);
+    }
+    if page == PortalPage::Update {
+        // The compact Update window: no header, library, status bar or library scan, and it ends with its window.
+        let settings = early_settings(&early).map(|settings| (settings.culture.clone(), settings.theme_mode));
+        return Ok(dialogs::update::run_window(no_focus, link, early, events, settings));
     }
 
     gpui_kit::application()
@@ -354,6 +363,50 @@ mod tests {
         );
         assert!(parse_args(&args(&["OtherSetting", "WallpaperSetting"])).is_err());
         assert!(parse_args(&args(&["othersetting"])).is_err());
+    }
+
+    #[test]
+    fn update_window_is_a_mode_of_its_own() {
+        let alone = Ok(Args {
+            page: PortalPage::Update,
+            no_focus: false,
+            editor_only: false,
+            crash: false,
+        });
+        assert_eq!(parse_args(&args(&["UpdateWindow"])), alone);
+        let quiet = Ok(Args {
+            page: PortalPage::Update,
+            no_focus: true,
+            editor_only: false,
+            crash: false,
+        });
+        assert_eq!(parse_args(&args(&["UpdateWindow", "--no-focus"])), quiet);
+        assert_eq!(parse_args(&args(&["--no-focus", "UpdateWindow"])), quiet);
+        for bad in [
+            &["UpdateWindow", "UpdateWindow"][..],
+            &["UpdateWindow", "GeneralSetting"],
+            &["OtherSetting", "UpdateWindow"],
+            &["UpdateWindow", "--editor-only"],
+            &["--editor-only", "UpdateWindow"],
+            &["UpdateWindow", "--crash"],
+            &["--crash", "UpdateWindow"],
+            &["updatewindow"],
+            &["Updatewindow"],
+            &["UpdateWindow", "--no-focus", "--no-focus"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        // The hello names the page, so an open Portal shows the dialog instead.
+        assert_eq!(
+            super::Args {
+                page: PortalPage::Update,
+                no_focus: true,
+                editor_only: false,
+                crash: false,
+            }
+            .hello_page(),
+            Some(PortalPage::Update)
+        );
     }
 
     #[test]

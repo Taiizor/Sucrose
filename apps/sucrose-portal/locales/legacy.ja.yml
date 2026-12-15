@@ -817,6 +817,7 @@
 "Property.RefreshTip": "インターフェイスを更新"
 "Property.RestoreTip": "デフォルトに戻す"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "閉じる"
 "Watchdog.ErrorEmpty": "申し訳ありませんが、エラーディテールをキャプチャできませんでした。"
 "Watchdog.ErrorMessage": "予期しないエラーが発生しました:"

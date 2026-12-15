@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Segarkan Antarmuka"
 "Property.RestoreTip": "Pulihkan Default"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Tutup"
 "Watchdog.ErrorEmpty": "Sayangnya, detail kesalahan tidak dapat ditangkap."
 "Watchdog.ErrorMessage": "Tidak terduga terjadi kesalahan:"

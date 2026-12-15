@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Opdater grænseflade"
 "Property.RestoreTip": "Gendan standard"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Luk"
 "Watchdog.ErrorEmpty": "Desværre kunne fejloplysningerne ikke fanges."
 "Watchdog.ErrorMessage": "Der opstod en uventet fejl:"

@@ -635,6 +635,22 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
     }
 }
 
+/// The latest update state the service told the Portal, so a Portal that connects while a check runs shows where it is (05-81).
+/// The service keeps it for the whole run; a Portal that connects later gets it right after its Welcome.
+#[derive(Debug, Default)]
+pub struct LatestState(Option<UpdateView>);
+
+impl LatestState {
+    /// Remembers `event` when it is an update state.
+    pub fn note(&mut self, _event: &PortalEvent) {}
+
+    /// The event a Portal gets right after its Welcome, when a state is known.
+    #[must_use]
+    pub fn follow_up(&self) -> Option<PortalEvent> {
+        None
+    }
+}
+
 /// Stores the time of a check as `Update.Time`.
 fn apply_time(settings: &mut Settings, time: String) {
     settings.update.time = time;
@@ -1396,6 +1412,84 @@ mod tests {
                 assert!(files.is_empty(), "a refused package is deleted: {answer:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_portal_that_connects_during_a_check_gets_the_running_state() {
+        use sucrose_ipc::portal::PORTAL_PROTOCOL_VERSION;
+
+        use crate::portal_link::{PortalAdmission, PortalLink, PortalRegistry};
+
+        fn state(stage: UpdateStage, done: u64) -> PortalEvent {
+            PortalEvent::UpdateState(UpdateView {
+                stage,
+                version: Some("26.12.3.1".to_owned()),
+                done,
+                total: 10,
+                failure: None,
+                manual: true,
+            })
+        }
+        /// A Portal's connection: what the service wrote to it, in order. The Welcome is stood for by a Focus.
+        fn connect(latest: &LatestState, id: u64) -> Vec<PortalEvent> {
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let record = Arc::clone(&written);
+            let link = PortalLink::start("test-portal-writer".to_owned(), id, 100, move |event| {
+                record.lock().expect("record").push(event);
+                true
+            })
+            .expect("the writer thread starts");
+            let mut registry = PortalRegistry::default();
+            let welcome = || PortalEvent::Focus { page: None };
+            assert_eq!(
+                registry.admit(link, PORTAL_PROTOCOL_VERSION, false, welcome),
+                PortalAdmission::Register
+            );
+            // What the service does once a Portal registered.
+            let expected = 1 + usize::from(latest.follow_up().is_some());
+            if let Some(event) = latest.follow_up() {
+                registry.send(event);
+            }
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let events = written.lock().expect("record").clone();
+                if events.len() >= expected || Instant::now() > deadline {
+                    return events;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let mut latest = LatestState::default();
+        assert_eq!(
+            connect(&latest, 1),
+            [PortalEvent::Focus { page: None }],
+            "nothing is known before a check"
+        );
+
+        // The check runs: the states the loop sends, and an event that is no update state.
+        latest.note(&state(UpdateStage::Checking, 0));
+        latest.note(&state(UpdateStage::Downloading, 3));
+        latest.note(&PortalEvent::Close);
+        assert_eq!(
+            connect(&latest, 2),
+            [PortalEvent::Focus { page: None }, state(UpdateStage::Downloading, 3)],
+            "the Portal gets the running state right after its Welcome"
+        );
+
+        // The latest state replaces the earlier one, an end state included.
+        latest.note(&state(UpdateStage::Downloading, 9));
+        latest.note(&PortalEvent::UpdateState(UpdateView {
+            stage: UpdateStage::Failed,
+            version: None,
+            done: 0,
+            total: 0,
+            failure: Some(UpdateFailure::Stopped),
+            manual: true,
+        }));
+        let after = connect(&latest, 3);
+        assert_eq!(after.len(), 2);
+        assert!(matches!(&after[1], PortalEvent::UpdateState(view) if view.stage == UpdateStage::Failed));
     }
 
     #[test]

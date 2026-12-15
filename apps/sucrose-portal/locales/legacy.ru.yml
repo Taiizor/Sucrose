@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Обновить интерфейс"
 "Property.RestoreTip": "Восстановить по умолчанию"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Закрыть"
 "Watchdog.ErrorEmpty": "К сожалению, детали ошибки не были захвачены."
 "Watchdog.ErrorMessage": "Произошла непредвиденная ошибка:"

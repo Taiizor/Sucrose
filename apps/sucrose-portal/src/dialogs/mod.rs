@@ -21,6 +21,7 @@ pub mod report;
 pub mod restart;
 pub mod review;
 pub mod tray_hint;
+pub mod update;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -60,6 +61,8 @@ pub mod urls {
     pub const REPORT: &str = "https://github.com/Taiizor/Sucrose/issues/new/choose";
     /// The release notes of one version; the tag is `v{version}`.
     pub const RELEASE_TAG: &str = "https://github.com/Taiizor/Sucrose/releases/tag";
+    /// The list of releases: what Open Release Page of the Update window opens when no version is known.
+    pub const RELEASES: &str = "https://github.com/Taiizor/Sucrose/releases";
     /// The contributors.
     pub const CONTRIBUTORS: &str = "https://github.com/Taiizor";
     /// The terms of service.
@@ -174,6 +177,7 @@ mod tests {
         urls::DISCUSSIONS,
         urls::REPORT,
         urls::RELEASE_TAG,
+        urls::RELEASES,
         urls::CONTRIBUTORS,
         urls::TERMS_OF_SERVICE,
         urls::PRIVACY_POLICY,

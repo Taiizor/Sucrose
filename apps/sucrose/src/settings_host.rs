@@ -697,6 +697,7 @@ fn view_of(settings: &Settings) -> PortalSettings {
         discord_connect: settings.hook.discord_connect,
         discord_refresh: settings.hook.discord_refresh_connect,
         discord_delay: settings.hook.discord_refresh_delay,
+        update_time: settings.update.time.clone(),
     }
 }
 

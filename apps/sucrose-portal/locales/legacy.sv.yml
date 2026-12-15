@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Uppdatera gränssnitt"
 "Property.RestoreTip": "Återställ standard"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Stäng"
 "Watchdog.ErrorEmpty": "Tyvärr kunde felinformation inte fångas."
 "Watchdog.ErrorMessage": "Ett oväntat fel uppstod:"

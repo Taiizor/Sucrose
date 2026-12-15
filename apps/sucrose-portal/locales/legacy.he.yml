@@ -817,6 +817,7 @@
 "Property.RefreshTip": "רענן ממשק"
 "Property.RestoreTip": "אפס לברירת מחדל"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "יְצִיאָה"
 "Watchdog.ErrorEmpty": "למרבה הצער, פרטי השגיאה לא נלכדו."
 "Watchdog.ErrorMessage": "אירעה שגיאה בלתי צפויה:"

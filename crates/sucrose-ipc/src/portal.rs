@@ -55,6 +55,10 @@ pub enum PortalPage {
     Performance,
     /// The System page (`SystemSetting`, UI-04 Round D part): the log bundle and the clears. Appended after [`PortalPage::Performance`].
     System,
+    /// The Update window (`UpdateWindow`, Round E, SVC-03): not a page of the Portal window but its own dialog or compact window. Asked
+    /// for in a `PortalHello` it makes an open Portal show the dialog and a new process the compact window. Appended after
+    /// [`PortalPage::System`] (protocol 18).
+    Update,
 }
 
 /// What a launcher asks of the service (the first message of a connection that is neither a renderer nor a Portal).
@@ -2015,7 +2019,13 @@ pub struct PortalSettings {
     pub discord_refresh: bool,
     /// Seconds between two refreshes (`Hook.DiscordRefreshDelay`), 60..=3600. Appended after `discord_refresh`.
     pub discord_delay: u32,
+    /// When updates were last checked, as the settings keep the text (`Update.Time`; Round E, SVC-03): the local date and time of
+    /// the check, or [`LEGACY_MIN_TIME`] when none was made. Read-only: no `SettingChange` names it. Appended after `discord_delay`.
+    pub update_time: String,
 }
+
+/// The `Update.Time` text of a settings file that never saw a check: the legacy minimum date and time.
+pub const LEGACY_MIN_TIME: &str = "0001-01-01T00:00:00";
 
 impl Default for PortalSettings {
     /// The legacy defaults of every shown setting, for a view that nothing has been reported to yet and for tests.
@@ -2088,6 +2098,7 @@ impl Default for PortalSettings {
             discord_connect: true,
             discord_refresh: true,
             discord_delay: 60,
+            update_time: LEGACY_MIN_TIME.to_owned(),
         }
     }
 }
@@ -3349,10 +3360,11 @@ mod tests {
                 PortalPage::Wallpaper,
                 PortalPage::Other,
                 PortalPage::Performance,
-                PortalPage::System
+                PortalPage::System,
+                PortalPage::Update
             ]
             .map(|page| index(&page)),
-            [0, 1, 2, 3, 4, 5, 6]
+            [0, 1, 2, 3, 4, 5, 6, 7]
         );
         assert_eq!(
             [RuleState::None, RuleState::Paused, RuleState::Closed].map(|state| index(&state)),
@@ -4460,6 +4472,33 @@ mod tests {
             PortalPage::System
         );
         assert_eq!(index(&PortalPage::System), 6, "appended after Performance");
+    }
+
+    #[test]
+    fn the_update_page_and_update_time_round_trip() {
+        // The page is appended after System and asked for in a hello or a launch like any other.
+        assert_eq!(index(&PortalPage::Update), 7, "appended after System");
+        for launch in [
+            Launch::OpenPortal {
+                page: Some(PortalPage::Update),
+            },
+            Launch::ForegroundGranted {
+                page: Some(PortalPage::Update),
+            },
+        ] {
+            let bytes = postcard::to_stdvec(&launch).expect("encode");
+            assert_eq!(postcard::from_bytes::<Launch>(&bytes).expect("decode"), launch);
+        }
+        // The check time is the legacy minimum until a check was made, and it crosses the wire as it is.
+        assert_eq!(PortalSettings::default().update_time, "0001-01-01T00:00:00");
+        let settings = PortalSettings {
+            update_time: "12/15/2026 3:11:00 AM".to_owned(),
+            ..PortalSettings::default()
+        };
+        let event = PortalEvent::Settings(settings.clone());
+        let bytes = postcard::to_stdvec(&event).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        assert_eq!(settings.update_time, "12/15/2026 3:11:00 AM");
     }
 
     #[test]

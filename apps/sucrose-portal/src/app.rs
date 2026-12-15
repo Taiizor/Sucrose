@@ -26,6 +26,7 @@ use crate::{
         report,
         review::export_start_folder,
         tray_hint::{self, TrayHint, should_hint},
+        update,
     },
     header::{Header, HeaderEvent, HeaderPage},
     i18n::{self, tr, tr_count_with, tr_with},
@@ -993,7 +994,12 @@ impl PortalApp {
                 }
                 PortalEvent::Refused { reason } => tracing::warn!(%reason, "the service refused this Portal"),
                 PortalEvent::Focus { page } => {
-                    if let Some(page) = page {
+                    if page == Some(sucrose_ipc::portal::PortalPage::Update) {
+                        // A launcher (the tray, or a second `UpdateWindow`) asked for the update: the dialog opens over what is shown
+                        // and a check starts, as About's Check for Updates does.
+                        self.link.send(PortalRequest::CheckForUpdates);
+                        update::open_modal(self.link.clone(), window, cx);
+                    } else if let Some(page) = page {
                         self.set_mode(Mode::from_page(page), window, cx);
                     }
                     if self.hidden {
@@ -1116,9 +1122,10 @@ impl PortalApp {
                     tracing::trace!(?sizes, "the service sent the system sizes");
                     self.system.update(cx, |page, cx| page.on_sizes(sizes, cx));
                 }
-                // Where an update check is (SVC-03): the Update window of 05-81 draws it; nothing keeps it yet.
+                // Where an update check is (SVC-03): the Update window draws it and keeps the latest one for a window opened later.
                 PortalEvent::UpdateState(view) => {
                     tracing::debug!(stage = ?view.stage, failure = ?view.failure, "the service sent an update state");
+                    update::on_state(view, window, cx);
                 }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {

@@ -361,6 +361,7 @@ pub fn portal_args(page: Option<PortalPage>) -> Vec<&'static str> {
         Some(PortalPage::Wallpaper) => vec!["WallpaperSetting"],
         Some(PortalPage::Other) => vec!["OtherSetting"],
         Some(PortalPage::System) => vec!["SystemSetting"],
+        Some(PortalPage::Update) => vec!["UpdateWindow"],
         Some(PortalPage::Library | PortalPage::Personal) | None => Vec::new(),
     }
 }
@@ -474,6 +475,7 @@ mod tests {
         assert_eq!(portal_args(Some(PortalPage::Other)), ["OtherSetting"]);
         assert_eq!(portal_args(Some(PortalPage::Performance)), ["PerformanceSetting"]);
         assert_eq!(portal_args(Some(PortalPage::System)), ["SystemSetting"]);
+        assert_eq!(portal_args(Some(PortalPage::Update)), ["UpdateWindow"]);
     }
 
     #[test]

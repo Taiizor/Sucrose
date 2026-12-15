@@ -817,6 +817,7 @@
 "Property.RefreshTip": "इंटरफेस को रिफ़्रेश करें"
 "Property.RestoreTip": "डिफ़ॉल्ट को बहाल करें"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "बंद करें"
 "Watchdog.ErrorEmpty": "दुर्भाग्यवश, त्रुटि का विवरण पकड़ा नहीं जा सका।"
 "Watchdog.ErrorMessage": "एक अप्रत्याशित त्रुटि हुई:"

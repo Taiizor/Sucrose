@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Obnovit rozhraní"
 "Property.RestoreTip": "Obnovit výchozí"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Zavřít"
 "Watchdog.ErrorEmpty": "Bohužel se nepodařilo zachytit podrobnosti o chybě."
 "Watchdog.ErrorMessage": "Nastala neočekávaná chyba:"

@@ -817,6 +817,7 @@
 "Property.RefreshTip": "تحديث الواجهة"
 "Property.RestoreTip": "استعادة الافتراضي"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "إغلاق"
 "Watchdog.ErrorEmpty": "للأسف، تعذّر التقاط تفاصيل الخطأ."
 "Watchdog.ErrorMessage": "حدث خطأ غير متوقّع:"

@@ -817,6 +817,7 @@
 "Property.RefreshTip": "刷新界面"
 "Property.RestoreTip": "恢复默认"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "关闭"
 "Watchdog.ErrorEmpty": "很抱歉，无法捕获错误详细信息。"
 "Watchdog.ErrorMessage": "出现了意外错误："

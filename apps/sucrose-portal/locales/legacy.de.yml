@@ -817,6 +817,7 @@
 "Property.RefreshTip": "Oberfläche aktualisieren"
 "Property.RestoreTip": "Standard wiederherstellen"
 "Property.WindowTitle": "Sucrose Property"
+"Update.WindowTitle": "Sucrose Update"
 "Watchdog.CloseButton": "Ausfahrt"
 "Watchdog.ErrorEmpty": "Leider konnten die Fehlerdetails nicht erfasst werden."
 "Watchdog.ErrorMessage": "Ein unerwarteter Fehler ist aufgetreten:"
