@@ -2220,11 +2220,14 @@ impl PortalSettings {
             SettingChange::DiscordConnect(value) => self.discord_connect = *value,
             SettingChange::DiscordRefresh(value) => self.discord_refresh = *value,
             SettingChange::DiscordDelay(value) => self.discord_delay = *value,
-            SettingChange::UpdateChannel(_)
-            | SettingChange::UpdateExtension(_)
-            | SettingChange::UpdateLimit { .. }
-            | SettingChange::UpdateAuto(_)
-            | SettingChange::UpdateAutoType(_) => {}
+            SettingChange::UpdateChannel(value) => self.update_channel = *value,
+            SettingChange::UpdateExtension(value) => self.update_extension = *value,
+            SettingChange::UpdateLimit { value, unit } => {
+                self.update_limit_value = *value;
+                self.update_limit_type.clone_from(unit);
+            }
+            SettingChange::UpdateAuto(value) => self.update_auto = *value,
+            SettingChange::UpdateAutoType(value) => self.update_auto_type = *value,
             sound @ (SettingChange::WallpaperVolume(_)
             | SettingChange::VolumeDesktop(_)
             | SettingChange::VolumeSilent(_)

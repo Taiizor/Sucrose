@@ -92,6 +92,7 @@ impl SettingsHost {
     /// value or a failed write the previous settings stay and the error is the sentence the Portal shows.
     pub fn apply(&mut self, change: SettingChange) -> Result<SettingChange, String> {
         let stored = validate(change)?;
+        check_limit_unit(&self.settings().update.limit_type, &stored)?;
         // An exclusion that is in the wanted state already, or a reset of an empty list, changes and writes nothing.
         if unchanged(self.settings(), &stored) {
             return Ok(stored);
@@ -181,6 +182,10 @@ pub fn validate(change: SettingChange) -> Result<SettingChange, String> {
         SettingChange::DiscordDelay(value) => {
             SettingChange::DiscordDelay(value.clamp(MIN_DISCORD_DELAY, MAX_DISCORD_DELAY))
         }
+        SettingChange::UpdateLimit { value, unit } => SettingChange::UpdateLimit {
+            value: value.min(MAX_SIZE),
+            unit: check_unit(unit)?,
+        },
         other => other,
     })
 }
@@ -284,6 +289,21 @@ fn check_unit(unit: String) -> Result<String, String> {
         Ok(unit)
     } else {
         Err(UNIT_UNKNOWN.to_owned())
+    }
+}
+
+/// The units the Download Bandwidth Limit takes from a Portal (05-UI-SPEC "Other page"): the legacy page enabled only Megabyte
+/// and the larger ones, the Portal offers Kilobyte, Megabyte and Gigabyte.
+const LIMIT_UNITS: [&str; 3] = ["Kilobyte", "Megabyte", "Gigabyte"];
+
+/// A [`SettingChange::UpdateLimit`] names one of [`LIMIT_UNITS`], or the unit `stored` already: a larger unit a legacy file
+/// holds is kept, and the value can change in it, until the user picks one of the three (other changes pass).
+fn check_limit_unit(stored: &str, change: &SettingChange) -> Result<(), String> {
+    match change {
+        SettingChange::UpdateLimit { unit, .. } if !LIMIT_UNITS.contains(&unit.as_str()) && unit != stored => {
+            Err(UNIT_UNKNOWN.to_owned())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -566,11 +586,14 @@ fn write(settings: &mut Settings, change: &SettingChange) {
         SettingChange::DiscordConnect(value) => settings.hook.discord_connect = *value,
         SettingChange::DiscordRefresh(value) => settings.hook.discord_refresh_connect = *value,
         SettingChange::DiscordDelay(value) => settings.hook.discord_refresh_delay = *value,
-        SettingChange::UpdateChannel(_)
-        | SettingChange::UpdateExtension(_)
-        | SettingChange::UpdateLimit { .. }
-        | SettingChange::UpdateAuto(_)
-        | SettingChange::UpdateAutoType(_) => {}
+        SettingChange::UpdateChannel(value) => settings.update.channel_type = *value,
+        SettingChange::UpdateExtension(value) => settings.update.extension_type = *value,
+        SettingChange::UpdateLimit { value, unit } => {
+            settings.update.limit_value = *value;
+            settings.update.limit_type.clone_from(unit);
+        }
+        SettingChange::UpdateAuto(value) => settings.update.auto = *value,
+        SettingChange::UpdateAutoType(value) => settings.update.auto_type = *value,
         SettingChange::CefArguments(list) => settings.engine.cef_arguments = args::to_cef_map(&to_switches(list)),
         SettingChange::WebArguments(list) => settings.engine.web_arguments = args::to_web_list(&to_switches(list)),
         SettingChange::DeveloperMode(value) => settings.engine.developer_mode = *value,

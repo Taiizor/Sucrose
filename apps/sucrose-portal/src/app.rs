@@ -618,7 +618,7 @@ impl PortalApp {
         self.performance.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.wallpaper.update(cx, |page, cx| page.rebuild_labels(window, cx));
         self.system.update(cx, |page, cx| page.rebuild_labels(cx));
-        self.other.update(cx, |page, cx| page.rebuild_labels(cx));
+        self.other.update(cx, |page, cx| page.rebuild_labels(window, cx));
     }
 
     /// The stored backdrop; None until the service has reported the settings.

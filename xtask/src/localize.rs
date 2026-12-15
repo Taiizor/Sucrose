@@ -1476,6 +1476,11 @@ mod tests {
         // 05-81: the Update window and About's Check for Updates button (the window title is a legacy key and comes translated).
         "Portal.Update.",
         "Portal.OtherAbout.CheckForUpdates",
+        // 05-83: the bandwidth limit unit text and the two package extensions of the Update Method select, each a whole key (the
+        // legacy keys of the Update group come translated).
+        "Portal.OtherSettingPage.Update.PerSecond",
+        "Portal.OtherSettingPage.Update.Compressed",
+        "Portal.OtherSettingPage.Update.Executable",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

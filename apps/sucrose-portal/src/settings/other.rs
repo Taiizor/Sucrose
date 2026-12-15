@@ -14,12 +14,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use sucrose_core::settings::{EngineType, UpdateAutoType, UpdateChannelType, UpdateExtensionType};
-use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuntimeState, SettingChange};
+use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuntimeState, STORAGE_UNITS, SettingChange};
 
 use super::{
     row::{
-        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, PortField, SettingRow, choice_select,
-        control_state, footer_line, label_text, on_choice, select_box, show_choice,
+        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, PortField, SELECT_WIDTH, SettingRow,
+        choice_select, commit_number, control_state, footer_line, label_text, on_choice, select_box, set_choices,
+        show_choice,
     },
     wallpaper::info_alert,
 };
@@ -28,7 +29,7 @@ use crate::{
         consent::open_new_id_question,
         restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
     },
-    i18n::tr,
+    i18n::{tr, tr_with},
     ipc::ServiceLink,
     theme::{own_direction_tooltip, text_tooltip},
     toast,
@@ -70,33 +71,86 @@ const DISCORD_DELAY: (u32, u32) = (60, 3600);
 /// The range of the Download Bandwidth Limit (`Update.LimitValue`); 0 means no limit.
 const UPDATE_LIMIT: (u32, u32) = (0, 99_999_999);
 
+/// The units the Download Bandwidth Limit offers, smallest first (05-UI-SPEC "Other page"): the legacy page listed every unit and
+/// enabled only Megabyte and the larger ones.
+pub const LIMIT_UNITS: [&str; 3] = ["Kilobyte", "Megabyte", "Gigabyte"];
+
 /// The options of the Update Channel select: Default is the release channel, Developer the pre-release one.
 pub fn channel_choices() -> Vec<Choice<UpdateChannelType>> {
-    Vec::new()
+    [
+        (UpdateChannelType::Release, "Portal.Enum.UpdateChannelType.Release"),
+        (
+            UpdateChannelType::PreRelease,
+            "Portal.Enum.UpdateChannelType.PreRelease",
+        ),
+    ]
+    .into_iter()
+    .map(|(value, key)| Choice::new(value, tr(key)))
+    .collect()
 }
 
 /// The options of the Update Method select, each with the extension of its package after the legacy name.
 pub fn method_choices() -> Vec<Choice<UpdateExtensionType>> {
-    Vec::new()
+    [
+        (
+            UpdateExtensionType::Compressed,
+            "Portal.Enum.UpdateExtensionType.Compressed",
+            "Portal.OtherSettingPage.Update.Compressed",
+        ),
+        (
+            UpdateExtensionType::Executable,
+            "Portal.Enum.UpdateExtensionType.Executable",
+            "Portal.OtherSettingPage.Update.Executable",
+        ),
+    ]
+    .into_iter()
+    .map(|(value, key, extension)| Choice::new(value, tr(key)).with_suffix(tr(extension)))
+    .collect()
 }
 
 /// The options of the "How the Check Will be Performed" select, in the legacy order.
 pub fn mode_choices() -> Vec<Choice<UpdateAutoType>> {
-    Vec::new()
+    [
+        (UpdateAutoType::Visible, "Portal.Enum.UpdateAutoType.Visible"),
+        (UpdateAutoType::SemiSilent, "Portal.Enum.UpdateAutoType.SemiSilent"),
+        (UpdateAutoType::UpdateSilent, "Portal.Enum.UpdateAutoType.UpdateSilent"),
+        (
+            UpdateAutoType::CompleteSilent,
+            "Portal.Enum.UpdateAutoType.CompleteSilent",
+        ),
+    ]
+    .into_iter()
+    .map(|(value, key)| Choice::new(value, tr(key)))
+    .collect()
+}
+
+/// A storage unit with "per second": the legacy name of a unit is its text, one that is no legacy name stays as stored.
+fn per_second(unit: &str) -> SharedString {
+    let name = if STORAGE_UNITS.contains(&unit) {
+        tr(&format!("Portal.Enum.StorageType.{unit}"))
+    } else {
+        SharedString::from(unit.to_owned())
+    };
+    tr_with("Portal.OtherSettingPage.Update.PerSecond", &[("unit", &name)])
 }
 
 /// The options of the bandwidth limit unit select: Kilobyte, Megabyte and Gigabyte per second, and the `stored` unit too when
 /// a legacy file holds another one, so the select shows what is stored until the user picks one of the three.
 pub fn limit_choices(stored: &str) -> Vec<Choice<String>> {
-    let _ = stored;
-    Vec::new()
+    let mut units: Vec<&str> = LIMIT_UNITS.to_vec();
+    if !stored.is_empty() && !units.contains(&stored) {
+        units.push(stored);
+    }
+    units
+        .into_iter()
+        .map(|unit| Choice::new(unit.to_owned(), per_second(unit)))
+        .collect()
 }
 
 /// Whether the "How the Check Will be Performed" select is disabled: while Automatic Update is off, and while the service is
 /// not reachable.
 pub fn mode_disabled(auto: bool, state: ControlState) -> bool {
-    let _ = (auto, state);
-    false
+    !auto || state.disabled()
 }
 
 /// What the Internet Agent field shows for `value`, the `User-Agent` of Sucrose's own HTTP requests: a value of at most
@@ -241,6 +295,27 @@ impl OtherPage {
                 }
             },
         );
+        let channel_pick = on_choice(&update_channel, window, cx, |this, value, _, _| {
+            this.send_change(SettingChange::UpdateChannel(value));
+        });
+        let method_pick = on_choice(&update_method, window, cx, |this, value, _, _| {
+            this.send_change(SettingChange::UpdateExtension(value));
+        });
+        let mode_pick = on_choice(&update_mode, window, cx, |this, value, _, _| {
+            this.send_change(SettingChange::UpdateAutoType(value));
+        });
+        let unit_pick = on_choice(&update_unit, window, cx, |this, unit, window, cx| {
+            this.pick_unit(unit, window, cx);
+        });
+        let limit_commit = cx.subscribe_in(
+            &update_limit.state,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_limit(window, cx);
+                }
+            },
+        );
         Self {
             link,
             settings: None,
@@ -258,7 +333,16 @@ impl OtherPage {
             agent,
             installation_id,
             clipboard: system_clipboard(),
-            _subscriptions: vec![subscription, port_commit, delay_commit],
+            _subscriptions: vec![
+                subscription,
+                port_commit,
+                delay_commit,
+                channel_pick,
+                method_pick,
+                mode_pick,
+                unit_pick,
+                limit_commit,
+            ],
         }
     }
 
@@ -276,6 +360,7 @@ impl OtherPage {
         self.settings = Some(settings.clone());
         self.port.show(settings.developer_port, window, cx);
         self.discord_delay.show(settings.discord_delay, window, cx);
+        self.show_update(settings, true, window, cx);
         let shown = SharedString::from(internet_agent_display(&settings.user_agent));
         self.agent.update(cx, |state, cx| state.set_value(shown, window, cx));
         self.show_installation_id(&settings.installation_id, window, cx);
@@ -295,7 +380,54 @@ impl OtherPage {
         self.settings = Some(settings.clone());
         self.show_installation_id(&settings.installation_id, window, cx);
         self.discord_delay.show(settings.discord_delay, window, cx);
+        self.show_update(settings, true, window, cx);
         cx.notify();
+    }
+
+    /// The Update controls show `settings`: the unit select lists the stored unit too when it is none of the three the Portal
+    /// offers, and the limit field shows the stored value when `with_limit` (a field the user is typing in keeps its text while
+    /// another Update setting changes).
+    fn show_update(&self, settings: &PortalSettings, with_limit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        set_choices(&self.update_channel, channel_choices(), window, cx);
+        set_choices(&self.update_method, method_choices(), window, cx);
+        set_choices(&self.update_mode, mode_choices(), window, cx);
+        set_choices(
+            &self.update_unit,
+            limit_choices(&settings.update_limit_type),
+            window,
+            cx,
+        );
+        show_choice(&self.update_channel, &settings.update_channel, window, cx);
+        show_choice(&self.update_method, &settings.update_extension, window, cx);
+        show_choice(&self.update_mode, &settings.update_auto_type, window, cx);
+        show_choice(&self.update_unit, &settings.update_limit_type, window, cx);
+        if with_limit {
+            self.update_limit.show(settings.update_limit_value, window, cx);
+        }
+    }
+
+    /// Sends `change` unless the service is unreachable.
+    fn send_change(&self, change: SettingChange) {
+        if self.state() == ControlState::Enabled {
+            self.link.send(PortalRequest::Change(change));
+        }
+    }
+
+    /// The user picked a unit of the bandwidth limit: it goes out with the value the field shows (the stored one when the field
+    /// is empty), as the one `UpdateLimit` change that stores both.
+    fn pick_unit(&mut self, unit: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let (previous, stored) = (settings.update_limit_value, settings.update_limit_type.clone());
+        if self.state() != ControlState::Enabled {
+            let settings = settings.clone();
+            self.show_update(&settings, true, window, cx);
+            return;
+        }
+        let text = self.update_limit.state.read(cx).value();
+        let value = commit_number(&text, UPDATE_LIMIT.0, UPDATE_LIMIT.1, previous);
+        if (value, &unit) != (previous, &stored) {
+            self.send_change(SettingChange::UpdateLimit { value, unit });
+        }
     }
 
     /// A setting changed or its change was refused. The switch is drawn from the settings and the port field shows the
@@ -323,6 +455,21 @@ impl OtherPage {
         }
         if matches!(change, SettingChange::DiscordDelay(_)) {
             self.discord_delay.show(settings.discord_delay, window, cx);
+        }
+        if matches!(
+            change,
+            SettingChange::UpdateChannel(_)
+                | SettingChange::UpdateExtension(_)
+                | SettingChange::UpdateLimit { .. }
+                | SettingChange::UpdateAuto(_)
+                | SettingChange::UpdateAutoType(_)
+        ) {
+            self.show_update(
+                settings,
+                matches!(change, SettingChange::UpdateLimit { .. }),
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -359,9 +506,17 @@ impl OtherPage {
     }
 
     /// Commits the Download Bandwidth Limit field: the clamped value is shown and sent with the stored unit when it differs from
-    /// the stored value; an empty field reverts.
+    /// the stored value; an empty field reverts, and so does a field of an unreachable service.
     fn commit_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = (window, cx);
+        let Some(settings) = &self.settings else { return };
+        let (previous, unit) = (settings.update_limit_value, settings.update_limit_type.clone());
+        if self.state() != ControlState::Enabled {
+            self.update_limit.show(previous, window, cx);
+            return;
+        }
+        if let Some(value) = self.update_limit.commit(previous, window, cx) {
+            self.send_change(SettingChange::UpdateLimit { value, unit });
+        }
     }
 
     /// The Debugging Port field, for the live switch test.
@@ -370,9 +525,12 @@ impl OtherPage {
         &self.port.state
     }
 
-    /// The language changed. The page keeps no translated text of its own (the monitor names are the OS's), so it only
-    /// draws again.
-    pub fn rebuild_labels(&mut self, cx: &mut Context<Self>) {
+    /// The language changed: the options of the Update selects are texts of the language, so they are set again and the
+    /// selected values kept; the rest of the page draws its texts again.
+    pub fn rebuild_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.clone() {
+            self.show_update(&settings, false, window, cx);
+        }
         cx.notify();
     }
 
@@ -719,6 +877,76 @@ impl OtherPage {
         super::group(tr("Portal.Area.Priority"), vec![row])
     }
 
+    /// The Update group (SVC-03, UI-04): Update Channel, Update Method with the Download Bandwidth Limit in its footer, and
+    /// Automatic Update with the footer select of how the check is performed. Update Module and Update Server are not rows
+    /// (D-13, D-020). The controls show what the service reported; the mode select waits for Automatic Update.
+    fn update_group(&self, cx: &mut Context<Self>) -> AnyElement {
+        let disabled = self.state().disabled();
+        let auto = self.settings.as_ref().is_some_and(|settings| settings.update_auto);
+        let boxed = |name: &'static str, element: AnyElement| {
+            div()
+                .flex_none()
+                .debug_selector(move || name.to_owned())
+                .child(element)
+                .into_any_element()
+        };
+        let channel = SettingRow::new(
+            tr("Portal.OtherSettingPage.Channel"),
+            Some(tr("Portal.OtherSettingPage.Channel.Description")),
+        )
+        .control(
+            boxed("update-channel", select_box(&self.update_channel, disabled)),
+            SELECT_WIDTH,
+        )
+        .state(self.state())
+        .build(cx);
+        let limit = crate::theme::row()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(NUMBER_WIDTH))
+                    .debug_selector(|| "update-limit".to_owned())
+                    .child(Input::new(&self.update_limit.state).disabled(disabled)),
+            )
+            .child(boxed("update-unit", select_box(&self.update_unit, disabled)));
+        let method = SettingRow::new(
+            tr("Portal.OtherSettingPage.Update"),
+            Some(tr("Portal.OtherSettingPage.Update.Description")),
+        )
+        .control(
+            boxed("update-method", select_box(&self.update_method, disabled)),
+            SELECT_WIDTH,
+        )
+        .footer(footer_line(label_text("Portal.OtherSettingPage.Update.Limit"), limit))
+        .state(self.state())
+        .build(cx);
+        let automatic = SettingRow::new(
+            tr("Portal.OtherSettingPage.Auto"),
+            Some(tr("Portal.OtherSettingPage.Auto.Description")),
+        )
+        .control(
+            self.hook_switch(
+                "update-auto",
+                auto,
+                false,
+                label_text("Portal.OtherSettingPage.Auto"),
+                SettingChange::UpdateAuto,
+                cx,
+            ),
+            40.,
+        )
+        .footer(footer_line(
+            label_text("Portal.OtherSettingPage.Auto.Update"),
+            boxed(
+                "update-mode",
+                select_box(&self.update_mode, mode_disabled(auto, self.state())),
+            ),
+        ))
+        .state(self.state())
+        .build(cx);
+        super::group(tr("Portal.Area.Update"), vec![channel, method, automatic])
+    }
+
     /// The Default Developer Tools switch.
     fn developer_mode_switch(&self, cx: &mut Context<Self>) -> Switch {
         let on = self.settings.as_ref().is_some_and(|settings| settings.developer_mode);
@@ -775,6 +1003,7 @@ impl Render for OtherPage {
                 self.data_group(cx),
                 self.hook_group(cx),
                 self.priority_group(cx),
+                self.update_group(cx),
                 self.developer_group(cx),
             ],
         )
@@ -791,6 +1020,11 @@ pub const KEYS: &[&str] = &[
     "Portal.OtherSettingPage.DiscordHook.DiscordRefresh",
     "Portal.OtherSettingPage.DiscordHook.DiscordDelay",
     "Portal.OtherSettingPage.Agent",
+    "Portal.OtherSettingPage.Channel",
+    "Portal.OtherSettingPage.Update",
+    "Portal.OtherSettingPage.Update.Limit",
+    "Portal.OtherSettingPage.Auto",
+    "Portal.OtherSettingPage.Auto.Update",
     "Portal.OtherSettingPage.Developer",
     "Portal.OtherSettingPage.Developer.DeveloperMode",
     "Portal.OtherSettingPage.Developer.DeveloperPort",
@@ -1036,7 +1270,7 @@ mod tests {
                 let language = Language::from_code(code).expect("one of the 25 languages");
                 i18n::apply_language(language, Source::Settings, cx);
             });
-            page.update(window, |page, cx| page.rebuild_labels(cx));
+            page.update_in(window, |page, window, cx| page.rebuild_labels(window, cx));
             test_log::start();
             window.run_until_parked();
             window.update(|window, cx| {
@@ -1527,6 +1761,10 @@ mod tests {
             changes(&queue),
             [SettingChange::UpdateAutoType(UpdateAutoType::CompleteSilent)]
         );
+        // The switch is far down the page: the window is tall enough to show it.
+        window.simulate_resize(gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(2400.)));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
         press(window, "update-auto");
         assert_eq!(changes(&queue), [SettingChange::UpdateAuto(false)]);
 
@@ -1560,6 +1798,9 @@ mod tests {
 
         // While the service is unreachable the switch sends nothing.
         let (_page, window, queue, _copied) = data_page(cx, &update_settings(), false);
+        window.simulate_resize(gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(2400.)));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
         press(window, "update-auto");
         assert!(changes(&queue).is_empty(), "a disabled switch sends nothing");
     }
@@ -1626,14 +1867,16 @@ mod tests {
         commit(window, "5");
         assert_eq!(changes(&queue), [limit(5, "Terabyte")]);
         // Choosing one of the three replaces it, and once the service broadcast that the old one is no longer offered.
+        // It goes out with the number the field shows, which the service stored in the old unit a moment ago.
         pick(window, &unit, "Kilobyte".to_owned());
-        assert_eq!(changes(&queue), [limit(7, "Kilobyte")]);
+        assert_eq!(changes(&queue), [limit(5, "Kilobyte")]);
         let kilobyte = PortalSettings {
+            update_limit_value: 5,
             update_limit_type: "Kilobyte".to_owned(),
             ..stored.clone()
         };
         page.update_in(window, |page, window, cx| {
-            page.on_setting(&kilobyte, &limit(7, "Kilobyte"), window, cx);
+            page.on_setting(&kilobyte, &limit(5, "Kilobyte"), window, cx);
         });
         assert_eq!(shown(window, &unit), Some("Kilobyte".to_owned()));
 
