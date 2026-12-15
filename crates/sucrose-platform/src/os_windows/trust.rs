@@ -245,9 +245,43 @@ pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<SignerInfo, Trus
     }
 }
 
+/// RED stub of plan 05-80: see [`crate::Platform::authenticode_publisher`].
+pub(crate) fn authenticode_publisher(path: &Path) -> Result<Option<String>, TrustError> {
+    let _ = path;
+    Err(TrustError::Unsupported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file of this process in the temp folder, removed on drop.
+    struct TempFile(std::path::PathBuf);
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_unsigned_file_has_no_trusted_publisher() {
+        let file = TempFile(std::env::temp_dir().join(format!("sucrose-trust-unsigned-{}.exe", std::process::id())));
+        std::fs::write(&file.0, b"MZ this is not a signed program").expect("the test file");
+
+        assert_eq!(authenticode_publisher(&file.0), Ok(None));
+    }
+
+    #[test]
+    fn a_microsoft_signed_system_file_names_its_publisher() {
+        let path = Path::new(r"C:\Windows\System32\vcruntime140.dll");
+        if !path.exists() {
+            eprintln!("skipped: needs vcruntime140.dll of the VC++ runtime");
+            return;
+        }
+
+        assert_eq!(authenticode_publisher(path), Ok(Some("Microsoft Corporation".to_owned())));
+    }
 
     #[test]
     fn only_the_exact_microsoft_name_passes() {

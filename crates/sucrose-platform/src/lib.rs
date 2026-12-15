@@ -829,6 +829,16 @@ pub trait Platform: Send + Sync {
         Err(TrustError::Unsupported)
     }
 
+    /// The common name of the leaf signer of the Authenticode signature of the file at `path`, answered only when the OS trusts that
+    /// signature (the update check of D-11: the Ed25519 signature is the anchor, Authenticode is looked at only when the OS
+    /// trusts it). `Ok(None)` means no trusted publisher: the file carries no signature, or one the OS does not trust (a self-signed or
+    /// test signature, an unknown root, an expired or revoked certificate). A file changed after it was signed is
+    /// [`TrustError::BadSignature`]. Where the OS has no Authenticode the answer is [`TrustError::Unsupported`].
+    fn authenticode_publisher(&self, path: &Path) -> Result<Option<String>, TrustError> {
+        let _ = path;
+        Err(TrustError::Unsupported)
+    }
+
     /// Sets the volume (0.0 to 1.0) and the mute of every audio session whose process is `root_pid` or one of its descendants
     /// and of no other process, and returns how many sessions it changed. A session that ends between the listing and the
     /// change is skipped, and a process that plays nothing gives 0, not an error. The root is the caller's own process id,

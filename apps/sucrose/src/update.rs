@@ -29,7 +29,7 @@ use sucrose_http::{
     soferity::{DownloadPostError, UpdateTelemetry, post_update},
 };
 use sucrose_ipc::portal::{PortalEvent, UpdateFailure, UpdateStage, UpdateView};
-use sucrose_platform::{PlatformError, local_date_time};
+use sucrose_platform::{PlatformError, TrustError, local_date_time};
 use sucrose_update::{
     keys::{self, TrustedKey},
     naming::{ArchToken, Extension, release_text, this_build_arch},
@@ -59,6 +59,24 @@ pub const BUNDLE_DIR: &str = "Bundle";
 
 /// A download that receives no byte for this long fails as stalled (legacy stall watchdog).
 const STALL_AFTER: Duration = Duration::from_secs(5);
+
+/// The one publisher an update package may be signed by when Windows trusts its Authenticode signature (D-11, D-14).
+pub const EXPECTED_PUBLISHER: &str = "SignPath Foundation";
+
+/// The Authenticode read of the module. The seam the tests fake.
+pub trait PublisherCheck: Send {
+    /// The leaf signer of `path` when the OS trusts its signature, see `Platform::authenticode_publisher`.
+    fn publisher(&self, path: &std::path::Path) -> Result<Option<String>, TrustError>;
+}
+
+/// The real check: the platform's own.
+struct PlatformPublisher;
+
+impl PublisherCheck for PlatformPublisher {
+    fn publisher(&self, path: &std::path::Path) -> Result<Option<String>, TrustError> {
+        sucrose_platform::current().authenticode_publisher(path)
+    }
+}
 
 /// The keys the product trusts for an update signature: `keys::RELEASE_KEYS` in every build, whatever features the workspace enables
 /// (D-11, T-05-221). Only unit tests build a module with another set.
@@ -158,6 +176,8 @@ pub struct UpdateDeps {
     pub bundle_root: Option<PathBuf>,
     /// The keys an update signature must be signed with.
     pub keys: &'static [TrustedKey],
+    /// The Authenticode read of the file that will run.
+    pub publisher: Box<dyn PublisherCheck>,
 }
 
 impl UpdateDeps {
@@ -170,6 +190,7 @@ impl UpdateDeps {
             client,
             bundle_root: cache_dir().map(|dir| dir.join(BUNDLE_DIR)),
             keys: trusted_keys(),
+            publisher: Box::new(PlatformPublisher),
         }
     }
 }
@@ -676,6 +697,15 @@ mod tests {
         }
     }
 
+    /// A fake Authenticode read.
+    struct FakePublisher(Result<Option<String>, TrustError>);
+
+    impl PublisherCheck for FakePublisher {
+        fn publisher(&self, _path: &Path) -> Result<Option<String>, TrustError> {
+            self.0.clone()
+        }
+    }
+
     /// The deps of a check whose downloads go to `client`, into `<scratch>/Bundle`, verified with `keys`.
     fn deps_with(
         scratch: &Scratch,
@@ -698,6 +728,7 @@ mod tests {
             client,
             bundle_root: Some(scratch.0.join("Bundle")),
             keys,
+            publisher: Box::new(FakePublisher(Ok(None))),
         }
     }
 
@@ -1298,6 +1329,50 @@ mod tests {
         let paths: Vec<String> = server.requests().into_iter().map(|request| request.path).collect();
         assert_eq!(paths, vec!["/sig"], "no request for the package");
         assert!(files_under(&scratch.0.join("Bundle")).is_empty());
+    }
+
+    #[test]
+    fn a_trusted_signature_of_another_publisher_is_refused() {
+        let bytes = package(20_000);
+        // (what the OS says, whether the update is kept)
+        let cases: [(Result<Option<String>, TrustError>, bool); 6] = [
+            (Ok(Some("Microsoft Corporation".to_owned())), false),
+            (Ok(Some("SignPath Foundation ".to_owned())), false),
+            (Ok(None), true),
+            (Ok(Some(EXPECTED_PUBLISHER.to_owned())), true),
+            (Err(TrustError::Unsupported), true),
+            (Err(TrustError::BadSignature), false),
+        ];
+        for (answer, kept) in cases {
+            let scratch = Scratch::new("update-publisher");
+            let served = bytes.clone();
+            let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+            let log: Log = Arc::default();
+            let (report, receiver) = collector();
+            let mut module = UpdateModule::new();
+            let mut deps = deps_with(
+                &scratch,
+                &log,
+                Ok(list_for(&server, bytes.len())),
+                None,
+                Client::for_test(&server.url()),
+                test_keys(),
+            );
+            deps.publisher = Box::new(FakePublisher(answer.clone()));
+            assert!(module.start(CheckKind::Manual, snapshot(false), deps, report));
+
+            let seen = collect_all(&receiver);
+
+            let last = states(&seen).last().expect("final").clone();
+            let files = files_under(&scratch.0.join("Bundle"));
+            if kept {
+                assert_eq!(last.0, UpdateStage::Verifying, "{answer:?}");
+                assert_eq!(files.len(), 1, "{answer:?}");
+            } else {
+                assert_eq!(last, (UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None), "{answer:?}");
+                assert!(files.is_empty(), "a refused package is deleted: {answer:?}");
+            }
+        }
     }
 
     #[test]

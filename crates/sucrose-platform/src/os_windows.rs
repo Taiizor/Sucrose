@@ -195,6 +195,10 @@ impl Platform for Current {
         trust::verify_microsoft_signature(path)
     }
 
+    fn authenticode_publisher(&self, path: &Path) -> Result<Option<String>, TrustError> {
+        trust::authenticode_publisher(path)
+    }
+
     fn open_url(&self, url: &str) -> Result<(), PlatformError> {
         url::open_url(url)
     }
