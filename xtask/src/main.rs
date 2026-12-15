@@ -15,6 +15,7 @@ mod measure;
 mod media;
 mod pe_imports;
 mod synth_library;
+mod update_keys;
 
 const USAGE: &str = "usage: cargo xtask <task>
 
@@ -30,6 +31,9 @@ tasks:
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
   synth-library  write a synthetic library and prepared settings for UI runs (--out, --count, --seed, --force, --web-fixtures, --select, --engine <Type>=<EngineType>, --set <Section>.<Key>=<JSON value>)
+  update-keys    make the active and the backup update key pair in a folder outside the workspace and print the two public keys (--out <dir>, --embed writes them into sucrose-update's RELEASE_KEYS; D-12)
+  update-sign    write the .sig file of a release (--release <YY.M.D.R>, --arch x64|x86|ARM64, <asset>...; the key file comes from SUCROSE_UPDATE_KEY, or --test-key uses the committed test key)
+  update-verify  check a .sig file and its assets against the embedded release keys (<sig> <asset>...; --test-keys uses the committed test pair instead)
 ";
 
 fn main() -> ExitCode {
@@ -46,6 +50,9 @@ fn main() -> ExitCode {
         Some("measure") => measure::run(&args[2..]),
         Some("media-fixtures") => media::run(&args[2..]),
         Some("synth-library") => synth_library::run(&args[2..]),
+        Some("update-keys") => update_keys::run_keys(&args[2..]),
+        Some("update-sign") => update_keys::run_sign(&args[2..]),
+        Some("update-verify") => update_keys::run_verify(&args[2..]),
         _ => {
             eprint!("{USAGE}");
             ExitCode::FAILURE

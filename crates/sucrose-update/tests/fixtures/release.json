@@ -1,0 +1,218 @@
+[
+  {
+    "tag_name": "v26.11.22.0",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.11.22.0.7z",
+        "size": 313880516,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.11.22.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.11.22.0.exe",
+        "size": 336097208,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.11.22.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.11.22.0.exe",
+        "size": 357392312,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.11.22.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.11.22.0.7z",
+        "size": 321724009,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.11.22.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.11.22.0.7z",
+        "size": 342270463,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.11.22.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.11.22.0.exe",
+        "size": 328733112,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.11.22.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.11.22.0.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v26.10.5.0",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.10.5.0.exe",
+        "size": 351437240,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.10.5.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.10.5.0.7z",
+        "size": 336347393,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.10.5.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.10.5.0.exe",
+        "size": 327657912,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.10.5.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.10.5.0.7z",
+        "size": 307846348,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.10.5.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.10.5.0.exe",
+        "size": 322690488,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.10.5.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.10.5.0.7z",
+        "size": 313316120,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.10.5.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.10.5.0.7z"
+      }
+    ]
+  },
+  {
+    "tag_name": "v26.8.31.0",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.8.31.0.exe",
+        "size": 320937400,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.8.31.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.8.31.0.7z",
+        "size": 335709846,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.8.31.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.8.31.0.exe",
+        "size": 350803896,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.8.31.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.8.31.0.7z",
+        "size": 313941436,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.8.31.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.8.31.0.7z",
+        "size": 306033693,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.8.31.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.8.31.0.exe",
+        "size": 328285624,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.8.31.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.8.31.0.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v26.7.21.0",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.21.0.7z",
+        "size": 329221990,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.21.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.21.0.exe",
+        "size": 314148280,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.21.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.21.0.7z",
+        "size": 299240285,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.21.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.21.0.exe",
+        "size": 344315832,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.21.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.21.0.exe",
+        "size": 321856952,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.21.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.21.0.7z",
+        "size": 307512012,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.21.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.21.0.7z"
+      }
+    ]
+  },
+  {
+    "tag_name": "v26.7.5.0",
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.5.0.exe",
+        "size": 320339896,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.5.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.5.0.7z",
+        "size": 305995424,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.5.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.5.0.7z",
+        "size": 297857443,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.5.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.5.0.exe",
+        "size": 342611384,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.5.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.5.0.7z",
+        "size": 327513047,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.5.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.5.0.exe",
+        "size": 312701368,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.5.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.5.0.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v26.7.4.0",
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.4.0.exe",
+        "size": 312677816,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.4.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.4.0.7z",
+        "size": 327524496,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.4.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.4.0.7z",
+        "size": 305978317,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.4.0.7z"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.4.0.exe",
+        "size": 342619576,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_x64_26.7.4.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.4.0.exe",
+        "size": 320323000,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_x86_26.7.4.0.exe"
+      },
+      {
+        "name": "Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.4.0.7z",
+        "size": 297822399,
+        "browser_download_url": "https://sucrose.soferity.com/Release/v26.7.4.0/Sucrose_Bundle_.NET_Framework_4.8_ARM64_26.7.4.0.7z"
+      }
+    ]
+  }
+]

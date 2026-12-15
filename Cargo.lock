@@ -7894,6 +7894,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "sucrose-core",
  "thiserror 2.0.21",
 ]
 
@@ -10113,6 +10114,7 @@ dependencies = [
  "bindgen",
  "bzip2",
  "image",
+ "ring",
  "serde",
  "serde_json",
  "sevenz-rust2",
@@ -10122,6 +10124,7 @@ dependencies = [
  "sucrose-engine-vlc",
  "sucrose-http",
  "sucrose-platform",
+ "sucrose-update",
  "sysinfo 0.40.4",
  "tar",
  "toml 1.2.2+spec-1.1.0",

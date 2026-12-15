@@ -11,6 +11,7 @@ publish.workspace = true
 bindgen = { workspace = true, optional = true }
 bzip2 = { workspace = true }
 image = { workspace = true }
+ring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sevenz-rust2 = { workspace = true }
@@ -20,6 +21,8 @@ sucrose-core = { workspace = true }
 sucrose-engine-vlc = { workspace = true }
 sucrose-http = { workspace = true }
 sucrose-platform = { workspace = true }
+# D-11: the key, sign and verify commands. Feature "signing" only: "test-keys" would be unified into every workspace build.
+sucrose-update = { workspace = true, features = ["signing"] }
 sysinfo = { workspace = true }
 tar = { workspace = true }
 toml = { workspace = true }

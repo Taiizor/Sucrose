@@ -10,6 +10,8 @@
 //! with the `signing` feature, so a product build holds no signing code.
 
 pub mod keys;
+pub mod naming;
+pub mod release;
 pub mod signature;
 
 /// Lower-case hex text of bytes.
