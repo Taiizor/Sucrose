@@ -19,7 +19,7 @@ use std::{
 };
 
 use sucrose_platform::{
-    ElevateError, ElevatedVerb,
+    Arch, ElevateError, ElevatedVerb,
     autostart::SCHEDULER_TASK,
     install::{self as platform, InstallFolders, UninstallValues},
 };
@@ -27,7 +27,9 @@ use sucrose_update::package::{MANIFEST_NAME, Package, PackageError, PackageManif
 
 use crate::{
     layout::{Layout, OLD_PREFIX, REQUIRED_FILES, STAGING_PREFIX},
-    migrate, shell, startup,
+    migrate,
+    prereq::{self, RuntimeCheck, RuntimeError, SystemRuntime},
+    shell, startup,
 };
 
 /// How long the processes inside `App\` get to end on their own before they are terminated.
@@ -47,6 +49,8 @@ pub enum Stage {
     Unpacking,
     /// The written files are read again and compared with the file list.
     Checking,
+    /// The Microsoft Visual C++ Runtime is installed because it is missing or too old (only then; before anything is closed or swapped).
+    InstallingRuntime,
     /// The folders are swapped, the service started and the previous files deleted.
     Finishing,
     /// The C# program folders are renamed aside in the same swap (only when an install of the C# app is there).
@@ -63,6 +67,7 @@ impl fmt::Display for Stage {
             Self::Closing => "closing",
             Self::Unpacking => "unpacking",
             Self::Checking => "checking",
+            Self::InstallingRuntime => "installing-runtime",
             Self::Finishing => "finishing",
             Self::ReplacingClassic => "replacing-classic",
             Self::MovingStartup => "moving-startup",
@@ -104,6 +109,12 @@ pub enum InstallError {
     /// A startup entry of the C# app could not be read, so nothing was changed (the entry is named: priority, task or run).
     #[error("the classic startup entry {0} cannot be read")]
     StartupUnreadable(&'static str),
+    /// Windows did not allow the Microsoft Visual C++ Runtime installer to run; nothing was changed.
+    #[error("setup needs permission to install the Microsoft Visual C++ Runtime")]
+    RuntimeRefused,
+    /// The Microsoft Visual C++ Runtime could not be installed (download, signature, installer or the check afterwards); nothing was changed.
+    #[error("the Microsoft Visual C++ Runtime could not be installed: {0}")]
+    RuntimeFailed(String),
 }
 
 fn io_error(action: impl Into<String>) -> impl FnOnce(io::Error) -> InstallError {
@@ -191,12 +202,18 @@ pub trait InstallOs {
     /// # Errors
     /// The registry refused.
     fn write_uninstall_entry(&self, values: &UninstallValues) -> Result<(), String>;
+    /// The OS side of the runtime stage; the default offers none, so the stage is skipped (a layer that has to install the runtime,
+    /// like [`RealOs`], answers its own).
+    fn runtime(&self) -> Option<&dyn RuntimeCheck> {
+        None
+    }
 }
 
 /// The real OS: processes by image path through `sucrose_platform::install`, the service started with std.
 #[derive(Debug, Default)]
 pub struct RealOs {
     children: Mutex<Vec<(u32, Child)>>,
+    runtime: SystemRuntime,
 }
 
 impl RealOs {
@@ -315,6 +332,10 @@ impl InstallOs for RealOs {
     fn write_uninstall_entry(&self, values: &UninstallValues) -> Result<(), String> {
         platform::write_uninstall_entry(values).map_err(|error| error.to_string())
     }
+
+    fn runtime(&self) -> Option<&dyn RuntimeCheck> {
+        Some(&self.runtime)
+    }
 }
 
 /// What a finished install did.
@@ -428,6 +449,20 @@ fn install_locked<R: Read + Seek>(
     if let Err(error) = unpack(package, manifest, &staging, progress) {
         remove_tree(&staging);
         return Err(error);
+    }
+
+    // The runtime the programs import comes before anything is closed or swapped: a failure here leaves the install as it was.
+    if let Some(check) = os.runtime() {
+        let arch = prereq::arch_of(&manifest.arch).unwrap_or_else(Arch::current);
+        let work = layout.staging(&format!("runtime-{id}"));
+        let ensured = prereq::ensure_runtime(arch, check, &work, &mut || enter(progress, Stage::InstallingRuntime));
+        if let Err(error) = ensured {
+            remove_tree(&staging);
+            return Err(match error {
+                RuntimeError::Refused => InstallError::RuntimeRefused,
+                RuntimeError::Failed(reason) => InstallError::RuntimeFailed(reason),
+            });
+        }
     }
 
     enter(progress, Stage::Closing);

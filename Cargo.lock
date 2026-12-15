@@ -7874,6 +7874,8 @@ dependencies = [
  "rust-i18n",
  "sucrose-config",
  "sucrose-core",
+ "sucrose-engine",
+ "sucrose-http",
  "sucrose-log",
  "sucrose-platform",
  "sucrose-update",

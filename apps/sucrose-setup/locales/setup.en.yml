@@ -38,6 +38,7 @@
 "Setup.Stage.MovingStartup": "Moving your startup choice…"
 "Setup.Stage.Shortcuts": "Creating shortcuts…"
 "Setup.Stage.Finishing": "Finishing up…"
+"Setup.Stage.Runtime": "Installing the Microsoft Visual C++ Runtime…"
 "Setup.Done.Title": "Sucrose is installed."
 "Setup.Done.Body": "Open Sucrose to choose a wallpaper."
 "Setup.Done.Warnings": "Setup could not write every shortcut or the Apps and features entry. Running Setup again writes them."
@@ -56,3 +57,5 @@
 "Setup.Error.RolledBack": "The new version did not start, so setup put your previous version back."
 "Setup.Error.PermissionRefused": "Setup needs permission to remove the classic Sucrose from a Windows sign-in setting. Allow the Windows prompt and try again."
 "Setup.Error.StartupUnreadable": "Setup could not read how the classic Sucrose app starts with Windows, so it changed nothing."
+"Setup.Error.RuntimeRefused": "Windows did not allow the Microsoft Visual C++ Runtime to be installed."
+"Setup.Error.RuntimeFailed": "The Microsoft Visual C++ Runtime could not be installed: %{reason}"

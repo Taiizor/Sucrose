@@ -231,12 +231,19 @@ pub fn error_page(error: &InstallError, facts: &PayloadFacts) -> ErrorPage {
         InstallError::RolledBack(_) => ErrorKind::RolledBack,
         InstallError::PermissionRefused => ErrorKind::PermissionRefused,
         InstallError::StartupUnreadable(_) => ErrorKind::StartupUnreadable,
+        InstallError::RuntimeRefused => ErrorKind::RuntimeRefused,
+        InstallError::RuntimeFailed(_) => ErrorKind::RuntimeFailed,
+    };
+    // The runtime failure's sentence carries the reason itself, so its details are the reason alone.
+    let details = match error {
+        InstallError::RuntimeFailed(reason) => reason.clone(),
+        other => other.to_string(),
     };
     ErrorPage {
         kind,
         version: facts.version.clone(),
         architecture: facts.arch.clone(),
-        details: error.to_string(),
+        details,
     }
 }
 
@@ -246,6 +253,7 @@ pub const fn stage_percent(stage: Stage) -> u8 {
     match stage {
         Stage::Unpacking => 10,
         Stage::Checking => 40,
+        Stage::InstallingRuntime => 47,
         Stage::Closing => 55,
         Stage::ReplacingClassic => 65,
         Stage::Finishing => 75,
@@ -257,7 +265,10 @@ pub const fn stage_percent(stage: Stage) -> u8 {
 /// Whether `stage` is part of the swap: from the first of these on Stop Setup is gone and the choice of the window is stored.
 #[must_use]
 pub const fn starts_swap(stage: Stage) -> bool {
-    !matches!(stage, Stage::Unpacking | Stage::Checking | Stage::Closing)
+    !matches!(
+        stage,
+        Stage::Unpacking | Stage::Checking | Stage::InstallingRuntime | Stage::Closing
+    )
 }
 
 /// Decides between Stop Setup and the swap: whichever comes first wins, so setup never stops after the swap began and never swaps after
@@ -1033,7 +1044,12 @@ pub(crate) mod tests {
     #[test]
     fn stop_setup_is_offered_only_before_the_swap() {
         assert!(ProgressPage::new(false).offers_stop());
-        for stage in [Stage::Unpacking, Stage::Checking, Stage::Closing] {
+        for stage in [
+            Stage::Unpacking,
+            Stage::Checking,
+            Stage::InstallingRuntime,
+            Stage::Closing,
+        ] {
             assert!(!starts_swap(stage), "{stage} is before the swap");
         }
         for stage in [
@@ -1059,6 +1075,7 @@ pub(crate) mod tests {
         let order = [
             Stage::Unpacking,
             Stage::Checking,
+            Stage::InstallingRuntime,
             Stage::Closing,
             Stage::ReplacingClassic,
             Stage::Finishing,

@@ -18,6 +18,7 @@ pub mod install;
 pub mod layout;
 pub mod migrate;
 pub mod payload;
+pub mod prereq;
 pub mod shell;
 pub mod startup;
 pub mod ui;

@@ -118,6 +118,10 @@ pub enum ErrorKind {
     PermissionRefused,
     /// A startup entry of the classic app could not be read.
     StartupUnreadable,
+    /// Windows did not allow the Microsoft Visual C++ Runtime installer to run.
+    RuntimeRefused,
+    /// The Microsoft Visual C++ Runtime could not be installed; the page names the reason.
+    RuntimeFailed,
 }
 
 impl ErrorKind {
@@ -134,6 +138,8 @@ impl ErrorKind {
             Self::RolledBack => "Setup.Error.RolledBack",
             Self::PermissionRefused => "Setup.Error.PermissionRefused",
             Self::StartupUnreadable => "Setup.Error.StartupUnreadable",
+            Self::RuntimeRefused => "Setup.Error.RuntimeRefused",
+            Self::RuntimeFailed => "Setup.Error.RuntimeFailed",
         }
     }
 }
@@ -158,6 +164,7 @@ pub const fn stage_key(stage: Stage) -> &'static str {
         Stage::Closing => "Setup.Stage.Closing",
         Stage::Unpacking => "Setup.Stage.Unpacking",
         Stage::Checking => "Setup.Stage.Checking",
+        Stage::InstallingRuntime => "Setup.Stage.Runtime",
         Stage::ReplacingClassic => "Setup.Stage.ReplacingClassic",
         Stage::MovingStartup => "Setup.Stage.MovingStartup",
         Stage::Shortcuts => "Setup.Stage.Shortcuts",
@@ -504,7 +511,8 @@ impl SetupWindow {
 
     fn error_page_view(&self, page: &ErrorPage, cx: &mut Context<Self>) -> AnyElement {
         let texts = self.texts;
-        let reason = texts.tr(page.kind.key());
+        // Only the runtime failure names its reason in its own sentence; the other texts have no placeholder.
+        let reason = texts.tr_with(page.kind.key(), &[("reason", &page.details)]);
         let detail = texts.tr_with(
             "Setup.Error.Detail",
             &[

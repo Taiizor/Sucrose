@@ -46,6 +46,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Setup.Stage.MovingStartup",
     "Setup.Stage.Shortcuts",
     "Setup.Stage.Finishing",
+    "Setup.Stage.Runtime",
     "Setup.Done.Title",
     "Setup.Done.Body",
     "Setup.Done.Warnings",
@@ -64,6 +65,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Setup.Error.RolledBack",
     "Setup.Error.PermissionRefused",
     "Setup.Error.StartupUnreadable",
+    "Setup.Error.RuntimeRefused",
+    "Setup.Error.RuntimeFailed",
 ];
 
 /// The start of a left-to-right embedding: a value (a version, a path) keeps its own direction inside a right-to-left sentence.

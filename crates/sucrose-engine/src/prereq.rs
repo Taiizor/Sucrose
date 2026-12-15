@@ -3,8 +3,32 @@
 
 use std::cmp::Ordering;
 
+use sucrose_platform::Arch;
+
 /// The oldest Visual C++ Redistributable CEF accepts, as the legacy app required (`engines.md` §9).
 pub const VC_REDIST_MIN: &str = "14.40.33816.0";
+
+/// The command line of the Visual C++ Redistributable installer: no questions, Microsoft's own progress window, no restart.
+/// The service's prerequisite dialog and the setup run it the same way.
+pub const VC_REDIST_ARGS: &str = "/install /passive /norestart";
+
+/// Exit codes of a Microsoft installer that are not a failure: success, "another version is already installed"
+/// (ERROR_PRODUCT_VERSION) and "success, restart needed" (ERROR_SUCCESS_REBOOT_REQUIRED). Whether the prerequisite is
+/// there now is decided by looking again.
+pub const ACCEPTED_EXIT_CODES: [i32; 3] = [0, 1638, 3010];
+
+/// The official Microsoft download of the Visual C++ Redistributable for `arch` (the short link the C# app uses); `None`
+/// for a processor without one.
+#[must_use]
+pub fn vc_redist_url(arch: Arch) -> Option<String> {
+    let suffix = match arch {
+        Arch::X86 => "x86",
+        Arch::X64 => "x64",
+        Arch::Arm64 => "arm64",
+        Arch::Other => return None,
+    };
+    Some(format!("https://aka.ms/vc14/vc_redist.{suffix}.exe"))
+}
 
 /// The WebView2 Runtime has to be newer than this (legacy threshold, `engines.md` §9).
 pub const WEBVIEW2_FLOOR: &str = "131.0.2903.70";

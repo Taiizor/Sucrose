@@ -18,6 +18,7 @@ use std::{
     thread,
 };
 
+use sucrose_engine::prereq;
 use sucrose_ipc::portal::{InstallFailureView, InstallStageView, PrerequisiteView};
 use sucrose_platform::Arch;
 
@@ -29,11 +30,6 @@ pub const MAX_INSTALLER_BYTES: u64 = 128 << 20;
 /// The Evergreen Bootstrapper of the WebView2 Runtime, the short link the C# app uses (D-15). It redirects to Microsoft's
 /// download servers; the download only follows redirects to HTTPS.
 const WEBVIEW2_BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
-
-/// Exit codes of a Microsoft installer that are not a failure: success, "another version is already installed"
-/// (ERROR_PRODUCT_VERSION) and "success, restart needed" (ERROR_SUCCESS_REBOOT_REQUIRED). Whether the prerequisite is
-/// there now is decided by looking again.
-const ACCEPTED_EXIT_CODES: [i32; 3] = [0, 1638, 3010];
 
 /// A part of the machine Sucrose can install for an engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,15 +53,7 @@ impl Prerequisite {
     /// none is known (a processor without a Visual C++ runtime or a WebView2 Runtime).
     pub fn url(self, arch: Arch) -> Option<String> {
         match self {
-            Self::VcRedist => {
-                let suffix = match arch {
-                    Arch::X86 => "x86",
-                    Arch::X64 => "x64",
-                    Arch::Arm64 => "arm64",
-                    Arch::Other => return None,
-                };
-                Some(format!("https://aka.ms/vc14/vc_redist.{suffix}.exe"))
-            }
+            Self::VcRedist => prereq::vc_redist_url(arch),
             // One address for every architecture: the Bootstrapper installs the runtime that fits the device.
             Self::WebView2Runtime => match arch {
                 Arch::X86 | Arch::X64 | Arch::Arm64 => Some(WEBVIEW2_BOOTSTRAPPER_URL.to_owned()),
@@ -85,7 +73,7 @@ impl Prerequisite {
     /// The installer's command line: no questions, Microsoft's own progress window, no restart.
     fn arguments(self) -> &'static str {
         match self {
-            Self::VcRedist => "/install /passive /norestart",
+            Self::VcRedist => prereq::VC_REDIST_ARGS,
             Self::WebView2Runtime => "/silent /install",
         }
     }
@@ -277,7 +265,7 @@ pub fn run_install(
     let outcome = steps.run(&file, prerequisite.arguments());
     drop(dir);
     match outcome {
-        Ok(code) if ACCEPTED_EXIT_CODES.contains(&code) => {}
+        Ok(code) if prereq::ACCEPTED_EXIT_CODES.contains(&code) => {}
         Ok(code) => {
             tracing::warn!(code, "the installer ended with an error code");
             report(InstallStage::Failed(InstallFailure::Installer));
