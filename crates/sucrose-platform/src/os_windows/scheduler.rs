@@ -2,10 +2,11 @@
 //! current user through the Task Scheduler COM interfaces. The task starts the service's own executable with no
 //! arguments, with its folder as working directory, when this user signs in; it runs at the limited run level with an
 //! interactive token and no stored password, so it never asks for administrator permission. The task of the C# app
-//! (`\Sucrose\Autorun for Sucrose`) and the `\Sucrose` folder are never changed or removed: every function here turns
+//! (`\Sucrose\Autorun for Sucrose`) is never changed, and the `\Sucrose` folder is never removed: every function here turns
 //! the name it is given into a [`TaskName`] before it opens a session, a `TaskName` exists only for a name
-//! [`scheduler_task_parts`] accepts (Sucrose's own task, never the C# one in any spelling), and the calls that name a
-//! folder or a task take the name from it.
+//! [`scheduler_task_parts`] accepts (Sucrose's own task, never the C# one in any spelling) or, through
+//! [`delete_legacy_task`] alone, for the one fixed C# name, and the calls that name a folder or a task take the name from
+//! it. [`delete_legacy_task`] is reached only through the install module, which only the setup calls (D-05).
 
 use std::path::Path;
 
@@ -52,6 +53,15 @@ mod name {
         pub(super) fn parse(name: &'a str) -> Result<Self, PlatformError> {
             let (folder, leaf) = scheduler_task_parts(name)?;
             Ok(Self { folder, leaf })
+        }
+
+        /// The one task of the C# app, by its fixed name: the only way to a [`TaskName`] that [`scheduler_task_parts`] refuses. It
+        /// exists for `delete_legacy_task` alone.
+        pub(super) fn legacy() -> Self {
+            let (folder, leaf) = crate::autostart::LEGACY_SCHEDULER_TASK
+                .rsplit_once('\\')
+                .unwrap_or(("\\", crate::autostart::LEGACY_SCHEDULER_TASK));
+            Self { folder, leaf }
         }
 
         /// The folder of the task, for example `\Sucrose`.
@@ -281,9 +291,19 @@ pub(super) fn register(name: &str, exe: &Path) -> Result<(), PlatformError> {
 /// Removes the task `name`; a missing task or folder is success.
 pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
     // The check of the name comes before the session.
-    let name = TaskName::parse(name)?;
+    remove_task(&TaskName::parse(name)?)
+}
+
+/// Removes the C# app's task `\Sucrose\Autorun for Sucrose` (never its folder); a missing task or folder is success. This is the
+/// only call that reaches that name, it takes no parameter, and only the setup calls it through the install module (D-05).
+pub(super) fn delete_legacy_task() -> Result<(), PlatformError> {
+    remove_task(&TaskName::legacy())
+}
+
+/// Deletes the checked task `name`.
+fn remove_task(name: &TaskName<'_>) -> Result<(), PlatformError> {
     let session = Session::open()?;
-    let Some(folder) = session.folder(&name)? else {
+    let Some(folder) = session.folder(name)? else {
         return Ok(());
     };
     // SAFETY: `folder` is a live interface; the name is an owned BSTR and the flags are 0.
@@ -292,10 +312,6 @@ pub(super) fn remove(name: &str) -> Result<(), PlatformError> {
         Err(error) if is_missing(error.code()) => Ok(()),
         Err(error) => Err(os_error("removing the startup task", &error)),
     }
-}
-
-pub(super) fn delete_legacy_task() -> Result<(), PlatformError> {
-    Err(PlatformError::Unsupported("installing"))
 }
 
 /// Whether a task named `name` exists, whatever it starts: a missing task or folder is `Ok(false)`, and anything the
@@ -370,6 +386,19 @@ fn read_state(name: &str, exe: &Path) -> Result<AutostartState, PlatformError> {
 mod tests {
     use super::name::TaskName;
     use crate::autostart::{LEGACY_SCHEDULER_TASK, SCHEDULER_TASK};
+
+    #[test]
+    fn the_legacy_task_name_is_the_csharp_task_and_only_the_fixed_one() {
+        let legacy = TaskName::legacy();
+
+        assert_eq!(legacy.folder(), r"\Sucrose");
+        assert_eq!(legacy.leaf(), "Autorun for Sucrose");
+        assert_eq!(format!("{}\\{}", legacy.folder(), legacy.leaf()), LEGACY_SCHEDULER_TASK);
+        assert!(
+            TaskName::parse(LEGACY_SCHEDULER_TASK).is_err(),
+            "every other call still refuses the C# name"
+        );
+    }
 
     // These tests open no session: only the check runs. A check that stops refusing fails here and touches no task,
     // which is why no test hands the name of the C# task to `register`, `remove` or the reads.

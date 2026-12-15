@@ -1,6 +1,7 @@
 //! Sucrose's own start entry on Windows: a value of the per-user Run key (D-08, D-034), and Task Manager's on/off flag
-//! for it under StartupApproved. The Run value of the C# app ("Sucrose") and its scheduled task are only looked for,
-//! never written, changed or removed.
+//! for it under StartupApproved. The Run value of the C# app ("Sucrose") and its scheduled task are only looked for here;
+//! the only removal of the Run value is [`remove_legacy_run_value`] and of the task `super::scheduler::delete_legacy_task`,
+//! and both are reached only through the install module, which only the setup calls (D-05, Phase 3 D-08).
 
 use std::{
     path::{Path, PathBuf},
@@ -30,11 +31,11 @@ use crate::{
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's Startup apps keep their on/off flag here, one binary value per Run value.
 const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// The Run value of the C# app. Only read.
-const LEGACY_RUN_VALUE: &str = "Sucrose";
-/// The scheduled task of the C# app (Scheduler startup). Only queried.
+/// The Run value of the C# app. Read for the Portal's hint and by the setup's migration; removed only by [`remove_legacy_run_value`].
+const LEGACY_RUN_VALUE: &str = crate::autostart::LEGACY_RUN_VALUE;
+/// The scheduled task of the C# app (Scheduler startup). Only queried here; its removal is `scheduler::delete_legacy_task`.
 const LEGACY_TASK: &str = crate::autostart::LEGACY_SCHEDULER_TASK;
-/// How long the task query may take before it counts as "no task".
+/// How long the task query may take before it gives no answer.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// NUL-terminated UTF-16 for a Win32 string argument.
@@ -282,37 +283,34 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
     }
 }
 
-/// What the query of the C# task says, from the exit code of the query (pure: no query is run here). Exit code 0 means the
-/// task exists, any other exit code that it does not; no exit code (the query did not start or gave no answer in
-/// time) is an error, never "absent".
-pub(crate) fn task_query_answer(exit: Option<i32>) -> Result<bool, PlatformError> {
-    let _ = exit;
-    Ok(true)
-}
-
-/// Placeholder until task 2 of 05-85.
-pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
-    Err(PlatformError::Unsupported("installing"))
-}
-pub(crate) fn legacy_run_value_exists() -> Result<bool, PlatformError> {
-    Ok(false)
-}
-pub(crate) fn legacy_task_exists() -> Result<bool, PlatformError> {
-    Ok(false)
-}
-
-/// Whether the C# app has a start entry: its Run value, or its scheduled task. Read-only (D-08).
+/// Whether the C# app has a start entry: its Run value, or its scheduled task. Read-only (D-08); an entry that cannot be
+/// read counts as absent here (a hint for the Portal), where the setup asks [`legacy_run_value_exists`] and
+/// [`legacy_task_exists`] and stops on "cannot tell".
 pub(crate) fn legacy_entry() -> bool {
-    legacy_run_value() || legacy_task()
+    legacy_run_value_exists().unwrap_or(false) || legacy_task_exists().unwrap_or(false)
 }
 
-fn legacy_run_value() -> bool {
-    open(RUN_KEY, KEY_QUERY_VALUE)
-        .and_then(|run| match run {
-            Some(run) => read_value(&run, LEGACY_RUN_VALUE),
-            None => Ok(None),
-        })
-        .is_ok_and(|value| value.is_some())
+/// Whether the C# app's Run value exists. A missing Run key is "absent"; a key that cannot be opened or read is an error.
+pub(crate) fn legacy_run_value_exists() -> Result<bool, PlatformError> {
+    match open(RUN_KEY, KEY_QUERY_VALUE)? {
+        Some(run) => Ok(read_value(&run, LEGACY_RUN_VALUE)?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// Deletes the Run value of the C# app and, as best effort, its Task Manager flag; a missing value is success. Only the
+/// setup calls this, through the install module (D-05).
+pub(crate) fn remove_legacy_run_value() -> Result<(), PlatformError> {
+    remove_entry(
+        || match open(RUN_KEY, KEY_SET_VALUE)? {
+            Some(run) => delete_value(&run, LEGACY_RUN_VALUE),
+            None => Ok(()),
+        },
+        || match open(APPROVED_KEY, KEY_SET_VALUE)? {
+            Some(approved) => delete_value(&approved, LEGACY_RUN_VALUE),
+            None => Ok(()),
+        },
+    )
 }
 
 /// `schtasks.exe` from the system folder, never found through the search path.
@@ -323,31 +321,47 @@ fn schtasks_path() -> PathBuf {
         .join("schtasks.exe")
 }
 
+/// What the query of the C# task says, from the exit code of the query (pure: no query is run here). Exit code 0 means the
+/// task exists, any other exit code that it does not; no exit code (the query did not start or gave no answer within
+/// [`QUERY_TIMEOUT`]) is an error, never "absent".
+pub(crate) fn task_query_answer(exit: Option<i32>) -> Result<bool, PlatformError> {
+    match exit {
+        Some(code) => Ok(code == 0),
+        None => Err(PlatformError::Failed {
+            context: "startup task query",
+            message: "the Task Scheduler query gave no answer".to_owned(),
+        }),
+    }
+}
+
 /// Asks the Task Scheduler whether the C# task exists: exit code 0 means it does. The task folder cannot be read by a
-/// standard user, so the query is the way to ask (RESEARCH A10). Only a query is ever sent.
-fn legacy_task() -> bool {
+/// standard user, so the query is the way to ask (RESEARCH A10). Only a query is ever sent; it never goes through
+/// `scheduler_task_parts`, which refuses the C# name for every task call that writes.
+pub(crate) fn legacy_task_exists() -> Result<bool, PlatformError> {
     let mut command = Command::new(schtasks_path());
     command
         .args(["/Query", "/TN", LEGACY_TASK])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let Ok(mut child) = spawn_detached(&mut command) else {
-        return false;
-    };
+    let mut child = spawn_detached(&mut command).map_err(|error| PlatformError::Failed {
+        context: "startup task query",
+        message: error.to_string(),
+    })?;
     let started = Instant::now();
-    loop {
+    let exit = loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => break status.code(),
             Ok(None) if started.elapsed() < QUERY_TIMEOUT => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                // A query that hangs counts as "no task"; the process is not left behind.
+                // A query that hangs gives no answer; the process is not left behind.
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                break None;
             }
         }
-    }
+    };
+    task_query_answer(exit)
 }
 
 #[cfg(test)]

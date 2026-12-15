@@ -5,7 +5,10 @@ use std::path::Path;
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HMODULE, LUID, WIN32_ERROR},
+        Foundation::{
+            ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HMODULE,
+            LUID, WIN32_ERROR,
+        },
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device},
@@ -13,13 +16,14 @@ use windows::{
         },
         System::Registry::{
             HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
-            RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW,
+            RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+            RegSetValueExW,
         },
     },
-    core::{HRESULT, Interface, PCWSTR},
+    core::{HRESULT, Interface, PCWSTR, PWSTR},
 };
 
-use crate::{GpuAdapter, GpuPreferenceChange, PlatformError};
+use crate::{GpuAdapter, GpuPreferenceChange, PlatformError, install::is_under};
 use sucrose_core::settings::GpuPreference;
 
 /// The per-user key that holds one value per executable, named by the executable's full path.
@@ -215,9 +219,79 @@ fn write_preference(subkey: &str, value_name: &str, ordinal: u32) -> Result<GpuP
     Ok(GpuPreferenceChange::Written)
 }
 
+/// Deletes every GPU preference value whose name lies inside the folder `prefix` (see [`install::is_under`]) and returns the
+/// names deleted: the uninstaller's cleanup of the values Sucrose's executables got (D-10, DESK-12). Only the setup calls
+/// it, through the install module.
 pub(crate) fn remove_preferences_under(prefix: &str) -> Result<Vec<String>, PlatformError> {
-    let _ = prefix;
-    Err(PlatformError::Unsupported("installing"))
+    remove_under(PREFERENCES_SUBKEY, prefix)
+}
+
+/// [`remove_preferences_under`] on the HKCU key `subkey`; a missing key is "nothing to delete". Only values whose names
+/// [`is_under`] chooses are deleted, so a value of another folder is never touched.
+fn remove_under(subkey: &str, prefix: &str) -> Result<Vec<String>, PlatformError> {
+    let subkey = wide(subkey);
+    let mut handle = HKEY::default();
+    // SAFETY: `subkey` is NUL-terminated and outlives the call; `handle` is a valid out pointer.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &raw mut handle,
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if status != ERROR_SUCCESS {
+        return Err(win32_error("RegOpenKeyExW", status));
+    }
+    let key = Key(handle);
+    // Every name is read first: deleting while enumerating would skip values.
+    let mut names: Vec<String> = Vec::new();
+    // 16383 characters is the longest value name the registry allows, plus the terminating NUL.
+    let mut buffer = vec![0_u16; 16_384];
+    for index in 0_u32.. {
+        let mut length = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buffer` holds `length` writable UTF-16 units and `length` is a valid in-out pointer; no type or data is asked
+        // for.
+        let status = unsafe {
+            RegEnumValueW(
+                key.0,
+                index,
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &raw mut length,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status != ERROR_SUCCESS {
+            return Err(win32_error("RegEnumValueW", status));
+        }
+        if let Some(name) = buffer.get(..length as usize) {
+            names.push(String::from_utf16_lossy(name));
+        }
+    }
+    let mut removed = Vec::new();
+    for name in names {
+        if !is_under(&name, prefix) {
+            continue;
+        }
+        let wide_name = wide(&name);
+        // SAFETY: `wide_name` is NUL-terminated and outlives the call; `key` is open with KEY_SET_VALUE access.
+        let status = unsafe { RegDeleteValueW(key.0, PCWSTR(wide_name.as_ptr())) };
+        if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+            return Err(win32_error("RegDeleteValueW", status));
+        }
+        removed.push(name);
+    }
+    Ok(removed)
 }
 
 /// The OS enumeration order of the DXGI adapters is **not** evidence of which adapter a Direct3D device of this
@@ -516,6 +590,45 @@ mod tests {
 
         // Another value of the key is never touched.
         assert_eq!(read_back(&subkey, other).as_deref(), Some("GpuPreference=1;"));
+    }
+
+    #[test]
+    fn removing_by_prefix_deletes_only_the_values_inside_the_folder() {
+        let subkey = format!(r"Software\SucroseTest\UserGpuPreferences-remove-{}", std::process::id());
+        let _guard = ScratchKey(subkey.clone());
+        let inside = r"C:\Scratch85\Sucrose\App\sucrose.exe";
+        let near = r"C:\Scratch85\Sucrose2\sucrose.exe";
+        let elsewhere = r"C:\Scratch85\Other\sucrose.exe";
+        for name in [inside, near, elsewhere] {
+            assert_eq!(write_preference(&subkey, name, 2), Ok(GpuPreferenceChange::Written));
+        }
+
+        let removed = remove_under(&subkey, r"C:\Scratch85\Sucrose").expect("the values are removed");
+
+        assert_eq!(removed, vec![inside.to_owned()]);
+        assert_eq!(read_back(&subkey, inside), None);
+        assert_eq!(read_back(&subkey, near).as_deref(), Some("GpuPreference=2;"));
+        assert_eq!(read_back(&subkey, elsewhere).as_deref(), Some("GpuPreference=2;"));
+        assert_eq!(
+            remove_under(&subkey, r"C:\Scratch85\Sucrose"),
+            Ok(Vec::new()),
+            "a second run finds nothing"
+        );
+        assert_eq!(
+            remove_under(&subkey, ""),
+            Ok(Vec::new()),
+            "an empty prefix chooses nothing"
+        );
+        assert_eq!(read_back(&subkey, near).as_deref(), Some("GpuPreference=2;"));
+        let missing = format!(
+            r"Software\SucroseTest\UserGpuPreferences-missing-{}",
+            std::process::id()
+        );
+        assert_eq!(
+            remove_under(&missing, r"C:\Scratch85\Sucrose"),
+            Ok(Vec::new()),
+            "a missing key holds nothing"
+        );
     }
 
     #[test]
