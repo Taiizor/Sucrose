@@ -13,6 +13,7 @@ mod localize;
 mod lockscreen_spike;
 mod measure;
 mod media;
+mod pe_imports;
 mod synth_library;
 
 const USAGE: &str = "usage: cargo xtask <task>
@@ -21,7 +22,8 @@ tasks:
   audio-probe    read the audio sessions of the Sucrose process tree: level, peak, audible (read-only; --label, --duration-ms, --interval-ms, --out)
   bindgen-mpv    regenerate the libmpv bindings from client.h (needs --features bindgen)
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
-  ci             run the checks CI runs: fmt, clippy, test
+  check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054)
+  ci             run the checks CI runs: fmt, clippy, test (and check-imports on the elevated helper on Windows)
   fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --arch, --from, --print-sha256)
   lockscreen-spike  package: build the DESK-10 lock screen spike (exp/LockScreen) with the static C runtime and write target/lockscreen-spike/package (DLL, spike.exe, runbook, test PNG, SHA256SUMS.txt); installs nothing
   localize       convert the legacy XAML strings of the 25 languages to the rust-i18n YAML of the Portal and the service (--lang <XX>|all, --target portal|service, --check; --review-check, --review-mark <xx>, --review-clear <xx>)
@@ -36,6 +38,7 @@ fn main() -> ExitCode {
         Some("audio-probe") => audio_probe::run(&args[2..]),
         Some("bindgen-mpv") => bindgen_mpv::run(&args[2..]),
         Some("bindgen-vlc") => bindgen_vlc::run(&args[2..]),
+        Some("check-imports") => pe_imports::run(&args[2..]),
         Some("ci") => ci(),
         Some("fetch-engines") => fetch_engines::run(&args[2..]),
         Some("localize") => localize::run(&args[2..]),
@@ -70,6 +73,25 @@ fn ci() -> ExitCode {
             .is_ok_and(|status| status.success());
         if !passed {
             eprintln!("failed: cargo {}", args.join(" "));
+            return ExitCode::FAILURE;
+        }
+    }
+    // D-054: the elevated helper loads nothing from the user-writable App folder. `cargo test` builds its test harness, not
+    // the executable, so it is built here; the import table is only a Windows image's.
+    if cfg!(windows) {
+        println!("$ cargo build -p sucrose-elevate");
+        let built = Command::new(cargo())
+            .args(["build", "-p", "sucrose-elevate"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if !built {
+            eprintln!("failed: cargo build -p sucrose-elevate");
+            return ExitCode::FAILURE;
+        }
+        let helper = target_dir().join("debug").join("sucrose-elevate.exe");
+        println!("$ cargo xtask check-imports {}", helper.display());
+        if pe_imports::run(&[helper.display().to_string()]) != ExitCode::SUCCESS {
+            eprintln!("failed: check-imports");
             return ExitCode::FAILURE;
         }
     }

@@ -232,6 +232,14 @@ jobs:
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         run: cargo test --workspace ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      # D-054: the elevated helper is run with administrator rights from the per-user App folder, so its import table may name only
+      # KnownDLLs, ntdll and API sets. A dependency that pulls another library into it turns this step red.
+      - name: Check the elevated helper's imports
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          cargo build -p sucrose-elevate ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+          cargo xtask check-imports ${{ matrix.target && format('target/{0}/debug/sucrose-elevate.exe', matrix.target) || 'target/debug/sucrose-elevate.exe' }}
       - run: rustup target add x86_64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
