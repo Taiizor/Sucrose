@@ -6712,3 +6712,72 @@ fn live_a_check_reads_the_release_list_and_answers_up_to_date_without_a_post() {
         "the service this test started (pid {pid}) is gone"
     );
 }
+
+/// SVC-03 (05-82): with `Update.Auto` on the service checks once at start and says the mode; with it off no update module starts.
+/// The mode is Update Invisible, so no window opens, and the download limit is 1 KiB/s. Each service is ended at once (its own child
+/// handle) as soon as the check result is in the log, so nothing a later build finds can install: the product key set refuses a `.sig`
+/// it cannot verify before any package byte, and the test asserts that no installer started and no window started. Statistics stay off.
+#[test]
+#[ignore = "reads the real release list of the update server (a read only, no post); plan 82 and plan 98 run it alone"]
+fn live_auto_update_at_start_checks_once_and_off_starts_nothing() {
+    const NAME: &str = "live_auto_update_at_start_checks_once_and_off_starts_nothing";
+    if !service_runs(NAME) {
+        return;
+    }
+    let settings = |auto: bool| {
+        json!({
+            "General": { "ConsentAnswered": true, "TelemetryData": false, "ExceptionData": false },
+            "Hook": { "DiscordConnect": false },
+            "Update": { "Auto": auto, "AutoType": "UpdateSilent", "LimitValue": 1, "LimitType": "Kilobyte" },
+        })
+    };
+
+    // Run 1: Auto on, one check at start.
+    let service = TestService::start("update-auto-on", &settings(true));
+    let pid = service.pid();
+    let log = common::wait_for_service_log(&service, "update check result=", 60);
+    drop(service);
+    assert_eq!(
+        log.matches("update automatic check mode=UpdateSilent").count(),
+        1,
+        "{log}"
+    );
+    assert_eq!(log.matches("update check result=").count(), 1, "{log}");
+    assert!(!log.contains("update installer started"), "no installer started: {log}");
+    assert!(
+        !log.contains("update window started"),
+        "UpdateSilent shows nothing: {log}"
+    );
+    assert!(
+        common::wait_until_gone(pid, 10.0).is_some(),
+        "the service this test started (pid {pid}) is gone"
+    );
+
+    // Run 2: Auto off, nothing starts.
+    let service = TestService::start("update-auto-off", &settings(false));
+    let pid = service.pid();
+    common::wait_for_service_log(&service, "service started", 30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let log = loop {
+        let log = common::service_log(&service);
+        let off = log
+            .lines()
+            .any(|line| line.contains("module off") && line.contains("update"));
+        if off || std::time::Instant::now() > deadline {
+            break log;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    drop(service);
+    assert!(
+        log.lines()
+            .any(|line| line.contains("module off") && line.contains("update")),
+        "the update module says it is off: {log}"
+    );
+    assert!(!log.contains("update check started"), "no check started: {log}");
+    assert!(!log.contains("update automatic check"), "{log}");
+    assert!(
+        common::wait_until_gone(pid, 10.0).is_some(),
+        "the service this test started (pid {pid}) is gone"
+    );
+}

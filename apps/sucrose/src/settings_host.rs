@@ -100,6 +100,17 @@ impl SettingsHost {
         Ok(stored)
     }
 
+    /// Stores `Update.State` (a package is downloading); nothing is written when it holds that value already.
+    pub fn set_update_state(&mut self, state: bool) -> Result<(), String> {
+        let _ = state;
+        Ok(())
+    }
+
+    /// Stores `Update.Time`, the text of the time a check began.
+    pub fn set_update_time(&mut self, time: String) -> Result<(), String> {
+        self.update(move |settings| settings.update.time = time)
+    }
+
     /// Changes the settings for the service itself (the selected theme, the library location and the like) and saves
     /// them. When the save fails the previous settings stay.
     pub fn update(&mut self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {

@@ -103,6 +103,9 @@ impl TestService {
                 // Hook::default() has Discord on, and the maintainer's own Discord runs on the machines that run these
                 // tests: no scratch service may look for a Discord pipe (SVC-02). An override may turn it on, only on purpose.
                 "Hook": { "DiscordConnect": false },
+                // Update::default() has Auto on: no scratch service may check for updates by itself (SVC-03). An override may
+                // turn it on, only on purpose.
+                "Update": { "Auto": false },
             }),
             overrides,
         );

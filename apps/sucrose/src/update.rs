@@ -23,7 +23,7 @@ use std::{
 use sucrose_config::model::Settings;
 use sucrose_core::{
     paths::cache_dir,
-    settings::{UpdateChannelType, UpdateExtensionType},
+    settings::{UpdateAutoType, UpdateChannelType, UpdateExtensionType},
     version::{LegacyVersion, app_version},
 };
 use sucrose_http::{
@@ -108,13 +108,15 @@ pub fn limit_bytes(value: u32, unit: &str) -> Option<u64> {
 pub enum CheckKind {
     /// The person asked for it: the Portal's Check for Updates or the tray item.
     Manual,
+    /// The service started it by itself: the check at start while `Update.Auto` is on.
+    Automatic,
 }
 
 impl CheckKind {
     /// The `UpdateAutoType` name the Update post carries (legacy `StepNetwork`): `Visible` for a check the person asked for.
     const fn post_name(self) -> &'static str {
         match self {
-            Self::Manual => "Visible",
+            Self::Manual | Self::Automatic => "Visible",
         }
     }
 
@@ -122,12 +124,82 @@ impl CheckKind {
     const fn log_name(self) -> &'static str {
         match self {
             Self::Manual => "manual",
+            Self::Automatic => "automatic",
         }
     }
 
     /// Whether the person asked for the check.
     const fn manual(self) -> bool {
         matches!(self, Self::Manual)
+    }
+}
+
+/// Starts the installer the update downloaded. The seam the tests fake: no test starts a real installer.
+pub trait InstallerRunner: Send {
+    /// Starts `installer` detached with `args`, working in `folder`.
+    fn start(&self, installer: &std::path::Path, args: &[&str], folder: &std::path::Path) -> std::io::Result<()>;
+}
+
+/// The real runner: the installer is started detached, so it outlives the service that closes for it.
+struct DetachedRunner;
+
+impl InstallerRunner for DetachedRunner {
+    fn start(&self, installer: &std::path::Path, args: &[&str], folder: &std::path::Path) -> std::io::Result<()> {
+        let mut command = std::process::Command::new(installer);
+        command.args(args).current_dir(folder);
+        sucrose_platform::spawn_detached(&mut command).map(drop)
+    }
+}
+
+/// The arguments the installer gets: `--update` (it shows its progress page), and `-s` too for Completely Invisible (legacy `/s`).
+pub fn installer_args(mode: UpdateAutoType) -> &'static [&'static str] {
+    let _ = mode;
+    &[]
+}
+
+/// How far a check is, for the question whether the Update window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The check started.
+    Started,
+    /// An update was found (it downloads, is checked and installs from here on).
+    Found,
+    /// Nothing newer exists.
+    UpToDate,
+    /// The check ended in an error.
+    Failed,
+}
+
+/// Whether the Update window shows at `outcome` of a check of `kind` made in `mode` (UI-SPEC "Update window"): a check the person
+/// asked for always does; of an automatic one Visible shows it from the start and Sometimes Visible when an update is found, the two
+/// invisible modes never, and no automatic check shows its error.
+pub fn shows_window(kind: CheckKind, mode: UpdateAutoType, outcome: Outcome) -> bool {
+    let _ = (kind, mode, outcome);
+    false
+}
+
+/// What the service does with the Update window when a state arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStep {
+    /// Nothing.
+    None,
+    /// The window is to be shown now.
+    Raise,
+    /// An automatic check failed after its window was shown: no error is shown, the window the service started closes.
+    Withdraw,
+}
+
+/// Remembers whether the window was shown for the check that runs, so a check raises it once.
+#[derive(Debug, Default)]
+pub struct WindowGate {
+    raised: bool,
+}
+
+impl WindowGate {
+    /// What to do with the window for `view`, a state of a check made in `mode`.
+    pub fn on_state(&mut self, view: &UpdateView, mode: UpdateAutoType) -> WindowStep {
+        let _ = (view, mode, self.raised);
+        WindowStep::None
     }
 }
 
@@ -180,6 +252,8 @@ pub struct UpdateDeps {
     pub keys: &'static [TrustedKey],
     /// The Authenticode read of the file that will run.
     pub publisher: Box<dyn PublisherCheck>,
+    /// Starts the installer of a verified package.
+    pub runner: Box<dyn InstallerRunner>,
 }
 
 impl UpdateDeps {
@@ -193,6 +267,7 @@ impl UpdateDeps {
             bundle_root: cache_dir().map(|dir| dir.join(BUNDLE_DIR)),
             keys: trusted_keys(),
             publisher: Box::new(PlatformPublisher),
+            runner: Box::new(DetachedRunner),
         }
     }
 }
@@ -214,6 +289,8 @@ pub struct Snapshot {
     pub running: LegacyVersion,
     /// The download limit in bytes a second when the check starts ([`limit_bytes`]).
     pub limit: Option<u64>,
+    /// `Update.AutoType`: what an automatic check shows, the name its Update post carries and the installer's arguments.
+    pub auto_type: UpdateAutoType,
 }
 
 impl Snapshot {
@@ -233,6 +310,7 @@ impl Snapshot {
             arch: this_build_arch(),
             running: app_version(),
             limit: limit_bytes(settings.update.limit_value, &settings.update.limit_type),
+            auto_type: settings.update.auto_type,
         }
     }
 }
@@ -246,6 +324,8 @@ pub enum UpdateReport {
     SaveTime(String),
     /// A package is downloading (`true`) or no longer is (`false`): the loop saves it as `Update.State`.
     SetState(bool),
+    /// The installer started: the service closes every Sucrose application so the installer finds none running.
+    Exit,
 }
 
 /// Where the thread of a check puts its reports (the service sends them to its loop).
@@ -255,6 +335,8 @@ pub type Report = Arc<dyn Fn(UpdateReport) + Send + Sync>;
 #[derive(Clone, Default)]
 struct Control {
     cancel: Arc<AtomicBool>,
+    /// Whether the person asked for the check that runs (an automatic one turns manual when they ask during it).
+    manual: Arc<AtomicBool>,
     /// The bytes a second, 0 for no limit.
     limit: Arc<AtomicU64>,
 }
@@ -615,6 +697,11 @@ fn post(kind: CheckKind, snapshot: &Snapshot, sink: &mut dyn UpdateSink) {
     }
 }
 
+/// Puts `Update.State` back to false: at the start and the exit of the service (legacy: a download that was cut short must not leave it on).
+pub fn reset_state(host: &mut SettingsHost) {
+    let _ = host;
+}
+
 /// Applies what the thread of a check reported on the service loop, the only settings writer (D-032): the time is saved, and
 /// the event for the Portal, if there is one, is returned.
 pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<PortalEvent> {
@@ -632,6 +719,7 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
             }
             None
         }
+        UpdateReport::Exit => None,
     }
 }
 
@@ -641,6 +729,11 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
 pub struct LatestState(Option<UpdateView>);
 
 impl LatestState {
+    /// Marks the state of the check that runs as one the person asked for and returns it, so a Portal shows it with its errors.
+    pub fn shown(&mut self) -> Option<PortalEvent> {
+        None
+    }
+
     /// Remembers `event` when it is an update state.
     pub fn note(&mut self, event: &PortalEvent) {
         if let PortalEvent::UpdateState(view) = event {
@@ -768,6 +861,7 @@ mod tests {
             bundle_root: Some(scratch.0.join("Bundle")),
             keys,
             publisher: Box::new(FakePublisher(Ok(None))),
+            runner: Box::new(RecordingRunner::default()),
         }
     }
 
@@ -794,6 +888,7 @@ mod tests {
             arch: Some(ArchToken::X64),
             running: running(),
             limit: None,
+            auto_type: UpdateAutoType::SemiSilent,
         }
     }
 
@@ -859,7 +954,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::State(view) => Some((view.stage, view.failure, view.version.clone())),
-                UpdateReport::SaveTime(_) | UpdateReport::SetState(_) => None,
+                UpdateReport::SaveTime(_) | UpdateReport::SetState(_) | UpdateReport::Exit => None,
             })
             .collect()
     }
@@ -1150,7 +1245,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::SaveTime(time) => Some(time.clone()),
-                UpdateReport::State(_) | UpdateReport::SetState(_) => None,
+                UpdateReport::State(_) | UpdateReport::SetState(_) | UpdateReport::Exit => None,
             })
             .collect();
         assert_eq!(times.len(), 1, "one time for one check");
@@ -1494,6 +1589,432 @@ mod tests {
         let after = connect(&latest, 3);
         assert_eq!(after.len(), 2);
         assert!(matches!(&after[1], PortalEvent::UpdateState(view) if view.stage == UpdateStage::Failed));
+    }
+
+    /// Records what the module asks the runner to start; `fail` makes the start fail.
+    #[derive(Clone, Default)]
+    struct RecordingRunner {
+        runs: Arc<Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>>,
+        fail: bool,
+    }
+
+    impl InstallerRunner for RecordingRunner {
+        fn start(&self, installer: &Path, args: &[&str], folder: &Path) -> std::io::Result<()> {
+            self.runs.lock().expect("runs").push((
+                installer.to_path_buf(),
+                args.iter().map(|arg| (*arg).to_owned()).collect(),
+                folder.to_path_buf(),
+            ));
+            if self.fail {
+                Err(std::io::Error::other("the installer cannot start"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// A check of `kind` against `server` whose runner is `runner`; the reports it made.
+    fn run_with(
+        scratch: &Scratch,
+        server: &FakeServer,
+        (size, keys): (usize, &'static [TrustedKey]),
+        (kind, snap): (CheckKind, Snapshot),
+        runner: &RecordingRunner,
+    ) -> Vec<UpdateReport> {
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+        let mut deps = deps_with(
+            scratch,
+            &log,
+            Ok(list_for(server, size)),
+            None,
+            Client::for_test(&server.url()),
+            keys,
+        );
+        deps.runner = Box::new(runner.clone());
+        assert!(module.start(kind, snap, deps, report));
+        collect_all(&receiver)
+    }
+
+    fn view_of(stage: UpdateStage, manual: bool) -> UpdateView {
+        UpdateView {
+            stage,
+            version: None,
+            done: 0,
+            total: 0,
+            failure: (stage == UpdateStage::Failed).then_some(UpdateFailure::NoConnection),
+            manual,
+        }
+    }
+
+    #[test]
+    fn the_installer_gets_update_or_update_and_s_by_mode() {
+        assert_eq!(installer_args(UpdateAutoType::Visible), ["--update"]);
+        assert_eq!(installer_args(UpdateAutoType::SemiSilent), ["--update"]);
+        assert_eq!(installer_args(UpdateAutoType::UpdateSilent), ["--update"]);
+        assert_eq!(installer_args(UpdateAutoType::CompleteSilent), ["--update", "-s"]);
+    }
+
+    #[test]
+    fn shows_window_follows_the_mode_and_a_manual_check_always_shows() {
+        use Outcome::{Failed, Found, Started, UpToDate};
+        let all = [Started, Found, UpToDate, Failed];
+        // (mode, what an automatic check shows at Started, Found, UpToDate, Failed)
+        let table = [
+            (UpdateAutoType::Visible, [true, true, true, false]),
+            (UpdateAutoType::SemiSilent, [false, true, false, false]),
+            (UpdateAutoType::UpdateSilent, [false; 4]),
+            (UpdateAutoType::CompleteSilent, [false; 4]),
+        ];
+        for (mode, expected) in table {
+            for (outcome, shown) in all.into_iter().zip(expected) {
+                assert_eq!(
+                    shows_window(CheckKind::Automatic, mode, outcome),
+                    shown,
+                    "automatic {mode:?} {outcome:?}"
+                );
+                assert!(
+                    shows_window(CheckKind::Manual, mode, outcome),
+                    "manual {mode:?} {outcome:?} always shows, errors included"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_gate_raises_once_per_check_and_withdraws_after_an_automatic_failure() {
+        use UpdateStage::{Checking, Downloading, Failed, Found, UpToDate};
+        let mut gate = WindowGate::default();
+        let visible = UpdateAutoType::Visible;
+        assert_eq!(gate.on_state(&view_of(Checking, false), visible), WindowStep::Raise);
+        assert_eq!(gate.on_state(&view_of(Found, false), visible), WindowStep::None);
+        assert_eq!(gate.on_state(&view_of(Failed, false), visible), WindowStep::Withdraw);
+
+        let mut gate = WindowGate::default();
+        let semi = UpdateAutoType::SemiSilent;
+        assert_eq!(gate.on_state(&view_of(Checking, false), semi), WindowStep::None);
+        assert_eq!(gate.on_state(&view_of(Found, false), semi), WindowStep::Raise);
+        assert_eq!(gate.on_state(&view_of(Downloading, false), semi), WindowStep::None);
+        // The next check starts again from nothing.
+        assert_eq!(gate.on_state(&view_of(Checking, false), semi), WindowStep::None);
+        assert_eq!(gate.on_state(&view_of(UpToDate, false), semi), WindowStep::None);
+
+        let mut gate = WindowGate::default();
+        for stage in [Checking, Found, Downloading, UpToDate, Failed] {
+            assert_eq!(
+                gate.on_state(&view_of(stage, false), UpdateAutoType::UpdateSilent),
+                WindowStep::None,
+                "an invisible mode shows nothing: {stage:?}"
+            );
+        }
+
+        // A check the person asked for shows from the start and keeps its error.
+        let mut gate = WindowGate::default();
+        assert_eq!(
+            gate.on_state(&view_of(Checking, true), UpdateAutoType::CompleteSilent),
+            WindowStep::Raise
+        );
+        assert_eq!(
+            gate.on_state(&view_of(Failed, true), UpdateAutoType::CompleteSilent),
+            WindowStep::None
+        );
+        // A manual failure with no window up yet raises one to show the error.
+        let mut gate = WindowGate::default();
+        assert_eq!(
+            gate.on_state(&view_of(Failed, true), UpdateAutoType::UpdateSilent),
+            WindowStep::Raise
+        );
+    }
+
+    #[test]
+    fn the_latest_state_can_be_marked_as_asked_for() {
+        let mut latest = LatestState::default();
+        assert_eq!(latest.shown(), None, "nothing is known before a check");
+        latest.note(&PortalEvent::UpdateState(view_of(UpdateStage::Downloading, false)));
+
+        let event = latest.shown().expect("a state is known");
+
+        assert!(
+            matches!(&event, PortalEvent::UpdateState(view) if view.manual && view.stage == UpdateStage::Downloading)
+        );
+        assert_eq!(
+            latest.follow_up(),
+            Some(event),
+            "a Portal that comes later gets the marked state"
+        );
+    }
+
+    #[test]
+    fn a_verified_package_goes_to_the_runner_then_the_service_is_asked_to_exit() {
+        for (kind, mode, args) in [
+            (CheckKind::Manual, UpdateAutoType::CompleteSilent, vec!["--update"]),
+            (CheckKind::Automatic, UpdateAutoType::SemiSilent, vec!["--update"]),
+            (
+                CheckKind::Automatic,
+                UpdateAutoType::CompleteSilent,
+                vec!["--update", "-s"],
+            ),
+        ] {
+            let scratch = Scratch::new("update-handover");
+            let bytes = package(30_000);
+            let served = bytes.clone();
+            let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+            let runner = RecordingRunner::default();
+            let mut snap = snapshot(false);
+            snap.auto_type = mode;
+
+            let seen = run_with(&scratch, &server, (bytes.len(), test_keys()), (kind, snap), &runner);
+
+            let runs = runner.runs.lock().expect("runs").clone();
+            assert_eq!(runs.len(), 1, "{kind:?} {mode:?}: the installer started once: {seen:?}");
+            let (installer_path, given, folder) = &runs[0];
+            assert_eq!(given, &args, "{kind:?} {mode:?}");
+            assert_eq!(
+                installer_path.file_name().and_then(|name| name.to_str()),
+                Some(installer().as_str())
+            );
+            assert!(
+                installer_path.starts_with(scratch.0.join("Bundle")),
+                "{installer_path:?}"
+            );
+            assert_eq!(
+                installer_path.parent(),
+                Some(folder.as_path()),
+                "it works in the bundle folder"
+            );
+            assert_eq!(
+                fs::read(installer_path).expect("the package"),
+                bytes,
+                "the verified file is the one started"
+            );
+            let last_state = seen
+                .iter()
+                .rposition(|item| matches!(item, UpdateReport::State(_)))
+                .expect("a state");
+            assert!(
+                matches!(&seen[last_state], UpdateReport::State(view) if view.stage == UpdateStage::Installing),
+                "{seen:?}"
+            );
+            assert_eq!(
+                seen.iter().position(|item| *item == UpdateReport::Exit),
+                Some(seen.len() - 1),
+                "Installing is reported, then the exit is asked for, and nothing follows: {seen:?}"
+            );
+            assert!(last_state < seen.len() - 1);
+        }
+    }
+
+    #[test]
+    fn an_installer_that_does_not_start_reports_installer_not_started() {
+        let scratch = Scratch::new("update-no-start");
+        let bytes = package(30_000);
+        let served = bytes.clone();
+        let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+        let runner = RecordingRunner {
+            fail: true,
+            ..RecordingRunner::default()
+        };
+
+        let seen = run_with(
+            &scratch,
+            &server,
+            (bytes.len(), test_keys()),
+            (CheckKind::Manual, snapshot(false)),
+            &runner,
+        );
+
+        assert_eq!(runner.runs.lock().expect("runs").len(), 1, "the start was tried");
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::InstallerNotStarted), None)
+        );
+        assert!(
+            !seen.contains(&UpdateReport::Exit),
+            "Sucrose does not close when no installer runs"
+        );
+        assert_eq!(
+            files_under(&scratch.0.join("Bundle")).len(),
+            1,
+            "the verified package is not deleted"
+        );
+    }
+
+    #[test]
+    fn an_unverified_package_never_reaches_the_runner() {
+        // A tampered package.
+        let scratch = Scratch::new("update-unverified-a");
+        let signed = package(50_000);
+        let mut served = signed.clone();
+        served[20_000] ^= 1;
+        let server = serve(RELEASE, &signed, move |request| Route::ranged(&served, request));
+        let runner = RecordingRunner::default();
+
+        let seen = run_with(
+            &scratch,
+            &server,
+            (signed.len(), test_keys()),
+            (CheckKind::Automatic, snapshot(false)),
+            &runner,
+        );
+
+        assert!(runner.runs.lock().expect("runs").is_empty(), "{seen:?}");
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None)
+        );
+        assert!(
+            files_under(&scratch.0.join("Bundle")).is_empty(),
+            "the bundle folder holds nothing"
+        );
+        assert!(!seen.contains(&UpdateReport::Exit));
+
+        // A `.sig` of a key the set does not hold.
+        let scratch = Scratch::new("update-unverified-b");
+        let bytes = package(10_000);
+        let served = bytes.clone();
+        let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+        let runner = RecordingRunner::default();
+
+        let seen = run_with(
+            &scratch,
+            &server,
+            (bytes.len(), &[]),
+            (CheckKind::Automatic, snapshot(false)),
+            &runner,
+        );
+
+        assert!(runner.runs.lock().expect("runs").is_empty(), "{seen:?}");
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None)
+        );
+        assert!(files_under(&scratch.0.join("Bundle")).is_empty());
+    }
+
+    #[test]
+    fn update_state_is_false_after_start_and_exit() {
+        // A host with no file: a state that is false already needs no write, so nothing is refused.
+        let mut unsaved = SettingsHost::unsaved(Settings::default());
+        reset_state(&mut unsaved);
+        assert!(!unsaved.settings().update.state);
+
+        // A host over a scratch folder: the state a crashed update left on goes off, at start and at exit.
+        let scratch = Scratch::new("update-reset-state");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        host.set_update_state(true).expect("stored");
+        assert!(host.settings().update.state);
+        reset_state(&mut host);
+        assert!(!host.settings().update.state, "reset at start");
+        host.set_update_state(true).expect("stored");
+        reset_state(&mut host);
+        assert!(!host.settings().update.state, "reset at exit");
+        let (again, _) = SettingsHost::open(&scratch.0, None);
+        assert!(!again.settings().update.state, "and saved");
+
+        // Where nothing can be saved, the settings stay as they were.
+        let mut settings = Settings::default();
+        settings.update.state = true;
+        let mut unsaved = SettingsHost::unsaved(settings);
+        assert!(unsaved.set_update_state(false).is_err());
+        assert!(unsaved.settings().update.state, "no file, no change");
+    }
+
+    #[test]
+    fn an_automatic_check_posts_the_stored_auto_type() {
+        let mut snap = snapshot(true);
+        snap.auto_type = UpdateAutoType::UpdateSilent;
+        let scratch = Scratch::new("update-automatic-post");
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let mut module = UpdateModule::new();
+        assert!(module.start(
+            CheckKind::Automatic,
+            snap,
+            deps(&scratch, &log, Ok(list("v26.12.1.1", true)), None),
+            report
+        ));
+
+        let seen = collect_all(&receiver);
+
+        assert_eq!(
+            log.lock().expect("log").clone(),
+            vec!["post:UpdateSilent:26.12.1.1", "fetch"]
+        );
+        assert!(
+            seen.iter()
+                .all(|item| !matches!(item, UpdateReport::State(view) if view.manual)),
+            "an automatic check is not manual: {seen:?}"
+        );
+    }
+
+    /// Starts `first` (held inside its read), then asks for `second`; returns whether `second` started, the log of its own deps and
+    /// every report of the first check.
+    fn overlapping(first: CheckKind, second: CheckKind) -> (bool, Vec<String>, Vec<UpdateReport>) {
+        let scratch = Scratch::new("update-overlap");
+        let log: Log = Arc::default();
+        let (report, receiver) = collector();
+        let (release, gate) = mpsc::channel();
+        let mut module = UpdateModule::new();
+        let mut snap = snapshot(false);
+        snap.auto_type = UpdateAutoType::UpdateSilent;
+        assert!(module.start(
+            first,
+            snap.clone(),
+            deps(&scratch, &log, Ok(list("v26.12.1.1", true)), Some(gate)),
+            Arc::clone(&report)
+        ));
+        let deadline = Instant::now() + WAIT;
+        while !log.lock().expect("log").contains(&"fetch".to_owned()) {
+            assert!(Instant::now() < deadline, "the first check reaches its read");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let second_log: Log = Arc::default();
+        let started = module.start(second, snap, deps(&scratch, &second_log, Ok(Vec::new()), None), report);
+        release.send(()).expect("release");
+        let seen = collect_all(&receiver);
+        let second_calls = second_log.lock().expect("log").clone();
+        (started, second_calls, seen)
+    }
+
+    fn manual_flags(seen: &[UpdateReport]) -> Vec<bool> {
+        seen.iter()
+            .filter_map(|item| match item {
+                UpdateReport::State(view) => Some(view.manual),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_automatic_check_during_a_manual_one_is_not_started() {
+        let (started, second_calls, seen) = overlapping(CheckKind::Manual, CheckKind::Automatic);
+
+        assert!(!started, "one module at a time");
+        assert!(second_calls.is_empty(), "the second check did nothing");
+        assert!(
+            manual_flags(&seen).iter().all(|manual| *manual),
+            "the running check stays manual: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_manual_check_during_an_automatic_one_is_shown() {
+        let (started, second_calls, seen) = overlapping(CheckKind::Automatic, CheckKind::Manual);
+
+        assert!(!started, "one module at a time");
+        assert!(second_calls.is_empty());
+        let flags = manual_flags(&seen);
+        assert_eq!(
+            flags.first(),
+            Some(&false),
+            "the check began as an automatic one: {seen:?}"
+        );
+        assert_eq!(
+            flags.last(),
+            Some(&true),
+            "its next state after the request is manual, so the window shows it and its errors: {seen:?}"
+        );
     }
 
     #[test]
