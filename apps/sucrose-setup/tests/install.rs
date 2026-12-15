@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use sucrose_platform::install::is_under;
+use sucrose_platform::{
+    ElevateError,
+    install::{InstallFolders, UninstallValues, is_under},
+};
 use sucrose_setup::{
     install::{InstallError, InstallOs, InstallReport, Stage, run_install},
     layout::{CLASSIC_FOLDERS, Installed, Layout, REQUIRED_FILES, detect},
@@ -158,6 +161,59 @@ impl InstallOs for FakeOs {
             }));
         !self.dies
     }
+
+    // Round E's migration calls: this fake has no C# install, so every read says "no entry" and no write has any effect.
+    fn legacy_priority_exists(&self, _launcher: &Path) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn legacy_task_exists(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn legacy_run_value_exists(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn remove_legacy_run_value(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remove_legacy_task(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn enable_run_value(&self, _exe: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn enable_task(&self, _exe: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn replace_legacy_priority(&self, _helper: &Path) -> Result<(), ElevateError> {
+        Ok(())
+    }
+
+    fn remove_gpu_values_under(&self, _folder: &Path) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn shell_folders(&self) -> Result<InstallFolders, String> {
+        Ok(InstallFolders {
+            local_app_data: self.root.clone(),
+            desktop: self.root.clone(),
+            programs: self.root.clone(),
+        })
+    }
+
+    fn create_shortcut(&self, _link: &Path, _target: &Path, _icon: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn write_uninstall_entry(&self, _values: &UninstallValues) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Every file below `root` with its bytes, except the lock file.
@@ -228,8 +284,16 @@ fn a_fresh_root_gets_app_from_the_payload() {
     assert!(!report.replaced_previous);
     assert_eq!(
         stages,
-        [Stage::Unpacking, Stage::Checking, Stage::Closing, Stage::Finishing]
+        [
+            Stage::Unpacking,
+            Stage::Checking,
+            Stage::Closing,
+            Stage::Finishing,
+            Stage::Shortcuts
+        ],
+        "a root with no C# install reports neither ReplacingClassic nor MovingStartup (05-87)"
     );
+    assert!(report.warnings.is_empty());
     for (name, data) in &wanted {
         assert_eq!(&fs::read(layout.app().join(name)).expect(name), data, "{name}");
     }

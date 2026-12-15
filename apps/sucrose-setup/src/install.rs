@@ -18,10 +18,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use sucrose_platform::install as platform;
+use sucrose_platform::{
+    ElevateError, ElevatedVerb,
+    autostart::SCHEDULER_TASK,
+    install::{self as platform, InstallFolders, UninstallValues},
+};
 use sucrose_update::package::{MANIFEST_NAME, Package, PackageError, PackageManifest, sha256_of};
 
-use crate::layout::{Layout, OLD_PREFIX, REQUIRED_FILES, STAGING_PREFIX};
+use crate::{
+    layout::{Layout, OLD_PREFIX, REQUIRED_FILES, STAGING_PREFIX},
+    migrate, shell, startup,
+};
 
 /// How long the processes inside `App\` get to end on their own before they are terminated.
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -42,6 +49,12 @@ pub enum Stage {
     Checking,
     /// The folders are swapped, the service started and the previous files deleted.
     Finishing,
+    /// The C# program folders are renamed aside in the same swap (only when an install of the C# app is there).
+    ReplacingClassic,
+    /// The startup entry of the C# app is moved to the Rust app (only when a C# entry is there).
+    MovingStartup,
+    /// The shortcuts and the Apps and features entry are written.
+    Shortcuts,
 }
 
 impl fmt::Display for Stage {
@@ -51,6 +64,9 @@ impl fmt::Display for Stage {
             Self::Unpacking => "unpacking",
             Self::Checking => "checking",
             Self::Finishing => "finishing",
+            Self::ReplacingClassic => "replacing-classic",
+            Self::MovingStartup => "moving-startup",
+            Self::Shortcuts => "shortcuts",
         })
     }
 }
@@ -82,6 +98,12 @@ pub enum InstallError {
     /// The new service did not run; the previous install was put back.
     #[error("the install was rolled back: {0}")]
     RolledBack(String),
+    /// The prompt that lets the setup remove the classic Sucrose from a Windows sign-in setting was refused; the install was put back.
+    #[error("setup needs permission to remove the classic Sucrose from a Windows sign-in setting")]
+    PermissionRefused,
+    /// A startup entry of the C# app could not be read, so nothing was changed (the entry is named: priority, task or run).
+    #[error("the classic startup entry {0} cannot be read")]
+    StartupUnreadable(&'static str),
 }
 
 fn io_error(action: impl Into<String>) -> impl FnOnce(io::Error) -> InstallError {
@@ -108,6 +130,67 @@ pub trait InstallOs {
     fn start_service(&self, exe: &Path) -> Result<u32, String>;
     /// Waits up to `window` and answers whether the process `pid` is still running at the end of it (false at once when it ends).
     fn alive_after(&self, pid: u32, window: Duration) -> bool;
+    /// Whether the Winlogon `Userinit` value holds the C# Launcher `launcher` (read without elevation).
+    ///
+    /// # Errors
+    /// The value cannot be read: whether the token is there is not known.
+    fn legacy_priority_exists(&self, launcher: &Path) -> Result<bool, String>;
+    /// Whether the scheduled task `\Sucrose\Autorun for Sucrose` of the C# app exists.
+    ///
+    /// # Errors
+    /// The Task Scheduler cannot be asked.
+    fn legacy_task_exists(&self) -> Result<bool, String>;
+    /// Whether the Run value `Sucrose` of the C# app exists.
+    ///
+    /// # Errors
+    /// The registry cannot be read.
+    fn legacy_run_value_exists(&self) -> Result<bool, String>;
+    /// Deletes the Run value `Sucrose` of the C# app (and its Task Manager flag).
+    ///
+    /// # Errors
+    /// The registry refused.
+    fn remove_legacy_run_value(&self) -> Result<(), String>;
+    /// Deletes the scheduled task of the C# app.
+    ///
+    /// # Errors
+    /// The Task Scheduler refused.
+    fn remove_legacy_task(&self) -> Result<(), String>;
+    /// Writes the Run value `Sucrose.Service` for the service program `exe`.
+    ///
+    /// # Errors
+    /// The registry refused.
+    fn enable_run_value(&self, exe: &Path) -> Result<(), String>;
+    /// Writes the scheduled task `\Sucrose\Sucrose.Service` for the service program `exe`.
+    ///
+    /// # Errors
+    /// The Task Scheduler refused.
+    fn enable_task(&self, exe: &Path) -> Result<(), String>;
+    /// Runs the elevated helper `helper` with the verb that replaces the C# Launcher token of the `Userinit` value by Sucrose's own:
+    /// the one UAC prompt of a migration.
+    ///
+    /// # Errors
+    /// [`ElevateError::UacRefused`] when the prompt is refused; the other errors when the helper did not do its work.
+    fn replace_legacy_priority(&self, helper: &Path) -> Result<(), ElevateError>;
+    /// Deletes the GPU-preference values whose names lie inside `folder` and returns their names.
+    ///
+    /// # Errors
+    /// The registry refused.
+    fn remove_gpu_values_under(&self, folder: &Path) -> Result<Vec<String>, String>;
+    /// The Desktop and Programs folders.
+    ///
+    /// # Errors
+    /// The OS names no such folder.
+    fn shell_folders(&self) -> Result<InstallFolders, String>;
+    /// Makes the shortcut file `link` that starts `target` and shows the icon of `icon`.
+    ///
+    /// # Errors
+    /// The shortcut could not be written.
+    fn create_shortcut(&self, link: &Path, target: &Path, icon: &Path) -> Result<(), String>;
+    /// Writes the Apps and features entry.
+    ///
+    /// # Errors
+    /// The registry refused.
+    fn write_uninstall_entry(&self, values: &UninstallValues) -> Result<(), String>;
 }
 
 /// The real OS: processes by image path through `sucrose_platform::install`, the service started with std.
@@ -184,6 +267,54 @@ impl InstallOs for RealOs {
             thread::sleep(Duration::from_millis(100));
         }
     }
+
+    fn legacy_priority_exists(&self, launcher: &Path) -> Result<bool, String> {
+        sucrose_platform::userinit_exists(launcher).map_err(|error| error.to_string())
+    }
+
+    fn legacy_task_exists(&self) -> Result<bool, String> {
+        platform::legacy_scheduler_task_exists().map_err(|error| error.to_string())
+    }
+
+    fn legacy_run_value_exists(&self) -> Result<bool, String> {
+        platform::legacy_run_value_exists().map_err(|error| error.to_string())
+    }
+
+    fn remove_legacy_run_value(&self) -> Result<(), String> {
+        platform::remove_legacy_run_value().map_err(|error| error.to_string())
+    }
+
+    fn remove_legacy_task(&self) -> Result<(), String> {
+        platform::remove_legacy_scheduler_task().map_err(|error| error.to_string())
+    }
+
+    fn enable_run_value(&self, exe: &Path) -> Result<(), String> {
+        sucrose_platform::enable_autostart(exe).map_err(|error| error.to_string())
+    }
+
+    fn enable_task(&self, exe: &Path) -> Result<(), String> {
+        sucrose_platform::enable_scheduler_task(SCHEDULER_TASK, exe).map_err(|error| error.to_string())
+    }
+
+    fn replace_legacy_priority(&self, helper: &Path) -> Result<(), ElevateError> {
+        sucrose_platform::run_elevated_at(helper, ElevatedVerb::UserinitReplaceLegacy)
+    }
+
+    fn remove_gpu_values_under(&self, folder: &Path) -> Result<Vec<String>, String> {
+        platform::remove_gpu_preferences_under(folder).map_err(|error| error.to_string())
+    }
+
+    fn shell_folders(&self) -> Result<InstallFolders, String> {
+        platform::install_folders().map_err(|error| error.to_string())
+    }
+
+    fn create_shortcut(&self, link: &Path, target: &Path, icon: &Path) -> Result<(), String> {
+        platform::create_shortcut(link, target, icon).map_err(|error| error.to_string())
+    }
+
+    fn write_uninstall_entry(&self, values: &UninstallValues) -> Result<(), String> {
+        platform::write_uninstall_entry(values).map_err(|error| error.to_string())
+    }
 }
 
 /// What a finished install did.
@@ -193,6 +324,9 @@ pub struct InstallReport {
     pub version: String,
     /// Whether program files were there before and have been replaced.
     pub replaced_previous: bool,
+    /// What went wrong after the install was done and working (a shortcut or the Apps and features entry that could not be
+    /// written); the install is not rolled back for it and a later run writes them again.
+    pub warnings: Vec<String>,
 }
 
 /// Installs the package into the layout: checks that it lists the four programs, locks the root, stages and verifies the files
@@ -283,6 +417,8 @@ fn install_locked<R: Read + Seek>(
     progress: &mut dyn FnMut(Stage),
 ) -> Result<InstallReport, InstallError> {
     recover_leftovers(layout)?;
+    // The C# startup entries are read before anything is stopped, renamed or written: a read that cannot tell ends the install here.
+    let legacy = startup::detect_legacy_entry(os, layout)?;
     let id = unique_id();
     let app = layout.app();
     let staging = layout.staging(&id);
@@ -296,13 +432,28 @@ fn install_locked<R: Read + Seek>(
 
     enter(progress, Stage::Closing);
     let had_app = app.is_dir();
+    let classic = migrate::classic_folders_present(layout.root());
     if had_app && let Err(error) = close_app(os, &app) {
         remove_tree(&staging);
         return Err(error);
     }
+    if let Err(error) = migrate::stop_classic(os, layout.root(), &classic) {
+        remove_tree(&staging);
+        return Err(error);
+    }
+
+    if !classic.is_empty() {
+        enter(progress, Stage::ReplacingClassic);
+        tracing::info!("setup classic folders={}", classic.len());
+        if let Err(error) = migrate::swap_classic(layout.root(), &classic, &id) {
+            remove_tree(&staging);
+            return Err(io_error("cannot move the classic program folders aside")(error));
+        }
+    }
 
     enter(progress, Stage::Finishing);
     if had_app && let Err(error) = rename_retry(&app, &old) {
+        let _ = migrate::restore_classic(layout.root(), &classic, &id);
         remove_tree(&staging);
         return Err(io_error("cannot move the previous program files aside")(error));
     }
@@ -310,21 +461,62 @@ fn install_locked<R: Read + Seek>(
         if had_app {
             let _ = rename_retry(&old, &app);
         }
+        let _ = migrate::restore_classic(layout.root(), &classic, &id);
         remove_tree(&staging);
         return Err(io_error("cannot move the new program files into place")(error));
     }
     tracing::info!("setup swapped");
 
+    let undo = Undo {
+        layout,
+        os,
+        id: &id,
+        had_app,
+        old: &old,
+        classic: &classic,
+    };
     if let Err(reason) = run_new_service(layout, os) {
-        return Err(roll_back(layout, os, &id, had_app, &old, reason));
+        return Err(InstallError::RolledBack(undo.roll_back(reason)));
     }
+
+    if !legacy.is_none() {
+        enter(progress, Stage::MovingStartup);
+        if let Err(error) = startup::convert(os, layout, &legacy) {
+            let problem = undo.roll_back(error.to_string());
+            return Err(match error {
+                InstallError::PermissionRefused => {
+                    tracing::warn!("setup rolled back after a refused prompt: {problem}");
+                    InstallError::PermissionRefused
+                }
+                _ => InstallError::RolledBack(problem),
+            });
+        }
+    }
+
+    enter(progress, Stage::Shortcuts);
+    let mut warnings = Vec::new();
+    for result in [
+        shell::write_shortcuts(os, layout),
+        shell::write_uninstall_entry(os, layout, &manifest.version),
+    ] {
+        if let Err(error) = result {
+            tracing::warn!(%error, "setup could not write the shortcuts or the Uninstall entry");
+            warnings.push(error);
+        }
+    }
+
     if had_app {
         remove_tree(&old);
+    }
+    if !classic.is_empty() {
+        migrate::remove_classic_gpu_values(os, layout.root(), &classic);
+        migrate::remove_classic_old(layout.root(), &classic, &id);
     }
     tracing::info!("setup done version={}", manifest.version);
     Ok(InstallReport {
         version: manifest.version.clone(),
         replaced_previous: had_app,
+        warnings,
     })
 }
 
@@ -416,42 +608,61 @@ fn run_new_service(layout: &Layout, os: &dyn InstallOs) -> Result<(), String> {
     }
 }
 
-/// Puts the previous program files back after the swap: ends what the new files started, moves the new folder away and deletes it,
-/// renames the previous folder back and starts its service.
-fn roll_back(layout: &Layout, os: &dyn InstallOs, id: &str, had_app: bool, old: &Path, reason: String) -> InstallError {
-    tracing::warn!("setup rolled back reason={reason}");
-    let app = layout.app();
-    match os.processes_under(&app) {
-        Ok(pids) if !pids.is_empty() => {
-            if let Err(error) = os.stop(&pids) {
-                tracing::warn!(%error, "setup could not end the new service");
+/// What a rollback after the swap needs.
+struct Undo<'a> {
+    layout: &'a Layout,
+    os: &'a dyn InstallOs,
+    id: &'a str,
+    had_app: bool,
+    old: &'a Path,
+    classic: &'a [&'static str],
+}
+
+impl Undo<'_> {
+    /// Puts the previous install back after the swap: ends what the new files started, moves the new folder away and deletes it,
+    /// renames the previous folder and the classic folders back and starts the previous service. The text is the reason, with what
+    /// could not be put back.
+    fn roll_back(&self, reason: String) -> String {
+        tracing::warn!("setup rolled back reason={reason}");
+        let layout = self.layout;
+        let app = layout.app();
+        match self.os.processes_under(&app) {
+            Ok(pids) if !pids.is_empty() => {
+                if let Err(error) = self.os.stop(&pids) {
+                    tracing::warn!(%error, "setup could not end the new service");
+                }
             }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "setup could not list the new service"),
         }
-        Ok(_) => {}
-        Err(error) => tracing::warn!(%error, "setup could not list the new service"),
-    }
-    let failed = layout.staging(id);
-    let mut problem = None;
-    match rename_retry(&app, &failed) {
-        Err(error) => problem = Some(format!("the new program files could not be moved away: {error}")),
-        Ok(()) => {
-            remove_tree(&failed);
-            if had_app {
-                match rename_retry(old, &app) {
-                    Err(error) => problem = Some(format!("the previous program files could not be put back: {error}")),
-                    Ok(()) => {
-                        if let Err(error) = os.start_service(&layout.service_exe()) {
-                            tracing::warn!(%error, "setup could not start the previous service");
+        let failed = layout.staging(self.id);
+        let mut problem = None;
+        match rename_retry(&app, &failed) {
+            Err(error) => problem = Some(format!("the new program files could not be moved away: {error}")),
+            Ok(()) => {
+                remove_tree(&failed);
+                if self.had_app {
+                    match rename_retry(self.old, &app) {
+                        Err(error) => {
+                            problem = Some(format!("the previous program files could not be put back: {error}"));
+                        }
+                        Ok(()) => {
+                            if let Err(error) = self.os.start_service(&layout.service_exe()) {
+                                tracing::warn!(%error, "setup could not start the previous service");
+                            }
                         }
                     }
                 }
             }
         }
+        if let Err(error) = migrate::restore_classic(layout.root(), self.classic, self.id) {
+            problem.get_or_insert(error);
+        }
+        match problem {
+            Some(problem) => format!("{reason}; {problem}"),
+            None => reason,
+        }
     }
-    InstallError::RolledBack(match problem {
-        Some(problem) => format!("{reason}; {problem}"),
-        None => reason,
-    })
 }
 
 /// What a setup that was cut off can leave: staging folders are deleted; with no App folder the newest previous folder becomes App
@@ -467,6 +678,7 @@ fn recover_leftovers(layout: &Layout) -> Result<(), InstallError> {
             previous.push(entry.path());
         }
     }
+    migrate::recover_classic(layout.root()).map_err(io_error("cannot put the classic program folders back"))?;
     previous.sort();
     if !layout.app().exists()
         && let Some(newest) = previous.pop()
@@ -496,7 +708,7 @@ fn unique_id() -> String {
 }
 
 /// `fs::rename`, tried a few times: a scanner or the shell may hold a handle for a moment.
-fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 1;
     loop {
         match fs::rename(from, to) {
@@ -510,7 +722,7 @@ fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn remove_tree(path: &Path) {
+pub(crate) fn remove_tree(path: &Path) {
     if let Err(error) = fs::remove_dir_all(path)
         && error.kind() != io::ErrorKind::NotFound
     {
