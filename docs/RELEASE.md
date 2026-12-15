@@ -68,13 +68,16 @@ come from the environment variables `SUCROSE_SIGN_CERT` and `SUCROSE_SIGN_PASSWO
 The Foundation gives the project `Sucrose` (slug `Sucrose`) with the signing policies `test-signing` and `release-signing`.
 
 1. Paste the two artifact configurations below into SignPath under the slugs `binaries` and `installers`.
-2. Link GitHub.com as the trusted build system, and set the allowed origin of both policies: this repository, branch
-   `develop-rust` for `test-signing` and tags `v*` for `release-signing`; release signing needs manual approval.
+2. Link GitHub.com as the trusted build system, install the SignPath GitHub App (https://github.com/apps/signpath) on this
+   repository (without it a signing request fails with `400 Failed to retrieve GitHub App token`, as the first run of 05-98 did),
+   and set the allowed origin of both policies: this repository, branch `develop-rust` for `test-signing` and tags `v*` for
+   `release-signing`; release signing needs manual approval.
 3. Make the user "CI builds" a submitter of the project and make its API token the repository secret `SIGNPATH_API_TOKEN`;
    set the repository variable `SIGNPATH_ORGANIZATION_ID` to the organization id. Without the secret the workflow builds the
    programs, skips the signing request and stops (nothing is signed).
 4. Every push to `develop-rust` that changes `.github/workflows/release.yml` starts a test-signing run. Each such run is a real
-   SignPath submission that waits for approval: change the file deliberately.
+   SignPath submission (the `test-signing` policy completed both requests of the 05-98 run without a manual approval): change the
+   file deliberately.
 
 Test-signing certificates are not trusted by Windows, so a test-signed package shows an unknown publisher until the Foundation
 issues the release certificate. The updater needs the publisher name `SignPath Foundation` only when Windows trusts the
