@@ -1001,6 +1001,45 @@ mod tests {
     }
 
     #[test]
+    fn setting_rows_every_round_e_row_is_registered_by_its_page() {
+        // The Round E rows of the Other page (05-83), by key: the Update group. Update Module and Update Server stay NotPorted.
+        let other = [
+            "Portal.OtherSettingPage.Channel",
+            "Portal.OtherSettingPage.Update",
+            "Portal.OtherSettingPage.Update.Limit",
+            "Portal.OtherSettingPage.Auto",
+            "Portal.OtherSettingPage.Auto.Update",
+        ];
+        let registered = registered(Page::Other).expect("the page has a tab");
+        for key in other {
+            let spec = SETTING_ROWS
+                .iter()
+                .find(|spec| spec.key == key)
+                .unwrap_or_else(|| panic!("{key} is not in the table"));
+            assert_eq!(spec.page, Page::Other, "{key}");
+            assert_eq!(spec.owner, Owner::RoundE, "{key}");
+            assert!(registered.contains(&key), "the Other page does not register {key}");
+        }
+        // The list is the whole Round E set of the table: a Round E row the list lacks is a row this test does not look at.
+        let in_table: Vec<&str> = SETTING_ROWS
+            .iter()
+            .filter(|spec| spec.owner == Owner::RoundE)
+            .map(|spec| spec.key)
+            .collect();
+        assert_eq!(in_table, other, "the Round E rows of the table");
+        for hidden in ["Portal.OtherSettingPage.Module", "Portal.OtherSettingPage.Server"] {
+            let spec = SETTING_ROWS
+                .iter()
+                .find(|spec| spec.key == hidden)
+                .expect("in the table");
+            assert_eq!(spec.owner, Owner::NotPorted, "{hidden} stays hidden (D-13, D-020)");
+            assert!(!registered.contains(&hidden), "{hidden}");
+        }
+        // From now on a Round E row is a required one: every ported row of the table is drawn by its page (UI-04).
+        assert!(Owner::RoundE.is_built(CURRENT_ROUND));
+    }
+
+    #[test]
     fn setting_rows_a_page_registers_no_key_the_table_does_not_list() {
         let mut unknown = Vec::new();
         for page in Page::ALL {
@@ -1178,7 +1217,7 @@ mod tests {
         }
         assert_eq!(
             CURRENT_ROUND,
-            Owner::RoundD,
+            Owner::RoundE,
             "the plan that lands a round's last row moves CURRENT_ROUND and this pin to that round; Round E completes UI-04"
         );
     }
