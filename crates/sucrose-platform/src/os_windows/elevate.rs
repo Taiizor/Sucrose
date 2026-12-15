@@ -144,8 +144,8 @@ mod tests {
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("sucrose-platform-elevate-{}", std::process::id()));
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("sucrose-platform-elevate-{tag}-{}", std::process::id()));
             fs::create_dir_all(&path).expect("the scratch folder");
             Self(path)
         }
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_helper_that_is_missing_or_not_the_helper_is_refused_before_any_prompt() {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("checked");
         let missing = scratch.0.join(ELEVATE_EXE);
         match checked_helper(&missing) {
             Err(ElevateError::Failed(text)) => assert!(text.contains("missing"), "{text}"),
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_missing_helper_is_an_error_before_any_prompt() {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("missing");
         let running = scratch.0.join("sucrose.exe");
         match existing_helper(&running) {
             Err(ElevateError::Failed(text)) => assert!(text.contains(ELEVATE_EXE), "{text}"),
