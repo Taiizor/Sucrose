@@ -43,6 +43,9 @@ const PROGRAMS: [&str; 4] = [
     "sucrose-setup.exe",
 ];
 
+/// The service inside [`PROGRAMS`]: the one program a trial package takes from the trial build.
+const SERVICE_EXE: &str = "sucrose.exe";
+
 /// The setup stub inside [`PROGRAMS`].
 const SETUP_EXE: &str = "sucrose-setup.exe";
 
@@ -148,10 +151,12 @@ struct Options {
     version: Option<String>,
     print_version: bool,
     sign_dev: bool,
+    /// Build the service with the update trial feature (05-93); the packages are for the Sandbox trials only.
+    trial_update: bool,
     out: PathBuf,
 }
 
-const USAGE: &str = "usage: cargo xtask package [--arch x86_64|i686|aarch64] [--stage all|binaries|installer|archive] [--binaries <dir>] [--installer <exe>] [--version <YY.M.D.R>] [--print-version] [--sign-dev] [--out <dir>]";
+const USAGE: &str = "usage: cargo xtask package [--arch x86_64|i686|aarch64] [--stage all|binaries|installer|archive] [--binaries <dir>] [--installer <exe>] [--version <YY.M.D.R>] [--print-version] [--sign-dev] [--trial-update] [--out <dir>]";
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut arch: Option<String> = None;
@@ -163,8 +168,10 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         version: None,
         print_version: false,
         sign_dev: false,
+        trial_update: false,
         out: target_dir().join("package"),
     };
+    let mut out_given = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let mut value = |name: &str| rest.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -186,7 +193,11 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--binaries" => options.binaries = Some(PathBuf::from(value("--binaries")?)),
             "--installer" => options.installer = Some(PathBuf::from(value("--installer")?)),
             "--version" => options.version = Some(value("--version")?),
-            "--out" => options.out = PathBuf::from(value("--out")?),
+            "--out" => {
+                options.out = PathBuf::from(value("--out")?);
+                out_given = true;
+            }
+            "--trial-update" => options.trial_update = true,
             "--print-version" => options.print_version = true,
             "--sign-dev" => options.sign_dev = true,
             other => return Err(format!("unknown argument '{other}'\n{USAGE}")),
@@ -196,6 +207,15 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         Some(name) => target_of(&name)?,
         None => host_target().ok_or("this host has no package architecture: pass --arch")?,
     };
+    if options.trial_update {
+        if matches!(options.stage, Stage::Installer | Stage::Archive) {
+            return Err("--trial-update builds the programs: use --stage all or binaries".to_owned());
+        }
+        // A trial package never lands next to the real ones: it carries the same release number.
+        if !out_given {
+            options.out = target_dir().join("package-trial");
+        }
+    }
     match options.stage {
         Stage::Installer if options.binaries.is_none() => {
             return Err("--stage installer needs --binaries <dir>".to_owned());
@@ -252,8 +272,39 @@ const TRIAL_TARGET_DIR: &str = "target/update-trial";
 /// makes its update module read releases from the local fixture server and verify with the committed test keys, into its own
 /// target folder so that no release build ever holds it. Only `--trial-update` runs it.
 pub fn trial_build_args(triple: &str) -> Vec<String> {
-    let _ = TRIAL_TARGET_DIR;
-    release_build_args(triple)
+    [
+        "build",
+        "--release",
+        "--target",
+        triple,
+        "-p",
+        "sucrose",
+        "--features",
+        "update-trial",
+        "--target-dir",
+    ]
+    .into_iter()
+    .chain([TRIAL_TARGET_DIR])
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The cargo arguments of the programs a trial package takes from the ordinary release build: the Portal and the elevated helper.
+/// The service comes from [`trial_build_args`].
+fn trial_companion_args(triple: &str) -> Vec<String> {
+    [
+        "build",
+        "--release",
+        "--target",
+        triple,
+        "-p",
+        "sucrose-portal",
+        "-p",
+        "sucrose-elevate",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 /// The cargo arguments of the setup build: its own target folder, so that the static C runtime of its flags never mixes with the
@@ -280,7 +331,10 @@ fn setup_build_args(triple: &str, setup_dir: &Path) -> Vec<String> {
 fn run_cargo(args: &[String], version: Option<&str>, static_crt: bool) -> Result<(), String> {
     println!("$ cargo {}", args.join(" "));
     let mut command = Command::new(cargo());
-    command.args(args).env_remove("CARGO_ENCODED_RUSTFLAGS");
+    command
+        .args(args)
+        .current_dir(workspace_root())
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
     match version {
         Some(version) => command.env("SUCROSE_BUILD_VERSION", version),
         None => command.env_remove("SUCROSE_BUILD_VERSION"),
@@ -308,7 +362,17 @@ fn build_binaries(options: &Options) -> Result<PathBuf, String> {
             target.arch
         ));
     }
-    run_cargo(&release_build_args(target.triple), options.version.as_deref(), false)?;
+    let service_release = if options.trial_update {
+        run_cargo(&trial_companion_args(target.triple), options.version.as_deref(), false)?;
+        run_cargo(&trial_build_args(target.triple), options.version.as_deref(), false)?;
+        workspace_root()
+            .join(TRIAL_TARGET_DIR)
+            .join(target.triple)
+            .join("release")
+    } else {
+        run_cargo(&release_build_args(target.triple), options.version.as_deref(), false)?;
+        target_dir.join(target.triple).join("release")
+    };
     let setup_dir = target_dir.join("setup");
     run_cargo(
         &setup_build_args(target.triple, &setup_dir),
@@ -325,6 +389,8 @@ fn build_binaries(options: &Options) -> Result<PathBuf, String> {
     for name in PROGRAMS {
         let source = if name == SETUP_EXE {
             setup.clone()
+        } else if name == SERVICE_EXE {
+            service_release.join(name)
         } else {
             release.join(name)
         };
@@ -1374,6 +1440,31 @@ mod tests {
         for forbidden in ["--all-features", "--workspace", "-F"] {
             assert!(!trial.iter().any(|arg| arg == forbidden), "{forbidden}");
         }
+    }
+
+    #[test]
+    fn a_trial_package_goes_to_its_own_folder_unless_told_otherwise() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let trial = parse_args(&args(&["--arch", "x86_64", "--trial-update"])).expect("parses");
+        assert!(trial.trial_update);
+        assert!(trial.out.ends_with("package-trial"), "{:?}", trial.out);
+        let given = parse_args(&args(&["--arch", "x86_64", "--trial-update", "--out", "somewhere"])).expect("parses");
+        assert_eq!(given.out, PathBuf::from("somewhere"));
+        let stage = [
+            "--arch",
+            "x86_64",
+            "--trial-update",
+            "--stage",
+            "archive",
+            "--installer",
+            "x.exe",
+        ];
+        assert!(parse_args(&args(&stage)).is_err(), "a trial build makes programs");
+        let plain = parse_args(&args(&["--arch", "x86_64"])).expect("parses");
+        assert!(!plain.trial_update);
+        assert!(plain.out.ends_with("package"), "{:?}", plain.out);
+        let companions = trial_companion_args("x86_64-pc-windows-msvc");
+        assert!(!companions.iter().any(|arg| arg == "--features" || arg == "sucrose"));
     }
 
     #[test]

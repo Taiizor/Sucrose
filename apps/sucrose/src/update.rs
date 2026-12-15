@@ -83,13 +83,40 @@ impl PublisherCheck for PlatformPublisher {
 /// The address the release list and the packages are read from: Soferity, or with the `update-trial` feature (verification only, built
 /// into `target/update-trial` for the Sandbox trial) the local fixture server of `cargo xtask serve-update`.
 pub const fn release_base() -> &'static str {
-    sucrose_store::SOFERITY
+    #[cfg(feature = "update-trial")]
+    {
+        "http://127.0.0.1:8787"
+    }
+    #[cfg(not(feature = "update-trial"))]
+    {
+        sucrose_store::SOFERITY
+    }
 }
 
 /// The keys the product trusts for an update signature: `keys::RELEASE_KEYS` in every build, whatever features the workspace enables
-/// (D-11, T-05-221). Only unit tests build a module with another set.
+/// (D-11, T-05-221); only the `update-trial` build (verification only, 05-93) trusts the committed test key pair instead. Unit tests
+/// of the default build also build a module with another set.
 pub fn trusted_keys() -> &'static [TrustedKey] {
-    keys::RELEASE_KEYS
+    #[cfg(feature = "update-trial")]
+    {
+        &*keys::TEST_KEYS
+    }
+    #[cfg(not(feature = "update-trial"))]
+    {
+        keys::RELEASE_KEYS
+    }
+}
+
+/// The client of the checks: the shared product client, or with `update-trial` the one that talks plain http to [`release_base`] only.
+fn update_client(user_agent: &str) -> Client {
+    #[cfg(feature = "update-trial")]
+    {
+        Client::for_test_with_user_agent(release_base(), Some(user_agent))
+    }
+    #[cfg(not(feature = "update-trial"))]
+    {
+        Client::new(Some(user_agent))
+    }
 }
 
 /// The bytes a second the download may use: `LimitValue` times its `LimitType` unit with base 1024 (legacy `GetLimit`), the integer
@@ -310,7 +337,7 @@ pub struct UpdateDeps {
 impl UpdateDeps {
     /// The real sink and source of the product; `user_agent` is `General.UserAgent`. Only the service calls it.
     pub fn product(user_agent: &str) -> Self {
-        let client = Client::new(Some(user_agent));
+        let client = update_client(user_agent);
         Self::http(release_base(), client, cache_dir().map(|dir| dir.join(BUNDLE_DIR)))
     }
 
