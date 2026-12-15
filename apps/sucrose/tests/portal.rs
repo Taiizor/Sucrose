@@ -6637,3 +6637,78 @@ fn a_restore_or_a_reset_keeps_the_library_of_the_data_folder() {
         "after a zip restore the service uses the scratch library"
     );
 }
+
+/// SVC-03, SVC-06 (05-79): a check against the real release list. It reads the live `Kernel/Release` (a read only) and sends no Update
+/// post, because Share Usage Statistics is off. The download limit is 1 KiB/s and the test ends its own service as soon as the
+/// final state arrives, so a later build that starts a download for a found release cannot finish one.
+#[test]
+#[ignore = "reads the real release list of the update server (a read only, no post); plan 79 and plan 98 run it alone"]
+fn live_a_check_reads_the_release_list_and_answers_up_to_date_without_a_post() {
+    use sucrose_ipc::portal::{UpdateFailure, UpdateStage};
+
+    const NAME: &str = "live_a_check_reads_the_release_list_and_answers_up_to_date_without_a_post";
+    if !service_runs(NAME) {
+        return;
+    }
+    let service = TestService::start(
+        "update-live",
+        &json!({
+            "General": { "ConsentAnswered": true, "TelemetryData": false, "ExceptionData": false },
+            "Hook": { "DiscordConnect": false },
+            "Update": { "Auto": false, "LimitValue": 1, "LimitType": "Kilobyte" },
+        }),
+    );
+    let pid = service.pid();
+    let (mut portal, first) = PortalClient::hello(&service, None);
+    assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+
+    portal.request(&PortalRequest::CheckForUpdates);
+
+    let mut stages = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let last = loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no final state arrived: {stages:?}"
+        );
+        if let Some(PortalEvent::UpdateState(view)) = portal.next_event() {
+            stages.push(view.stage);
+            if view.stage != UpdateStage::Checking {
+                break view;
+            }
+        }
+    };
+    assert_eq!(
+        stages.first(),
+        Some(&UpdateStage::Checking),
+        "the check says it is checking first: {stages:?}"
+    );
+    assert!(last.manual, "a check the person asked for is manual");
+    let read_the_list = match last.stage {
+        UpdateStage::UpToDate | UpdateStage::Found => true,
+        UpdateStage::Failed => last.failure == Some(UpdateFailure::NoInstallerForArch),
+        _ => false,
+    };
+    assert!(read_the_list, "the list was read and parsed: {last:?}");
+
+    // The final state is sent after the result line; wait for the line anyway, then end the service this test started.
+    let log = common::wait_for_service_log(&service, "update check result=", 10);
+    drop(portal);
+    let dir = service.dir.clone();
+    drop(service);
+
+    assert!(log.contains("update check started kind="), "{log}");
+    assert!(!log.contains("update post status="), "no Update post was sent: {log}");
+    assert!(
+        log.contains("update post skipped"),
+        "the post was skipped on purpose: {log}"
+    );
+    assert!(
+        dir.join("Log").exists(),
+        "the service wrote its log in the scratch folder"
+    );
+    assert!(
+        common::wait_until_gone(pid, 10.0).is_some(),
+        "the service this test started (pid {pid}) is gone"
+    );
+}
