@@ -161,6 +161,7 @@ fn priority_startup_is_unsupported_where_there_is_no_userinit_value() {
         ElevatedVerb::UserinitRemove,
         ElevatedVerb::PowerOverrideAdd,
         ElevatedVerb::PowerOverrideRemove,
+        ElevatedVerb::UserinitReplaceLegacy,
     ] {
         assert!(platform.run_elevated(verb).is_err(), "{verb:?}");
     }

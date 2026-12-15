@@ -38,6 +38,8 @@ pub enum ElevatedVerb {
     PowerOverrideAdd,
     /// Removes the power overrides Sucrose recorded (Stay Awake on, [`crate::power_override`]).
     PowerOverrideRemove,
+    /// Replaces the C# Launcher's token by Sucrose's own in one write (the setup's conversion of a C# Priority startup, 05-87).
+    UserinitReplaceLegacy,
 }
 
 impl ElevatedVerb {
@@ -49,6 +51,7 @@ impl ElevatedVerb {
             Self::UserinitRemove => "userinit-remove",
             Self::PowerOverrideAdd => "power-override-add",
             Self::PowerOverrideRemove => "power-override-remove",
+            Self::UserinitReplaceLegacy => "userinit-replace-legacy",
         }
     }
 
@@ -60,6 +63,7 @@ impl ElevatedVerb {
             Self::UserinitRemove,
             Self::PowerOverrideAdd,
             Self::PowerOverrideRemove,
+            Self::UserinitReplaceLegacy,
         ]
         .into_iter()
         .find(|verb| verb.as_arg() == arg)
@@ -315,6 +319,22 @@ pub fn apply_with(
     Err(UserinitError::NotKept { restored })
 }
 
+/// The C# Launcher's path for the service `exe` (RED stub).
+#[must_use]
+pub fn legacy_launcher_of(exe: &Path) -> Option<String> {
+    let _ = exe;
+    None
+}
+
+/// `current` with the C# Launcher's token replaced by `ours` (RED stub).
+///
+/// # Errors
+/// None yet.
+pub fn replace_legacy_token(current: &str, legacy: &str, ours: &str) -> Result<String, UserinitError> {
+    let _ = (legacy, ours);
+    Ok(current.to_owned())
+}
+
 /// The work of the elevated process: `verb` for `exe` (Sucrose's own path, the token) on `store`, and the exit code that tells
 /// the caller what came of it ([`EXIT_DONE`] and the others). A process that is not elevated touches nothing.
 pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut impl UserinitStore) -> u8 {
@@ -328,7 +348,9 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
     let transform: fn(&str, &str) -> Result<String, UserinitError> = match verb {
         ElevatedVerb::UserinitAdd => add_token,
         ElevatedVerb::UserinitRemove => |current, ours| Ok(remove_tokens(current, ours)),
-        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove => return EXIT_REFUSED,
+        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove | ElevatedVerb::UserinitReplaceLegacy => {
+            return EXIT_REFUSED;
+        }
     };
     let outcome = apply_with(store, |current| transform(current, ours));
     match outcome {
@@ -560,6 +582,7 @@ mod tests {
             ElevatedVerb::UserinitRemove,
             ElevatedVerb::PowerOverrideAdd,
             ElevatedVerb::PowerOverrideRemove,
+            ElevatedVerb::UserinitReplaceLegacy,
         ] {
             assert_eq!(
                 run_verb_with(verb, false, Path::new(OURS), &mut store),
@@ -852,11 +875,24 @@ mod tests {
         ] {
             assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
         }
+        assert_eq!(
+            ElevatedVerb::parse("userinit-replace-legacy"),
+            Some(ElevatedVerb::UserinitReplaceLegacy)
+        );
+        for other in [
+            "userinit-replace-legacy ",
+            "USERINIT-REPLACE-LEGACY",
+            "userinit-replace-legacy=C:\\x",
+            "userinit-replace",
+        ] {
+            assert_eq!(ElevatedVerb::parse(other), None, "{other:?}");
+        }
         for verb in [
             ElevatedVerb::UserinitAdd,
             ElevatedVerb::UserinitRemove,
             ElevatedVerb::PowerOverrideAdd,
             ElevatedVerb::PowerOverrideRemove,
+            ElevatedVerb::UserinitReplaceLegacy,
         ] {
             assert_eq!(ElevatedVerb::parse(verb.as_arg()), Some(verb));
         }
@@ -867,5 +903,88 @@ mod tests {
         assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_utc(951_782_400 + 86_399), "2000-02-29T23:59:59Z");
         assert_eq!(iso_utc(1_796_378_430), "2026-12-04T10:00:30Z");
+    }
+
+    const LEGACY: &str = r"C:\Users\someone\AppData\Local\Sucrose\Sucrose.Launcher\Sucrose.Launcher.exe";
+
+    #[test]
+    fn replace_legacy_removes_the_csharp_token_and_adds_ours_in_one_write() {
+        let mut store = Memory::new(&format!(r"C:\WINDOWS\system32\userinit.exe,{LEGACY},"));
+
+        let exe = Path::new(r"C:\Users\someone\AppData\Local\Sucrose\App\sucrose.exe");
+        assert_eq!(
+            run_verb_with(ElevatedVerb::UserinitReplaceLegacy, true, exe, &mut store),
+            EXIT_DONE
+        );
+
+        assert_eq!(
+            store.value,
+            r"C:\WINDOWS\system32\userinit.exe,C:\Users\someone\AppData\Local\Sucrose\App\sucrose.exe,"
+        );
+        // One backup of the original and one write: the C# token is never removed in a write of its own.
+        assert_eq!(
+            store.calls.iter().filter(|call| call.starts_with("write ")).count(),
+            1,
+            "{:?}",
+            store.calls
+        );
+        assert_eq!(
+            store.backup.as_deref(),
+            Some(format!(r"C:\WINDOWS\system32\userinit.exe,{LEGACY},").as_str())
+        );
+    }
+
+    #[test]
+    fn replace_legacy_without_a_csharp_token_only_adds_ours() {
+        assert_eq!(
+            replace_legacy_token(DEFAULT, LEGACY, OURS),
+            Ok(format!("{DEFAULT}{OURS},"))
+        );
+        // A value that already is the wanted one is returned as it is, so nothing is written for it.
+        let done = format!("{DEFAULT}{OURS},");
+        assert_eq!(replace_legacy_token(&done, LEGACY, OURS), Ok(done.clone()));
+        // The C# token is compared with the forced .exe spelling and without quotes or case.
+        let dll = LEGACY.replace(".exe", ".dll").to_uppercase();
+        assert_eq!(
+            replace_legacy_token(&format!("{DEFAULT}\"{dll}\","), LEGACY, OURS),
+            Ok(done)
+        );
+        // No userinit.exe token: nothing is written; a path that cannot be a token is refused.
+        assert_eq!(
+            replace_legacy_token(r"C:\x\other.exe,", LEGACY, OURS),
+            Err(UserinitError::NoUserinit)
+        );
+        assert_eq!(
+            replace_legacy_token(DEFAULT, LEGACY, "a,b"),
+            Err(UserinitError::BadPath)
+        );
+    }
+
+    #[test]
+    fn replace_legacy_keeps_every_other_token_and_the_trailing_comma() {
+        let current = format!(r"C:\WINDOWS\system32\userinit.exe,C:\Tools\other.exe,{LEGACY},C:\Tools\last.exe,");
+        assert_eq!(
+            replace_legacy_token(&current, LEGACY, OURS),
+            Ok(format!(
+                r"C:\WINDOWS\system32\userinit.exe,C:\Tools\other.exe,C:\Tools\last.exe,{OURS},"
+            ))
+        );
+        // Our own token already there: the C# one is only removed.
+        let both = format!("{DEFAULT}{LEGACY},{OURS},");
+        assert_eq!(
+            replace_legacy_token(&both, LEGACY, OURS),
+            Ok(format!("{DEFAULT}{OURS},"))
+        );
+    }
+
+    #[test]
+    fn replace_legacy_derives_the_launcher_from_the_service_beside_the_helper() {
+        let exe = Path::new(r"D:\Apps\Sucrose\App\sucrose.exe");
+        assert_eq!(
+            legacy_launcher_of(exe).as_deref(),
+            Some(r"D:\Apps\Sucrose\Sucrose.Launcher\Sucrose.Launcher.exe")
+        );
+        assert_eq!(legacy_launcher_of(Path::new("sucrose.exe")), None);
+        assert_eq!(legacy_launcher_of(Path::new(r"App\sucrose.exe")), None);
     }
 }

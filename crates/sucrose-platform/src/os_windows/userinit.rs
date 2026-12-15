@@ -204,7 +204,7 @@ pub(crate) fn service_exe_beside(helper: &Path) -> PathBuf {
 /// See [`crate::run_verb`]: the elevated process's work on the real registry. The token is `sucrose.exe` beside the helper.
 pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
     match verb {
-        ElevatedVerb::UserinitAdd | ElevatedVerb::UserinitRemove => {
+        ElevatedVerb::UserinitAdd | ElevatedVerb::UserinitRemove | ElevatedVerb::UserinitReplaceLegacy => {
             let Ok(helper) = std::env::current_exe() else {
                 return crate::userinit::EXIT_REFUSED;
             };

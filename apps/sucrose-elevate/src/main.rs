@@ -51,6 +51,10 @@ mod tests {
             Some(ElevatedVerb::UserinitRemove)
         );
         assert_eq!(
+            parse_args(&args(&["--elevated", "userinit-replace-legacy"])),
+            Some(ElevatedVerb::UserinitReplaceLegacy)
+        );
+        assert_eq!(
             parse_args(&args(&["--elevated", "power-override-add"])),
             Some(ElevatedVerb::PowerOverrideAdd)
         );
@@ -70,6 +74,8 @@ mod tests {
             &["--elevated", "USERINIT-ADD"],
             &["--elevated", "userinit-add", "extra"],
             &["--elevated", "userinit-add", r"C:\x"],
+            &["--elevated", "userinit-replace-legacy", r"C:\x"],
+            &["--elevated", "USERINIT-REPLACE-LEGACY"],
             &["--render", "1"],
             &["userinit-add"],
         ] {
