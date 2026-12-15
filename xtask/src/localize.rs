@@ -216,8 +216,23 @@ const SERVICE: Target = Target {
     review: "apps/sucrose/translation-review.yml",
 };
 
+/// The setup window (Round E, 05-88): the legacy uninstaller texts (`Undo.*`, one dictionary per language) for the 25 languages. The
+/// window's own texts are the Rust-only `Setup.*` keys of `setup.<xx>.yml`; the installer never embeds the Portal's strings.
+const SETUP: Target = Target {
+    name: "setup",
+    roots: &["src/Library/Sucrose.Resources/Locales/Undo"],
+    neutral: &[],
+    generated: "legacy",
+    out_dir: "apps/sucrose-setup/locales",
+    prefixes: &["Undo."],
+    exact: &[],
+    replaced: &[],
+    rust_only: "setup",
+    review: "apps/sucrose-setup/translation-review.yml",
+};
+
 /// Every target; `--target` picks one, the default is all of them.
-const TARGETS: [&Target; 2] = [&PORTAL, &SERVICE];
+const TARGETS: [&Target; 3] = [&PORTAL, &SERVICE, &SETUP];
 
 /// What `--check` prints for each committed file that is out of date.
 const STALE: &str = "stale: run cargo xtask localize";
@@ -1448,6 +1463,40 @@ mod tests {
     }
 
     #[test]
+    fn the_setup_target_imports_the_undo_keys() {
+        let root = workspace_root();
+        for language in language::ALL {
+            let path = legacy_path(&root, &SETUP, language.code());
+            let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let keys = parse_flat(&text);
+            for key in ["Undo.QuestionTitle", "Undo.QuestionMessage", "Undo.QuestionDescription"] {
+                assert!(
+                    keys.get(key).is_some_and(|text| !text.trim().is_empty()),
+                    "{} has {key}",
+                    language.code()
+                );
+            }
+            assert_eq!(keys.len(), 3, "{}: only the Undo keys come in", language.code());
+        }
+    }
+
+    #[test]
+    fn every_target_has_its_own_review_file() {
+        let root = workspace_root();
+        let mut seen = BTreeSet::new();
+        for target in TARGETS {
+            assert!(seen.insert(target.review), "{}: the review file is shared", target.name);
+            assert!(
+                root.join(target.review).is_file(),
+                "{}: {} exists",
+                target.name,
+                target.review
+            );
+            assert!(read_review(&root, target).is_ok(), "{}: the review file reads", target.name);
+        }
+    }
+
+    #[test]
     fn every_generated_language_is_a_sound_subset_of_english() {
         let root = workspace_root();
         for target in TARGETS {
@@ -1473,6 +1522,9 @@ mod tests {
     /// Portal or setup key appends it here, or a prefix only its new keys share, in the task that adds the key. 05-98 removes this
     /// list, [`is_awaiting_translation`] and their test, and the plain test of the committed files comes back.
     const AWAITING_TRANSLATION: &[&str] = &[
+        // 05-88: every Rust-only key of the setup window is a Round E key, so the one prefix covers the keys of 05-88 and those 05-89 and
+        // 05-90 add; it only ever passes an "is missing" line of a setup.<xx>.yml that exists (none does before 05-94).
+        "Setup.",
         // 05-81: the Update window and About's Check for Updates button (the window title is a legacy key and comes translated).
         "Portal.Update.",
         "Portal.OtherAbout.CheckForUpdates",

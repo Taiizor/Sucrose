@@ -1,0 +1,3 @@
+# Machine translations of the Rust-only strings that nobody has reviewed yet (D-22), kept by 'cargo xtask localize'
+# (--review-mark <xx>, --review-clear <xx>, --review-check). No app reads this file. A language code at column 0 lists
+# its keys with the SHA-256 of the text each was written with; 'same-as-english:' lists the keys that may stay English.
