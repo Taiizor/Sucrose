@@ -631,6 +631,9 @@ pub fn open_modal(link: ServiceLink, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// What the Portal knows of when updates were last checked (RED stub).
+pub fn remember_time(_text: &str, _cx: &mut App) {}
+
 /// The service reported a state: it is kept for a window opened later, and an open dialog shows it.
 pub fn on_state(view: UpdateView, window: &mut Window, cx: &mut App) {
     cx.set_global(Latest(Some(view.clone())));

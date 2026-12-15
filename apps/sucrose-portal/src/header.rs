@@ -494,6 +494,7 @@ impl Header {
                                 .tooltip(more_tip.clone()) // tooltip: Portal.MainWindow.MenuOtherOptionsTip
                                 .accessibility_label(more_tip)
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let about_link = import_link.clone();
                                     let menu = menu
                                         .item(
                                             PopupMenuItem::new(tr("Portal.MainWindow.MenuHelp"))
@@ -503,7 +504,9 @@ impl Header {
                                         .item(
                                             PopupMenuItem::new(tr("Portal.MainWindow.MenuAbout"))
                                                 .icon(IconName::Info)
-                                                .on_click(|_, window, cx| dialogs::about::open(window, cx)),
+                                                .on_click(move |_, window, cx| {
+                                                    dialogs::about::open(about_link.clone(), window, cx);
+                                                }),
                                         );
                                     // Import Theme belongs to the library: the Store page has no such item.
                                     if library_page {

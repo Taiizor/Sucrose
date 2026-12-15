@@ -1576,6 +1576,21 @@ mod tests {
     }
 
     #[test]
+    fn the_view_carries_the_update_time() {
+        let scratch = Scratch::new("update-time");
+        let (mut host, _) = SettingsHost::open(&scratch.0, None);
+        assert_eq!(host.view().update_time, "0001-01-01T00:00:00", "no check was made yet");
+
+        host.update(|settings| settings.update.time = "2026-12-15T03:11:09".to_owned())
+            .expect("stored");
+
+        assert_eq!(host.view().update_time, "2026-12-15T03:11:09");
+        // The view of a second open of the same folder reads what was saved.
+        let (again, _) = SettingsHost::open(&scratch.0, None);
+        assert_eq!(again.view().update_time, "2026-12-15T03:11:09");
+    }
+
+    #[test]
     fn the_view_carries_the_language_as_one_of_the_25_codes_or_not_at_all() {
         // The file can hold any text (edited by hand, damaged); the Welcome must stay far below the frame limit.
         let shown = |stored: &str| {
