@@ -149,7 +149,7 @@ Derived from `docs/FEATURES.md` (parity checklist, D-003: every feature is kept)
 - [x] **SVC-01**: Wallpaper cycling with interval, random or sequential order and exclusions
 - [x] **SVC-02**: Discord Rich Presence, also detecting Discord Canary
 - [ ] **SVC-03**: Updates with Release/PreRelease channels, auto modes and the bandwidth limit; packages are signed and verified before install; Soferity only; the legacy limit-type bug is fixed (D-019, D-020)
-- [ ] **SVC-04**: Own installer and uninstaller signed with signtool; quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
+- [ ] **SVC-04**: Own installer and uninstaller signed through SignPath in GitHub Actions (D-14; development builds with local signtool); quiet uninstall works and removes startup entries and GPU-preference registry values (including the value the Rust service writes for sucrose.exe, DESK-12); an existing C# install is migrated (D-019, D-025); packages for Windows x86, x64 and ARM64 (D-027)
 - [x] **SVC-05**: The crash dialog and crash reports respect the opt-out before anything is written (D-017)
 - [x] **SVC-06**: Telemetry (online, analytic, search, download, update) keeps the legacy payload structure with per-OS identity inputs and the existing opt-outs (D-018, D-024)
 - [x] **SVC-07**: Logs and a log bundle that excludes `Objectionable.json`
