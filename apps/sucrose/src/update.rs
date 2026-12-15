@@ -3,7 +3,9 @@
 //! The module exists only while a check runs (D-008): `PortalRequest::CheckForUpdates` starts one thread, which tells the Portal
 //! where the check is ([`UpdateReport::State`]), asks the service loop to save `Update.Time` ([`UpdateReport::SaveTime`]; the loop is
 //! the only settings writer, D-032), sends the legacy Update post when the person answered the data question and allowed
-//! statistics (D-42), reads the release list and chooses with [`sucrose_update::release::choose`]. Then the thread ends.
+//! statistics (D-42), reads the release list and chooses with [`sucrose_update::release::choose`]. When a release is found the same
+//! thread clears the bundle folder, reads and checks the `.sig` file, downloads the package resumably within the limit and verifies it
+//! ([`sucrose_update::verify`], then the Authenticode publisher); a package that fails is deleted (D-11). Then the thread ends.
 //!
 //! The two things that leave the machine are behind traits ([`UpdateSink`], [`ReleaseSource`]) so tests never touch a network;
 //! only [`UpdateDeps::product`] builds the real ones, and only the service calls it. No line here names the installation ID.
@@ -571,11 +573,28 @@ fn fetch_and_verify(
         asset.size,
         asset.size,
     )));
-    if let Err(error) = verify::verify_package(&signed, &dest) {
-        return refused(&error);
+    let verified = match verify::verify_package(&signed, &dest) {
+        Ok(verified) => verified,
+        Err(error) => return refused(&error),
+    };
+    // The file that will run (the installer, or the one extracted from the archive): a signature the OS trusts must be the expected
+    // publisher's; none, or one the OS does not trust, leaves the Ed25519 signature as the anchor (D-11).
+    if let Err(reason) = publisher_verdict(deps.publisher.publisher(&verified.installer)) {
+        return refused(&reason);
     }
     tracing::info!(role = ?role, "update verified");
     Ended::Verified(version)
+}
+
+/// What the Authenticode read means for the update: a trusted signer must be [`EXPECTED_PUBLISHER`]; no trusted publisher, and an OS
+/// without Authenticode, pass; a changed file or any other error fails.
+fn publisher_verdict(answer: Result<Option<String>, TrustError>) -> Result<(), String> {
+    match answer {
+        Ok(None) | Err(TrustError::Unsupported) => Ok(()),
+        Ok(Some(name)) if name == EXPECTED_PUBLISHER => Ok(()),
+        Ok(Some(name)) => Err(format!("the file is signed by {name}, not by {EXPECTED_PUBLISHER}")),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The Update post of one check: sent once, only when the person answered the data question and allowed statistics (D-42). A
@@ -1369,7 +1388,11 @@ mod tests {
                 assert_eq!(last.0, UpdateStage::Verifying, "{answer:?}");
                 assert_eq!(files.len(), 1, "{answer:?}");
             } else {
-                assert_eq!(last, (UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None), "{answer:?}");
+                assert_eq!(
+                    last,
+                    (UpdateStage::Failed, Some(UpdateFailure::VerificationFailed), None),
+                    "{answer:?}"
+                );
                 assert!(files.is_empty(), "a refused package is deleted: {answer:?}");
             }
         }

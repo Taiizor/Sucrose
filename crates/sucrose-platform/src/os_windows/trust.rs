@@ -1,4 +1,4 @@
-//! Authenticode verification of a downloaded installer (D-15, D-019, T-04-41). The file is accepted only when
+//! Authenticode reads of a downloaded file. [`verify_microsoft_signature`] (D-15, D-019, T-04-41) accepts the file only when
 //! WinVerifyTrust accepts its signature, the leaf signing certificate's common name is exactly `Microsoft Corporation`
 //! and the chain ends in a Microsoft root (the OS's `CERT_CHAIN_POLICY_MICROSOFT_ROOT` policy). Nothing is written and
 //! no window is shown.
@@ -7,6 +7,9 @@
 //! point) the same verification is repeated without the revocation check, because the signature, digest, signer and
 //! Microsoft root are still checked in full and a download needed a connection a moment ago; a certificate the OS
 //! knows to be revoked is always refused.
+//!
+//! [`authenticode_publisher`] (D-11) shares the WinVerifyTrust call but applies no Microsoft policy: it names the leaf signer of a
+//! signature the OS trusts and answers `None` for a file with no signature or one the OS does not trust.
 
 use std::{
     ffi::c_void,
@@ -110,6 +113,15 @@ fn no_window() -> HWND {
     HWND(-1_isize as *mut c_void)
 }
 
+/// Which signers a verification accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    /// Only `Microsoft Corporation` with a chain that ends in a Microsoft root (the prerequisite downloads).
+    MicrosoftRoot,
+    /// Any signer whose signature the OS trusts (the update check names it and the caller judges).
+    AnySigner,
+}
+
 /// What one WinVerifyTrust run found.
 enum Run {
     Accepted(SignerInfo),
@@ -119,7 +131,7 @@ enum Run {
 }
 
 /// Runs WinVerifyTrust on the open `file` (named `wide`) and, when it accepts, reads the signer and checks the chain.
-fn run(file: &File, wide: &[u16], revocation: WINTRUST_DATA_REVOCATION_CHECKS) -> Run {
+fn run(file: &File, wide: &[u16], revocation: WINTRUST_DATA_REVOCATION_CHECKS, policy: Policy) -> Run {
     let mut file_info = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: PCWSTR(wide.as_ptr()),
@@ -153,17 +165,18 @@ fn run(file: &File, wide: &[u16], revocation: WINTRUST_DATA_REVOCATION_CHECKS) -
         };
     }
     // SAFETY: the verify call succeeded, so `hWVTStateData` is the state it allocated; it stays valid until `_close` drops.
-    match unsafe { signer_of(data_ptr) } {
+    match unsafe { signer_of(data_ptr, policy) } {
         Ok(signer) => Run::Accepted(signer),
         Err(error) => Run::Refused(error),
     }
 }
 
-/// Reads the leaf signer of the first signature in the verification state and checks the Microsoft root policy.
+/// Reads the leaf signer of the first signature in the verification state and, for [`Policy::MicrosoftRoot`], checks the Microsoft
+/// root policy.
 ///
 /// # Safety
 /// `data` must point to a WINTRUST_DATA whose verification just succeeded and whose state has not been closed.
-unsafe fn signer_of(data: *mut WINTRUST_DATA) -> Result<SignerInfo, TrustError> {
+unsafe fn signer_of(data: *mut WINTRUST_DATA, policy: Policy) -> Result<SignerInfo, TrustError> {
     // SAFETY: per the function contract `data` is valid and holds the state handle; the helpers return null for what
     // they cannot find, which is checked before each use, and the returned structures belong to the state.
     unsafe {
@@ -199,6 +212,9 @@ unsafe fn signer_of(data: *mut WINTRUST_DATA) -> Result<SignerInfo, TrustError> 
         );
         let length = (written as usize).saturating_sub(1).min(name.len());
         let subject = String::from_utf16_lossy(&name[..length]);
+        if policy == Policy::AnySigner {
+            return Ok(SignerInfo { subject });
+        }
         if !is_microsoft_signer(&subject) {
             return Err(TrustError::NotMicrosoft { signer: subject });
         }
@@ -232,10 +248,10 @@ unsafe fn signer_of(data: *mut WINTRUST_DATA) -> Result<SignerInfo, TrustError> 
 pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<SignerInfo, TrustError> {
     let file = File::open(path).map_err(|error| TrustError::Io(error.to_string()))?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    match run(&file, &wide, WTD_REVOKE_WHOLECHAIN) {
+    match run(&file, &wide, WTD_REVOKE_WHOLECHAIN, Policy::MicrosoftRoot) {
         Run::Accepted(signer) => Ok(signer),
         Run::Refused(error) => Err(error),
-        Run::RevocationUnknown => match run(&file, &wide, WTD_REVOKE_NONE) {
+        Run::RevocationUnknown => match run(&file, &wide, WTD_REVOKE_NONE, Policy::MicrosoftRoot) {
             Run::Accepted(signer) => Ok(signer),
             Run::Refused(error) => Err(error),
             Run::RevocationUnknown => Err(TrustError::Untrusted {
@@ -245,10 +261,22 @@ pub(crate) fn verify_microsoft_signature(path: &Path) -> Result<SignerInfo, Trus
     }
 }
 
-/// RED stub of plan 05-80: see [`crate::Platform::authenticode_publisher`].
+/// See [`crate::Platform::authenticode_publisher`]. The revocation rules are those of [`verify_microsoft_signature`]: checked online
+/// first, and again without when the OS cannot reach a source; a file whose revocation stays unknown has no trusted publisher.
 pub(crate) fn authenticode_publisher(path: &Path) -> Result<Option<String>, TrustError> {
-    let _ = path;
-    Err(TrustError::Unsupported)
+    let file = File::open(path).map_err(|error| TrustError::Io(error.to_string()))?;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut outcome = run(&file, &wide, WTD_REVOKE_WHOLECHAIN, Policy::AnySigner);
+    if matches!(outcome, Run::RevocationUnknown) {
+        outcome = run(&file, &wide, WTD_REVOKE_NONE, Policy::AnySigner);
+    }
+    match outcome {
+        Run::Accepted(signer) => Ok(Some(signer.subject)),
+        // No signature, or one the OS does not trust: the Ed25519 signature is the anchor, so this is not an error.
+        Run::Refused(TrustError::NotSigned | TrustError::Untrusted { .. } | TrustError::Revoked)
+        | Run::RevocationUnknown => Ok(None),
+        Run::Refused(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +301,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::print_stderr, reason = "a skipped test says why on the test's own output")]
     fn a_microsoft_signed_system_file_names_its_publisher() {
         let path = Path::new(r"C:\Windows\System32\vcruntime140.dll");
         if !path.exists() {
@@ -280,7 +309,12 @@ mod tests {
             return;
         }
 
-        assert_eq!(authenticode_publisher(path), Ok(Some("Microsoft Corporation".to_owned())));
+        // The leaf certificate of this file is issued to a Microsoft publisher name ("Microsoft Windows Software Compatibility
+        // Publisher" on the machines measured, not the "Microsoft Corporation" of the installers), so the test checks the family.
+        match authenticode_publisher(path) {
+            Ok(Some(name)) => assert!(name.starts_with("Microsoft"), "the signer is {name}"),
+            other => panic!("a Microsoft-signed system file names its publisher, got {other:?}"),
+        }
     }
 
     #[test]
