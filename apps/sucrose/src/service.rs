@@ -2757,6 +2757,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut keep_awake = start_keep_awake(&host, platform.as_ref(), &fleet);
     // The update module exists only while a check runs (D-008): nothing is created until the Portal asks for one.
     let mut updates = UpdateModule::new();
+    // The latest update state, sent to a Portal that registers while a check or an update runs.
+    let mut last_update = update::LatestState::default();
     module_off(update::MODULE);
     // The telemetry module exists only while the person answered the data question and allowed statistics (D-008, D-42):
     // otherwise nothing is created, and the module says so once.
@@ -3096,6 +3098,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 tracing::info!(pid, "portal registered");
                                 // What a tray click asked of the Portal that was started for it follows the Welcome.
                                 portals.deliver_held(Instant::now());
+                                // A window opened during a check shows where it is.
+                                if let Some(event) = last_update.follow_up() {
+                                    portals.send(event);
+                                }
                             }
                             PortalAdmission::AlreadyOpen { existing_pid } => {
                                 tracing::info!(pid, existing_pid, "a second portal was told the first one is open");
@@ -4199,6 +4205,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     Event::Update(report) => {
                         // The check time is saved here, on the only settings writer (D-032); a state goes to the Portal as it is.
                         if let Some(event) = update::handle_report(&mut host, report) {
+                            last_update.note(&event);
                             portals.send(event);
                         }
                     }

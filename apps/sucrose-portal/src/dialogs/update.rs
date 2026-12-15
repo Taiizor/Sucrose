@@ -186,11 +186,6 @@ fn percent(done: u64, total: u64) -> Option<f32> {
 #[must_use]
 pub fn dialog_state(view: &UpdateView, architecture: &str) -> DialogState {
     let version = view.version.clone().unwrap_or_default();
-    // RED stub: every state reads as Checking.
-    let view = &UpdateView {
-        stage: UpdateStage::Checking,
-        ..view.clone()
-    };
     match view.stage {
         UpdateStage::Checking => DialogState {
             glyph: Glyph::Working,
@@ -312,7 +307,8 @@ fn is_release_version(version: &str) -> bool {
 #[must_use]
 pub fn release_page(version: Option<&str>) -> String {
     match version.filter(|version| is_release_version(version)) {
-        Some(_) | None => urls::RELEASES.to_owned(),
+        Some(version) => format!("{}/v{version}", urls::RELEASE_TAG),
+        None => urls::RELEASES.to_owned(),
     }
 }
 
@@ -354,6 +350,7 @@ impl UpdateDialog {
     }
 
     /// The state shown now.
+    #[cfg(test)]
     #[must_use]
     pub fn view(&self) -> &UpdateView {
         &self.view
@@ -379,25 +376,43 @@ impl UpdateDialog {
 
     /// The service reported a state.
     pub fn set_view(&mut self, view: UpdateView, cx: &mut Context<Self>) {
-        let _ = (&view, &cx);
-        if false && self.awaiting {
+        if self.awaiting {
             if !is_running(view.stage) {
                 return;
             }
             // A check is already under way: the window shows it and asks for nothing.
             self.awaiting = false;
         }
+        self.note(&view);
+        self.view = view;
+        cx.notify();
     }
 
     /// The compact window's first decision, a moment after the Welcome: ask for a check unless the service already showed a running state.
     pub fn check_unless_running(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
+        if !self.awaiting {
+            return;
+        }
+        self.awaiting = false;
+        self.link.send(PortalRequest::CheckForUpdates);
+        let view = initial_view(None);
+        self.note(&view);
+        self.view = view;
+        cx.notify();
     }
 
     /// What a button does. Close leaves the window; the others only talk to the service or the browser.
     pub fn press(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::StopDownload | Action::TryAgain => {}
+            Action::StopDownload => self.link.send(PortalRequest::StopUpdate),
+            Action::TryAgain => {
+                self.awaiting = false;
+                self.link.send(PortalRequest::CheckForUpdates);
+                let view = initial_view(None);
+                self.note(&view);
+                self.view = view;
+                cx.notify();
+            }
             Action::OpenReleasePage => open_link(&release_page(self.release.as_deref()), cx),
             Action::Close => self.close(window, cx),
         }
@@ -405,6 +420,9 @@ impl UpdateDialog {
 
     /// The window is about to close: a download in progress stops with it. Always lets it close.
     pub fn close_requested(&mut self) -> bool {
+        if matches!(self.view.stage, UpdateStage::Found | UpdateStage::Downloading) {
+            self.link.send(PortalRequest::StopUpdate);
+        }
         true
     }
 
@@ -967,6 +985,7 @@ mod tests {
             drawn("EN", view(UpdateStage::Downloading, Some("26.12.3.1"), 1, 10, None), cx);
         // The release the person was told about is the one whose page opens, also after the failure that carries no version.
         dialog.update(window, |dialog, cx| {
+            dialog.set_view(view(UpdateStage::Downloading, Some("26.12.3.1"), 2, 10, None), cx);
             dialog.set_view(failed(UpdateFailure::VerificationFailed), cx);
         });
         redraw(window);

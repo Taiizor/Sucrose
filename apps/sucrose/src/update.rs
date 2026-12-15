@@ -642,12 +642,16 @@ pub struct LatestState(Option<UpdateView>);
 
 impl LatestState {
     /// Remembers `event` when it is an update state.
-    pub fn note(&mut self, _event: &PortalEvent) {}
+    pub fn note(&mut self, event: &PortalEvent) {
+        if let PortalEvent::UpdateState(view) = event {
+            self.0 = Some(view.clone());
+        }
+    }
 
     /// The event a Portal gets right after its Welcome, when a state is known.
     #[must_use]
     pub fn follow_up(&self) -> Option<PortalEvent> {
-        None
+        self.0.clone().map(PortalEvent::UpdateState)
     }
 }
 

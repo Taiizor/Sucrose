@@ -1479,8 +1479,24 @@ mod tests {
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
-    fn is_awaiting_translation(_problem: &str, _awaited: &[&str]) -> bool {
-        false
+    fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {
+        let Some((file, rest)) = problem.split_once(": ") else {
+            return false;
+        };
+        // Only the report of a missing key; any other message about the key (a placeholder, the English text) still fails.
+        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
+        else {
+            return false;
+        };
+        let Some(code) = ["sucrose.", "setup."]
+            .iter()
+            .find_map(|stem| file.strip_prefix(stem))
+            .and_then(|rest| rest.strip_suffix(".yml"))
+        else {
+            return false;
+        };
+        let two_letters = code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_lowercase());
+        two_letters && code != "en" && awaited.iter().any(|prefix| key.starts_with(prefix))
     }
 
     #[test]
