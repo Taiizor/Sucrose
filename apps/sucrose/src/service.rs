@@ -2203,6 +2203,8 @@ struct TrayMemo {
     cycle_themes: cycling::ThemeCache,
     /// Where the update module is, for the Check for Updates item.
     update: tray_menu::TrayUpdate,
+    /// The update state the shown menu was built with (set wherever `shown` is).
+    shown_update: tray_menu::TrayUpdate,
 }
 
 /// One answer of the gate for the themes Open Wallpaper would start. The menu state is built after every loop event and
@@ -2432,12 +2434,15 @@ fn build_tray(
     let entries = tray_menu::build(state);
     let tray = start_module("tray", enabled, || create_tray(status, rule, &entries, notifier));
     memo.shown = if tray.is_some() { entries } else { Vec::new() };
+    memo.shown_update = state.update;
     tray
 }
 
 /// Puts the tray menu in step with `state` after an event: nothing when the entries are the ones shown, the items changed in
 /// place when only texts or enabled flags differ, the menu filled again in the new order when the sequence of items differs
 /// (an action keeps its item either way). Runs on the loop thread only (muda items belong to the thread that pumps the loop).
+/// A rebuild and every relabel are logged at INFO, except a relabel that only moves the percent of the Check for Updates item
+/// during a download (up to four a second): that one is logged at DEBUG (G-05-14).
 fn refresh_tray(tray: Option<&mut Tray>, memo: &mut TrayMemo, state: &TrayState) {
     let Some(tray) = tray else {
         return;
@@ -2452,10 +2457,13 @@ fn refresh_tray(tray: Option<&mut Tray>, memo: &mut TrayMemo, state: &TrayState)
             let items = tray_menu::actions(&entries);
             if change == MenuChange::Rebuild {
                 tracing::info!(locale = i18n::locale(), ?items, "tray menu built");
+            } else if tray_menu::progress_only(&memo.shown, &entries, memo.shown_update, state.update) {
+                tracing::debug!(locale = i18n::locale(), update = ?state.update, "tray menu updated");
             } else {
                 tracing::info!(locale = i18n::locale(), ?items, "tray menu updated");
             }
             memo.shown = entries;
+            memo.shown_update = state.update;
         }
         Err(error) => tracing::warn!(%error, "cannot update the tray menu"),
     }

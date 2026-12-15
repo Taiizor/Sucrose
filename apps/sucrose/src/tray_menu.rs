@@ -340,6 +340,35 @@ pub fn changes(old: &[TrayEntry], new: &[TrayEntry]) -> MenuChange {
     }
 }
 
+/// Whether the change from `old` to `new` only moves the percent of the Check for Updates item: `changes` says Relabel, `was` and
+/// `now` are both [`TrayUpdate::Progress`] with different values, and the two entry lists are equal once that item (a top-level
+/// item, see `update_entry`) is left out of both. A download makes this relabel up to four times a second, so the service logs
+/// it at DEBUG (G-05-14); every other relabel is a change the person makes or sees once and keeps its INFO line.
+pub fn progress_only(old: &[TrayEntry], new: &[TrayEntry], was: TrayUpdate, now: TrayUpdate) -> bool {
+    let (TrayUpdate::Progress(before), TrayUpdate::Progress(after)) = (was, now) else {
+        return false;
+    };
+    if before == after || changes(old, new) != MenuChange::Relabel {
+        return false;
+    }
+    let without_update = |entries: &[TrayEntry]| -> Vec<TrayEntry> {
+        entries
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    entry,
+                    TrayEntry::Item {
+                        action: TrayAction::CheckForUpdates,
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    without_update(old) == without_update(new)
+}
+
 /// What `action` means in `state`. Close and Reload name every monitor that runs a wallpaper (D-33).
 pub fn route(action: TrayAction, state: &TrayState) -> TrayCommand {
     let monitors = || {
@@ -574,6 +603,126 @@ mod tests {
         );
         assert_eq!(TrayUpdate::of(&view(UpdateStage::UpToDate, 0, 0)), TrayUpdate::Idle);
         assert_eq!(TrayUpdate::of(&view(UpdateStage::Failed, 0, 0)), TrayUpdate::Idle);
+    }
+
+    /// The entries of `state()` with `change` applied, built while the update module is at `update`.
+    fn built(update: TrayUpdate, change: impl FnOnce(TrayState) -> TrayState) -> Vec<TrayEntry> {
+        build(&change(TrayState { update, ..state() }))
+    }
+
+    #[test]
+    fn a_percent_step_of_the_update_item_is_a_progress_only_relabel() {
+        for running in [Vec::new(), on(&["a"])] {
+            let old = built(TrayUpdate::Progress(3), |s| TrayState {
+                running: running.clone(),
+                ..s
+            });
+            let new = built(TrayUpdate::Progress(4), |s| TrayState {
+                running: running.clone(),
+                ..s
+            });
+
+            assert_eq!(changes(&old, &new), MenuChange::Relabel);
+            assert!(progress_only(
+                &old,
+                &new,
+                TrayUpdate::Progress(3),
+                TrayUpdate::Progress(4)
+            ));
+            assert!(progress_only(
+                &new,
+                &old,
+                TrayUpdate::Progress(4),
+                TrayUpdate::Progress(3)
+            ));
+        }
+    }
+
+    #[test]
+    fn stage_changes_and_unchanged_percents_are_not_progress_only() {
+        let stages = [
+            (TrayUpdate::Idle, TrayUpdate::Checking),
+            (TrayUpdate::Checking, TrayUpdate::Progress(0)),
+            (TrayUpdate::Progress(100), TrayUpdate::Preparing),
+            (TrayUpdate::Preparing, TrayUpdate::Idle),
+            (TrayUpdate::Progress(5), TrayUpdate::Progress(5)),
+        ];
+        for (was, now) in stages {
+            let old = built(was, |s| s);
+            let new = built(now, |s| s);
+
+            assert!(!progress_only(&old, &new, was, now), "{was:?} to {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_percent_step_together_with_another_change_is_not_progress_only() {
+        let _english = English;
+        let (was, now) = (TrayUpdate::Progress(3), TrayUpdate::Progress(4));
+        let old = built(was, |s| TrayState {
+            running: on(&["a"]),
+            ..s
+        });
+
+        let others: Vec<(&str, Vec<TrayEntry>)> = vec![
+            (
+                "portal",
+                built(now, |s| TrayState {
+                    running: on(&["a"]),
+                    portal_running: true,
+                    ..s
+                }),
+            ),
+            (
+                "paused",
+                built(now, |s| TrayState {
+                    running: on(&["a"]),
+                    rule: RuleState::Paused,
+                    ..s
+                }),
+            ),
+            (
+                "app exit",
+                built(now, |s| TrayState {
+                    running: on(&["a"]),
+                    app_exit: false,
+                    ..s
+                }),
+            ),
+            (
+                "wallpaper starts",
+                built(now, |s| TrayState {
+                    running: on(&["a", "b"]),
+                    ..s
+                }),
+            ),
+        ];
+        for (name, new) in &others {
+            assert!(!progress_only(&old, new, was, now), "{name}");
+        }
+
+        // A closing rule shows only while no wallpaper runs and a theme can start.
+        let open = built(was, |s| TrayState {
+            startable_selected: true,
+            ..s
+        });
+        let closed = built(now, |s| TrayState {
+            startable_selected: true,
+            rule: RuleState::Closed,
+            ..s
+        });
+        assert_eq!(changes(&open, &closed), MenuChange::Relabel);
+        assert!(!progress_only(&open, &closed, was, now), "closed");
+
+        i18n::apply(
+            Language::from_code("TR").expect("Turkish is one of the 25"),
+            Source::Settings,
+        );
+        let turkish = built(now, |s| TrayState {
+            running: on(&["a"]),
+            ..s
+        });
+        assert!(!progress_only(&old, &turkish, was, now), "language");
     }
 
     #[test]
