@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-91-PLAN.md
-last_updated: "2026-12-15T09:20:20.302Z"
+stopped_at: Completed 05-92-PLAN.md
+last_updated: "2026-12-15T09:57:44.143Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 05 execution started
-state_head: 5afeeb18915f5802fb2410f296b73c25764ef0c1
+state_head: fa0981739fb8e3851d53f28b1d3c21aa9e0ad501
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 269
-  completed_plans: 261
+  completed_plans: 262
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
-Plan: 92 of 99
+Plan: 93 of 99
 Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
 Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
 Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
@@ -317,6 +317,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P89 | 18 min | 2 tasks | 15 files |
 | Phase 05 P90 | 26 min | 2 tasks | 16 files |
 | Phase 05 P91 | 16 min | 2 tasks | 14 files |
+| Phase 05 P92 | 29 min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -706,6 +707,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-89: D-028 amended in place: the setup installs the VC++ Redistributable when missing or older than VC_REDIST_MIN (Microsoft signature check, the OS's own prompt); WebView2 stays user-side
 - [Phase 05]: 05-90: the uninstaller acts only on a Rust install (App\files.json) and keeps the install folder when a step fails, so Try Again finishes; a refused machine-wide prompt never stops the rest and ends on the one-entry-left page
 - [Phase 05]: 05-91: the version resource is compiled per binary with embed-resource compile_for and manifest_required; SUCROSE_BUILD_VERSION accepts exactly four plain numbers of at most 65535 (build scripts and sucrose-core)
+- [Phase 05]: 05-92: D-064 release signing through SignPath Foundation; one SignPath request per stage covers all three architectures (two approvals per release); the installer stage cuts the signature off the signed setup to get the unsigned stub
 
 ### Pending Todos
 
@@ -805,6 +807,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T09:19:59.951Z
-Stopped at: Completed 05-91-PLAN.md
+Last session: 2026-12-15T09:57:26.162Z
+Stopped at: Completed 05-92-PLAN.md
 Resume file: None
