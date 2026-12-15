@@ -565,7 +565,7 @@ Plans:
   3. User can cycle wallpapers on an interval in random or sequential order with exclusions, set a Video or GIF theme as the live lock and sign-in screen wallpaper, hide the desktop icons, set the OS wallpaper from the theme thumbnail and keep the computer awake.
   4. The Portal is available in all 25 languages with RTL for Arabic and Hebrew and a live switch, its settings pages cover every key in `portal.md` §4, the full tray menu works with a grayscale icon while paused, Discord Rich Presence shows Sucrose, and the user can bundle logs, back up, restore or reset settings and clear caches.
   5. A signed installer installs over an existing C# install and migrates it, updates are verified before they install, every connection Sucrose makes validates TLS, opting out of crash reports and telemetry means nothing is written or sent, the user can pick the priority or scheduled-task startup mode, and a quiet uninstall removes every startup entry and GPU-preference value.
-**Plans**: 77/99 plans executed (Round E = packaging, 05-76..05-99, planned 2026-12-15: SVC-06 and UI-04 complete in 05-98, SVC-03, SVC-04 and TRAY-02 in 05-99 after the Windows Sandbox trials, TRAY-04's sign-in start recorded there; Round D = services, 05-55..05-75, planned 2026-12-09: SVC-01, SVC-02, SVC-07, SVC-08 and LIB-05 complete in Round D, SVC-05 and SVC-06 wait for their real-server acceptance (a later /gsd-verify-work), TRAY-02 and UI-04 partial until Round E; Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; gap closure 05-34..05-37 from the Round B UAT, executed; Round C = themes, 05-38..05-54, planned 2026-12-08, executed 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete by 05-54, THEM-05 open (case 2, for /gsd-verify-work), LIB-05 partial until Round D, UI-04 partial; Rounds D..F are planned after Round C executes, 05-CONTEXT D-01)
+**Plans**: 78/99 plans executed (Round E = packaging, 05-76..05-99, planned 2026-12-15: SVC-06 and UI-04 complete in 05-98, SVC-03, SVC-04 and TRAY-02 in 05-99 after the Windows Sandbox trials, TRAY-04's sign-in start recorded there; Round D = services, 05-55..05-75, planned 2026-12-09: SVC-01, SVC-02, SVC-07, SVC-08 and LIB-05 complete in Round D, SVC-05 and SVC-06 wait for their real-server acceptance (a later /gsd-verify-work), TRAY-02 and UI-04 partial until Round E; Round A = foundation, 05-01..05-20, planned 2026-12-03: UI-06, SEC-01, TRAY-04, DESK-08, DESK-09 and DESK-11 complete in Round A; UI-04 and TRAY-02 partial until Round E; DESK-10 spike only until Round F; Round B = store, 05-21..05-33, planned 2026-12-06: STOR-01..05, FMT-05 and UI-06 complete in Round B, SVC-06 and UI-04 partial; gap closure 05-34..05-37 from the Round B UAT, executed; Round C = themes, 05-38..05-54, planned 2026-12-08, executed 2026-12-09: THEM-01..04, FMT-04 and LIB-07 Complete by 05-54, THEM-05 open (case 2, for /gsd-verify-work), LIB-05 partial until Round D, UI-04 partial; Rounds D..F are planned after Round C executes, 05-CONTEXT D-01)
 Plans:
 **Wave 1**
 - [x] 05-01-PLAN.md — Language model, all 25 legacy locale sets, the Portal starts in the OS language (UI-06)
@@ -813,7 +813,7 @@ Plans:
 - [x] 05-77-PLAN.md — The update signature file, its canonical text and the two-key trusted set in sucrose-update (SVC-03 partial)
 
 **Wave 78** *(blocked on Wave 77 completion)*
-- [ ] 05-78-PLAN.md — Legacy asset names with the C# matching rule, the release choice, xtask update-keys, update-sign, update-verify; D-063 (SVC-03, SVC-04 partial)
+- [x] 05-78-PLAN.md — Legacy asset names with the C# matching rule, the release choice, xtask update-keys, update-sign, update-verify; D-063 (SVC-03, SVC-04 partial)
 
 **Wave 79** *(blocked on Wave 78 completion)*
 - [ ] 05-79-PLAN.md — The update check in the service and the Update post; protocol 18 (SVC-03 partial, SVC-06)
@@ -934,7 +934,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 2. M1 — Video wallpaper on the desktop (Windows) | 29/29 | Complete    | 2026-11-23 |
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
-| 5. M4 — Product features | 77/99 | In Progress | - |
+| 5. M4 — Product features | 78/99 | In Progress | - |
 | 6. M5 — macOS | 0/TBD | Not started | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |

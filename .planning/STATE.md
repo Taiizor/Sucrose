@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: M4 — Product features
 status: executing
-stopped_at: Completed 05-77-PLAN.md
-last_updated: "2026-12-15T01:48:14.092Z"
+stopped_at: Completed 05-78-PLAN.md
+last_updated: "2026-12-15T02:06:33.718Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 05 execution started
-state_head: ce43358b55cdca72157c8d24b9be74991bb2fdcb
+state_head: db4378ba019021f337af706d6167c327c4c2ff23
 progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 269
-  completed_plans: 247
+  completed_plans: 248
   percent: 50
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 05 (M4 — Product features) — EXECUTING (Rounds A–D executed; Round E executing, 05-76..05-99; Round F not planned yet)
-Plan: 78 of 99
+Plan: 79 of 99
 Status: Executing Round E (packaging) of phase 05: 24 plans, one per wave, sequential on the main tree; scope and planner confirmations in 05-CONTEXT D-01 "Round E scope"
 Last activity: 2026-12-15 — Round E execution started (`/gsd-execute-phase 5`); orchestrator gate at 3614bddc: 3896 passed, 0 failed
 Next step: `/gsd-execute-phase 5` (Round E). Before 05-98 the maintainer needs: the SignPath API token of the "CI builds" user as the GitHub secret `SIGNPATH_API_TOKEN`, the repository variable `SIGNPATH_ORGANIZATION_ID`, the two artifact configurations of `docs/RELEASE.md` pasted into SignPath, a folder outside the repository for the update keys, and the retention and deletion texts of the privacy policy. 05-99 needs Windows Sandbox. Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them), DESK-10 S1 (D-055, Round F's first step), the `notice dismissed` log line writing `kind` twice (apps/sucrose/src/notices.rs:187) and 05-UI-SPEC's layout text (line ~615) that still says the notice line is dropped (both for `/gsd-quick`).
@@ -303,6 +303,7 @@ Progress: [█████░░░░░] 50%
 | Phase 05 P75 | 80 min | 3 tasks | 3 files |
 | Phase 05 P76 | 12 min | 2 tasks | 16 files |
 | Phase 05 P77 | 9 min | 2 tasks | 8 files |
+| Phase 05 P78 | 12 min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -681,6 +682,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-74: Swedish tells Restore (Återställ inställningar) from Reset (Nollställ inställningar) because the legacy reset row already uses Återställ
 - [Phase 05]: 05-75: SVC-01, SVC-02, SVC-07 and LIB-05 are Complete; SVC-08 is case 2 (R7: empty Library.Location after the classic restore); SVC-05 and SVC-06 are case 2 (real-server acceptance not checked); TRAY-02 and UI-04 stay partial
 - [Phase 05]: D-054 Accepted with option (a): elevated verbs run in sucrose-elevate.exe (static VC++ runtime, imports checked by cargo xtask check-imports in ci and CI)
+- [Phase 05]: D-063: update packages carry an Ed25519 signature file (.sig per architecture and release, canonical signed text, two embedded keys, SUCROSE_UPDATE_KEY)
 
 ### Pending Todos
 
@@ -780,6 +782,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T01:47:57.601Z
-Stopped at: Completed 05-77-PLAN.md
+Last session: 2026-12-15T02:06:15.842Z
+Stopped at: Completed 05-78-PLAN.md
 Resume file: None
