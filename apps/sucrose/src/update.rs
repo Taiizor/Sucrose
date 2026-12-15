@@ -169,22 +169,51 @@ impl CheckKind {
     }
 }
 
+/// The installer process the service started: all the service asks of it is whether it still runs (05-103).
+pub trait InstallerProcess: Send {
+    /// `Ok(None)` while the process runs; `Ok(Some(code))` once it ended, `code` being `None` when the OS gives none.
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>>;
+}
+
 /// Starts the installer the update downloaded. The seam the tests fake: no test starts a real installer.
 pub trait InstallerRunner: Send {
-    /// Starts `installer` detached with `args`, working in `folder`.
-    fn start(&self, installer: &std::path::Path, args: &[&str], folder: &std::path::Path) -> std::io::Result<()>;
+    /// Starts `installer` detached with `args`, working in `folder`, and returns the process to watch.
+    fn start(
+        &self,
+        installer: &std::path::Path,
+        args: &[&str],
+        folder: &std::path::Path,
+    ) -> std::io::Result<Box<dyn InstallerProcess>>;
 }
 
-/// The real runner: the installer is started detached, so it outlives the service that closes for it.
+/// The real runner: the installer is started detached, so it outlives the service when the setup closes it.
 struct DetachedRunner;
 
-impl InstallerRunner for DetachedRunner {
-    fn start(&self, installer: &std::path::Path, args: &[&str], folder: &std::path::Path) -> std::io::Result<()> {
-        let mut command = std::process::Command::new(installer);
-        command.args(args).current_dir(folder);
-        sucrose_platform::spawn_detached(&mut command).map(drop)
+/// The child the real runner started.
+struct DetachedProcess(std::process::Child);
+
+impl InstallerProcess for DetachedProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        self.0.try_wait().map(|status| status.map(|status| status.code()))
     }
 }
+
+impl InstallerRunner for DetachedRunner {
+    fn start(
+        &self,
+        installer: &std::path::Path,
+        args: &[&str],
+        folder: &std::path::Path,
+    ) -> std::io::Result<Box<dyn InstallerProcess>> {
+        let mut command = std::process::Command::new(installer);
+        command.args(args).current_dir(folder);
+        sucrose_platform::spawn_detached(&mut command)
+            .map(|child| Box::new(DetachedProcess(child)) as Box<dyn InstallerProcess>)
+    }
+}
+
+/// How often the update thread asks whether the installer it started still runs.
+const INSTALLER_POLL: Duration = Duration::from_millis(250);
 
 /// The arguments the installer gets: `--update` (it shows its progress page), and `-s` too for Completely Invisible (legacy `/s`).
 pub fn installer_args(mode: UpdateAutoType) -> &'static [&'static str] {
@@ -411,8 +440,6 @@ pub enum UpdateReport {
     SaveTime(String),
     /// A package is downloading (`true`) or no longer is (`false`): the loop saves it as `Update.State`.
     SetState(bool),
-    /// The installer started: the service closes every Sucrose application so the installer finds none running.
-    Exit,
 }
 
 /// Where the thread of a check puts its reports (the service sends them to its loop).
@@ -547,8 +574,10 @@ fn run_check(
     report(UpdateReport::State(end.into_view(control.manual())));
 }
 
-/// Starts the installer of the package that every check accepted and asks the service to close for it (D-11): the one place that
-/// reaches the runner, and only with a `Verified` package.
+/// Starts the installer of the package that every check accepted (D-11): the one place that reaches the runner, and only with a
+/// `Verified` package. The service stays: the setup asks it to close at its own Closing stage (`Launch::CloseForUpdate`, 05-103,
+/// 05-104), and an installer that ends before that leaves Sucrose running with the update shown as failed (G-05-11a). The thread
+/// watches the installer and holds the run guard meanwhile, so no second check starts; nobody joins it.
 fn hand_over(
     version: &LegacyVersion,
     file: &std::path::Path,
@@ -574,21 +603,38 @@ fn hand_over(
         Some(folder) => deps.runner.start(file, args, folder),
         None => Err(std::io::Error::other("the installer has no folder")),
     };
-    drop(guard);
-    module_off(MODULE);
+    let failed = |report: &dyn Fn(UpdateReport)| {
+        report(UpdateReport::State(view(
+            UpdateStage::Failed,
+            None,
+            Some(UpdateFailure::InstallerNotStarted),
+            control.manual(),
+        )));
+    };
     match started {
-        Ok(()) => {
+        Ok(mut process) => {
             tracing::info!(args = %args.join(" "), "update installer started");
-            report(UpdateReport::Exit);
+            let code = loop {
+                thread::sleep(INSTALLER_POLL);
+                match process.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(code)) => break code,
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot ask whether the update installer still runs");
+                        break None;
+                    }
+                }
+            };
+            tracing::warn!(code = ?code, "the update installer ended before it closed Sucrose");
+            drop(guard);
+            module_off(MODULE);
+            failed(report);
         }
         Err(error) => {
+            drop(guard);
+            module_off(MODULE);
             tracing::warn!(%error, "update installer failed");
-            report(UpdateReport::State(view(
-                UpdateStage::Failed,
-                None,
-                Some(UpdateFailure::InstallerNotStarted),
-                control.manual(),
-            )));
+            failed(report);
         }
     }
 }
@@ -867,7 +913,6 @@ pub fn handle_report(host: &mut SettingsHost, report: UpdateReport) -> Option<Po
             }
             None
         }
-        UpdateReport::Exit => None,
     }
 }
 
@@ -1077,13 +1122,26 @@ mod tests {
         (report, receiver)
     }
 
-    /// Every report of the check, until its thread has ended (the thread owns the only sender, so the channel closes then).
+    /// How long no report may arrive after the Installing state before [`collect_all`] takes the check to be waiting for its installer.
+    const INSTALLING_QUIET: Duration = Duration::from_millis(1_000);
+
+    /// Every report of the check, until its thread has ended (the thread owns the only sender, so the channel closes then). A check
+    /// that reached the Installing state stays alive while its fake installer process runs (05-103): such a check is over for the test
+    /// when nothing follows the Installing state for [`INSTALLING_QUIET`].
     fn collect_all(receiver: &mpsc::Receiver<UpdateReport>) -> Vec<UpdateReport> {
         let mut seen = Vec::new();
         loop {
-            match receiver.recv_timeout(WAIT) {
+            let installing = matches!(
+                seen.iter().rev().find_map(|item| match item {
+                    UpdateReport::State(view) => Some(view.stage),
+                    UpdateReport::SaveTime(_) | UpdateReport::SetState(_) => None,
+                }),
+                Some(UpdateStage::Installing)
+            );
+            match receiver.recv_timeout(if installing { INSTALLING_QUIET } else { WAIT }) {
                 Ok(item) => seen.push(item),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return seen,
+                Err(mpsc::RecvTimeoutError::Timeout) if installing => return seen,
                 Err(mpsc::RecvTimeoutError::Timeout) => panic!("the check ends in time, it reported {seen:?}"),
             }
         }
@@ -1094,7 +1152,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::State(view) => Some((view.stage, view.failure, view.version.clone())),
-                UpdateReport::SaveTime(_) | UpdateReport::SetState(_) | UpdateReport::Exit => None,
+                UpdateReport::SaveTime(_) | UpdateReport::SetState(_) => None,
             })
             .collect()
     }
@@ -1385,7 +1443,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 UpdateReport::SaveTime(time) => Some(time.clone()),
-                UpdateReport::State(_) | UpdateReport::SetState(_) | UpdateReport::Exit => None,
+                UpdateReport::State(_) | UpdateReport::SetState(_) => None,
             })
             .collect();
         assert_eq!(times.len(), 1, "one time for one check");
@@ -1736,17 +1794,61 @@ mod tests {
         assert!(matches!(&after[1], PortalEvent::UpdateState(view) if view.stage == UpdateStage::Failed));
     }
 
-    /// Records what the module asks the runner to start; `fail` makes the start fail.
+    /// Records what the module asks the runner to start; `fail` makes the start fail. The fake process it hands back runs until the
+    /// test calls [`RecordingRunner::release`] (or, for a test that never does, until [`FAKE_PROCESS_LIFETIME`] has passed, so no
+    /// thread polls for ever).
     type Run = (PathBuf, Vec<String>, PathBuf);
+
+    /// How long a fake installer process runs when the test never releases it; longer than [`WAIT`].
+    const FAKE_PROCESS_LIFETIME: Duration = Duration::from_secs(20);
 
     #[derive(Clone, Default)]
     struct RecordingRunner {
         runs: Arc<Mutex<Vec<Run>>>,
         fail: bool,
+        /// `Some(code)` once the test released the fake process with that exit code.
+        exit: Arc<Mutex<Option<i32>>>,
+    }
+
+    impl RecordingRunner {
+        /// Ends the fake installer process with `code`.
+        fn release(&self, code: i32) {
+            *self.exit.lock().expect("exit") = Some(code);
+        }
+
+        /// A guard that releases the fake process when the test ends, also by a failed assertion.
+        fn release_on_drop(&self) -> ReleaseOnDrop {
+            ReleaseOnDrop(self.clone())
+        }
+    }
+
+    struct ReleaseOnDrop(RecordingRunner);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release(0);
+        }
+    }
+
+    struct FakeProcess {
+        exit: Arc<Mutex<Option<i32>>>,
+        expires: Instant,
+    }
+
+    impl InstallerProcess for FakeProcess {
+        fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+            if let Some(code) = *self.exit.lock().expect("exit") {
+                Ok(Some(Some(code)))
+            } else if Instant::now() >= self.expires {
+                Ok(Some(None))
+            } else {
+                Ok(None)
+            }
+        }
     }
 
     impl InstallerRunner for RecordingRunner {
-        fn start(&self, installer: &Path, args: &[&str], folder: &Path) -> std::io::Result<()> {
+        fn start(&self, installer: &Path, args: &[&str], folder: &Path) -> std::io::Result<Box<dyn InstallerProcess>> {
             self.runs.lock().expect("runs").push((
                 installer.to_path_buf(),
                 args.iter().map(|arg| (*arg).to_owned()).collect(),
@@ -1755,7 +1857,10 @@ mod tests {
             if self.fail {
                 Err(std::io::Error::other("the installer cannot start"))
             } else {
-                Ok(())
+                Ok(Box::new(FakeProcess {
+                    exit: Arc::clone(&self.exit),
+                    expires: Instant::now() + FAKE_PROCESS_LIFETIME,
+                }))
             }
         }
     }
@@ -1764,10 +1869,22 @@ mod tests {
     fn run_with(
         scratch: &Scratch,
         server: &FakeServer,
+        sizes: (usize, &'static [TrustedKey]),
+        check: (CheckKind, Snapshot),
+        runner: &RecordingRunner,
+    ) -> Vec<UpdateReport> {
+        let (_module, receiver) = start_with(scratch, server, sizes, check, runner);
+        collect_all(&receiver)
+    }
+
+    /// Starts a check like [`run_with`] and returns the module and the receiver of its reports without waiting for the thread to end.
+    fn start_with(
+        scratch: &Scratch,
+        server: &FakeServer,
         (size, keys): (usize, &'static [TrustedKey]),
         (kind, snap): (CheckKind, Snapshot),
         runner: &RecordingRunner,
-    ) -> Vec<UpdateReport> {
+    ) -> (UpdateModule, mpsc::Receiver<UpdateReport>) {
         let log: Log = Arc::default();
         let (report, receiver) = collector();
         let mut module = UpdateModule::new();
@@ -1781,7 +1898,7 @@ mod tests {
         );
         deps.runner = Box::new(runner.clone());
         assert!(module.start(kind, snap, deps, report));
-        collect_all(&receiver)
+        (module, receiver)
     }
 
     fn view_of(stage: UpdateStage, manual: bool) -> UpdateView {
@@ -1925,8 +2042,33 @@ mod tests {
         );
     }
 
+    /// Reads the reports of a check until its Installing state arrived (at most [`WAIT`] for each report).
+    fn read_until_installing(receiver: &mpsc::Receiver<UpdateReport>) -> Vec<UpdateReport> {
+        let mut seen = Vec::new();
+        loop {
+            let item = receiver
+                .recv_timeout(WAIT)
+                .unwrap_or_else(|error| panic!("the Installing state arrives in time ({error}): {seen:?}"));
+            let installing = matches!(&item, UpdateReport::State(view) if view.stage == UpdateStage::Installing);
+            seen.push(item);
+            if installing {
+                return seen;
+            }
+        }
+    }
+
+    /// Asserts that no report arrives within `window`: the check waits for its installer.
+    fn assert_quiet(receiver: &mpsc::Receiver<UpdateReport>, window: Duration, seen: &[UpdateReport]) {
+        match receiver.recv_timeout(window) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            other => {
+                panic!("nothing follows the Installing state while the installer runs, got {other:?} after {seen:?}")
+            }
+        }
+    }
+
     #[test]
-    fn a_verified_package_goes_to_the_runner_then_the_service_is_asked_to_exit() {
+    fn a_verified_package_goes_to_the_runner_and_the_service_stays_while_it_runs() {
         for (kind, mode, args) in [
             (CheckKind::Manual, UpdateAutoType::CompleteSilent, vec!["--update"]),
             (CheckKind::Automatic, UpdateAutoType::SemiSilent, vec!["--update"]),
@@ -1941,10 +2083,14 @@ mod tests {
             let served = bytes.clone();
             let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
             let runner = RecordingRunner::default();
+            let _release = runner.release_on_drop();
             let mut snap = snapshot(false);
             snap.auto_type = mode;
 
-            let seen = run_with(&scratch, &server, (bytes.len(), test_keys()), (kind, snap), &runner);
+            let (_module, receiver) = start_with(&scratch, &server, (bytes.len(), test_keys()), (kind, snap), &runner);
+            let seen = read_until_installing(&receiver);
+            // The process runs: nothing follows, no Failed state and no exit.
+            assert_quiet(&receiver, Duration::from_millis(500), &seen);
 
             let runs = runner.runs.lock().expect("runs").clone();
             assert_eq!(runs.len(), 1, "{kind:?} {mode:?}: the installer started once: {seen:?}");
@@ -1968,21 +2114,77 @@ mod tests {
                 bytes,
                 "the verified file is the one started"
             );
-            let last_state = seen
-                .iter()
-                .rposition(|item| matches!(item, UpdateReport::State(_)))
-                .expect("a state");
             assert!(
-                matches!(&seen[last_state], UpdateReport::State(view) if view.stage == UpdateStage::Installing),
-                "{seen:?}"
+                matches!(seen.last(), Some(UpdateReport::State(view)) if view.stage == UpdateStage::Installing),
+                "Installing is the last report while the process runs: {seen:?}"
             );
-            assert_eq!(
-                seen.iter().position(|item| *item == UpdateReport::Exit),
-                Some(seen.len() - 1),
-                "Installing is reported, then the exit is asked for, and nothing follows: {seen:?}"
+
+            runner.release(0);
+            let end = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the report after the end");
+            assert!(
+                matches!(&end, UpdateReport::State(view)
+                    if view.stage == UpdateStage::Failed && view.failure == Some(UpdateFailure::InstallerNotStarted)),
+                "{end:?}"
             );
-            assert!(last_state < seen.len() - 1);
+            assert!(
+                matches!(
+                    receiver.recv_timeout(Duration::from_secs(5)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ),
+                "the thread ends"
+            );
         }
+    }
+
+    #[test]
+    fn an_installer_that_ends_before_it_closes_sucrose_reports_installer_not_started() {
+        let scratch = Scratch::new("update-installer-ends");
+        let bytes = package(30_000);
+        let served = bytes.clone();
+        let server = serve(RELEASE, &bytes, move |request| Route::ranged(&served, request));
+        let runner = RecordingRunner::default();
+        let _release = runner.release_on_drop();
+
+        let (mut module, receiver) = start_with(
+            &scratch,
+            &server,
+            (bytes.len(), test_keys()),
+            (CheckKind::Manual, snapshot(false)),
+            &runner,
+        );
+        let mut seen = read_until_installing(&receiver);
+        assert_quiet(&receiver, Duration::from_millis(300), &seen);
+        runner.release(1);
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(item) => seen.push(item),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("the check ends after the installer: {seen:?}"),
+            }
+        }
+
+        assert_eq!(
+            states(&seen).last().expect("final"),
+            &(UpdateStage::Failed, Some(UpdateFailure::InstallerNotStarted), None),
+            "{seen:?}"
+        );
+        assert_eq!(
+            files_under(&scratch.0.join("Bundle")).len(),
+            1,
+            "the verified package stays in the bundle folder"
+        );
+        // The module was freed: a new check starts.
+        let log: Log = Arc::default();
+        let (report, again) = collector();
+        assert!(module.start(
+            CheckKind::Automatic,
+            snapshot(false),
+            deps(&scratch, &log, Err(HttpError::Unreachable("offline".to_owned())), None),
+            report
+        ));
+        let _ = collect_all(&again);
     }
 
     #[test]
@@ -2005,13 +2207,15 @@ mod tests {
         );
 
         assert_eq!(runner.runs.lock().expect("runs").len(), 1, "the start was tried");
+        let all = states(&seen);
         assert_eq!(
-            states(&seen).last().expect("final"),
+            all.last().expect("final"),
             &(UpdateStage::Failed, Some(UpdateFailure::InstallerNotStarted), None)
         );
+        let failed_at = all.len() - 1;
         assert!(
-            !seen.contains(&UpdateReport::Exit),
-            "Sucrose does not close when no installer runs"
+            all[failed_at..].iter().all(|state| state.0 != UpdateStage::Installing),
+            "no Installing state follows the failure"
         );
         assert_eq!(
             files_under(&scratch.0.join("Bundle")).len(),
@@ -2047,7 +2251,10 @@ mod tests {
             files_under(&scratch.0.join("Bundle")).is_empty(),
             "the bundle folder holds nothing"
         );
-        assert!(!seen.contains(&UpdateReport::Exit));
+        assert!(
+            states(&seen).iter().all(|state| state.0 != UpdateStage::Installing),
+            "no installer stage for a refused package: {seen:?}"
+        );
 
         // A `.sig` of a key the set does not hold.
         let scratch = Scratch::new("update-unverified-b");

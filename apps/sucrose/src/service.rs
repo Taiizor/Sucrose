@@ -4528,12 +4528,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         }
                     }
-                    // The Exit item, the update module that started the installer, or the setup's close request: Close Applications in each
-                    // case, whatever AppExit says, so that the setup finds no Sucrose process running.
-                    event @ (Event::Tray(TrayAction::Exit)
-                    | Event::Update(update::UpdateReport::Exit)
-                    | Event::SetupClose { .. }) => {
-                        let installing = matches!(event, Event::Update(_));
+                    // The Exit item, or the setup's close request: Close Applications either way, whatever AppExit says for the item, so
+                    // that the setup finds no Sucrose process running.
+                    event @ (Event::Tray(TrayAction::Exit) | Event::SetupClose { .. }) => {
                         let mut setup_closes = false;
                         if let Event::SetupClose { reply } = event {
                             tracing::info!("the setup asked Sucrose to close for its install");
@@ -4547,12 +4544,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         } else if fleet.library_move.is_some() {
                             // Leaving in the middle of a move could leave the library split between two folders.
                             tracing::info!("Exit chosen while the library moves, ignored");
-                        } else if host.settings().general.app_exit || installing || setup_closes {
+                        } else if host.settings().general.app_exit || setup_closes {
                             // Close Applications (TRAY-05): the renderers, the Portal, then the service.
                             quitting = true;
-                            if installing {
-                                tracing::info!("the update installer started, Sucrose closes for it");
-                            }
                             if let Some(worker) = &install {
                                 worker.cancel();
                             }
