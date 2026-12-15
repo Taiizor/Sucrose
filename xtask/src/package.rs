@@ -236,7 +236,7 @@ fn package_names(target: Target, version: &str) -> (String, String, String) {
 }
 
 /// The cargo arguments of the main release build. Never `--workspace`, `--features` or `--all-features`: no verification feature
-/// (`update-trial`, `crash-test`) can reach a release.
+/// (the two that build a deliberate crash or the test keys into a binary) can reach a release.
 pub fn release_build_args(triple: &str) -> Vec<String> {
     ["build", "--release", "--target", triple]
         .into_iter()
