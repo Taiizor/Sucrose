@@ -5,13 +5,27 @@
 //! goes through [`Host`], so the tests run it on a fake and never touch a real install, the settings or the clipboard.
 
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     fmt,
-    sync::atomic::{AtomicU8, Ordering as AtomicOrdering},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering as AtomicOrdering},
+    },
 };
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode as ThemeShade, ThemeRegistry, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
+};
+use gpui_kit::*;
 
 use crate::{
     consent::ConsentChoice,
+    i18n::Texts,
     install::{InstallError, InstallReport, Stage},
     layout::Installed,
 };
@@ -156,21 +170,73 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
 /// The first page. The package is checked first: when it cannot be read the answer is the error page and the host is asked nothing
 /// else. An update started by the updater opens on the progress page; a first install on the consent page (or the progress page when
 /// the settings already hold an answer); an existing install on the start page.
-pub fn first_page(_update: bool, _host: &dyn Host) -> Startup {
-    Startup {
-        state: State::Progress(ProgressPage::new(false)),
-        facts: PayloadFacts::own(),
-    }
+pub fn first_page(update: bool, host: &dyn Host) -> Startup {
+    let facts = match host.payload() {
+        Ok(facts) => facts,
+        Err(reason) => {
+            let own = PayloadFacts::own();
+            return Startup {
+                state: State::Error(ErrorPage {
+                    kind: ErrorKind::Damaged,
+                    version: own.version.clone(),
+                    architecture: own.arch.clone(),
+                    details: reason,
+                }),
+                facts: own,
+            };
+        }
+    };
+    let state = if update {
+        State::Progress(ProgressPage::new(true))
+    } else {
+        match host.installed() {
+            Installed::None => {
+                if host.consent_answered() {
+                    State::Progress(ProgressPage::new(false))
+                } else {
+                    State::Consent(ConsentPage::default())
+                }
+            }
+            Installed::Classic | Installed::Both => State::Start(StartPage {
+                kind: StartKind::Classic {
+                    version: facts.version.clone(),
+                },
+                permission_notice: host.classic_priority(),
+            }),
+            Installed::Rust { version } => State::Start(StartPage {
+                kind: if compare_versions(&version, &facts.version) == Ordering::Equal {
+                    StartKind::Same { version }
+                } else {
+                    StartKind::Older {
+                        old: version,
+                        new: facts.version.clone(),
+                    }
+                },
+                permission_notice: false,
+            }),
+        }
+    };
+    Startup { state, facts }
 }
 
 /// The error page of a failed install: one arm per [`InstallError`].
 #[must_use]
-pub fn error_page(_error: &InstallError, facts: &PayloadFacts) -> ErrorPage {
+pub fn error_page(error: &InstallError, facts: &PayloadFacts) -> ErrorPage {
+    let kind = match error {
+        InstallError::AlreadyRunning => ErrorKind::AlreadyRunning,
+        InstallError::MissingRequired(_) => ErrorKind::Incomplete,
+        InstallError::Package(_) => ErrorKind::Package,
+        InstallError::Io { .. } => ErrorKind::Files,
+        InstallError::Os(_) => ErrorKind::Processes,
+        InstallError::RolledBack(_) => ErrorKind::RolledBack,
+        InstallError::PermissionRefused => ErrorKind::PermissionRefused,
+        InstallError::StartupUnreadable(_) => ErrorKind::StartupUnreadable,
+    };
     ErrorPage {
-        kind: ErrorKind::Damaged,
+        kind,
         version: facts.version.clone(),
         architecture: facts.arch.clone(),
-        details: String::new(),
+        details: error.to_string(),
     }
 }
 
@@ -218,14 +284,26 @@ impl StopGate {
 
     /// The install reaches the swap: true when it may go on (not stopped before).
     pub fn commit(&self) -> bool {
-        self.0.store(GATE_COMMITTED, AtomicOrdering::SeqCst);
-        true
+        match self.0.compare_exchange(
+            GATE_OPEN,
+            GATE_COMMITTED,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        ) {
+            Ok(_) => true,
+            Err(current) => current == GATE_COMMITTED,
+        }
     }
 
     /// The person stops setup: true when it is stopped (the swap has not begun).
     pub fn stop(&self) -> bool {
-        self.0.store(GATE_STOPPED, AtomicOrdering::SeqCst);
-        true
+        match self
+            .0
+            .compare_exchange(GATE_OPEN, GATE_STOPPED, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+        {
+            Ok(_) => true,
+            Err(current) => current == GATE_STOPPED,
+        }
     }
 
     /// Whether the swap has begun.
@@ -235,6 +313,484 @@ impl StopGate {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// The width of the window (UI-SPEC "Installer window").
+pub const WINDOW_WIDTH: f32 = 520.0;
+
+/// The height of the window on `page`: 360 to 480 px, by how much the page holds; beyond it the body scrolls.
+#[must_use]
+pub const fn window_height(page: Page) -> f32 {
+    match page {
+        Page::Start => 400.0,
+        Page::Consent => 480.0,
+        Page::Progress | Page::Done => 360.0,
+        Page::Error => 420.0,
+    }
+}
+
+/// The Sucrose themes of the Portal, so the setup looks like the app it installs.
+const SUCROSE_THEMES: &str = include_str!("../../../sucrose-portal/themes/sucrose.json");
+const LOGO: &[u8] = include_bytes!("../../assets/Logo.png");
+/// The asset path of the logo.
+pub const LOGO_ASSET: &str = "logo.png";
+
+/// The asset source of the window: the logo and the default component icons.
+pub struct SetupAssets;
+
+impl AssetSource for SetupAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == LOGO_ASSET {
+            return Ok(Some(Cow::Borrowed(LOGO)));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+/// Text alignment by the layout direction of the window.
+pub(crate) trait StartText: Styled + Sized {
+    /// Aligns the text to the start edge: left in LTR, right in RTL. The alignment is inherited by the children.
+    fn text_start_in(self, rtl: bool) -> Self {
+        if rtl { self.text_right() } else { self.text_left() }
+    }
+}
+
+impl<T: Styled> StartText for T {}
+
+/// A horizontal row whose first child sits on the start edge: left to right in LTR, reversed in RTL (D-23).
+pub(crate) fn row(rtl: bool) -> Div {
+    let row = h_flex();
+    if rtl { row.flex_row_reverse() } else { row }
+}
+
+/// Registers the Sucrose light and dark themes and applies the one the OS shows (the theme follows the OS).
+fn install_theme(cx: &mut App) {
+    let registry = ThemeRegistry::global_mut(cx);
+    if let Err(error) = registry.load_themes_from_str(SUCROSE_THEMES) {
+        tracing::error!(%error, "the Sucrose themes cannot be read, the default colors stay");
+        return;
+    }
+    let light = registry.themes().get(&SharedString::from("Sucrose Light")).cloned();
+    let dark = registry.themes().get(&SharedString::from("Sucrose Dark")).cloned();
+    let (Some(light), Some(dark)) = (light, dark) else {
+        tracing::error!("the Sucrose theme file lacks its light or dark theme, the default colors stay");
+        return;
+    };
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+    let shade = if matches!(
+        cx.window_appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    ) {
+        ThemeShade::Dark
+    } else {
+        ThemeShade::Light
+    };
+    Theme::change(shade, None, cx);
+}
+
+/// Puts text on the clipboard.
+pub type CopySink = Rc<dyn Fn(String, &mut App)>;
+
+/// Runs a job off the window's thread.
+pub type JobRunner = Rc<dyn Fn(Box<dyn FnOnce() + Send>)>;
+
+/// What the window does outside itself: the clipboard and the install thread.
+#[derive(Clone)]
+pub struct Actions {
+    /// Puts text on the clipboard (Copy Error Details).
+    pub copy: CopySink,
+    /// Runs the install off the window's thread.
+    pub spawn: JobRunner,
+}
+
+impl Actions {
+    /// The real ones: the system clipboard and a thread of its own for the install.
+    #[must_use]
+    pub fn system() -> Self {
+        Self {
+            copy: Rc::new(|text, cx| cx.write_to_clipboard(ClipboardItem::new_string(text))),
+            spawn: Rc::new(|job| {
+                if let Err(error) = std::thread::Builder::new().name("setup-install".to_owned()).spawn(job) {
+                    tracing::error!(%error, "setup cannot start its install thread");
+                }
+            }),
+        }
+    }
+}
+
+/// What the install thread tells the window.
+enum Message {
+    /// The install entered a stage.
+    Stage(Stage),
+    /// The install ended.
+    Finished(Result<InstallReport, InstallError>),
+}
+
+/// The body of the install thread: runs the install and reports it. The choice of the consent page is stored once, when the install
+/// reaches the swap (the processes are stopped by then), through the same gate that decides Stop Setup, so a stopped setup stores nothing.
+fn run_install_thread(
+    host: &dyn Host,
+    gate: &StopGate,
+    choice: Option<ConsentChoice>,
+    sender: &async_channel::Sender<Message>,
+) {
+    let mut stored = false;
+    let result = host.install(&mut |stage| {
+        if starts_swap(stage) {
+            if !gate.commit() {
+                // Setup was stopped before the swap: the window is closing and the process ends with it.
+                loop {
+                    std::thread::park();
+                }
+            }
+            if !stored {
+                stored = true;
+                if let Some(choice) = choice {
+                    match host.store_consent(choice) {
+                        Ok(()) => tracing::info!("setup consent answer stored"),
+                        Err(error) => tracing::warn!(%error, "setup could not store the consent answer, the Portal asks at its first start"),
+                    }
+                }
+            }
+        }
+        let _ = sender.try_send(Message::Stage(stage));
+    });
+    let _ = sender.try_send(Message::Finished(result));
+}
+
+/// The setup window: one entity, one page at a time.
+pub struct SetupWindow {
+    host: Arc<dyn Host>,
+    texts: Texts,
+    facts: PayloadFacts,
+    state: State,
+    /// The answer of the consent page, kept until the swap.
+    choice: Option<ConsentChoice>,
+    gate: Arc<StopGate>,
+    actions: Actions,
+    /// The page the window was last sized for.
+    sized_for: Option<Page>,
+    /// An update started by the updater: the progress title says Updating.
+    updating: bool,
+    /// The privacy policy section, plain text lines.
+    policy: String,
+    run: Option<Task<()>>,
+}
+
+impl SetupWindow {
+    /// A window on the first page `startup` chose; a first state of Progress starts the install at once.
+    pub fn new(host: Arc<dyn Host>, startup: Startup, texts: Texts, actions: Actions, cx: &mut Context<Self>) -> Self {
+        let updating = matches!(startup.state, State::Progress(ProgressPage { updating: true, .. }));
+        let mut window = Self {
+            host,
+            texts,
+            facts: startup.facts,
+            state: startup.state,
+            choice: None,
+            gate: Arc::new(StopGate::new()),
+            actions,
+            sized_for: None,
+            updating,
+            policy: policy::new_app_section(),
+            run: None,
+        };
+        tracing::info!("setup page={}", window.state.page());
+        if matches!(window.state, State::Progress(_)) {
+            window.begin_install(cx);
+        }
+        window
+    }
+
+    /// The state the window shows.
+    #[must_use]
+    pub const fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The gate that decides Stop Setup against the swap.
+    #[must_use]
+    pub fn gate(&self) -> &StopGate {
+        &self.gate
+    }
+
+    fn show(&mut self, state: State, cx: &mut Context<Self>) {
+        self.state = state;
+        tracing::info!("setup page={}", self.state.page());
+        cx.notify();
+    }
+
+    /// Starts the install on its own thread and listens to it.
+    fn begin_install(&mut self, cx: &mut Context<Self>) {
+        self.gate = Arc::new(StopGate::new());
+        let (sender, receiver) = async_channel::unbounded::<Message>();
+        let host = Arc::clone(&self.host);
+        let gate = Arc::clone(&self.gate);
+        let choice = self.choice;
+        self.run = Some(cx.spawn(async move |this, cx| {
+            while let Ok(message) = receiver.recv().await {
+                if this.update(cx, |this, cx| this.on_message(message, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        (self.actions.spawn)(Box::new(move || {
+            run_install_thread(host.as_ref(), &gate, choice, &sender)
+        }));
+    }
+
+    fn on_message(&mut self, message: Message, cx: &mut Context<Self>) {
+        match message {
+            Message::Stage(stage) => {
+                if let State::Progress(page) = &mut self.state {
+                    page.stage = Some(stage);
+                    page.percent = stage_percent(stage);
+                    page.swap_started |= starts_swap(stage);
+                    cx.notify();
+                }
+            }
+            Message::Finished(Ok(report)) => {
+                tracing::info!(version = %report.version, "setup finished");
+                self.show(
+                    State::Done(DonePage {
+                        version: report.version,
+                        warnings: report.warnings,
+                    }),
+                    cx,
+                );
+            }
+            Message::Finished(Err(error)) => {
+                tracing::error!(%error, "setup failed");
+                let page = error_page(&error, &self.facts);
+                self.show(State::Error(page), cx);
+            }
+        }
+    }
+
+    /// The primary button of the start page: the consent page when the question is still open, else the install.
+    fn continue_from_start(&mut self, cx: &mut Context<Self>) {
+        if self.host.consent_answered() {
+            self.show(State::Progress(ProgressPage::new(self.updating)), cx);
+            self.begin_install(cx);
+        } else {
+            self.show(State::Consent(ConsentPage::default()), cx);
+        }
+    }
+
+    /// Continue on the consent page: the switches as shown are kept and the install starts; the answer is stored at the swap.
+    fn continue_from_consent(&mut self, cx: &mut Context<Self>) {
+        let State::Consent(page) = &self.state else {
+            return;
+        };
+        self.choice = Some(ConsentChoice {
+            error_reporting: page.error_reporting,
+            usage_statistics: page.usage_statistics,
+        });
+        self.show(State::Progress(ProgressPage::new(self.updating)), cx);
+        self.begin_install(cx);
+    }
+
+    /// Turns the Automatic Error Reporting switch.
+    fn toggle_error_reporting(&mut self, value: bool, cx: &mut Context<Self>) {
+        if let State::Consent(page) = &mut self.state {
+            page.error_reporting = value;
+            cx.notify();
+        }
+    }
+
+    /// Turns the Share Usage Statistics switch.
+    fn toggle_usage_statistics(&mut self, value: bool, cx: &mut Context<Self>) {
+        if let State::Consent(page) = &mut self.state {
+            page.usage_statistics = value;
+            cx.notify();
+        }
+    }
+
+    /// Stop Setup: ends setup when the swap has not begun.
+    fn stop(&mut self, window: &mut Window) {
+        if self.gate.stop() {
+            tracing::info!("setup stopped by the person before the swap");
+            window.remove_window();
+        }
+    }
+
+    /// Try Again: the install runs again from the beginning.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.show(State::Progress(ProgressPage::new(self.updating)), cx);
+        self.begin_install(cx);
+    }
+
+    /// Copy Error Details: the version, the architecture, the reason and the technical text, in English, for a bug report.
+    fn copy_error(&mut self, cx: &mut Context<Self>) {
+        let State::Error(page) = &self.state else {
+            return;
+        };
+        let reason = crate::i18n::tr_in("en", page.kind.key());
+        let text = format!(
+            "Sucrose Setup {}, {}\n{}\n{}",
+            page.version, page.architecture, reason, page.details
+        );
+        (self.actions.copy)(text, cx);
+    }
+
+    /// Start Sucrose: starts the installed program and closes setup.
+    fn start_sucrose(&mut self, window: &mut Window) {
+        if let Err(error) = self.host.start_sucrose() {
+            tracing::warn!(%error, "setup could not start Sucrose");
+        }
+        window.remove_window();
+    }
+
+    /// Whether the window may close: before the swap it stops setup, after it the request is ignored; on any other page it closes.
+    pub fn may_close(&self) -> bool {
+        match self.state {
+            State::Progress(_) => self.gate.stop(),
+            _ => true,
+        }
+    }
+
+    /// The title bar: the logo and the title, and the close mark only (no minimize or maximize: the window is neither). The mark is
+    /// the window's own, because it must go through [`SetupWindow::may_close`]: closing before the swap stops setup, after it is ignored.
+    fn title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
+        let rtl = self.texts.rtl();
+        let bar = TitleBar::new().window_controls(false);
+        let bar = if rtl { bar.pl(px(0.)).pr(px(12.)) } else { bar };
+        let title = row(rtl)
+            .flex_1()
+            .items_center()
+            .gap_2()
+            .child(img(SharedString::from(LOGO_ASSET)).w(px(16.)).h(px(16.)).flex_none())
+            .child(
+                div()
+                    .debug_selector(|| "window-title".to_string())
+                    .text_xs()
+                    .child(self.texts.tr("Setup.WindowTitle")),
+            );
+        let close = div()
+            .debug_selector(|| "setup-title-close".to_string())
+            .flex_none()
+            .child(
+                Button::new("setup-title-close")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::WindowClose))
+                    .on_click(cx.listener(|this, _, window, _| {
+                        if this.may_close() {
+                            window.remove_window();
+                        }
+                    })),
+            );
+        bar.child(row(rtl).w_full().items_center().child(title).child(close))
+    }
+}
+
+impl Render for SetupWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.state.page();
+        if self.sized_for != Some(page) {
+            self.sized_for = Some(page);
+            window.resize(size(px(WINDOW_WIDTH), px(window_height(page))));
+        }
+        let background = cx.theme().background;
+        let foreground = cx.theme().foreground;
+        let body = self.page_body(cx);
+        let title_bar = self.title_bar(cx);
+        v_flex()
+            .size_full()
+            .bg(background)
+            .text_color(foreground)
+            .child(title_bar)
+            .child(body)
+    }
+}
+
+/// The monitor under the pointer, when the OS tells where the pointer is.
+fn display_under_pointer(cx: &App) -> Option<DisplayId> {
+    let (x, y) = sucrose_platform::cursor_position()?;
+    let at = point(px(x as f32), px(y as f32));
+    cx.displays()
+        .into_iter()
+        .find(|display| display.bounds().contains(&at))
+        .map(|display| display.id())
+}
+
+/// The options of the window: 520 px wide, not resizable, centered on the monitor under the pointer, opaque, without focus when an
+/// automated check asks.
+fn window_options(texts: Texts, page: Page, no_focus: bool, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(
+        display_under_pointer(cx),
+        size(px(WINDOW_WIDTH), px(window_height(page))),
+        cx,
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: None,
+        is_resizable: false,
+        is_minimizable: false,
+        focus: !no_focus,
+        window_background: WindowBackgroundAppearance::Opaque,
+        titlebar: Some(TitlebarOptions {
+            title: Some(texts.tr("Setup.WindowTitle").into()),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    }
+}
+
+/// How the window was asked to run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// The updater started setup (`--update`): the progress page opens at once.
+    pub update: bool,
+    /// Open the window without taking the focus (`--no-focus`).
+    pub no_focus: bool,
+}
+
+/// Runs the setup window until it closes. The package is checked before the window opens ([`first_page`]), so a build without a payload
+/// opens on the error page without any access to the install folder.
+pub fn run_window(host: Arc<dyn Host>, options: RunOptions) {
+    let startup = first_page(options.update, host.as_ref());
+    tracing::info!(page = %startup.state.page(), update = options.update, "setup window starts");
+    gpui_kit::application().with_assets(SetupAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        let language = crate::i18n::apply_os_language(sucrose_platform::current().os_ui_language(), cx);
+        let texts = Texts::new(language);
+        install_theme(cx);
+        // The window is the whole process: when it closes, the process ends.
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let page = startup.state.page();
+        let window_options = window_options(texts, page, options.no_focus, cx);
+        let task = gpui_kit::open_window(window_options, cx, move |window, cx| {
+            let entity = cx.new(|cx| SetupWindow::new(host, startup, texts, Actions::system(), cx));
+            let weak = entity.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |setup, _| setup.may_close()).unwrap_or(true)
+            });
+            entity
+        });
+        let no_focus = options.no_focus;
+        cx.spawn(async move |cx| match task.await {
+            Ok(_) => {
+                if !no_focus {
+                    cx.update(|cx| cx.activate(true));
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "cannot open the setup window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::{
@@ -242,7 +798,20 @@ pub(crate) mod tests {
         atomic::{AtomicUsize, Ordering as Count},
     };
 
-    use super::*;
+    use std::{cmp::Ordering, rc::Rc, sync::Arc};
+
+    // Named imports, not `super::*`: the glob would bring GPUI's `test` macro in place of the standard `#[test]`.
+    use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
+    use super::{
+        Actions, Host, Message, Page, PayloadFacts, SetupWindow, State, StopGate, WINDOW_WIDTH, compare_versions,
+        error_page, first_page, stage_percent, starts_swap, window_height,
+    };
+    use crate::{
+        consent::ConsentChoice,
+        i18n::Texts,
+        install::{InstallError, InstallReport, Stage},
+        layout::Installed,
+    };
 
     /// A host that records every call and answers what the test scripted.
     pub(crate) struct FakeHost {
@@ -253,6 +822,8 @@ pub(crate) mod tests {
         pub stages: Vec<Stage>,
         pub outcome: Mutex<Option<Result<InstallReport, InstallError>>>,
         pub stored: Mutex<Vec<ConsentChoice>>,
+        /// What happened, in order: `enter:<stage>` when the install enters a stage, `work:<stage>` when it does the stage's work.
+        pub events: Mutex<Vec<String>>,
         pub started: AtomicUsize,
         pub asked: AtomicUsize,
         pub installs: AtomicUsize,
@@ -268,6 +839,7 @@ pub(crate) mod tests {
                 stages: vec![Stage::Unpacking, Stage::Closing, Stage::Finishing, Stage::Shortcuts],
                 outcome: Mutex::new(None),
                 stored: Mutex::new(Vec::new()),
+                events: Mutex::new(Vec::new()),
                 started: AtomicUsize::new(0),
                 asked: AtomicUsize::new(0),
                 installs: AtomicUsize::new(0),
@@ -314,7 +886,9 @@ pub(crate) mod tests {
         fn install(&self, progress: &mut dyn FnMut(Stage)) -> Result<InstallReport, InstallError> {
             self.installs.fetch_add(1, Count::SeqCst);
             for stage in &self.stages {
+                self.events.lock().expect("the events").push(format!("enter:{stage}"));
                 progress(*stage);
+                self.events.lock().expect("the events").push(format!("work:{stage}"));
             }
             self.outcome.lock().expect("the outcome").take().unwrap_or_else(|| {
                 Ok(InstallReport {
@@ -326,6 +900,7 @@ pub(crate) mod tests {
         }
 
         fn store_consent(&self, choice: ConsentChoice) -> Result<(), String> {
+            self.events.lock().expect("the events").push("store".to_owned());
             self.stored.lock().expect("the stored list").push(choice);
             Ok(())
         }
@@ -380,14 +955,23 @@ pub(crate) mod tests {
         );
         // Both the classic app and a Rust install: still the classic variant.
         let both = FakeHost::ok(Installed::Both);
-        assert!(matches!(first_page(false, &both).state, State::Start(StartPage { kind: StartKind::Classic { .. }, .. })));
+        assert!(matches!(
+            first_page(false, &both).state,
+            State::Start(StartPage {
+                kind: StartKind::Classic { .. },
+                ..
+            })
+        ));
 
         let mut with_priority = FakeHost::ok(Installed::Classic);
         with_priority.priority = true;
         let State::Start(page) = first_page(false, &with_priority).state else {
             panic!("start page");
         };
-        assert!(page.permission_notice, "a classic Priority entry shows the permission notice");
+        assert!(
+            page.permission_notice,
+            "a classic Priority entry shows the permission notice"
+        );
 
         let older = FakeHost::ok(rust("26.12.1.1"));
         let State::Start(page) = first_page(false, &older).state else {
@@ -418,7 +1002,11 @@ pub(crate) mod tests {
     fn an_answered_consent_skips_the_consent_page() {
         let mut host = FakeHost::ok(Installed::None);
         let startup = first_page(false, &host);
-        assert_eq!(startup.state, State::Consent(ConsentPage::default()), "a first install asks");
+        assert_eq!(
+            startup.state,
+            State::Consent(ConsentPage::default()),
+            "a first install asks"
+        );
         assert_eq!(startup.facts, FakeHost::facts());
         host.answered = true;
         assert_eq!(
@@ -434,7 +1022,11 @@ pub(crate) mod tests {
             let host = FakeHost::ok(installed);
             let startup = first_page(true, &host);
             assert_eq!(startup.state, State::Progress(ProgressPage::new(true)));
-            assert_eq!(host.asked(), 0, "an update asks nothing and shows no start or consent page");
+            assert_eq!(
+                host.asked(),
+                0,
+                "an update asks nothing and shows no start or consent page"
+            );
         }
     }
 
@@ -444,7 +1036,12 @@ pub(crate) mod tests {
         for stage in [Stage::Unpacking, Stage::Checking, Stage::Closing] {
             assert!(!starts_swap(stage), "{stage} is before the swap");
         }
-        for stage in [Stage::ReplacingClassic, Stage::Finishing, Stage::MovingStartup, Stage::Shortcuts] {
+        for stage in [
+            Stage::ReplacingClassic,
+            Stage::Finishing,
+            Stage::MovingStartup,
+            Stage::Shortcuts,
+        ] {
             assert!(starts_swap(stage), "{stage} is part of the swap");
         }
         // The gate: stop first, the swap never starts.
@@ -468,7 +1065,11 @@ pub(crate) mod tests {
             Stage::MovingStartup,
             Stage::Shortcuts,
         ];
-        assert!(order.windows(2).all(|pair| stage_percent(pair[0]) < stage_percent(pair[1])));
+        assert!(
+            order
+                .windows(2)
+                .all(|pair| stage_percent(pair[0]) < stage_percent(pair[1]))
+        );
     }
 
     #[test]
@@ -476,14 +1077,33 @@ pub(crate) mod tests {
         let facts = FakeHost::facts();
         let page = error_page(&InstallError::AlreadyRunning, &facts);
         assert_eq!(page.kind, ErrorKind::AlreadyRunning);
-        assert_eq!((page.version.as_str(), page.architecture.as_str()), ("26.12.15.1", "x64"));
+        assert_eq!(
+            (page.version.as_str(), page.architecture.as_str()),
+            ("26.12.15.1", "x64")
+        );
         let page = error_page(&InstallError::StartupUnreadable("priority"), &facts);
         assert_eq!(page.kind, ErrorKind::StartupUnreadable);
-        assert!(page.details.contains("priority"), "the entry goes into the copied details: {:?}", page.details);
-        assert_eq!(error_page(&InstallError::PermissionRefused, &facts).kind, ErrorKind::PermissionRefused);
-        assert_eq!(error_page(&InstallError::MissingRequired("sucrose.exe"), &facts).kind, ErrorKind::Incomplete);
-        assert_eq!(error_page(&InstallError::Os("busy".to_owned()), &facts).kind, ErrorKind::Processes);
-        assert_eq!(error_page(&InstallError::RolledBack("x".to_owned()), &facts).kind, ErrorKind::RolledBack);
+        assert!(
+            page.details.contains("priority"),
+            "the entry goes into the copied details: {:?}",
+            page.details
+        );
+        assert_eq!(
+            error_page(&InstallError::PermissionRefused, &facts).kind,
+            ErrorKind::PermissionRefused
+        );
+        assert_eq!(
+            error_page(&InstallError::MissingRequired("sucrose.exe"), &facts).kind,
+            ErrorKind::Incomplete
+        );
+        assert_eq!(
+            error_page(&InstallError::Os("busy".to_owned()), &facts).kind,
+            ErrorKind::Processes
+        );
+        assert_eq!(
+            error_page(&InstallError::RolledBack("x".to_owned()), &facts).kind,
+            ErrorKind::RolledBack
+        );
         let io = InstallError::Io {
             action: "cannot write".to_owned(),
             source: std::io::Error::other("disk"),
@@ -496,9 +1116,419 @@ pub(crate) mod tests {
     #[test]
     fn versions_compare_number_by_number() {
         assert_eq!(compare_versions("26.12.15.1", "26.12.15.1"), Ordering::Equal);
-        assert_eq!(compare_versions("26.12.2.1", "26.12.15.1"), Ordering::Less, "2 is less than 15");
+        assert_eq!(
+            compare_versions("26.12.2.1", "26.12.15.1"),
+            Ordering::Less,
+            "2 is less than 15"
+        );
         assert_eq!(compare_versions("26.12.15.1", "26.12.15"), Ordering::Greater);
         assert_eq!(compare_versions("27.1.1.1", "26.12.15.1"), Ordering::Greater);
         assert_eq!(compare_versions("x", "0"), Ordering::Equal, "text counts as 0");
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------------------
+    // The window, drawn on GPUI's test platform (no real window opens)
+    // -----------------------------------------------------------------------------------------------------------------------------
+
+    use std::cell::RefCell;
+
+    use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+    use sucrose_core::language::Language;
+
+    /// What the window asked its surroundings to do.
+    #[derive(Default)]
+    struct Calls {
+        copied: Vec<String>,
+    }
+
+    /// Actions that record: the clipboard is a list, and the install runs at once on the calling thread (`inline`) or never (a window
+    /// that stays on its progress page).
+    fn recording(inline: bool) -> (Actions, Rc<RefCell<Calls>>) {
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let copied = Rc::clone(&calls);
+        let actions = Actions {
+            copy: Rc::new(move |text, _| copied.borrow_mut().copied.push(text)),
+            spawn: Rc::new(move |job| {
+                if inline {
+                    job();
+                }
+            }),
+        };
+        (actions, calls)
+    }
+
+    fn settle(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    /// The window of `host` in the language of `code`, drawn.
+    fn drawn<'a>(
+        code: &str,
+        host: &Arc<FakeHost>,
+        update: bool,
+        inline: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<SetupWindow>, &'a mut VisualTestContext, Rc<RefCell<Calls>>) {
+        cx.update(gpui_kit::init);
+        let language = Language::from_code(code).expect("one of the 25 languages");
+        cx.update(|cx| crate::i18n::apply_direction(language, cx));
+        let startup = first_page(update, host.as_ref());
+        let page = startup.state.page();
+        let (actions, calls) = recording(inline);
+        let shared: Arc<dyn Host> = host.clone();
+        let (entity, window) =
+            cx.add_window_view(move |_, cx| SetupWindow::new(shared, startup, Texts::new(language), actions, cx));
+        window.simulate_resize(size(px(WINDOW_WIDTH), px(window_height(page))));
+        settle(window);
+        (entity, window, calls)
+    }
+
+    fn page_of(entity: &Entity<SetupWindow>, window: &VisualTestContext) -> Page {
+        entity.read_with(window, |setup, _| setup.state().page())
+    }
+
+    fn answered(installed: Installed) -> FakeHost {
+        let mut host = FakeHost::ok(installed);
+        host.answered = true;
+        host
+    }
+
+    #[gpui_kit::test]
+    fn a_first_install_opens_on_the_consent_page_then_the_progress_page(cx: &mut TestAppContext) {
+        let host = Arc::new(FakeHost::ok(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert_eq!(page_of(&entity, window), Page::Consent);
+        assert_eq!(host.installs.load(Count::SeqCst), 0, "nothing runs before Continue");
+        entity.update(window, |setup, cx| setup.toggle_error_reporting(true, cx));
+        entity.update(window, |setup, cx| setup.continue_from_consent(cx));
+        assert_eq!(
+            page_of(&entity, window),
+            Page::Progress,
+            "Continue opens the progress page"
+        );
+        settle(window);
+        assert_eq!(page_of(&entity, window), Page::Done, "the install reported its end");
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
+        assert_eq!(
+            *host.stored.lock().expect("stored"),
+            [ConsentChoice {
+                error_reporting: true,
+                usage_statistics: false
+            }],
+            "the choice is stored once"
+        );
+        // The choice is stored after the processes are stopped (the Closing work) and before the swap does its work.
+        let events = host.events.lock().expect("events").clone();
+        let at = |name: &str| {
+            events
+                .iter()
+                .position(|event| event == name)
+                .unwrap_or_else(|| panic!("{name} in {events:?}"))
+        };
+        assert!(at("work:closing") < at("store"), "{events:?}");
+        assert!(
+            at("enter:finishing") < at("store") && at("store") < at("work:finishing"),
+            "{events:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_consent_page_shows_the_policy_and_both_switches_off(cx: &mut TestAppContext) {
+        let host = Arc::new(FakeHost::ok(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, false, cx);
+        assert_eq!(page_of(&entity, window), Page::Consent);
+        for selector in [
+            "setup-policy",
+            "consent-report",
+            "consent-statistics",
+            "setup-primary",
+            "setup-close",
+            "setup-logo",
+        ] {
+            assert!(
+                window.debug_bounds(selector).is_some(),
+                "the consent page has {selector}"
+            );
+        }
+        assert_eq!(
+            entity.read_with(window, |setup, _| setup.state().clone()),
+            State::Consent(ConsentPage {
+                error_reporting: false,
+                usage_statistics: false
+            }),
+            "both switches start off"
+        );
+        assert!(
+            entity.read_with(window, |setup, _| setup
+                .policy
+                .starts_with("This section applies to the new Sucrose app.")),
+            "the panel holds the new-app section of the policy"
+        );
+        assert_eq!(
+            crate::i18n::tr_in("en", "Setup.Consent.ReportData"),
+            "Automatic Error Reporting"
+        );
+        assert_eq!(
+            crate::i18n::tr_in("en", "Setup.Consent.StatisticsData"),
+            "Share Usage Statistics"
+        );
+        // The switches are the only way to an answer: Continue keeps them as shown.
+        entity.update(window, |setup, cx| setup.toggle_usage_statistics(true, cx));
+        assert_eq!(
+            entity.read_with(window, |setup, _| setup.state().clone()),
+            State::Consent(ConsentPage {
+                error_reporting: false,
+                usage_statistics: true
+            })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_answered_consent_opens_on_the_progress_page_in_the_window(cx: &mut TestAppContext) {
+        let host = Arc::new(answered(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert_eq!(
+            page_of(&entity, window),
+            Page::Done,
+            "no consent page: the install ran at once"
+        );
+        assert!(
+            host.stored.lock().expect("stored").is_empty(),
+            "nothing is stored when nothing was asked"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_start_page_leads_to_the_consent_page_or_the_install(cx: &mut TestAppContext) {
+        let host = Arc::new(FakeHost::ok(Installed::Classic));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert_eq!(page_of(&entity, window), Page::Start);
+        entity.update(window, |setup, cx| setup.continue_from_start(cx));
+        assert_eq!(
+            page_of(&entity, window),
+            Page::Consent,
+            "an open question is asked first"
+        );
+
+        let host = Arc::new(answered(Installed::Classic));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        entity.update(window, |setup, cx| setup.continue_from_start(cx));
+        settle(window);
+        assert_eq!(page_of(&entity, window), Page::Done);
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_error_page_offers_try_again_copy_and_close_and_names_permission_refused(cx: &mut TestAppContext) {
+        let host = Arc::new(answered(Installed::None));
+        *host.outcome.lock().expect("outcome") = Some(Err(InstallError::PermissionRefused));
+        let (entity, window, calls) = drawn("EN", &host, false, true, cx);
+        assert_eq!(page_of(&entity, window), Page::Error);
+        for selector in ["setup-primary", "setup-copy", "setup-close"] {
+            assert!(window.debug_bounds(selector).is_some(), "the error page has {selector}");
+        }
+        assert_eq!(
+            crate::i18n::tr_in("en", ErrorKind::PermissionRefused.key()),
+            "Setup needs permission to remove the classic Sucrose from a Windows sign-in setting. Allow the Windows prompt and try again."
+        );
+        assert_eq!(
+            crate::i18n::tr_in("en", "Setup.Error.Title"),
+            "Sucrose couldn't be installed."
+        );
+        entity.update(window, |setup, cx| setup.copy_error(cx));
+        let copied = calls.borrow().copied.clone();
+        assert_eq!(copied.len(), 1);
+        for part in ["26.12.15.1", "x64", "Allow the Windows prompt and try again."] {
+            assert!(copied[0].contains(part), "{part} is copied: {:?}", copied[0]);
+        }
+        // Try Again runs the install from the beginning.
+        entity.update(window, |setup, cx| setup.try_again(cx));
+        settle(window);
+        assert_eq!(page_of(&entity, window), Page::Done);
+        assert_eq!(host.installs.load(Count::SeqCst), 2);
+    }
+
+    #[gpui_kit::test]
+    fn the_done_page_starts_sucrose(cx: &mut TestAppContext) {
+        let host = Arc::new(answered(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert_eq!(page_of(&entity, window), Page::Done);
+        for selector in ["setup-primary", "setup-close"] {
+            assert!(window.debug_bounds(selector).is_some(), "the done page has {selector}");
+        }
+        assert_eq!(host.started.load(Count::SeqCst), 0);
+        entity.update_in(window, |setup, window, _| setup.start_sucrose(window));
+        assert_eq!(
+            host.started.load(Count::SeqCst),
+            1,
+            "Start Sucrose starts the program once"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn stop_setup_and_the_close_mark_work_only_before_the_swap(cx: &mut TestAppContext) {
+        let host = Arc::new(answered(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, false, cx);
+        assert_eq!(
+            page_of(&entity, window),
+            Page::Progress,
+            "the install was never started by this window"
+        );
+        assert!(
+            window.debug_bounds("setup-stop").is_some(),
+            "Stop Setup is offered before the swap"
+        );
+        assert!(window.debug_bounds("setup-almost").is_none());
+        // The swap starts: Stop Setup is replaced by the muted line, and the close mark is ignored.
+        entity.update(window, |setup, cx| {
+            setup.on_message(Message::Stage(Stage::Finishing), cx)
+        });
+        settle(window);
+        assert_eq!(
+            entity.read_with(window, |setup, _| setup.state().clone()),
+            State::Progress(ProgressPage {
+                updating: false,
+                stage: Some(Stage::Finishing),
+                percent: stage_percent(Stage::Finishing),
+                swap_started: true
+            })
+        );
+        assert!(
+            window.debug_bounds("setup-stop").is_none(),
+            "no Stop Setup after the swap began"
+        );
+        assert!(
+            window.debug_bounds("setup-almost").is_some(),
+            "Almost done is shown instead"
+        );
+        let committed = entity.read_with(window, |setup, _| setup.gate().commit());
+        assert!(committed);
+        assert!(
+            !entity.read_with(window, |setup, _| setup.may_close()),
+            "closing after the swap is ignored"
+        );
+
+        // Before the swap the close mark stops setup, and the swap never starts afterwards.
+        let (entity, window, _calls) = drawn("EN", &host, false, false, cx);
+        assert!(
+            entity.read_with(window, |setup, _| setup.may_close()),
+            "closing before the swap stops setup"
+        );
+        assert!(
+            !entity.read_with(window, |setup, _| setup.gate().commit()),
+            "a stopped setup does not swap"
+        );
+    }
+
+    /// The bounds of the parts the mirroring test compares on the page `host` opens, in the language of `code`.
+    fn parts(
+        code: &str,
+        host: &Arc<FakeHost>,
+        inline: bool,
+        ids: &[&'static str],
+        cx: &mut TestAppContext,
+    ) -> Vec<Bounds<Pixels>> {
+        let (_entity, window, _calls) = drawn(code, host, false, inline, cx);
+        ids.iter()
+            .map(|id| {
+                window
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{code}: the page has {id}"))
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn rtl_setup_pages_mirror(cx: &mut TestAppContext) {
+        let middle = px(WINDOW_WIDTH / 2.);
+        // Each window gets a host of its own: an install outcome is used up by the window that runs it.
+        let host = |name: &str| -> Arc<FakeHost> {
+            Arc::new(match name {
+                "start" => {
+                    let mut classic = FakeHost::ok(Installed::Classic);
+                    classic.priority = true;
+                    classic
+                }
+                "consent" => FakeHost::ok(Installed::None),
+                "error" => {
+                    let failing = answered(Installed::None);
+                    *failing.outcome.lock().expect("outcome") = Some(Err(InstallError::AlreadyRunning));
+                    failing
+                }
+                _ => answered(Installed::None),
+            })
+        };
+        let pages: Vec<(&str, bool, Vec<&'static str>)> = vec![
+            ("start", false, vec!["setup-logo", "setup-close", "setup-primary"]),
+            ("consent", false, vec!["setup-logo", "setup-close", "setup-primary"]),
+            ("progress", false, vec!["setup-logo", "setup-stop"]),
+            ("done", true, vec!["setup-logo", "setup-close", "setup-primary"]),
+            (
+                "error",
+                true,
+                vec!["setup-logo", "setup-copy", "setup-close", "setup-primary"],
+            ),
+        ];
+        for (name, inline, ids) in pages {
+            let english = parts("EN", &host(name), inline, &ids, cx);
+            assert!(english[0].left() < middle, "{name}, English: the logo is at the left");
+            let last = english.len() - 1;
+            assert!(
+                english[last].right() > middle,
+                "{name}, English: the last button is at the right"
+            );
+            for pair in english[1..].windows(2) {
+                assert!(
+                    pair[0].right() <= pair[1].left(),
+                    "{name}, English: the primary button is last: {pair:?}"
+                );
+            }
+            for code in ["AR", "HE"] {
+                let mirrored = parts(code, &host(name), inline, &ids, cx);
+                assert!(mirrored[0].right() > middle, "{name}, {code}: the logo is at the right");
+                assert!(
+                    mirrored[last].left() < middle,
+                    "{name}, {code}: the last button is at the left"
+                );
+                for pair in mirrored[1..].windows(2) {
+                    assert!(
+                        pair[1].right() <= pair[0].left(),
+                        "{name}, {code}: the primary button is first from the left: {pair:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_title_bar_has_the_close_mark_at_the_end_edge(cx: &mut TestAppContext) {
+        let middle = px(WINDOW_WIDTH / 2.);
+        let english = parts(
+            "EN",
+            &Arc::new(answered(Installed::None)),
+            true,
+            &["window-title", "setup-title-close"],
+            cx,
+        );
+        assert!(
+            english[0].left() < middle && english[1].left() > middle,
+            "English: title at the left, close at the right"
+        );
+        for code in ["AR", "HE"] {
+            let mirrored = parts(
+                code,
+                &Arc::new(answered(Installed::None)),
+                true,
+                &["window-title", "setup-title-close"],
+                cx,
+            );
+            assert!(
+                mirrored[0].right() > middle && mirrored[1].right() < middle,
+                "{code}: title at the right, close at the left"
+            );
+        }
     }
 }

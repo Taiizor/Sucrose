@@ -1,13 +1,16 @@
-//! `sucrose-setup.exe`: the installer. This build installs silently (`-s`, `/s`, `-silent`, `/silent`, D-06, and the
-//! updater's `--update`); a start without a silent flag is a usage error until the setup window lands (05-88).
+//! `sucrose-setup.exe`: the installer. A silent start (`-s`, `/s`, `-silent`, `/silent`, D-06, and the updater's `--update`) installs
+//! without a window; any other start opens the setup window (05-88; `--no-focus` opens it without taking the focus, for automated checks).
 
-use std::process::ExitCode;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{process::ExitCode, sync::Arc};
 
 use sucrose_setup::{
     args,
     install::{self, RealOs},
     layout::Layout,
     payload,
+    ui::{self, RunOptions, host::RealHost},
 };
 
 /// The exit code of a completed install.
@@ -51,10 +54,18 @@ fn main() -> ExitCode {
     let Ok(parsed) = args::parse(&args) else {
         return ExitCode::from(EXIT_USAGE);
     };
-    if !parsed.silent {
-        return ExitCode::from(EXIT_USAGE);
-    }
     // Without a log folder the setup still installs; the lines are then not written anywhere.
     let _log = sucrose_log::init("Setup");
-    ExitCode::from(run(&args, parsed.update))
+    if parsed.silent {
+        return ExitCode::from(run(&args, parsed.update));
+    }
+    tracing::info!("setup started args={} window", args.join(" "));
+    ui::run_window(
+        Arc::new(RealHost::new()),
+        RunOptions {
+            update: parsed.update,
+            no_focus: parsed.no_focus,
+        },
+    );
+    ExitCode::from(EXIT_OK)
 }

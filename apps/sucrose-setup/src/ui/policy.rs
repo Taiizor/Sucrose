@@ -16,8 +16,33 @@ pub fn new_app_section() -> String {
 }
 
 /// The section of `policy`; empty when it has none.
-fn section_of(_policy: &str) -> String {
-    String::new()
+fn section_of(policy: &str) -> String {
+    let mut lines = policy.lines().skip_while(|line| !line.starts_with(SECTION_HEADING));
+    // The heading itself is the title of the page, not part of the text.
+    lines.next();
+    let mut out: Vec<String> = Vec::new();
+    for line in lines.take_while(|line| line.starts_with("###") || !line.starts_with("## ")) {
+        let plain = plain_line(line);
+        // One blank line between paragraphs, none at the start.
+        if plain.is_empty() && out.last().is_none_or(String::is_empty) {
+            continue;
+        }
+        out.push(plain);
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+/// One line without Markdown marks: heading hashes, bold and code marks go, a list dash becomes a bullet.
+fn plain_line(line: &str) -> String {
+    let line = line.trim_end();
+    let line = line.trim_start_matches('#').trim_start();
+    let line = line
+        .strip_prefix("- ")
+        .map_or_else(|| line.to_owned(), |item| format!("\u{2022} {item}"));
+    line.replace("**", "").replace('`', "")
 }
 
 #[cfg(test)]
@@ -32,15 +57,30 @@ mod tests {
             "the heading is not part of the text: {:?}",
             section.chars().take(60).collect::<String>()
         );
-        assert!(section.contains("Nothing is sent before you choose"), "the sub-headings stay as lines");
-        assert!(section.contains("two switches, Automatic Error Reporting and Share Usage Statistics"), "bold marks are gone");
-        assert!(section.contains("\u{2022} Online heartbeat:"), "a list item has a bullet");
+        assert!(
+            section.contains("Nothing is sent before you choose"),
+            "the sub-headings stay as lines"
+        );
+        assert!(
+            section.contains("two switches, Automatic Error Reporting and Share Usage Statistics"),
+            "bold marks are gone"
+        );
+        assert!(
+            section.contains("\u{2022} Online heartbeat:"),
+            "a list item has a bullet"
+        );
         for mark in ["**", "###", "`", "\n- "] {
             assert!(!section.contains(mark), "{mark:?} is a Markdown mark");
         }
-        assert!(!section.contains("Information You Provide"), "the next `## ` section is not part of it");
+        assert!(
+            !section.contains("Information You Provide"),
+            "the next `## ` section is not part of it"
+        );
         assert!(!section.contains("\n\n\n"), "paragraphs are one blank line apart");
-        assert!(POLICY.contains("## The new app"), "the section exists in the embedded file");
+        assert!(
+            POLICY.contains("## The new app"),
+            "the section exists in the embedded file"
+        );
     }
 
     #[test]

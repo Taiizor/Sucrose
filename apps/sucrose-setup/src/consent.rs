@@ -8,7 +8,13 @@
 
 use std::path::Path;
 
-use sucrose_config::store::{Store, StoreError};
+use std::{fs, io};
+
+use sucrose_config::{
+    migrate::migrate,
+    model::Settings,
+    store::{Store, StoreError},
+};
 
 /// What the person chose in the setup window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +54,25 @@ pub fn store(data_dir: &Path, legacy_data_dir: Option<&Path>, choice: ConsentCho
     })?;
     tracing::info!("setup consent stored");
     Ok(())
+}
+
+/// Whether the person has answered the data question already, read without writing anything: `General.ConsentAnswered` of the settings
+/// file of `data_dir`, or, when the Rust app has no settings file yet and `legacy_data_dir` holds the C# `Setting` folder, whether
+/// the migrated classic settings have both data switches off (the C# app defaulted both on, so off was a choice; the service reaches the
+/// same answer at its first start). A settings file that cannot be read or parsed is no answer: the question is asked.
+#[must_use]
+pub fn already_answered(data_dir: &Path, legacy_data_dir: Option<&Path>) -> bool {
+    match fs::read(data_dir.join(SETTING_FOLDER).join("Sucrose.json")) {
+        Ok(bytes) => Settings::from_slice(&bytes).is_ok_and(|settings| settings.general.consent_answered),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => legacy_data_dir.is_some_and(|legacy| {
+            let setting = legacy.join(SETTING_FOLDER);
+            setting.is_dir() && {
+                let migrated = migrate(&setting, legacy);
+                !migrated.general.telemetry_data && !migrated.general.exception_data
+            }
+        }),
+        Err(_) => false,
+    }
 }
 
 /// What the window's answer means for the install: `Some(choice)` is stored, and a silent install (`silent`) or a window that was not
@@ -160,6 +185,51 @@ mod tests {
             fs::read_to_string(legacy.join("Setting").join("General.json")).expect("still there"),
             classic,
             "the classic files are only read"
+        );
+    }
+
+    #[test]
+    fn the_answer_is_read_without_writing_anything() {
+        let scratch = Scratch::new("already");
+        let data = scratch.0.join("data");
+        let legacy = scratch.0.join("legacy");
+        assert!(!already_answered(&data, None), "no settings, no answer");
+        assert!(!data.exists(), "reading made nothing");
+
+        // A classic folder whose switches are off counts as an answer; one with a switch on does not.
+        fs::create_dir_all(legacy.join("Setting")).expect("a classic folder");
+        fs::write(
+            legacy.join("Setting").join("General.json"),
+            r#"{"Properties":{"TelemetryData":false,"ExceptionData":false}}"#,
+        )
+        .expect("a classic file");
+        assert!(
+            already_answered(&data, Some(&legacy)),
+            "both switches off in the classic settings"
+        );
+        fs::write(
+            legacy.join("Setting").join("General.json"),
+            r#"{"Properties":{"TelemetryData":true,"ExceptionData":false}}"#,
+        )
+        .expect("a classic file");
+        assert!(!already_answered(&data, Some(&legacy)), "a classic switch on is asked");
+        assert!(!data.exists(), "reading made nothing");
+
+        // The Rust settings file wins over the classic ones.
+        store(
+            &data,
+            None,
+            ConsentChoice {
+                error_reporting: false,
+                usage_statistics: false,
+            },
+        )
+        .expect("stored");
+        assert!(already_answered(&data, Some(&legacy)));
+        fs::write(data.join("Setting").join("Sucrose.json"), b"not json").expect("a corrupt file");
+        assert!(
+            !already_answered(&data, Some(&legacy)),
+            "a file that cannot be parsed is no answer"
         );
     }
 

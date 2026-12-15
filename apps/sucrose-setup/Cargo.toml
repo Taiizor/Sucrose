@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow = { workspace = true }
 async-channel = { workspace = true }
 gpui-kit = { workspace = true }
 rust-i18n = { workspace = true }

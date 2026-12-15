@@ -73,21 +73,30 @@ const PDF: char = '\u{202C}';
 
 /// The language of the OS UI language name `os` (`tr-TR`, `de_DE`): one of the 25, else English.
 #[must_use]
-pub fn language_for(_os: Option<&str>) -> Language {
-    sucrose_core::language::ENGLISH
+pub fn language_for(os: Option<&str>) -> Language {
+    Language::effective(None, os).0
 }
 
 /// The text of `key` in `locale`; the key itself when no language has it.
 #[must_use]
-pub fn tr_in(_locale: &str, key: &str) -> String {
-    key.to_owned()
+pub fn tr_in(locale: &str, key: &str) -> String {
+    rust_i18n::t!(key, locale = locale).into_owned()
 }
 
 /// The text of `key` in `locale` with its `%{name}` placeholders filled from `args`; in a right-to-left layout each value is an
 /// embedded left-to-right run.
 #[must_use]
-pub fn tr_with_in(_locale: &str, key: &str, _args: &[(&str, &str)], _rtl: bool) -> String {
-    key.to_owned()
+pub fn tr_with_in(locale: &str, key: &str, args: &[(&str, &str)], rtl: bool) -> String {
+    let mut text = tr_in(locale, key);
+    for (name, value) in args {
+        let value = if rtl {
+            format!("{LRE}{value}{PDF}")
+        } else {
+            (*value).to_owned()
+        };
+        text = text.replace(&format!("%{{{name}}}"), &value);
+    }
+    text
 }
 
 /// The language of the window: its texts and its layout direction.
@@ -195,7 +204,10 @@ mod tests {
     fn every_required_key_resolves_in_english() {
         for key in REQUIRED_KEYS {
             let text = tr_in("en", key);
-            assert!(!text.is_empty() && text != *key, "{key} has an English text, got {text:?}");
+            assert!(
+                !text.is_empty() && text != *key,
+                "{key} has an English text, got {text:?}"
+            );
         }
     }
 
@@ -205,7 +217,11 @@ mod tests {
         let in_file: BTreeSet<String> = text
             .lines()
             .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-            .filter_map(|line| line.strip_prefix('"').and_then(|rest| rest.split_once("\": ")).map(|(key, _)| key.to_owned()))
+            .filter_map(|line| {
+                line.strip_prefix('"')
+                    .and_then(|rest| rest.split_once("\": "))
+                    .map(|(key, _)| key.to_owned())
+            })
             .collect();
         let required: BTreeSet<String> = REQUIRED_KEYS.iter().map(|key| (*key).to_owned()).collect();
         assert_eq!(in_file, required, "setup.en.yml and REQUIRED_KEYS list the same keys");
@@ -244,9 +260,19 @@ mod tests {
 
     #[test]
     fn placeholders_are_filled_and_values_are_embedded_in_a_right_to_left_layout() {
-        let plain = tr_with_in("en", "Setup.Start.Older.Body", &[("old", "1.2.3.4"), ("new", "1.2.3.5")], false);
+        let plain = tr_with_in(
+            "en",
+            "Setup.Start.Older.Body",
+            &[("old", "1.2.3.4"), ("new", "1.2.3.5")],
+            false,
+        );
         assert_eq!(plain, "Updates Sucrose from 1.2.3.4 to 1.2.3.5.");
-        let mirrored = tr_with_in("en", "Setup.Start.Older.Body", &[("old", "1.2.3.4"), ("new", "1.2.3.5")], true);
+        let mirrored = tr_with_in(
+            "en",
+            "Setup.Start.Older.Body",
+            &[("old", "1.2.3.4"), ("new", "1.2.3.5")],
+            true,
+        );
         assert!(mirrored.contains("\u{202A}1.2.3.4\u{202C}"), "{mirrored:?}");
         assert!(!mirrored.contains("%{"), "{mirrored:?}");
     }
