@@ -1,100 +1,205 @@
-//! The uninstaller dialog (SVC-04, D-10): the legacy question, three stacked choices and the end pages. Not implemented yet.
+//! The uninstaller dialog (SVC-04, D-10): the legacy question, three stacked choices (Uninstall and Keep Settings, Uninstall and Delete
+//! Settings, Keep Sucrose with the focus), a progress page and the end page in three variants (removed, failed, removed with one entry
+//! left after a refused Windows prompt). The quiet form `--uninstall -s` opens no window (it never reaches this module).
+//!
+//! The dialog checks for a Rust install before it asks anything ([`UninstallHost::installed`]): on a machine without one it shows the
+//! not-installed page with Close only, and never the question. Everything it does to the machine goes through [`UninstallHost`], so the
+//! tests run it on a fake and never touch a real install, the registry, the shortcuts or the data folder.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
+    spinner::Spinner,
+    v_flex,
+};
 use gpui_kit::*;
 
-use super::Actions;
+use super::{Actions, LOGO_ASSET, SetupAssets, StartText as _, display_under_pointer, install_theme, row};
 use crate::{
     i18n::Texts,
-    uninstall::{Choice, UninstallOutcome},
+    layout::Layout,
+    uninstall::{Choice, RealUninstallOs, UninstallOs as _, UninstallOutcome, run_uninstall, rust_install_present},
 };
 
 /// The width of the dialog (UI-SPEC "Installer window and uninstaller dialog").
 pub const WINDOW_WIDTH: f32 = 480.0;
 
-/// A page of the dialog.
+/// A page of the dialog; its name is what the setup log records (`uninstall page=<Page>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UninstallPage {
+    /// No Rust install: nothing to remove.
+    NotInstalled,
     /// The question.
     Question,
+    /// The removal runs.
+    Removing,
+    /// Everything was removed.
+    Removed,
+    /// A step failed.
+    Failed,
+    /// Everything but one machine-wide entry was removed.
+    EntryLeft,
 }
 
-/// The height of the dialog on `page`.
-#[must_use]
-pub const fn window_height(page: UninstallPage) -> f32 {
-    match page {
-        UninstallPage::Question => 460.0,
+impl fmt::Display for UninstallPage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NotInstalled => "NotInstalled",
+            Self::Question => "Question",
+            Self::Removing => "Removing",
+            Self::Removed => "Removed",
+            Self::Failed => "Failed",
+            Self::EntryLeft => "EntryLeft",
+        })
     }
 }
 
-/// What the dialog asks of the machine.
+/// The height of the dialog on `page`; beyond it the body scrolls.
+#[must_use]
+pub const fn window_height(page: UninstallPage) -> f32 {
+    match page {
+        UninstallPage::Question => 480.0,
+        UninstallPage::Removing => 280.0,
+        UninstallPage::NotInstalled | UninstallPage::Removed => 320.0,
+        UninstallPage::Failed => 340.0,
+        UninstallPage::EntryLeft => 440.0,
+    }
+}
+
+/// What the dialog asks of the machine. The real one is [`RealUninstallHost`]; a test passes a fake.
 pub trait UninstallHost: Send + Sync + 'static {
-    /// Whether a Rust install is there.
+    /// Whether a Rust install is there (the first look into the install folder; logs `uninstall not installed` when it is not).
     fn installed(&self) -> bool;
-    /// Whether the permission note shows.
+    /// Whether the permission note shows: a machine-wide entry exists (or cannot be read), so Windows will ask once.
     fn permission_note(&self) -> bool;
-    /// Removes with `choice`.
+    /// Removes Sucrose with `choice`; runs off the window's thread.
     fn uninstall(&self, choice: Choice) -> UninstallOutcome;
 }
 
-/// The state of the dialog.
+/// The state of the dialog: the page and what it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UninstallState {
-    /// No Rust install.
+    /// See [`UninstallPage::NotInstalled`].
     NotInstalled,
-    /// The question.
+    /// See [`UninstallPage::Question`].
     Question {
         /// Whether the permission note shows.
         permission_note: bool,
     },
-    /// The removal runs.
+    /// See [`UninstallPage::Removing`].
     Removing(Choice),
-    /// Everything was removed.
+    /// See [`UninstallPage::Removed`].
     Removed,
-    /// A step failed.
+    /// See [`UninstallPage::Failed`].
     Failed {
-        /// The text of the failure.
+        /// The technical text of the failure (it goes to the setup log, not to the page).
         details: String,
     },
-    /// One entry is left.
+    /// See [`UninstallPage::EntryLeft`].
     EntryLeft {
-        /// The entries left.
+        /// One line per entry left: its setting and, for the Userinit value, its value.
         details: String,
     },
 }
 
-/// The height for a state.
+impl UninstallState {
+    /// The page of this state.
+    #[must_use]
+    pub const fn page(&self) -> UninstallPage {
+        match self {
+            Self::NotInstalled => UninstallPage::NotInstalled,
+            Self::Question { .. } => UninstallPage::Question,
+            Self::Removing(_) => UninstallPage::Removing,
+            Self::Removed => UninstallPage::Removed,
+            Self::Failed { .. } => UninstallPage::Failed,
+            Self::EntryLeft { .. } => UninstallPage::EntryLeft,
+        }
+    }
+}
+
+/// The height of the dialog in `state`.
 #[must_use]
 pub const fn height_of(state: &UninstallState) -> f32 {
-    let _ = state;
-    0.0
+    window_height(state.page())
 }
 
-/// The short names of the entries in `details`.
+/// The first state: the question when a Rust install is there, else the not-installed page. The install is looked for before
+/// anything else is asked.
+#[must_use]
+pub fn initial_state(host: &dyn UninstallHost) -> UninstallState {
+    if host.installed() {
+        UninstallState::Question {
+            permission_note: host.permission_note(),
+        }
+    } else {
+        UninstallState::NotInstalled
+    }
+}
+
+/// The setting names of the entries in `details` for the sentence of the end page: the last two parts of each setting's path
+/// (`Winlogon Userinit`), joined by commas.
 #[must_use]
 pub fn entry_names(details: &str) -> String {
-    let _ = details;
-    String::new()
+    details
+        .lines()
+        .filter_map(|line| {
+            let setting = line.split_once(" = ").map_or(line, |(name, _)| name).trim();
+            let parts: Vec<&str> = setting.rsplit('\\').take(2).collect();
+            (!parts.is_empty()).then(|| parts.into_iter().rev().collect::<Vec<_>>().join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-/// The dialog.
+/// The dialog: one entity, one page at a time.
 pub struct UninstallDialog {
+    host: Arc<dyn UninstallHost>,
+    texts: Texts,
     state: UninstallState,
-    focus: FocusHandle,
+    /// The choice of the last removal, kept for Try Again.
+    choice: Option<Choice>,
+    actions: Actions,
+    keep_focus: FocusHandle,
+    /// The focus moves to Keep Sucrose once, in the frame after the question is first drawn.
+    focus_pending: bool,
+    sized_for: Option<UninstallPage>,
+    run: Option<Task<()>>,
 }
 
 impl UninstallDialog {
-    /// A dialog on its first page.
+    /// A dialog on the first page the host's answers choose ([`initial_state`]).
     pub fn new(host: Arc<dyn UninstallHost>, texts: Texts, actions: Actions, cx: &mut Context<Self>) -> Self {
-        let _ = (host, texts, actions);
+        let state = initial_state(host.as_ref());
+        Self::with_state(host, state, texts, actions, cx)
+    }
+
+    /// A dialog on `state`, chosen by the caller (which sized the window for it).
+    pub fn with_state(
+        host: Arc<dyn UninstallHost>,
+        state: UninstallState,
+        texts: Texts,
+        actions: Actions,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        tracing::info!("uninstall page={}", state.page());
         Self {
-            state: UninstallState::NotInstalled,
-            focus: cx.focus_handle(),
+            host,
+            texts,
+            focus_pending: matches!(state, UninstallState::Question { .. }),
+            state,
+            choice: None,
+            actions,
+            keep_focus: cx.focus_handle(),
+            sized_for: None,
+            run: None,
         }
     }
 
-    /// The state.
+    /// The state the dialog shows.
     #[must_use]
     pub const fn state(&self) -> &UninstallState {
         &self.state
@@ -103,32 +208,458 @@ impl UninstallDialog {
     /// The focus handle of Keep Sucrose.
     #[must_use]
     pub const fn keep_focus(&self) -> &FocusHandle {
-        &self.focus
+        &self.keep_focus
     }
 
-    /// Whether the window may close.
+    /// Whether the window may close: not while the removal runs (a stopped removal would leave a half-removed install).
     #[must_use]
     pub const fn may_close(&self) -> bool {
-        true
+        !matches!(self.state, UninstallState::Removing(_))
     }
 
+    fn show(&mut self, state: UninstallState, cx: &mut Context<Self>) {
+        self.state = state;
+        tracing::info!("uninstall page={}", self.state.page());
+        cx.notify();
+    }
+
+    /// Starts the removal with `choice` on its own thread and listens to it.
+    fn start(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.choice = Some(choice);
+        tracing::info!("uninstall dialog choice={choice}");
+        self.show(UninstallState::Removing(choice), cx);
+        let (sender, receiver) = async_channel::bounded::<UninstallOutcome>(1);
+        let host = Arc::clone(&self.host);
+        self.run = Some(cx.spawn(async move |this, cx| {
+            if let Ok(outcome) = receiver.recv().await {
+                let _ = this.update(cx, |this, cx| this.on_outcome(outcome, cx));
+            }
+        }));
+        (self.actions.spawn)(Box::new(move || {
+            let _ = sender.try_send(host.uninstall(choice));
+        }));
+    }
+
+    /// A button of the question: runs the removal with `choice`.
     fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        let _ = (choice, cx);
+        if matches!(self.state, UninstallState::Question { .. }) {
+            self.start(choice, cx);
+        }
     }
 
+    /// Try Again: the removal runs again with the choice made before.
     fn try_again(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
+        if let (UninstallState::Failed { .. }, Some(choice)) = (&self.state, self.choice) {
+            self.start(choice, cx);
+        }
     }
 
+    fn on_outcome(&mut self, outcome: UninstallOutcome, cx: &mut Context<Self>) {
+        let state = match outcome {
+            UninstallOutcome::Removed => UninstallState::Removed,
+            UninstallOutcome::EntryLeft(details) => UninstallState::EntryLeft { details },
+            UninstallOutcome::Failed(details) => {
+                tracing::error!(%details, "uninstall failed");
+                UninstallState::Failed { details }
+            }
+            UninstallOutcome::NotInstalled => UninstallState::NotInstalled,
+        };
+        self.show(state, cx);
+    }
+
+    /// Copy Entry Details: the setting and its value of every entry left, in English, as the engine named them.
     fn copy_entry(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
+        if let UninstallState::EntryLeft { details } = &self.state {
+            (self.actions.copy)(details.clone(), cx);
+        }
+    }
+
+    /// The title bar: the logo and the legacy window title, and the close mark only. The mark goes through [`UninstallDialog::may_close`].
+    fn title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
+        let rtl = self.texts.rtl();
+        let bar = TitleBar::new().window_controls(false);
+        let bar = if rtl { bar.pl(px(0.)).pr(px(12.)) } else { bar };
+        let title = row(rtl)
+            .flex_1()
+            .items_center()
+            .gap_2()
+            .child(img(SharedString::from(LOGO_ASSET)).w(px(16.)).h(px(16.)).flex_none())
+            .child(
+                div()
+                    .debug_selector(|| "window-title".to_string())
+                    .text_xs()
+                    .child(self.texts.tr("Undo.QuestionTitle")),
+            );
+        let close = div()
+            .debug_selector(|| "uninstall-title-close".to_string())
+            .flex_none()
+            .child(
+                Button::new("uninstall-title-close")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::WindowClose))
+                    .on_click(cx.listener(|this, _, window, _| {
+                        if this.may_close() {
+                            window.remove_window();
+                        }
+                    })),
+            );
+        bar.child(row(rtl).w_full().items_center().child(title).child(close))
+    }
+
+    fn body_text(&self, id: &'static str, text: String) -> AnyElement {
+        div()
+            .debug_selector(move || id.to_owned())
+            .text_sm()
+            .child(text)
+            .into_any_element()
+    }
+
+    fn muted_text(&self, id: &'static str, text: String, cx: &App) -> AnyElement {
+        div()
+            .debug_selector(move || id.to_owned())
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    /// The frame of every page: the logo, the title and the body (the content scrolls past the window), then the footer.
+    fn frame(&self, title: String, content: Vec<AnyElement>, footer: Option<AnyElement>) -> AnyElement {
+        let rtl = self.texts.rtl();
+        let frame = v_flex()
+            .flex_1()
+            .min_h_0()
+            .p_6()
+            .gap_4()
+            .text_start_in(rtl)
+            .child(
+                row(rtl).w_full().flex_none().child(
+                    div()
+                        .debug_selector(|| "uninstall-logo".to_string())
+                        .flex_none()
+                        .child(img(SharedString::from(LOGO_ASSET)).w(px(48.)).h(px(48.))),
+                ),
+            )
+            .child(
+                div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .text_start_in(rtl)
+                        .child(
+                            div()
+                                .debug_selector(|| "uninstall-title".to_string())
+                                .text_xl()
+                                .font_semibold()
+                                .child(title),
+                        )
+                        .children(content),
+                ),
+            );
+        match footer {
+            Some(footer) => frame.child(footer).into_any_element(),
+            None => frame.into_any_element(),
+        }
+    }
+
+    /// The footer row: a flexible space, then the buttons in reading order, the primary one last.
+    fn footer(&self, buttons: Vec<AnyElement>) -> AnyElement {
+        row(self.texts.rtl())
+            .w_full()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1())
+            .children(buttons)
+            .into_any_element()
+    }
+
+    fn footer_button(
+        &self,
+        id: &'static str,
+        label: String,
+        primary: bool,
+        on_click: ClickHandler,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = Button::new(id).label(label);
+        let button = if primary { button.primary() } else { button.outline() };
+        div()
+            .debug_selector(move || id.to_owned())
+            .child(button.on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))))
+            .into_any_element()
+    }
+
+    fn close_button(&self, primary: bool, cx: &mut Context<Self>) -> AnyElement {
+        self.footer_button(
+            "uninstall-close",
+            self.texts.tr("Setup.Uninstall.Close"),
+            primary,
+            |_, window, _| window.remove_window(),
+            cx,
+        )
+    }
+
+    /// A full-width button of the stacked choices.
+    fn choice_button(
+        &self,
+        button: Button,
+        id: &'static str,
+        on_click: ClickHandler,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .debug_selector(move || id.to_owned())
+            .w_full()
+            .child(
+                button
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn question_page(&self, permission_note: bool, cx: &mut Context<Self>) -> AnyElement {
+        let texts = self.texts;
+        let mut content = vec![
+            self.body_text("uninstall-body", texts.tr("Undo.QuestionMessage")),
+            self.muted_text("uninstall-choice-keep", texts.tr("Setup.Uninstall.ChoiceKeep"), cx),
+            self.muted_text("uninstall-choice-delete", texts.tr("Setup.Uninstall.ChoiceDelete"), cx),
+        ];
+        if permission_note {
+            content.push(self.muted_text("uninstall-permission", texts.tr("Setup.Uninstall.PermissionNote"), cx));
+        }
+        let buttons = v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                self.choice_button(
+                    Button::new("uninstall-keep-settings")
+                        .label(texts.tr("Setup.Uninstall.KeepSettings"))
+                        .primary(),
+                    "uninstall-keep-settings",
+                    |this, _, cx| this.choose(Choice::KeepSettings, cx),
+                    cx,
+                ),
+            )
+            .child(
+                self.choice_button(
+                    Button::new("uninstall-delete-settings")
+                        .label(texts.tr("Setup.Uninstall.DeleteSettings"))
+                        .danger(),
+                    "uninstall-delete-settings",
+                    |this, _, cx| this.choose(Choice::DeleteSettings, cx),
+                    cx,
+                ),
+            )
+            .child(
+                self.choice_button(
+                    Button::new("uninstall-keep")
+                        .label(texts.tr("Setup.Uninstall.KeepSucrose"))
+                        .ghost()
+                        .track_focus(&self.keep_focus),
+                    "uninstall-keep",
+                    |_, window, _| window.remove_window(),
+                    cx,
+                ),
+            )
+            .into_any_element();
+        content.push(buttons);
+        self.frame(texts.tr("Setup.Uninstall.Title"), content, None)
+    }
+
+    fn removing_page(&self, cx: &App) -> AnyElement {
+        let texts = self.texts;
+        let line = row(texts.rtl())
+            .debug_selector(|| "uninstall-removing".to_string())
+            .w_full()
+            .gap_2()
+            .items_center()
+            .text_sm()
+            .child(Spinner::new().with_size(px(16.)).color(cx.theme().primary))
+            .child(texts.tr("Setup.Uninstall.Removing"))
+            .into_any_element();
+        self.frame(texts.tr("Setup.Uninstall.Title"), vec![line], None)
+    }
+
+    fn page_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let texts = self.texts;
+        match self.state.clone() {
+            UninstallState::Question { permission_note } => self.question_page(permission_note, cx),
+            UninstallState::Removing(_) => self.removing_page(cx),
+            UninstallState::NotInstalled => {
+                let footer = self.footer(vec![self.close_button(true, cx)]);
+                self.frame(
+                    texts.tr("Setup.Uninstall.NotInstalled.Title"),
+                    vec![self.body_text("uninstall-not-installed", texts.tr("Setup.Uninstall.NotInstalled.Body"))],
+                    Some(footer),
+                )
+            }
+            UninstallState::Removed => {
+                let footer = self.footer(vec![self.close_button(true, cx)]);
+                self.frame(texts.tr("Setup.Uninstall.Removed"), Vec::new(), Some(footer))
+            }
+            UninstallState::Failed { .. } => {
+                let footer = self.footer(vec![
+                    self.close_button(false, cx),
+                    self.footer_button(
+                        "uninstall-try-again",
+                        texts.tr("Setup.Error.TryAgain"),
+                        true,
+                        |this, _, cx| this.try_again(cx),
+                        cx,
+                    ),
+                ]);
+                self.frame(
+                    texts.tr("Setup.Uninstall.Failed.Title"),
+                    vec![self.body_text("uninstall-failed-body", texts.tr("Setup.Uninstall.Failed.Body"))],
+                    Some(footer),
+                )
+            }
+            UninstallState::EntryLeft { details } => {
+                let body = texts.tr_with("Setup.Uninstall.EntryLeft.Body", &[("entry", &entry_names(&details))]);
+                let footer = self.footer(vec![
+                    self.footer_button(
+                        "uninstall-copy-entry",
+                        texts.tr("Setup.Uninstall.CopyEntry"),
+                        false,
+                        |this, _, cx| this.copy_entry(cx),
+                        cx,
+                    ),
+                    self.close_button(true, cx),
+                ]);
+                self.frame(
+                    texts.tr("Setup.Uninstall.EntryLeft.Title"),
+                    vec![self.body_text("uninstall-entry-body", body)],
+                    Some(footer),
+                )
+            }
+        }
     }
 }
 
+/// What a button does: it gets the dialog, the GPUI window and the context.
+type ClickHandler = fn(&mut UninstallDialog, &mut Window, &mut Context<UninstallDialog>);
+
 impl Render for UninstallDialog {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.state.page();
+        if self.sized_for != Some(page) {
+            self.sized_for = Some(page);
+            window.resize(size(px(WINDOW_WIDTH), px(window_height(page))));
+        }
+        // The focus moves once, to Keep Sucrose, in the frame after the question is first drawn (docs/GPUI.md).
+        if self.focus_pending && page == UninstallPage::Question {
+            self.focus_pending = false;
+            let handle = self.keep_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        }
+        let background = cx.theme().background;
+        let foreground = cx.theme().foreground;
+        let body = self.page_body(cx);
+        let title_bar = self.title_bar(cx);
+        v_flex()
+            .size_full()
+            .bg(background)
+            .text_color(foreground)
+            .child(title_bar)
+            .child(body)
     }
+}
+
+/// The real host: the install root of the current user and the real OS layer.
+#[derive(Debug, Default)]
+pub struct RealUninstallHost {
+    os: RealUninstallOs,
+}
+
+impl RealUninstallHost {
+    /// A host on the real OS.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl UninstallHost for RealUninstallHost {
+    fn installed(&self) -> bool {
+        Layout::for_current_user().is_ok_and(|layout| rust_install_present(&layout, &self.os))
+    }
+
+    fn permission_note(&self) -> bool {
+        Layout::for_current_user().is_ok_and(|layout| {
+            self.os
+                .machine_entries(&layout.service_exe())
+                .map_or(true, |entries| entries.any())
+        })
+    }
+
+    fn uninstall(&self, choice: Choice) -> UninstallOutcome {
+        match Layout::for_current_user() {
+            Ok(layout) => run_uninstall(&layout, choice, false, &self.os),
+            Err(error) => UninstallOutcome::Failed(error.to_string()),
+        }
+    }
+}
+
+/// The options of the window: 480 px wide, not resizable, centered on the monitor under the pointer, opaque, without focus when an
+/// automated check asks.
+fn window_options(texts: Texts, page: UninstallPage, no_focus: bool, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(
+        display_under_pointer(cx),
+        size(px(WINDOW_WIDTH), px(window_height(page))),
+        cx,
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: None,
+        is_resizable: false,
+        is_minimizable: false,
+        focus: !no_focus,
+        window_background: WindowBackgroundAppearance::Opaque,
+        titlebar: Some(TitlebarOptions {
+            title: Some(texts.tr("Undo.QuestionTitle").into()),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    }
+}
+
+/// Runs the uninstaller dialog until it closes. The install is looked for before the window opens ([`initial_state`]); on a machine
+/// without a Rust install it opens on the not-installed page.
+pub fn run_uninstall_window(host: Arc<dyn UninstallHost>, no_focus: bool) {
+    let state = initial_state(host.as_ref());
+    tracing::info!(page = %state.page(), "uninstall window starts");
+    gpui_kit::application().with_assets(SetupAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        let language = crate::i18n::apply_os_language(sucrose_platform::current().os_ui_language(), cx);
+        let texts = Texts::new(language);
+        install_theme(cx);
+        // The window is the whole process: when it closes, the process ends.
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = window_options(texts, state.page(), no_focus, cx);
+        let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            let entity = cx.new(|cx| UninstallDialog::with_state(host, state, texts, Actions::system(), cx));
+            let weak = entity.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |dialog, _| dialog.may_close()).unwrap_or(true)
+            });
+            entity
+        });
+        cx.spawn(async move |cx| match task.await {
+            Ok(_) => {
+                if !no_focus {
+                    cx.update(|cx| cx.activate(true));
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "cannot open the uninstaller window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
 }
 
 #[cfg(test)]
@@ -217,8 +748,10 @@ mod tests {
     fn settle(window: &mut VisualTestContext) {
         window.run_until_parked();
         window.update(|window, cx| {
-            _ = window.draw(cx);
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
         });
+        window.run_until_parked();
     }
 
     /// The dialog on `host` in the language of `code`, drawn twice (the focus moves in the frame after the first).

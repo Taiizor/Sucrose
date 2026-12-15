@@ -12,7 +12,7 @@ use sucrose_setup::{
     install::{self, RealOs},
     layout::Layout,
     payload,
-    ui::{self, RunOptions, host::RealHost},
+    ui::{self, RunOptions, host::RealHost, uninstall::RealUninstallHost},
     uninstall::{self, Choice, RealUninstallOs, UninstallOutcome},
 };
 
@@ -86,8 +86,9 @@ fn run_uninstall(args: &[String], parsed: Args) -> u8 {
             UninstallOutcome::Failed(_) => EXIT_FAILED,
         }
     } else {
-        tracing::error!("the uninstaller window is not available yet");
-        EXIT_USAGE
+        // The dialog looks for a Rust install first and shows the not-installed page when there is none.
+        ui::uninstall::run_uninstall_window(Arc::new(RealUninstallHost::new()), parsed.no_focus);
+        EXIT_OK
     };
     if parsed.relaunched {
         uninstall::delete_copy_after_exit(&layout, &exe, &os);
