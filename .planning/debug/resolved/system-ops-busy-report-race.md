@@ -1,17 +1,16 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "system_backup_reset_and_restore_round_trip CI'da Busy veriyor (system_ops worker report-before-decrement)"
 created: 2026-12-16T02:04:01.103Z
-updated: 2026-12-16T02:43:31.631Z
+updated: 2026-12-16T02:59:14.871Z
 ---
 
 ## Current Focus
 
-hypothesis: CONFIRMED and fixed: the three workers (commit 8475c9d6) and the ResetSettings gap (scope item 2, commit 00a2cfea): a reset the loop sends itself now carries a BusyHold of the system worker until the loop has applied it.
-test: CI on the pushed commits (all legs, especially check (windows-11-arm, aarch64) and check (windows-latest, i686), where the race showed)
-expecting: every leg green, system_backup_reset_and_restore_round_trip and a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it ok; a Failed(Busy) at portal.rs:6476 again would mean a second cause outside the workers' order
-next_action: orchestrator pushes develop-rust and watches CI; on green, a continuation archives this session to resolved/ and appends the knowledge-base entry
 bug_class: Concurrency (order violation)
+status_note: "resolved: fixes 8475c9d6 and 00a2cfea pushed (77d27e18..02ec9223 develop-rust -> origin); CI run 49704256592 green on every leg; human-verify checkpoint answered with the CI result"
+hypothesis: CONFIRMED (see Evidence: temporary RED tests failed 3 of 3 in 6 of 6 runs on the old order; the reset gap test was RED with the old None; CI green on both fixes)
+next_action: "none - resolved; session archived to .planning/debug/resolved/"
 open_items:
   - "Search posts have no answer: their hold ends when the post ends (unchanged semantics)."
 
@@ -117,6 +116,11 @@ started: First seen on 2026-12-16 (runs for 2b4f95a2 and b6aac288); the runs bef
   found: 00a2cfea fix(debug): hold the system worker busy until a reset is applied (apps/sucrose/src/service.rs, apps/sucrose/src/system_ops.rs); not pushed (the orchestrator pushes and watches CI)
   implication: ready for the CI run on all legs together with 8475c9d6
 
+- timestamp: 2026-12-16T02:59:14.871Z
+  checked: CI after the push 77d27e18..02ec9223 develop-rust -> origin (commits 8475c9d6, d0986160, 00a2cfea, 02ec9223; the maintainer approved the push before the session), relayed at the human-verify checkpoint
+  found: run 49704256592 (Rust workflow, push, head 02ec9223ea29c82365df972e4a340820880ff944) concluded success; every job success: fmt, deny, check (macos-latest, aarch64), check (ubuntu-24.04-arm, aarch64), check (ubuntu-latest, x86_64), check (windows-latest, i686) job 153108851921, check (windows-11-arm, aarch64) job 153108851931, check (windows-latest, x86_64) job 153108852044. The job logs (gh api .../actions/jobs/<id>/logs) of all three Windows legs show "test system_backup_reset_and_restore_round_trip ... ok", "test busy::tests::a_count_is_busy_while_a_hold_lives ... ok" and "test service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it ... ok"; no FAILED or panicked lines
+  implication: both fixes pass on every leg, including the two legs where the race showed (windows-11-arm aarch64, windows-latest i686). The race was intermittent, so one green run is supporting evidence only; the deterministic unit tests (RED on the old order, GREEN with the hold, revert mutants killed) are the proof
+
 ## Resolution
 
 root_cause: "system_ops::run() hands a job's answer to the service loop (report) before it lowers working, so the loop can forward the answer and take the Portal's next Restore/Reset/Clear while the finished job still counts (service.rs:3744/3755 answer Busy). theme_ops::run() (working cleared after the job's reports) and store_ops (working cleared after the reports; an install's card leaves installing only after its last report) have the same order for the clear gate (clear_busy). Related gap (scope item 2, same design point): ResetSettings sent its self-addressed Event::System(SystemReport::Reset) with no hold, so system.busy() was false while the reset waited in the loop's channel and a Restore, Reset or Clear the loop took in between was not Busy."
@@ -132,5 +136,15 @@ verification:
     - boundary_neighbors: "intermediate answers (first card of a batch, import rows, create stages, report Checking/Sending) stay Busy; the last answer ends it; an unhandled last answer stays Busy after the worker thread ended (system, theme, store tests); a sizes answer carries no hold; stop() refusals carry the dropped job's hold"
     - reset_gap: "new test service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it: RED with the old None (busy false while the reset waits), GREEN with the hold; leaked-hold mutant fails portal system_backup_reset_and_restore_round_trip; workspace 4233 passed, 0 failed, 141 ignored; fmt and clippy clean"
     - diff_shape: "not deletion-only; the size comes from the report signature change (event, Option<BusyHold>) rippling through the three workers and their tests"
+    - ci_run: "run 49704256592 (Rust workflow, push, head 02ec9223): conclusion success, all 8 jobs green (fmt, deny, check macos-latest aarch64, ubuntu-24.04-arm aarch64, ubuntu-latest x86_64, windows-latest i686, windows-11-arm aarch64, windows-latest x86_64); on the three Windows legs system_backup_reset_and_restore_round_trip, busy::tests::a_count_is_busy_while_a_hold_lives and service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it are ok, no FAILED or panicked lines. One green run of an intermittent race is supporting evidence; the deterministic unit tests are the proof"
+    - human_verify: "maintainer checkpoint answered with the green CI run (pushed 77d27e18..02ec9223)"
 files_changed: [apps/sucrose/src/busy.rs, apps/sucrose/src/main.rs, apps/sucrose/src/system_ops.rs, apps/sucrose/src/theme_ops.rs, apps/sucrose/src/store_ops.rs, apps/sucrose/src/service.rs]
 commits: [8475c9d6, 00a2cfea]
+pushed: "77d27e18..02ec9223 develop-rust -> origin (8475c9d6, d0986160, 00a2cfea, 02ec9223)"
+prevention:
+  why_chain:
+    - "code (worker order): CI red at portal.rs:6476 <- the loop answered the next Restore Busy <- system.busy() still counted the finished job <- system_ops::run() sent the job's answer to the loop before lowering working <- the busy state lived in the worker and ended on the worker thread's schedule, not where the loop delivers the answer; nothing tied the end of Busy to the answer"
+    - "code (loop-originated job): a Restore, Reset or Clear right after a Reset was not Busy <- the self-sent Event::System(SystemReport::Reset) carried nothing that counted <- only worker jobs could count as busy"
+    - "environment (trigger only): only CI showed it <- the window is one thread switch between report() and the decrement <- loaded Windows ARM and i686 runners deschedule the worker there; the desktop passed the portal round trip 10 of 10"
+  why_not_caught: "test/review: no unit test read busy() at the moment the loop gets a job's last answer; the portal round trip (05-67/05-68, 869a099c, 8bd1b12e) only fails when a runner deschedules the worker inside the window, first on 2026-12-16; review missed the order although store_ops Report already cleared its flag before its last answer"
+  recurrence_guard: "apps/sucrose/src/busy.rs busy::tests::a_count_is_busy_while_a_hold_lives; apps/sucrose/src/system_ops.rs a_portal_that_has_the_answer_is_not_told_busy_for_that_job (replays the CI sequence), a_job_is_busy_until_the_main_loop_has_handled_its_answer; apps/sucrose/src/theme_ops.rs theme_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it, theme_ops_a_job_is_busy_until_the_service_has_handled_its_last_answer, theme_ops_a_publish_is_taken_again_once_its_end_is_sent; apps/sucrose/src/store_ops.rs store_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it, store_ops_a_job_is_busy_until_the_service_has_handled_its_last_answer, store_ops_install_a_failed_install_can_be_asked_for_again; apps/sucrose/src/service.rs service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it; type: BusyHold (RAII) travels with the last answer, so the end of Busy is where the loop drops it; KB pattern in knowledge-base.md"
