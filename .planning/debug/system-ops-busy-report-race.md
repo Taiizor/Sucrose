@@ -2,18 +2,17 @@
 status: awaiting_human_verify
 trigger: "system_backup_reset_and_restore_round_trip CI'da Busy veriyor (system_ops worker report-before-decrement)"
 created: 2026-12-16T02:04:01.103Z
-updated: 2026-12-16T02:31:54.687Z
+updated: 2026-12-16T02:43:31.631Z
 ---
 
 ## Current Focus
 
-hypothesis: CONFIRMED and fixed (commit 8475c9d6): the three workers sent a job's last answer before clearing the busy state the loop's gates read; the busy state now ends where the loop has handled that answer (BusyHold carried by the answer).
-test: CI on the pushed commit (all legs, especially check (windows-11-arm, aarch64) and check (windows-latest, i686), where the race showed)
-expecting: every leg green, system_backup_reset_and_restore_round_trip ok; a Failed(Busy) at portal.rs:6476 again would mean a second cause outside the workers' order
+hypothesis: CONFIRMED and fixed: the three workers (commit 8475c9d6) and the ResetSettings gap (scope item 2, commit 00a2cfea): a reset the loop sends itself now carries a BusyHold of the system worker until the loop has applied it.
+test: CI on the pushed commits (all legs, especially check (windows-11-arm, aarch64) and check (windows-latest, i686), where the race showed)
+expecting: every leg green, system_backup_reset_and_restore_round_trip and a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it ok; a Failed(Busy) at portal.rs:6476 again would mean a second cause outside the workers' order
 next_action: orchestrator pushes develop-rust and watches CI; on green, a continuation archives this session to resolved/ and appends the knowledge-base entry
 bug_class: Concurrency (order violation)
 open_items:
-  - "ResetSettings (service.rs:3758) is not a worker job: system.busy() stays false while its self-sent Event::System(Reset) waits in the loop's channel, so a Restore, Reset or Clear handled in between is not Busy. Same design point (b), pre-existing, different from this bug; not changed. With BusyHold it would be one line (send Some(system hold) with the Reset), if the maintainer wants it."
   - "Search posts have no answer: their hold ends when the post ends (unchanged semantics)."
 
 ## Symptoms
@@ -98,10 +97,30 @@ started: First seen on 2026-12-16 (runs for 2b4f95a2 and b6aac288); the runs bef
   found: 8475c9d6 fix(debug): end a worker's Busy where the service delivers the job's last answer (6 files: busy.rs new, main.rs, service.rs, system_ops.rs, theme_ops.rs, store_ops.rs); not pushed (the orchestrator pushes and watches CI)
   implication: ready for the CI run on all legs
 
+- timestamp: 2026-12-16T02:43:12.091Z
+  checked: scope item 2 (maintainer decision 2026-12-16, "Şimdi düzelt"): ResetSettings arm (service.rs, notifier.send(Event::System(SystemReport::Reset, None))), SystemWorker::busy() (system_ops.rs), the System arm's drop(hold) at its end, docs/FEATURES.md SVC-08 row
+  found: the self-sent reset carried no hold, so busy() (read by the Restore and Reset gates and clear_busy) was false while the reset waited in the loop's channel; the arm end drops whatever hold the System event carries after the reset is applied and Settings/Done went out; FEATURES.md already says Failed(Busy) "while another system job runs" and a clear is Busy while "another system job" holds work
+  implication: one missing hold; carrying Some(system.hold()) with the reset makes it count exactly like a restore job, and the documented SVC-08 meaning already covers it (no doc change)
+
+- timestamp: 2026-12-16T02:43:12.091Z
+  checked: fix (SystemWorker::hold() in system_ops.rs; reset_event(&system) in service.rs builds Event::System(SystemReport::Reset, Some(system.hold())), used by the ResetSettings arm) and the new test service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it (no thread, no sleep: busy() false before, true while the event lives, false after it is dropped)
+  found: RED first with reset_event returning the old None: the test failed at "a reset the loop has not applied yet holds the system worker" (busy false); GREEN with the hold. Release-side mutation (reset hold leaked: mem::forget(system.hold()) with None): portal system_backup_reset_and_restore_round_trip failed (the zip Restore after the Reset got no Settings/answer of its own action within 15 s, portal.rs:6360 whole_settings_answer), file restored byte for byte, test green again
+  implication: the unit test pins the busy side at the fix site, the portal round trip pins the release side (a reset that never stops counting fails it deterministically)
+
+- timestamp: 2026-12-16T02:43:12.091Z
+  checked: gates after the Reset fix: cargo fmt --all -- --check; cargo clippy --workspace --all-targets -j 4 -- -D warnings; cargo test --workspace -j 4 --no-fail-fast (output in the scratchpad ws-test.txt); 5 x portal system_backup_reset_and_restore_round_trip + a_restore_or_a_reset_keeps_the_library_of_the_data_folder; 5 x the new test with system_ops::
+  found: fmt clean; clippy clean; workspace 96 test binaries, 4233 passed, 0 failed, 141 ignored (one more than at 8475c9d6: the new test); portal 2 of 2 passed 5 of 5 runs; unit 10 passed 5 of 5 runs
+  implication: no regression; the reset gap is closed and the CI run on the pushed commits is the remaining check for both fixes
+
+- timestamp: 2026-12-16T02:43:31.631Z
+  checked: commit
+  found: 00a2cfea fix(debug): hold the system worker busy until a reset is applied (apps/sucrose/src/service.rs, apps/sucrose/src/system_ops.rs); not pushed (the orchestrator pushes and watches CI)
+  implication: ready for the CI run on all legs together with 8475c9d6
+
 ## Resolution
 
-root_cause: "system_ops::run() hands a job's answer to the service loop (report) before it lowers working, so the loop can forward the answer and take the Portal's next Restore/Reset/Clear while the finished job still counts (service.rs:3744/3755 answer Busy). theme_ops::run() (working cleared after the job's reports) and store_ops (working cleared after the reports; an install's card leaves installing only after its last report) have the same order for the clear gate (clear_busy)."
-fix: "New apps/sucrose/src/busy.rs: BusyCount (an Arc<AtomicUsize>) and BusyHold (an RAII guard that counts one unanswered job). Each worker takes a job's hold in the locked step that queues it (system) or takes it from its list (theme, store) and sends it with the job's LAST answer; the service loop drops it at the end of the Event::System/Theme/Store arm, after the answer went out and a restore was applied, a clear's wallpapers restarted or an Auto Start ran. busy() = holds alive (theme: or a job waits in the queue; store: or a request waits in a list). Report closures take (event, Option<BusyHold>); intermediate answers carry None. Job functions with several answers return their last one (theme import_files, create_files, publish; store run_install) so run() can attach the hold. Same-order fixes for the per-job flags: theme publishing and running_create, and the store install's InstallMark, are cleared before the last answer (store reporting already was). Reset is not changed (not a worker job; see blind_spots)."
+root_cause: "system_ops::run() hands a job's answer to the service loop (report) before it lowers working, so the loop can forward the answer and take the Portal's next Restore/Reset/Clear while the finished job still counts (service.rs:3744/3755 answer Busy). theme_ops::run() (working cleared after the job's reports) and store_ops (working cleared after the reports; an install's card leaves installing only after its last report) have the same order for the clear gate (clear_busy). Related gap (scope item 2, same design point): ResetSettings sent its self-addressed Event::System(SystemReport::Reset) with no hold, so system.busy() was false while the reset waited in the loop's channel and a Restore, Reset or Clear the loop took in between was not Busy."
+fix: "New apps/sucrose/src/busy.rs: BusyCount (an Arc<AtomicUsize>) and BusyHold (an RAII guard that counts one unanswered job). Each worker takes a job's hold in the locked step that queues it (system) or takes it from its list (theme, store) and sends it with the job's LAST answer; the service loop drops it at the end of the Event::System/Theme/Store arm, after the answer went out and a restore was applied, a clear's wallpapers restarted or an Auto Start ran. busy() = holds alive (theme: or a job waits in the queue; store: or a request waits in a list). Report closures take (event, Option<BusyHold>); intermediate answers carry None. Job functions with several answers return their last one (theme import_files, create_files, publish; store run_install) so run() can attach the hold. Same-order fixes for the per-job flags: theme publishing and running_create, and the store install's InstallMark, are cleared before the last answer (store reporting already was). Reset (scope item 2, maintainer decision 2026-12-16): the ResetSettings arm sends reset_event(&system) = Event::System(SystemReport::Reset, Some(system.hold())) through the new SystemWorker::hold(), so a reset counts as a system job from the request until the System arm has applied it and dropped the hold; a Restore, Reset or Clear handled in between is answered Busy (the accepted SVC-08 meaning)."
 verification:
   guardrail_verdict: accepted
   oracle_type: specified (SVC-08 in docs/FEATURES.md: Busy only while another job runs or waits; a job whose answer the Portal has cannot be the one that runs or waits) plus derived (the loop applies results after the answer, so a request ahead of the answer must stay Busy)
@@ -111,6 +130,7 @@ verification:
     - revert_mutation: "old order restored at the fix sites (answer without hold, clear after report): 6 of 6 busy tests fail; worker-side clear before the answer: both system tests fail; publish flag cleared after the end: the publish test fails"
     - regression_suite: "cargo test --workspace -j 4: 4232 passed, 0 failed, 141 ignored; clippy -D warnings and fmt --check clean; portal system_backup_reset_and_restore_round_trip 10 of 10"
     - boundary_neighbors: "intermediate answers (first card of a batch, import rows, create stages, report Checking/Sending) stay Busy; the last answer ends it; an unhandled last answer stays Busy after the worker thread ended (system, theme, store tests); a sizes answer carries no hold; stop() refusals carry the dropped job's hold"
+    - reset_gap: "new test service::tests::a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it: RED with the old None (busy false while the reset waits), GREEN with the hold; leaked-hold mutant fails portal system_backup_reset_and_restore_round_trip; workspace 4233 passed, 0 failed, 141 ignored; fmt and clippy clean"
     - diff_shape: "not deletion-only; the size comes from the report signature change (event, Option<BusyHold>) rippling through the three workers and their tests"
 files_changed: [apps/sucrose/src/busy.rs, apps/sucrose/src/main.rs, apps/sucrose/src/system_ops.rs, apps/sucrose/src/theme_ops.rs, apps/sucrose/src/store_ops.rs, apps/sucrose/src/service.rs]
-commits: [8475c9d6]
+commits: [8475c9d6, 00a2cfea]
