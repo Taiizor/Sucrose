@@ -190,6 +190,20 @@ pub struct LockConfig {
     pub fit: Fit,
     /// True when the sound is off (the default, Round F confirmation 6).
     pub muted: bool,
+    /// The library folder name of the theme the medium belongs to (data only, never a path; empty when unknown). Written by
+    /// the elevated helper from the pipe header (05-112); the DLL ignores it.
+    pub theme: String,
+    /// The extension of the protected copy without the dot (empty when unknown).
+    pub extension: String,
+    /// The size of the protected copy in bytes (0 when unknown).
+    pub size: u64,
+    /// The SHA-256 of the protected copy in lower-case hex (empty when unknown); the service compares it to decide that an
+    /// Apply changes nothing.
+    pub sha256: String,
+    /// True when the lock screen follows the desktop's wallpaper changes (Sync with Desktop, D-18).
+    pub sync: bool,
+    /// When the helper wrote the file, as `YYYY-MM-DDTHH:MM:SSZ` (UTC); empty when unknown.
+    pub written: String,
 }
 
 impl Default for LockConfig {
@@ -201,6 +215,12 @@ impl Default for LockConfig {
             medium: None,
             fit: Fit::Cover,
             muted: true,
+            theme: String::new(),
+            extension: String::new(),
+            size: 0,
+            sha256: String::new(),
+            sync: false,
+            written: String::new(),
         }
     }
 }
@@ -294,7 +314,16 @@ pub const HEADER_MAGIC: [u8; 4] = *b"SLM1";
 /// The longest JSON text of a medium header.
 pub const MAX_HEADER_BYTES: usize = 512;
 
-/// What precedes the medium bytes on the pipe: the kind, the extension and the size.
+/// The longest theme key a header may carry (the key is data for the config, never a path).
+pub const MAX_THEME_BYTES: usize = 128;
+
+fn default_muted() -> bool {
+    true
+}
+
+/// What precedes the medium bytes on the pipe: the kind, the extension, the size and the digest of the medium, and the
+/// settings the helper writes into `Config.json` (05-112). The fields after `size` were added by 05-112 and default when
+/// missing, so an older reader of a newer frame (and the reverse) still parses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediumHeader {
     /// The kind of the medium.
@@ -303,6 +332,22 @@ pub struct MediumHeader {
     pub extension: String,
     /// The number of medium bytes that follow.
     pub size: u64,
+    /// The SHA-256 of the medium bytes, 64 lower-case hexadecimal characters; the helper computes its own while it receives and
+    /// refuses the medium when the two differ.
+    #[serde(default)]
+    pub sha256: String,
+    /// The library folder name of the theme (at most [`MAX_THEME_BYTES`] bytes, no control character).
+    #[serde(default)]
+    pub theme: String,
+    /// How the medium scales.
+    #[serde(default)]
+    pub fit: Fit,
+    /// True when the sound is off.
+    #[serde(default = "default_muted")]
+    pub muted: bool,
+    /// True when the lock screen follows the desktop's wallpaper changes.
+    #[serde(default)]
+    pub sync: bool,
 }
 
 /// A medium header that cannot be framed or read.
@@ -326,6 +371,12 @@ pub enum FramingError {
     /// The kind does not fit the extension (a gif is the Gif kind, everything else the Video kind).
     #[error("the kind does not fit the extension")]
     KindMismatch,
+    /// The digest is not 64 lower-case hexadecimal characters.
+    #[error("the digest is not a SHA-256 in lower-case hex")]
+    BadDigest,
+    /// The theme key is empty, too long or holds a control character.
+    #[error("the theme key is empty, too long or not plain text")]
+    BadTheme,
     /// The size is above [`MAX_MEDIUM_BYTES`].
     #[error("the medium is larger than the cap")]
     TooLarge,
@@ -340,6 +391,17 @@ fn check_header(header: &MediumHeader) -> Result<(), FramingError> {
     }
     if header.size > MAX_MEDIUM_BYTES {
         return Err(FramingError::TooLarge);
+    }
+    if header.sha256.len() != 64
+        || !header
+            .sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(FramingError::BadDigest);
+    }
+    if header.theme.is_empty() || header.theme.len() > MAX_THEME_BYTES || header.theme.chars().any(char::is_control) {
+        return Err(FramingError::BadTheme);
     }
     Ok(())
 }
@@ -469,6 +531,11 @@ mod tests {
             kind,
             extension: extension.to_owned(),
             size,
+            sha256: "0".repeat(64),
+            theme: "Theme".to_owned(),
+            fit: Fit::Cover,
+            muted: true,
+            sync: false,
         }
     }
 
@@ -516,6 +583,12 @@ mod tests {
             medium: Some("Medium.gif".to_owned()),
             fit: Fit::Fill,
             muted: false,
+            theme: "Theme".to_owned(),
+            extension: "gif".to_owned(),
+            size: 42,
+            sha256: "ab".repeat(32),
+            sync: true,
+            written: "2026-12-16T19:00:00Z".to_owned(),
         };
         let text = serde_json::to_string(&config).expect("json");
         assert_eq!(LockConfig::parse(&text), Ok(config));
@@ -599,6 +672,32 @@ mod tests {
         assert!(
             encode_header(&header("GIF", MediumKind::Gif, 5)).is_ok(),
             "the extension is read in any case"
+        );
+    }
+
+    #[test]
+    fn a_header_needs_a_digest_and_a_plain_theme_key() {
+        let mut bad = header("gif", MediumKind::Gif, 5);
+        bad.sha256 = "AB".repeat(32);
+        assert_eq!(
+            encode_header(&bad),
+            Err(FramingError::BadDigest),
+            "upper case is not the one spelling"
+        );
+        bad.sha256 = String::new();
+        assert_eq!(encode_header(&bad), Err(FramingError::BadDigest));
+        let mut theme = header("gif", MediumKind::Gif, 5);
+        for text in ["", "a\nb", &"x".repeat(MAX_THEME_BYTES + 1)] {
+            theme.theme = text.to_owned();
+            assert_eq!(encode_header(&theme), Err(FramingError::BadTheme), "{text:?}");
+        }
+        theme.theme = "x".repeat(MAX_THEME_BYTES);
+        assert!(encode_header(&theme).is_ok());
+        let old = frame(r#"{"kind":"gif","extension":"gif","size":1}"#);
+        assert_eq!(
+            decode_header(&old),
+            Err(FramingError::BadDigest),
+            "a frame of the first contract has no digest"
         );
     }
 

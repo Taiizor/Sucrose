@@ -382,6 +382,36 @@ pub(crate) fn run_verb(_verb: crate::ElevatedVerb) -> u8 {
     crate::userinit::EXIT_NOT_ELEVATED
 }
 
+/// There is no session id on these OSes.
+pub(crate) fn current_session_id() -> u32 {
+    0
+}
+
+/// The lock screen has no medium pipe on these OSes (the capability says so, never faked).
+pub(crate) fn serve_medium(
+    _server: &crate::lock_screen::MediumServer,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_connected: &mut dyn FnMut(),
+) -> Result<crate::lock_screen::ServeOutcome, crate::PlatformError> {
+    Err(crate::PlatformError::Unsupported("the lock screen"))
+}
+
+/// The lock screen has no medium pipe on these OSes.
+pub(crate) fn receive_medium(
+    _dest: &std::path::Path,
+    _session: u32,
+) -> Result<crate::lock_screen::Received, crate::lock_screen::MediumError> {
+    Err(crate::lock_screen::MediumError::Io(crate::lock_screen::LockError {
+        context: "the lock screen",
+        code: 0,
+    }))
+}
+
+/// No provider is registered on these OSes.
+pub(crate) fn provider_registered() -> bool {
+    false
+}
+
 /// Always fails on this OS: the audio sessions cannot be read.
 pub fn audio_session_levels(_processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
     Err(PlatformError::Unsupported("reading audio session levels"))

@@ -41,6 +41,7 @@ pub mod input;
 pub mod install;
 pub mod layout;
 mod local_time;
+pub mod lock_screen;
 pub mod power_override;
 pub mod userinit;
 
