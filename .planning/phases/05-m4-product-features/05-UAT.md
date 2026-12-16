@@ -1,9 +1,9 @@
 ---
-status: diagnosed
+status: complete
 phase: 05-m4-product-features
-source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md]
+source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md, 05-100-SUMMARY.md, 05-101-SUMMARY.md, 05-102-SUMMARY.md, 05-103-SUMMARY.md, 05-104-SUMMARY.md, 05-105-SUMMARY.md, 05-106-SUMMARY.md, 05-107-SUMMARY.md, 05-108-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-15T21:33:19.251Z
+updated: 2026-12-16T03:34:06.494Z
 ---
 
 ## Current Test
@@ -94,6 +94,34 @@ result: issue
 reported: "Düzeltilsin (Önerilen)" (= fix it): the maintainer's answer to finding 05-99/4 as it was put to them (the tray menu rewritten and an INFO 'tray menu updated' line logged about every 250 ms during the 25 s download, about 100 lines)
 severity: minor
 
+### 15. The compact Update window opens and the update installs (re-run of test 11 on the fixed packages; G-05-11a, G-05-11b)
+expected: In a fresh Windows Sandbox (target/sandbox/round-e/uat-11c.wsb: the payload rebuilt from b6aac288 read-only as C:\Trial, the empty out-uat3 as C:\Out), C:\Trial\steps\7-update-trial.cmd installs 26.11.22.1 silently and serves 26.11.22.2 on 127.0.0.1:8787; the Portal window the start rule opens is drawn; after the maintainer closes it, "Check for Updates" in the tray opens a separate small "Sucrose Update" window (not the Portal) that shows the check, the found 26.11.22.2 and the download; the setup's update page then appears (or, when no adapter can draw, the update installs without it) and Sucrose comes back as 26.11.22.2 (C:\Out\7\done.txt says done). Logs: Service "update check started" kind="manual", then "update window started" pid=..., "update installer started" args=--update and "the setup asked Sucrose to close for its install"; Portal and Setup "... window opened" with adapter and software fields (after a WARN "... trying the next adapter" when an adapter failed).
+result: pass
+evidence: "Maintainer: 'Geçti'. Logs from target/sandbox/round-e/out-uat3 (7/Log, copied by step 7 at its end, and now/Log, copied by hand after test 18; times UTC). Setup: 03:16:00Z silent install (-s) of 26.11.22.1, setup done 03:20:18Z (exit code 0). Service 26.11.22.1 (pid 6740): start rule open_portal=true 03:20:13Z, Portal started 03:20:14Z and disconnected 03:20:56Z (closed by the maintainer); 03:21:05.273Z update check started kind=manual, 03:21:05.276Z update window started pid=6016 (no Portal open), download started 03:21:05.283Z, verified 03:21:09.581Z (result=verified 26.11.22.2), 03:21:15.239Z update installer started args=--update, 03:21:23.247Z 'the setup asked Sucrose to close for its install', then Close Applications and the service exits (the old 'Sucrose closes for it' line is gone). Setup --update window: setup window opened adapter=Intel(R) UHD Graphics software=false at 03:21:17.771Z, 'setup asked Sucrose to close' 03:21:23.247Z, swapped 03:21:33.387Z, setup done version=26.11.22.2 03:21:38.803Z, page=Done. Service 26.11.22.2 (pid 7956) started 03:21:33.611Z; step 7 done.txt 'done'. Portal log: the Update window (pid 6016) logged 'Update window opened adapter=Intel(R) UHD Graphics software=false' at 03:21:08.856Z and the states Checking, Downloading, Verifying, Installing. Every GPUI start of the session (five Portal-process windows, the setup window, two uninstaller windows) took the new fallback: D3D11CreateDevice on the Intel adapter 0 failed with 0x8007000E, the device was created on the NVIDIA adapter, the window could not be created there (WARN '... Creating DirectX resources: ... (0x8007000E); trying the next adapter'), 'next adapter: Intel(R) UHD Graphics (software rasterizer: false)', and the window opened on the Intel adapter. WARP was never needed. Cost in docs/MEASUREMENTS.md (2026-12-16 row)."
+
+### 16. The compact Update window's title bar shows only Minimize and Close (re-run of test 12; G-05-12)
+expected: The "Sucrose Update" window of test 15 shows Minimize and Close and no Maximize button in its title bar, like the legacy Update window; Minimize hides it to the taskbar and a click on its taskbar button brings it back.
+result: pass
+evidence: "Maintainer: 'Geçti' (only Minimize and Close, no Maximize; Minimize and the restore from the taskbar worked) on the Update window of test 15 (pid 6016, opened 03:21:08.856Z)."
+
+### 17. The setup window's title-bar close mark closes the window (05-102..05-104 planner observation)
+expected: After the update ends on the setup's Done page, a click on the close mark (X) in the setup window's title bar closes the window (apps/sucrose-setup/src/ui/mod.rs, a Button inside the drag area of the title bar).
+result: pass
+evidence: "Maintainer: 'Geçti' (one click on the close mark closed the setup window on its Done page; setup page=Done 03:21:38.803Z)."
+
+### 18. The uninstaller window's title-bar close mark closes the window (same observation)
+expected: C:\Trial\steps\8-uninstall-window.cmd opens the uninstaller window; a click on its title-bar close mark (X) on its first page, before anything is removed, closes the window (apps/sucrose-setup/src/ui/uninstall.rs title_bar, through UninstallDialog::may_close).
+result: issue
+reported: "bir kez basınca bir şey olmadı. arka arkaya spam yapınca kapandı" (= one click did nothing; it closed after clicking repeatedly)
+severity: minor
+evidence: "Setup log: two uninstaller starts (03:23:57Z and 03:24:30Z, each 'uninstall relaunched from a temporary copy'), each fell back from the NVIDIA to the Intel adapter like every window of test 15 and reached page=Question (03:24:01Z, 03:24:34Z); no log line records a close click; C:\Out\8 uninstall-exitcode 0, done 03:25:04Z. The setup window's mark (test 17) closed on one click; the uninstaller's mark goes through UninstallDialog::may_close (apps/sucrose-setup/src/ui/uninstall.rs title_bar)."
+
+### 19. The update download does not flood the Service log through the tray menu (re-check of test 14 from the test 15 logs; G-05-14)
+expected: In the Service log of the test 15 run, no INFO "tray menu updated" line appears at about every percent step (or every 250 ms) while the update downloads; only real menu changes log at INFO (a progress-only relabel is DEBUG since 05-100 and does not show without SUCROSE_LOG=debug).
+result: pass
+source: log read
+evidence: "Service log of the test 15 run: the download ran from 03:21:05.283Z to the Verifying stage at 03:21:09.255Z (about 4 s; the Update window logged 17 Downloading states in that time). INFO 'tray menu updated' lines in that span: 03:21:05.279Z (the update module started, the menu changed), 03:21:05.304Z (the Update window registered) and 03:21:09.255Z (the stage went to Verifying): three lines, each a real menu change, none per percent step (the 05-99 code logged one about every 250 ms, which would have been about 16 lines here). The download was shorter than 05-99's 25 s (no 20 MB/s limit hit on the local server), so the run shows the absence of the per-percent lines over 4 s, not over 25 s; the DEBUG relabel line is not visible without SUCROSE_LOG=debug, as the runbook says."
+
 ## Notes
 
 - Maintainer answers to the gap planner's confirmations (2026-12-08): a word longer than a 260 px tooltip line is broken so the whole text stays visible ("Tamamı görünsün"; legacy WrapWithOverflow clipped it); a wrapped tooltip takes the direction of its own text, like the legacy card lines ("Metnin kendi yönü"; LibraryCard.xaml.cs:100-101, StoreCard.xaml.cs:505-506); the properties editor's control labels, which are drawn as plain theme text, go through own_direction in the same fix ("Ekle").
@@ -125,11 +153,23 @@ severity: minor
 
 - Exit-code ruling clarified by the maintainer after the first plan check (2026-12-15, "Kurulduysa 0 (Önerilen)"): the setup exits 1 when nothing was installed (a normal windowed run whose window cannot open; an --update run whose silent fallback also fails); an --update run whose window cannot open but whose silent fallback installs the update exits 0. This replaces the shorter "exit 1 in every mode" wording of the confirmation above.
 
+- Round E gap re-run session (2026-12-16, `/gsd-verify-work 5`): scope chosen by the maintainer, "Kısa UAT (Önerilen)", and "Kaldırıcıyı da dene (Önerilen)": reconcile the four Round E gaps against 05-100..05-108 and re-run tests 11 and 12 in one fresh Windows Sandbox (target/sandbox/round-e/uat-11c.wsb, out-uat3; the runbook of 05-108-SUMMARY) as tests 15 and 16, with the setup and uninstaller title-bar close marks (tests 17 and 18, the maintainer's 2026-12-15 answer "Sandbox tekrarında bak") and the tray log re-check read from the same logs (test 19). Phase verification, code review and phase completion stay with Round F (05-CONTEXT D-01).
+- Reconcile (2026-12-16): G-05-14 resolved by 05-100, G-05-12 by 05-101, G-05-11a by 05-102..05-104 (recorded as 05-104), G-05-11b by 05-105..05-107 (recorded as 05-107); 05-108 rebuilt the trial packages. Every plan has its SUMMARY. A failure in tests 15 to 19 is a new gap with a fresh gap_id.
+- Commit-claim reconciliation (gap round): 05-100..05-108 are all consistent (plan_head_before..plan_head_after equals the claimed commits, after is an ancestor of HEAD; 05-106 and 05-108 claim 0). verify:pre gate api-coverage passed (74 capabilities, 20 opt-out). Automated UI verification: no browser MCP applies to the native GPUI windows; every checkpoint manual.
+- Build under test: the trial packages 26.11.22.1 and 26.11.22.2 built by 05-108 from b6aac288. The commits after it (00a2cfea and the debug docs, the system-ops Busy race fix in busy.rs, service.rs, store_ops.rs, system_ops.rs, theme_ops.rs) do not touch the update, tray or window paths (git diff b6aac288..HEAD has no update, tray, window, installer or setup line in service.rs), so no rebuild was needed.
+
+- Results of the re-run (2026-12-16, Sandbox session 03:15Z to 03:25Z, logs and samples in target/sandbox/round-e/out-uat3): tests 15, 16 and 17 passed (the maintainer's answers), test 19 passed by the log read, test 18 is a new issue (G-05-18). G-05-11a, G-05-11b, G-05-12 and G-05-14 stay resolved: their behaviour was seen working.
+- Maintainer decisions after the re-run (2026-12-16, AskUserQuestion, all recommended except the log notes): G-05-18 "/gsd-quick (Önerilen)" (the maintainer's 2026-12-15 rule for a close mark that does not close): no diagnosis and no gap plan in this session; a /gsd-quick task fixes it before Round F planning, with a short click check afterwards. The Update window finding below "/gsd-debug (Önerilen)". The two log notes "İkisi de /gsd-quick" (the fork line needs a fork change and a push the maintainer approves, D-059, D-067).
+- Machine finding, not a test (for /gsd-debug before Round F planning): the compact Update window's process (sucrose-portal pid 6016) did not end when Sucrose closed for the update. The service logged "the setup asked Sucrose to close for its install", "Close Applications chosen", "the portal disconnected" and "the service exits" at 03:21:23.247Z to 03:21:23.248Z (it sends PortalEvent::Close to the registered Portal, which the Update window answers with cx.quit() in apps/sucrose-portal/src/dialogs/update.rs), yet the process was still sampled at 03:21:33.287Z, and the setup went from "setup asked Sucrose to close" (03:21:23.247Z) to "setup stage=finishing" (03:21:33.385Z) only at the end of STOP_WAIT (10 s, apps/sucrose-setup/src/install.rs), after which it terminates what is left. So an update with the Update window open takes about 10 s longer and the window disappears abruptly; the 05-103 design meant to avoid that wait. Cause not read.
+- Log notes for /gsd-quick (maintainer's choice): (1) at every start whose first adapter refuses the device, the gpui-pre fork writes "Creating a Direct3D device on adapter 0 (Intel(R) UHD Graphics): ... (0x8007000E)" as an ERROR with an empty target, although the walk recovers (a WARN fits); (2) on a fresh install, before a library folder exists, the Portal logs WARN "the library folder cannot be read error=... (os error 3)" and the service WARN "cycling cannot read the library".
+- Seen again and already open: "update check already running manual=true" at 03:22:11Z (the Round E machine finding (a) in STATE.md).
+- Measurement: every GPUI start of the session fell back from the NVIDIA to the Intel adapter, so the D-067 cost row was written as the maintainer decided on 2026-12-15 (docs/MEASUREMENTS.md, the 2026-12-16 row and the "Adapter fallback (D-067)" paragraph): about 3 s more before a window appears, almost all of it the device creation on the NVIDIA adapter. Phase 5 has no VERIFICATION.md yet, so this doc edit stales no report.
+
 ## Summary
 
-total: 14
-passed: 9
-issues: 5
+total: 19
+passed: 13
+issues: 6
 pending: 0
 skipped: 0
 blocked: 0
@@ -207,7 +247,9 @@ blocked: 0
 
 - gap_id: G-05-14
   truth: "While an update downloads, the tray's progress item follows the percent without the service writing an INFO 'tray menu updated' line at every percent step (05-99 S7: about every 250 ms, about 100 lines in a 25 s download)"
-  status: failed
+  status: resolved
+  resolved_by: 05-100-PLAN.md
+  resolved_at: 2026-12-16
   reason: "User reported: Düzeltilsin (Önerilen) (= fix it), answering finding 05-99/4: the tray menu was rewritten and an INFO 'tray menu updated' line logged about every 250 ms during the 25 s update download"
   severity: minor
   test: 14
@@ -227,7 +269,9 @@ blocked: 0
 
 - gap_id: G-05-11a
   truth: "When the update installer cannot show its window or ends early, Sucrose does not stay closed: the installed Sucrose comes back (or the installer takes its silent path), as in the legacy app, where the installer itself stopped the old Sucrose only once it ran"
-  status: failed
+  status: resolved
+  resolved_by: 05-104-PLAN.md
+  resolved_at: 2026-12-16
   reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi. güncellemeleri denetle dediğimde sucrose kapandı (= neither the Portal nor the Update window opened; when I chose Check for Updates, Sucrose closed). Log: the service exits right after 'update installer started args=--update'; the setup logs 'cannot open the setup window error=Creating DirectX renderer' and ends; no sucrose process afterwards. Maintainer decision on this finding: 'Düzeltilsin (Önerilen)' (= fix it)."
   severity: major
   test: 11
@@ -253,7 +297,9 @@ blocked: 0
 
 - gap_id: G-05-11b
   truth: "When the hardware DirectX renderer cannot be created on one adapter, the Portal, the compact Update window and the setup window still open (next adapter, finally Windows' software rasterizer WARP), as the legacy WPF windows fell back to software rendering; the log names the inner cause, not only 'Creating DirectX renderer'"
-  status: failed
+  status: resolved
+  resolved_by: 05-107-PLAN.md
+  resolved_at: 2026-12-16
   reason: "User reported: ne yükleme sonrası portal açıldı ne de update penceresi (= neither the Portal nor the Update window opened), in two fresh Windows Sandbox sessions: every GPUI start got 0x8007000E on the Intel adapter, created a Direct3D 11.1 device on the NVIDIA adapter and then failed with 'Creating DirectX renderer'. Maintainer decision on this finding: 'Yedek çizim + log (Önerilen)' (= fallback rendering plus the inner cause in the log; needs a change in the gpui-pre fork, D-059)."
   severity: major
   test: 11
@@ -276,7 +322,9 @@ blocked: 0
 
 - gap_id: G-05-12
   truth: "The separate 'Sucrose Update' window shows only Minimize and Close in its title bar, like the legacy Update window (TitleBar ShowMaximize=False, ShowMinimize=True, ResizeMode=NoResize); there is no Maximize button"
-  status: failed
+  status: resolved
+  resolved_by: 05-101-PLAN.md
+  resolved_at: 2026-12-16
   reason: "User reported: Eskisi gibi yap (Önerilen) (= make it like the legacy window), deciding on the code reading of 05-81's finding after the window could not be drawn in two Sandbox sessions"
   severity: cosmetic
   test: 12
@@ -291,3 +339,12 @@ blocked: 0
   missing:
     - "The compact Update window draws only Minimize and Close (no Maximize), its Minimize works (is_minimizable true) and it stays not resizable, as the legacy window; a GPUI test checks the bar's buttons"
   debug_session: ""
+
+- gap_id: G-05-18
+  truth: "A single click on the uninstaller window's title-bar close mark (X) closes the window, as one click on the setup window's mark does"
+  status: failed
+  reason: "User reported: bir kez basınca bir şey olmadı. arka arkaya spam yapınca kapandı (= one click did nothing; it closed after clicking repeatedly)"
+  severity: minor
+  test: 18
+  artifacts: []
+  missing: []
