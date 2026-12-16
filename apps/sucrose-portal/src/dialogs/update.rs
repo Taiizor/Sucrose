@@ -749,8 +749,9 @@ pub fn run_window(
                 dialog
             });
             cx.spawn(async move |cx| match opened.await {
-                Ok((_, dialog)) => {
+                Ok((handle, dialog)) => {
                     cx.update(|cx| {
+                        crate::log_adapter(handle, "Update window opened", cx);
                         if !no_focus {
                             cx.activate(true);
                         }
@@ -763,7 +764,7 @@ pub fn run_window(
                     }
                 }
                 Err(error) => {
-                    tracing::error!(%error, "cannot open the Update window");
+                    tracing::error!(error = %crate::error_chain(&error), "cannot open the Update window");
                     cx.update(|cx| cx.quit());
                 }
             })

@@ -115,6 +115,26 @@ impl Args {
 /// The exit code for a command line that cannot be understood (the same as the service's).
 const EXIT_USAGE: u8 = 64;
 
+/// An error with every context it carries, outermost first (`outer: middle: inner`). Display alone prints only the outermost context,
+/// so a renderer failure logged as `Creating DirectX renderer` lost its failing step and HRESULT (G-05-11b); the alternate form
+/// prints the whole chain.
+pub(crate) fn error_chain(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
+/// The adapter a window draws with: the device name and whether it is a software rasterizer. `None` where the platform gives no specs.
+fn adapter_of(handle: AnyWindowHandle, cx: &mut App) -> Option<(String, bool)> {
+    let specs = handle.update(cx, |_, window, _| window.gpu_specs()).ok().flatten()?;
+    Some((specs.device_name, specs.is_software_emulated))
+}
+
+/// Logs once, when a window has opened, the adapter it draws with (G-05-11b: the cost of a window that opens after a failed adapter).
+pub(crate) fn log_adapter(handle: AnyWindowHandle, message: &'static str, cx: &mut App) {
+    if let Some((adapter, software)) = adapter_of(handle, cx) {
+        tracing::info!(adapter = %adapter, software, "{message}");
+    }
+}
+
 /// The settings of the Welcome among the events that were ready before the window opened.
 fn early_settings(early: &[ipc::LinkEvent]) -> Option<&PortalSettings> {
     early.iter().find_map(|event| match event {
@@ -230,8 +250,9 @@ fn main() -> anyhow::Result<ExitCode> {
             });
             // The window opens asynchronously in gpui-pre 0.3.16 (D-056): the task resolves once it is open.
             cx.spawn(async move |cx| match opened.await {
-                Ok(_) => {
+                Ok((handle, _)) => {
                     cx.update(|cx| {
+                        log_adapter(handle, "Portal window opened", cx);
                         if !no_focus && !hidden {
                             cx.activate(true);
                         }
@@ -241,7 +262,7 @@ fn main() -> anyhow::Result<ExitCode> {
                     });
                 }
                 Err(error) => {
-                    tracing::error!(%error, "cannot open the Portal window");
+                    tracing::error!(error = %error_chain(&error), "cannot open the Portal window");
                     cx.update(|cx| cx.quit());
                 }
             })
@@ -254,11 +275,25 @@ fn main() -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     // Not `use super::*`: the crate root glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
-    use super::{Args, parse_args};
+    use super::{Args, error_chain, parse_args};
     use sucrose_ipc::portal::PortalPage;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn error_chain_names_every_context() {
+        let error = anyhow::anyhow!("not enough memory (0x8007000E)")
+            .context("Creating DirectX resources")
+            .context("Creating DirectX renderer");
+        let text = error_chain(&error);
+        let outer = text.find("Creating DirectX renderer").expect("the outermost context");
+        let middle = text.find("Creating DirectX resources").expect("the middle context");
+        let inner = text
+            .find("not enough memory (0x8007000E)")
+            .expect("the cause with its HRESULT");
+        assert!(outer < middle && middle < inner, "outermost first: {text}");
     }
 
     #[test]
