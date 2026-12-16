@@ -384,6 +384,72 @@ mod tests {
             .map(str::to_owned)
     }
 
+    /// What `the_gpui_pre_d3d11_adapter_fallback_patch_is_in_use` checks, on the texts of a `Cargo.lock` and a root `Cargo.toml`:
+    /// the `gpui-pre-d3d11` patch line names a git source and a rev, `gpui-pre-d3d11` in the lock comes from exactly that source and
+    /// rev (so not from the registry) and from the same source and rev as `gpui-pre` and `gpui-pre-windows` (one repository, D-067:
+    /// the patched gpui-pre-windows calls the adapter walk of the patched gpui-pre-d3d11, so the three move together).
+    fn adapter_fallback_patch_problem(lock: &str, manifest: &str) -> Option<String> {
+        let Some((url, rev)) = patch_line(manifest, "gpui-pre-d3d11") else {
+            return Some("the root Cargo.toml has no [patch.crates-io] line for gpui-pre-d3d11".to_owned());
+        };
+        let wanted = format!("git+{url}?rev={rev}#{rev}");
+        let d3d11 = lock_source(lock, "gpui-pre-d3d11");
+        if d3d11.as_deref() != Some(wanted.as_str()) {
+            return Some(format!(
+                "Cargo.lock has gpui-pre-d3d11 from {d3d11:?}, the patch line names {wanted}"
+            ));
+        }
+        for sibling in ["gpui-pre", "gpui-pre-windows"] {
+            let source = lock_source(lock, sibling);
+            if source != d3d11 {
+                return Some(format!(
+                    "Cargo.lock has {sibling} from {source:?} and gpui-pre-d3d11 from {d3d11:?}: one repository and rev are expected"
+                ));
+            }
+        }
+        None
+    }
+
+    /// The workspace patches gpui-pre-d3d11 to the git source its patch line names, in the repository of gpui-pre and
+    /// gpui-pre-windows: without it a window whose renderer cannot be built on the first adapter that makes a device does not open
+    /// instead of trying the next adapter and WARP (D-067).
+    #[test]
+    fn the_gpui_pre_d3d11_adapter_fallback_patch_is_in_use() {
+        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+        let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
+        assert_eq!(adapter_fallback_patch_problem(lock, manifest), None);
+    }
+
+    /// The check itself: it fails on a lock that takes gpui-pre-d3d11 from the registry, on one whose three crates come from
+    /// different revs, and on a manifest without the patch line.
+    #[test]
+    fn the_adapter_fallback_patch_check_fails_on_an_unpatched_or_split_lock() {
+        let url = "https://github.com/Taiizor/gpui-pre";
+        let rev = "72cf839c0cf7c71a12e766e862d237bf43e3c50f";
+        let other = "6043e558bf40a26a649dec0adf37d0b49cb55186";
+        let manifest = format!(
+            "[patch.crates-io]\ncef = {{ git = \"https://example.com/cef\", rev = \"1\" }}\n# note\ngpui-pre-d3d11 = {{ git = \"{url}\", rev = \"{rev}\" }}\n"
+        );
+        let git = |rev: &str| format!("git+{url}?rev={rev}#{rev}");
+        let lock = |base: &str, windows: &str, d3d11: &str| {
+            format!(
+                "[[package]]\nname = \"gpui-pre\"\nversion = \"0.3.16\"\nsource = \"{base}\"\n\n[[package]]\nname = \"gpui-pre-windows\"\nversion = \"0.3.16\"\nsource = \"{windows}\"\n\n[[package]]\nname = \"gpui-pre-d3d11\"\nversion = \"0.3.16\"\nsource = \"{d3d11}\"\n"
+            )
+        };
+        let ok = lock(&git(rev), &git(rev), &git(rev));
+        assert_eq!(adapter_fallback_patch_problem(&ok, &manifest), None);
+        let registry = "registry+https://github.com/rust-lang/crates.io-index";
+        // gpui-pre-d3d11 from the registry, or from another rev than its patch line.
+        assert!(adapter_fallback_patch_problem(&lock(&git(rev), &git(rev), registry), &manifest).is_some());
+        assert!(adapter_fallback_patch_problem(&lock(&git(other), &git(other), &git(other)), &manifest).is_some());
+        // One of the other two crates left on another rev.
+        assert!(adapter_fallback_patch_problem(&lock(&git(other), &git(rev), &git(rev)), &manifest).is_some());
+        assert!(adapter_fallback_patch_problem(&lock(&git(rev), &git(other), &git(rev)), &manifest).is_some());
+        // No patch line.
+        assert!(adapter_fallback_patch_problem(&ok, "[patch.crates-io]\n").is_some());
+        assert!(adapter_fallback_patch_problem(&ok, "").is_some());
+    }
+
     /// The workspace patches gpui-pre-windows to the git source its patch line names, in the repository of gpui-pre: without it a
     /// link dragged from a browser is refused by the published crate and the library never sees it (D-061).
     #[test]

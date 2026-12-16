@@ -3085,7 +3085,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=6043e558bf40a26a649dec0adf37d0b49cb55186#6043e558bf40a26a649dec0adf37d0b49cb55186"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3206,8 +3206,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-d3d11"
 version = "0.3.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12b6dcd2d72f51b62968b5824ffd44bc14ad6de8ee5c4dcf24e35f2d8c72942c"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
 dependencies = [
  "anyhow",
  "etagere",
@@ -3555,7 +3554,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=6043e558bf40a26a649dec0adf37d0b49cb55186#6043e558bf40a26a649dec0adf37d0b49cb55186"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
