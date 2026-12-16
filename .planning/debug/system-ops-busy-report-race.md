@@ -1,0 +1,116 @@
+---
+status: awaiting_human_verify
+trigger: "system_backup_reset_and_restore_round_trip CI'da Busy veriyor (system_ops worker report-before-decrement)"
+created: 2026-12-16T02:04:01.103Z
+updated: 2026-12-16T02:31:54.687Z
+---
+
+## Current Focus
+
+hypothesis: CONFIRMED and fixed (commit 8475c9d6): the three workers sent a job's last answer before clearing the busy state the loop's gates read; the busy state now ends where the loop has handled that answer (BusyHold carried by the answer).
+test: CI on the pushed commit (all legs, especially check (windows-11-arm, aarch64) and check (windows-latest, i686), where the race showed)
+expecting: every leg green, system_backup_reset_and_restore_round_trip ok; a Failed(Busy) at portal.rs:6476 again would mean a second cause outside the workers' order
+next_action: orchestrator pushes develop-rust and watches CI; on green, a continuation archives this session to resolved/ and appends the knowledge-base entry
+bug_class: Concurrency (order violation)
+open_items:
+  - "ResetSettings (service.rs:3758) is not a worker job: system.busy() stays false while its self-sent Event::System(Reset) waits in the loop's channel, so a Restore, Reset or Clear handled in between is not Busy. Same design point (b), pre-existing, different from this bug; not changed. With BusyHold it would be one line (send Some(system hold) with the Reset), if the maintainer wants it."
+  - "Search posts have no answer: their hold ends when the post ends (unchanged semantics)."
+
+## Symptoms
+
+expected: After a system job's answer reaches the Portal, the next Restore, Reset or Clear request is not answered Busy (SVC-08 Busy means another job still runs or waits). apps/sucrose/tests/portal.rs system_backup_reset_and_restore_round_trip passes every time.
+actual: On CI the test fails at apps/sucrose/tests/portal.rs:6476: the RestoreSettings(ClassicFolder("Setting")) request sent right after the refused RestoreSettings(Zip(missing.zip)) answer gets Failed(Busy) instead of Failed(Other).
+errors: "thread 'system_backup_reset_and_restore_round_trip' panicked at apps\\sucrose\\tests\\portal.rs:6476:5: assertion `left == right` failed / left: Failed(Busy) / right: Failed(Other)"
+reproduction: CI only, intermittent. Run 49685164846 (2b4f95a2, job 153044478127, check (windows-11-arm, aarch64)) and run 49691574244 (b6aac288, job 153066348638, check (windows-latest, i686)); one Windows leg each, the other legs green. Full job logs via gh api repos/Taiizor/Sucrose/actions/jobs/<job-id>/logs.
+started: First seen on 2026-12-16 (runs for 2b4f95a2 and b6aac288); the runs before were green. The code is from 05-67/05-68 (commits 869a099c, 8bd1b12e), so the race is pre-existing and only became visible on these runs.
+
+## Eliminated
+
+## Evidence
+
+- timestamp: 2026-12-16T02:04:01.103Z
+  checked: CI job logs 153044478127 and 153066348638 (fetched by the orchestrator)
+  found: both fail only system_backup_reset_and_restore_round_trip in the sucrose portal test binary (57 passed, 1 failed, 44 ignored), same assertion at portal.rs:6476, left Failed(Busy), right Failed(Other)
+  implication: one deterministic assertion point with a timing-dependent outcome; consistent with a race between the answer and the busy counter
+
+- timestamp: 2026-12-16T02:04:01.103Z
+  checked: apps/sucrose/src/system_ops.rs run() (lines 542-577) and the service loop's RestoreSettings/ResetSettings arms (service.rs:3741-3760)
+  found: run() calls report(answer) and only afterwards takes the lock again to lower working; the service loop answers Busy when system.busy() (working > 0) before it even builds the restore job (the ClassicFolder("Setting") job would be refused as Other by submit)
+  implication: the window between report and decrement is exactly the window in which the test's next request sees Busy
+
+- timestamp: 2026-12-16T02:04:01.103Z
+  checked: sibling workers apps/sucrose/src/theme_ops.rs run() (working = false at :603, after the job's reports) and apps/sucrose/src/store_ops.rs run() (working = false at :780, after report(PortalEvent::StoreCard ...))
+  found: the same order (answer first, busy flag cleared afterwards); clean::gate / clear_busy (service.rs:1201) reads both flags for Clear Cache
+  implication: candidates for the same class of bug; the maintainer asked to examine all three in this session
+
+- timestamp: 2026-12-16T02:11:10.214Z
+  checked: how each worker's answer reaches the Portal (service.rs:2770-2795 report closures; loop arms Event::Store :4090-4116, Event::System :4117-4153, Event::Theme :4328-4356)
+  found: all three workers send every answer through notifier -> Event::{System,Theme,Store} -> the main loop, which calls portals.send; no worker writes to the Portal itself
+  implication: the answer is delivered on the loop; the loop is single-threaded, so a busy state that ends when the loop has handled the answer cannot be seen by any later Portal request
+
+- timestamp: 2026-12-16T02:11:10.214Z
+  checked: what the loop does with a final answer besides forwarding it
+  found: system Restore(Ok) is applied on the loop (service.rs:4151-4260) and a Clear Cache / Clear Library answer runs end_clear, which restarts the wallpapers before the answer goes out (:4121-4141, :1000-1031); theme CreateProgress(Done) runs create_auto_start -> handle_use (:4331-4342, :8431); store StoreInstall Done runs store_auto_start -> handle_use (:4091-4101, :8388)
+  implication: a worker that cleared its busy state before sending the answer would let a request already waiting in the loop's channel ahead of that answer start a second job while the first one's result is still unapplied (design point b); clearing in the worker before the send is not enough
+
+- timestamp: 2026-12-16T02:11:10.214Z
+  checked: theme_ops.rs run() and busy(); store_ops.rs run(), start_install, InstallMark and busy()
+  found: theme busy() = working || queue (:449-452), working = false after the job's reports (:603); publishing = None (:585) and running_create = None (:600) also after the last report. store busy() ORs working, the lists and installing (:499-510); working = false after the reports (:780); an install's card leaves installing only when InstallMark drops at the install thread's end, after run_install's final report (:813-815, :871). store Report already clears reporting before its last answer (:744-746, "the next report is accepted before the dialog hears how this one ended")
+  implication: theme and store have the same order (answer first, busy state cleared afterwards); the store's reporting flag shows the intended order already used once in the code base
+
+- timestamp: 2026-12-16T02:11:10.214Z
+  checked: ResetSettings (service.rs:3754-3759)
+  found: a reset is not a worker job: the loop sends Event::System(SystemReport::Reset) to itself and system.busy() stays false while that event waits in the channel
+  implication: a Restore, Reset or Clear handled between the Reset request and its own event is not answered Busy though the reset is still unapplied; same design point (b), pre-existing, not the CI failure
+
+- timestamp: 2026-12-16T02:14:52.611Z
+  checked: temporary RED unit tests red_busy_system / red_busy_theme / red_busy_store (cargo test -p sucrose --bin sucrose red_busy, 6 runs), whose report closure plays the service loop and reads the worker's busy() the moment it gets the job's last answer (SystemReport::Answer, ThemeDeleted, StorePreview)
+  found: 3 failed on every run, each with left [true] right [false]: busy() is true while the answer is already with the loop (the worker thread is still inside report(), its clearing step has not run). The tests were removed again (git checkout of the three files)
+  implication: hypothesis confirmed for all three workers, deterministically: any Portal request the loop handles after forwarding that answer and before the worker thread runs its clearing step is refused Busy (system: Restore/Reset at service.rs:3744/3755 and the clears; theme/store: the clears through clear_busy). This is exactly the CI failure for the system worker (refused restore answer, then the next restore answered Busy)
+
+- timestamp: 2026-12-16T02:26:50.314Z
+  checked: fix applied (apps/sucrose/src/busy.rs new; system_ops.rs, theme_ops.rs, store_ops.rs, service.rs, main.rs) and the new tests, cargo test -p sucrose --bin sucrose -- system_ops:: theme_ops:: store_ops:: busy::
+  found: 114 passed, 0 failed; the 8 new tests pass (busy: 1, system: 2, theme: 3, store: 2); cargo clippy -p sucrose --all-targets -D warnings clean
+  implication: the hold-carrying design compiles and the existing worker tests stay green
+
+- timestamp: 2026-12-16T02:26:50.314Z
+  checked: mutation runs at the fix sites (guardrail signal "bug returns on revert"): A = old order restored (answer sent with no hold, busy state cleared after report) in system run(), theme Delete and store Preview; B = theme publishing cleared after the end is sent; C = system hold dropped in the worker before the answer (the clear-before-report design)
+  found: A killed 6 of 6 busy tests (system 2, theme 2, store 2); B killed theme_ops_a_publish_is_taken_again_once_its_end_is_sent; C killed both system tests (a_job_is_busy_until_the_main_loop_has_handled_its_answer fails: busy false after the worker ended with the answer unhandled). Files restored byte for byte afterwards
+  implication: the tests pin both sides of the chosen end point: (a) not Busy once the answer is handled, (b) still Busy until then; a worker-side clear in either order is caught
+
+- timestamp: 2026-12-16T02:26:50.314Z
+  checked: store_ops test store_ops_install_a_failed_install_can_be_asked_for_again (old code)
+  found: it clicks the same card again right after the first Failed answer; in the old code the card left installing only when InstallMark dropped after that answer, so the second click could be ignored as "already queued" (same race, latent flake). The fix drops the mark before the last answer
+  implication: one more symptom of the same order, now covered by the store test's no_install check
+
+- timestamp: 2026-12-16T02:31:54.687Z
+  checked: gates after the fix: cargo fmt --all -- --check; cargo clippy --workspace --all-targets -j 4 -- -D warnings; cargo test --workspace -j 4 --no-fail-fast; 10 x cargo test -p sucrose --test portal system_backup_reset_and_restore_round_trip; 10 x the system_ops/theme_ops/store_ops/busy unit tests
+  found: fmt clean; clippy clean; workspace 96 test binaries, 4232 passed, 0 failed, 141 ignored (system_backup_reset_and_restore_round_trip ok); portal round trip 10 of 10 ok; worker modules 114 passed 10 of 10 runs
+  implication: no regression; the CI-only race cannot be forced on this machine through the portal test, the deterministic unit tests carry the proof and CI on the pushed commit is the remaining check
+
+- timestamp: 2026-12-16T02:31:54.687Z
+  checked: docs (FEATURES.md SVC-08 rows at :161 and :213, ARCHITECTURE.md, DECISIONS.md)
+  found: they say Busy "during a library move or while another system job runs" and a clear is Busy "while the store worker, the theme worker, the library maintenance, another system job or a library move holds work"; nothing describes when a job stops counting
+  implication: a pure race fix; no doc change needed
+
+- timestamp: 2026-12-16T02:31:54.687Z
+  checked: commit
+  found: 8475c9d6 fix(debug): end a worker's Busy where the service delivers the job's last answer (6 files: busy.rs new, main.rs, service.rs, system_ops.rs, theme_ops.rs, store_ops.rs); not pushed (the orchestrator pushes and watches CI)
+  implication: ready for the CI run on all legs
+
+## Resolution
+
+root_cause: "system_ops::run() hands a job's answer to the service loop (report) before it lowers working, so the loop can forward the answer and take the Portal's next Restore/Reset/Clear while the finished job still counts (service.rs:3744/3755 answer Busy). theme_ops::run() (working cleared after the job's reports) and store_ops (working cleared after the reports; an install's card leaves installing only after its last report) have the same order for the clear gate (clear_busy)."
+fix: "New apps/sucrose/src/busy.rs: BusyCount (an Arc<AtomicUsize>) and BusyHold (an RAII guard that counts one unanswered job). Each worker takes a job's hold in the locked step that queues it (system) or takes it from its list (theme, store) and sends it with the job's LAST answer; the service loop drops it at the end of the Event::System/Theme/Store arm, after the answer went out and a restore was applied, a clear's wallpapers restarted or an Auto Start ran. busy() = holds alive (theme: or a job waits in the queue; store: or a request waits in a list). Report closures take (event, Option<BusyHold>); intermediate answers carry None. Job functions with several answers return their last one (theme import_files, create_files, publish; store run_install) so run() can attach the hold. Same-order fixes for the per-job flags: theme publishing and running_create, and the store install's InstallMark, are cleared before the last answer (store reporting already was). Reset is not changed (not a worker job; see blind_spots)."
+verification:
+  guardrail_verdict: accepted
+  oracle_type: specified (SVC-08 in docs/FEATURES.md: Busy only while another job runs or waits; a job whose answer the Portal has cannot be the one that runs or waits) plus derived (the loop applies results after the answer, so a request ahead of the answer must stay Busy)
+  signals:
+    - reproduction_before: "temporary RED tests red_busy_system/theme/store on the original code: busy() true at the moment the loop gets the last answer, 3 of 3 failed in 6 of 6 runs"
+    - reproduction_after: "new tests a_portal_that_has_the_answer_is_not_told_busy_for_that_job (system, replays the CI sequence), theme_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it, store_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it pass 10 of 10 runs"
+    - revert_mutation: "old order restored at the fix sites (answer without hold, clear after report): 6 of 6 busy tests fail; worker-side clear before the answer: both system tests fail; publish flag cleared after the end: the publish test fails"
+    - regression_suite: "cargo test --workspace -j 4: 4232 passed, 0 failed, 141 ignored; clippy -D warnings and fmt --check clean; portal system_backup_reset_and_restore_round_trip 10 of 10"
+    - boundary_neighbors: "intermediate answers (first card of a batch, import rows, create stages, report Checking/Sending) stay Busy; the last answer ends it; an unhandled last answer stays Busy after the worker thread ended (system, theme, store tests); a sizes answer carries no hold; stop() refusals carry the dropped job's hold"
+    - diff_shape: "not deletion-only; the size comes from the report signature change (event, Option<BusyHold>) rippling through the three workers and their tests"
+files_changed: [apps/sucrose/src/busy.rs, apps/sucrose/src/main.rs, apps/sucrose/src/system_ops.rs, apps/sucrose/src/theme_ops.rs, apps/sucrose/src/store_ops.rs, apps/sucrose/src/service.rs]
+commits: [8475c9d6]
