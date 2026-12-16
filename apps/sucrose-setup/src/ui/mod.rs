@@ -612,6 +612,30 @@ pub(crate) trait StartText: Styled + Sized {
 
 impl<T: Styled> StartText for T {}
 
+/// The title-bar close mark of the setup and uninstaller windows: the ghost close button, with the left press stopped on the element
+/// around it. On Windows the bar's drag area answers `HTCAPTION` over its children, so the press arrives as a caption press and
+/// gpui-pre-windows hands it to `DefWindowProc`, whose move handling swallows the release; the button alone only prevents the default,
+/// so one click was lost (G-05-18). The caller's `on_click` decides whether the window closes (`may_close`).
+pub(crate) fn title_close_mark(
+    selector: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .debug_selector(|| selector.to_string())
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(
+            Button::new(selector)
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::WindowClose))
+                .on_click(on_click),
+        )
+}
+
 /// A horizontal row whose first child sits on the start edge: left to right in LTR, reversed in RTL (D-23).
 pub(crate) fn row(rtl: bool) -> Div {
     let row = h_flex();
@@ -954,20 +978,14 @@ impl SetupWindow {
                     .text_xs()
                     .child(self.texts.tr("Setup.WindowTitle")),
             );
-        let close = div()
-            .debug_selector(|| "setup-title-close".to_string())
-            .flex_none()
-            .child(
-                Button::new("setup-title-close")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::WindowClose))
-                    .on_click(cx.listener(|this, _, window, _| {
-                        if this.may_close() {
-                            window.remove_window();
-                        }
-                    })),
-            );
+        let close = title_close_mark(
+            "setup-title-close",
+            cx.listener(|this, _, window, _| {
+                if this.may_close() {
+                    window.remove_window();
+                }
+            }),
+        );
         bar.child(row(rtl).w_full().items_center().child(title).child(close))
     }
 }
@@ -1955,7 +1973,10 @@ pub(crate) mod tests {
 
     use std::cell::RefCell;
 
-    use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+        TestAppContext, VisualTestContext, px, size,
+    };
     use sucrose_core::language::Language;
 
     /// What the window asked its surroundings to do.
@@ -2412,6 +2433,66 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Presses the left button at `at` and returns what GPUI's dispatch answered, the value gpui-pre-windows reads before it hands a
+    /// non-client press to `DefWindowProc`; the release follows with `release_left`.
+    pub(crate) fn press_left(window: &mut VisualTestContext, at: Point<Pixels>) -> (bool, bool) {
+        let result = window.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            )
+        });
+        (result.propagate, result.default_prevented)
+    }
+
+    /// Releases the left button at `at`.
+    pub(crate) fn release_left(window: &mut VisualTestContext, at: Point<Pixels>) {
+        window.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            )
+        });
+        window.run_until_parked();
+    }
+
+    /// G-05-18: on Windows a press on a title-bar child arrives as a caption press, and gpui-pre-windows hands it to `DefWindowProc`,
+    /// whose move loop swallows the release, unless a listener stopped it. The test platform has no move loop, so the test checks the
+    /// dispatch result that gpui-pre-windows reads, then that the release closes the window.
+    #[gpui_kit::test]
+    fn setup_title_close_mark_closes_on_one_click(cx: &mut TestAppContext) {
+        let host = Arc::new(answered(Installed::None));
+        let (entity, window, _calls) = drawn("EN", &host, false, true, cx);
+        assert!(
+            entity.read_with(window, |setup, _| setup.may_close()),
+            "the page lets the window close"
+        );
+        let windows = window.cx.windows().len();
+        let at = window
+            .debug_bounds("setup-title-close")
+            .expect("the close mark")
+            .center();
+        let (propagate, prevented) = press_left(window, at);
+        assert!(
+            !propagate,
+            "the press on the close mark is stopped (G-05-18): otherwise Windows starts a caption move that swallows the release"
+        );
+        assert!(prevented, "the press on the close mark prevents the default");
+        release_left(window, at);
+        assert_eq!(window.cx.windows().len(), windows - 1, "one click closes the window");
     }
 
     #[gpui_kit::test]

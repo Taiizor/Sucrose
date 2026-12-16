@@ -8,9 +8,8 @@
 
 use std::{fmt, sync::Arc};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar,
+    ActiveTheme as _, Sizable as _, StyledExt as _, TitleBar,
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -290,20 +289,14 @@ impl UninstallDialog {
                     .text_xs()
                     .child(self.texts.tr("Undo.QuestionTitle")),
             );
-        let close = div()
-            .debug_selector(|| "uninstall-title-close".to_string())
-            .flex_none()
-            .child(
-                Button::new("uninstall-title-close")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::WindowClose))
-                    .on_click(cx.listener(|this, _, window, _| {
-                        if this.may_close() {
-                            window.remove_window();
-                        }
-                    })),
-            );
+        let close = super::title_close_mark(
+            "uninstall-title-close",
+            cx.listener(|this, _, window, _| {
+                if this.may_close() {
+                    window.remove_window();
+                }
+            }),
+        );
         bar.child(row(rtl).w_full().items_center().child(title).child(close))
     }
 
@@ -674,6 +667,7 @@ mod tests {
     use sucrose_core::language::Language;
 
     use super::{UninstallDialog, UninstallHost, UninstallPage, UninstallState, entry_names, height_of};
+    use crate::ui::tests::{press_left, release_left};
     use crate::{
         i18n::Texts,
         ui::Actions,
@@ -844,6 +838,59 @@ mod tests {
             assert!(window.debug_bounds(selector).is_none(), "{selector} is not offered");
         }
         assert!(none.calls().is_empty());
+    }
+
+    /// G-05-18: on Windows a press on a title-bar child arrives as a caption press, and gpui-pre-windows hands it to `DefWindowProc`,
+    /// whose move loop swallows the release, unless a listener stopped it. The test platform has no move loop, so the test checks the
+    /// dispatch result that gpui-pre-windows reads, then that the release closes the window (and not while the removal runs).
+    #[gpui_kit::test]
+    fn uninstall_title_close_mark_closes_on_one_click(cx: &mut TestAppContext) {
+        let host = FakeHost::new(true, vec![UninstallOutcome::Removed]);
+        let (entity, window, _calls) = drawn("EN", &host, false, cx);
+        assert_eq!(
+            state_of(&entity, window),
+            UninstallState::Question { permission_note: false }
+        );
+        let windows = window.cx.windows().len();
+        let at = window
+            .debug_bounds("uninstall-title-close")
+            .expect("the close mark")
+            .center();
+        let (propagate, prevented) = press_left(window, at);
+        assert!(
+            !propagate,
+            "the press on the close mark is stopped (G-05-18): otherwise Windows starts a caption move that swallows the release"
+        );
+        assert!(prevented, "the press on the close mark prevents the default");
+        release_left(window, at);
+        assert_eq!(window.cx.windows().len(), windows - 1, "one click closes the window");
+        assert!(host.calls().is_empty(), "nothing is removed by closing the question");
+
+        // While the removal runs the press is still stopped and the window stays open.
+        let host = FakeHost::new(true, vec![UninstallOutcome::Removed]);
+        let (entity, window, _calls) = drawn("EN", &host, false, cx);
+        entity.update(window, |dialog, cx| dialog.choose(Choice::KeepSettings, cx));
+        settle(window);
+        assert_eq!(
+            state_of(&entity, window),
+            UninstallState::Removing(Choice::KeepSettings)
+        );
+        let windows = window.cx.windows().len();
+        let at = window
+            .debug_bounds("uninstall-title-close")
+            .expect("the close mark")
+            .center();
+        let (propagate, _) = press_left(window, at);
+        assert!(
+            !propagate,
+            "the press on the close mark is stopped (G-05-18), also while the removal runs"
+        );
+        release_left(window, at);
+        assert_eq!(window.cx.windows().len(), windows, "no close while removing");
+        assert_eq!(
+            state_of(&entity, window),
+            UninstallState::Removing(Choice::KeepSettings)
+        );
     }
 
     #[gpui_kit::test]
