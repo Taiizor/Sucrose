@@ -6,8 +6,8 @@
 //! `--crash` is what a crashed Portal starts (alone, or with `--no-focus` for automated checks): the same executable as the separate
 //! process of the crash dialog (SVC-05, D-31). It takes the crash details on its stdin, has no service link and installs no panic hook.
 //!
-//! `UpdateWindow` opens only the Update window (SVC-03): it connects to the service for the update state, asks for a check unless one runs,
-//! and ends when the window closes (alone, or with `--no-focus` for automated checks).
+//! `UpdateWindow` opens only the Update window (SVC-03): it connects to the service for the update state, asks for a check unless one runs or the
+//! service started it for its own check, and ends when the window closes (alone, or with `--no-focus` for automated checks).
 //!
 //! `--editor-only` is what the service passes when the tray's Customize Wallpaper starts the Portal: on an OS that can open
 //! a window hidden the main window stays hidden and only the properties editor shows (TRAY-02).

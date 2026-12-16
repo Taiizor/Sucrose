@@ -792,6 +792,8 @@ impl PortalApp {
         if let LinkEvent::Event(event) = event {
             match event {
                 PortalEvent::Welcome { settings, runtime } => {
+                    // The follow-up after this Welcome brings the current update state; one of an earlier connection is not it.
+                    update::forget_state(cx);
                     self.load_pages(settings, runtime, true, window, cx);
                     // The measurement-only switch: the editor opens once, after the first Welcome, without focus when
                     // this window has none.
@@ -996,9 +998,13 @@ impl PortalApp {
                 PortalEvent::Refused { reason } => tracing::warn!(%reason, "the service refused this Portal"),
                 PortalEvent::Focus { page } => {
                     if page == Some(sucrose_ipc::portal::PortalPage::Update) {
-                        // A launcher (the tray, or a second `UpdateWindow`) asked for the update: the dialog opens over what is shown
-                        // and a check starts, as About's Check for Updates does.
-                        self.link.send(PortalRequest::CheckForUpdates);
+                        // The service sends the state of a check it started (the tray's Check for Updates, an automatic check that
+                        // shows the window) right before this Focus, so the dialog shows that check and asks for nothing. A launcher's
+                        // Focus with no running check known (an `UpdateWindow` started while this Portal is open) asks, as About's
+                        // Check for Updates does: one action, one request (261216-mot).
+                        if !update::service_check_runs(cx) {
+                            self.link.send(PortalRequest::CheckForUpdates);
+                        }
                         update::open_modal(self.link.clone(), window, cx);
                     } else if let Some(page) = page {
                         self.set_mode(Mode::from_page(page), window, cx);
@@ -1358,7 +1364,7 @@ mod tests {
     };
     use sucrose_ipc::portal::{
         DisplayView, EngineReportView, FallbackView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState,
-        RuntimeState, SettingChange,
+        RuntimeState, SettingChange, UpdateStage, UpdateView,
     };
     use sucrose_platform::PlatformError;
 
@@ -2366,6 +2372,113 @@ mod tests {
         );
         assert!(!app.read_with(window, |app, _| app.tray_hint_shown));
         std::fs::remove_dir_all(library).ok();
+    }
+
+    fn update_view(stage: UpdateStage) -> LinkEvent {
+        LinkEvent::Event(PortalEvent::UpdateState(UpdateView {
+            stage,
+            version: None,
+            done: 0,
+            total: 0,
+            failure: None,
+            manual: true,
+        }))
+    }
+
+    fn update_focus() -> LinkEvent {
+        LinkEvent::Event(PortalEvent::Focus {
+            page: Some(PortalPage::Update),
+        })
+    }
+
+    /// How many checks the Portal asked for so far.
+    fn checks_asked(requests: &crossbeam_channel::Receiver<PortalRequest>) -> usize {
+        requests
+            .try_iter()
+            .filter(|request| matches!(request, PortalRequest::CheckForUpdates))
+            .count()
+    }
+
+    /// The tray's Check for Updates with the Portal open: the service started the check and sends its state before the Focus, so the
+    /// dialog shows it and nothing is asked again (the "update check already running" line of 05-98, 05-99 and the 2026-12-16 re-run).
+    #[gpui_kit::test]
+    fn update_focus_for_the_services_own_check_asks_for_none(cx: &mut TestAppContext) {
+        let (_app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let _ = checks_asked(&requests);
+
+        events
+            .try_send(update_view(UpdateStage::Checking))
+            .expect("the channel takes the event");
+        events.try_send(update_focus()).expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "the Update dialog is open"
+        );
+        assert_eq!(
+            checks_asked(&requests),
+            0,
+            "the service's own check is shown, not asked for again"
+        );
+        events
+            .try_send(update_view(UpdateStage::UpToDate))
+            .expect("the channel takes the event");
+        window.run_until_parked();
+        assert_eq!(checks_asked(&requests), 0);
+    }
+
+    /// An `UpdateWindow` started while this Portal is open hands its Focus over and no check of the service runs: the Portal asks.
+    #[gpui_kit::test]
+    fn update_focus_from_a_launcher_asks_for_one_check(cx: &mut TestAppContext) {
+        let (_app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let _ = checks_asked(&requests);
+
+        events.try_send(update_focus()).expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "the Update dialog is open"
+        );
+        assert_eq!(checks_asked(&requests), 1);
+    }
+
+    /// A finished check is over: a Focus after it is a new ask.
+    #[gpui_kit::test]
+    fn update_focus_after_a_finished_check_asks_for_one(cx: &mut TestAppContext) {
+        let (_app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let _ = checks_asked(&requests);
+
+        events
+            .try_send(update_view(UpdateStage::UpToDate))
+            .expect("the channel takes the event");
+        events.try_send(update_focus()).expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert_eq!(checks_asked(&requests), 1);
+    }
+
+    /// A running state kept from an earlier service connection is not the current one.
+    #[gpui_kit::test]
+    fn update_focus_after_a_new_welcome_asks_for_one(cx: &mut TestAppContext) {
+        let (_app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let _ = checks_asked(&requests);
+
+        events
+            .try_send(update_view(UpdateStage::Downloading))
+            .expect("the channel takes the event");
+        events
+            .try_send(welcome("", Vec::new()))
+            .expect("the channel takes the event");
+        events.try_send(update_focus()).expect("the channel takes the event");
+        window.run_until_parked();
+
+        assert_eq!(checks_asked(&requests), 1);
     }
 
     /// A Portal that was not started hidden never has the unseen state, and its editor closing keeps the Portal.
