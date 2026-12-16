@@ -151,6 +151,18 @@ impl TestService {
         panic!("the service did not store DiscordConnect=false in time");
     }
 
+    /// Starts the service on the classic settings of `legacy_root` as [`write_migrated_settings`] writes them. A test passes a
+    /// fake classic folder; [`TestService::start_migrated`] passes the C# folder of this machine.
+    pub fn start_migrated_from(name: &str, legacy_root: &Path, overrides: &Value) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
+        }
+        fs::create_dir_all(&dir).expect("the scratch folder can be created");
+        write_migrated_settings(&dir, legacy_root, overrides);
+        Self::spawn_on(dir, None)
+    }
+
     /// The process id of the service, the root of the process tree a measurement reads (its renderers and their web
     /// engine processes).
     pub fn pid(&self) -> u32 {
@@ -307,6 +319,34 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).expect("the fixture file can be copied");
         }
     }
+}
+
+/// Writes the classic settings of `legacy_root` as the service's own first start would migrate them into the data folder
+/// `dir` (`migrate` plus `keep_legacy_library`), with the update check, the data question (answered, statistics and
+/// reports off) and Discord off, so a scratch service never checks for updates, posts anything or looks for the maintainer's
+/// Discord by itself (SVC-03, SVC-02, D-42). An override may turn a key back on, only on purpose.
+///
+/// The file is written before the start because the service decides the update check and the telemetry module from the
+/// settings it opens at start, before any client connects. The service then logs `outcome=Loaded`, not `Migrated`, so a
+/// test about the migration itself cannot use it (the unit tests of the service and of privacy cover that). It reads
+/// `legacy_root` and never writes there.
+pub fn write_migrated_settings(dir: &Path, legacy_root: &Path, overrides: &Value) {
+    let mut migrated = sucrose_config::migrate::migrate(&legacy_root.join("Setting"), legacy_root);
+    sucrose_config::migrate::keep_legacy_library(&mut migrated, legacy_root, dir);
+    let bytes = migrated.to_bytes().expect("the migrated settings encode");
+    let base: Value = serde_json::from_slice(&bytes).expect("the encoded settings are JSON");
+    let quiet = json!({
+        "General": { "ConsentAnswered": true, "TelemetryData": false, "ExceptionData": false },
+        "Hook": { "DiscordConnect": false },
+        "Update": { "Auto": false },
+    });
+    let settings = merged(merged(base, &quiet), overrides);
+    fs::create_dir_all(dir.join("Setting")).expect("the scratch settings folder can be created");
+    fs::write(
+        dir.join("Setting").join("Sucrose.json"),
+        serde_json::to_vec_pretty(&settings).expect("the settings encode"),
+    )
+    .expect("the scratch settings can be written");
 }
 
 /// `base` with every section of `overrides` merged in key by key.

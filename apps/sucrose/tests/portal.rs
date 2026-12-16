@@ -6585,6 +6585,73 @@ fn the_test_harness_turns_discord_off() {
     assert!(!log.contains("discord connected"), "no Discord pipe was used: {log}");
 }
 
+/// A fake classic folder (the C# data folder layout) for one test: every switch the harness must turn off is on, nothing is
+/// selected and the tray icon is hidden, so no wallpaper plays and no icon shows. It lives in the OS temp folder, unique per
+/// process, outside the repository.
+fn fake_classic_folder(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("sucrose-harness-{name}-{}", std::process::id()));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).expect("the fake classic folder of an earlier run can be removed");
+    }
+    std::fs::create_dir_all(root.join("Library")).expect("the fake classic library can be created");
+    let setting = root.join("Setting");
+    std::fs::create_dir_all(&setting).expect("the fake classic settings folder can be created");
+    for (file, body) in [
+        (
+            "General.json",
+            r#"{"Properties": {"TelemetryData": true, "ExceptionData": true, "AppVisible": false}}"#,
+        ),
+        ("Hook.json", r#"{"Properties": {"DiscordConnect": true}}"#),
+        ("Update.json", r#"{"Properties": {"Auto": true}}"#),
+        ("Portal.json", r#"{"Properties": {"LibraryPagination": 12}}"#),
+    ] {
+        std::fs::write(setting.join(file), body).expect("the fake classic setting file can be written");
+    }
+    root
+}
+
+/// The harness writes the quiet keys over migrated classic settings before the start, so the service starts no update check,
+/// no telemetry and no Discord. Proven on a fake classic folder with every switch on, because `start_migrated` itself reads the
+/// maintainer's settings and plays a real wallpaper.
+#[test]
+fn a_migrated_start_starts_no_update_check_telemetry_or_discord() {
+    if !service_runs("a_migrated_start_starts_no_update_check_telemetry_or_discord") {
+        return;
+    }
+    let classic = fake_classic_folder("quiet-start");
+    let service = TestService::start_migrated_from("harness-migrated-quiet", &classic, &json!({}));
+
+    let log = common::wait_for_service_log(&service, "module off name=\"discord\"", 20);
+    assert!(
+        log.contains("outcome=Loaded"),
+        "the service read the harness file: {log}"
+    );
+    assert!(
+        !log.contains("outcome=Migrated"),
+        "the service did not migrate by itself: {log}"
+    );
+    assert!(log.contains("module off name=\"update\""), "no update module: {log}");
+    assert!(
+        log.contains("module off name=\"telemetry\""),
+        "no telemetry module: {log}"
+    );
+    assert!(
+        !log.contains("update automatic check"),
+        "no automatic update check: {log}"
+    );
+    assert!(
+        !log.contains("module started name=\"telemetry\""),
+        "telemetry did not start: {log}"
+    );
+    assert!(!log.contains("discord connected"), "no Discord pipe was used: {log}");
+    let settings = service.settings_file();
+    assert_eq!(settings["Update"]["Auto"], json!(false));
+    assert_eq!(settings["General"]["ConsentAnswered"], json!(true));
+
+    drop(service);
+    let _ = std::fs::remove_dir_all(&classic);
+}
+
 /// The way `TestService::start_migrated` turns Discord off before the module's first try: over IPC, as a Portal would. It is
 /// proven on a harness service (Discord already off), because `start_migrated` itself plays a real wallpaper.
 #[test]
