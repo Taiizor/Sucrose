@@ -936,6 +936,9 @@ const EARLY_PASSWORD: &str = "Sucrose-F1!";
 /// The user the password is set for.
 const EARLY_USER: &str = "WDAGUtilityAccount";
 
+/// The class id of the production credential provider (the same text as `sucrose_core::lock_screen`'s CLSID).
+const EARLY_CLSID: &str = "{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}";
+
 /// The lock, the way the S1 run did it (05-ROUND-F-S1-RECORD.md).
 const LOCK_LINE: &str = "rundll32.exe user32.dll,LockWorkStation";
 
@@ -1013,7 +1016,10 @@ fn early_prep() -> Script {
     s.line(format!(
         r#"net user {EARLY_USER} {EARLY_PASSWORD} > "C:\Out\1\net-user.txt" 2>&1"#
     ));
-    s.line("if errorlevel 1 goto :needadmin");
+    // A double-clicked step is not elevated (the Sandbox user's token is filtered), and net user needs it: ask once, inside the
+    // Sandbox, through the same UAC prompt the lock steps raise (05-114).
+    s.line("if errorlevel 1 goto :elevate");
+    s.line(":passwordset");
     s.line("echo.");
     s.line(format!(
         "echo The password of this Sandbox user ({EARLY_USER}) is now: {EARLY_PASSWORD}"
@@ -1032,8 +1038,15 @@ fn early_prep() -> Script {
     );
     s.line("pause");
     s.line("exit /b 1");
+    s.line(":elevate");
+    s.line("echo Windows asks for permission once, to set the password of this Sandbox user: choose Yes.");
+    s.line(ps(&format!(
+        "$p=Start-Process -FilePath 'cmd.exe' -Verb RunAs -Wait -PassThru -ArgumentList '/c','net user {EARLY_USER} {EARLY_PASSWORD} > C:\\Out\\1\\net-user.txt 2>&1'; exit $p.ExitCode"
+    )));
+    s.line("if errorlevel 1 goto :needadmin");
+    s.line("goto :passwordset");
     s.line(":needadmin");
-    s.line("echo The password could not be set. Close this window and run this step again as administrator (right-click, Run as administrator).");
+    s.line("echo The password could not be set (see C:\\Out\\1\\net-user.txt). Close this window and run this step again, and choose Yes when Windows asks for permission.");
     s.line("pause");
     s.line("exit /b 1");
     s.line(":finish");
@@ -1059,7 +1072,14 @@ fn early_lock(n: u32, title: &str, verb: &LockVerb) -> Script {
     let mut s = early_header(n, title);
     s.line(r#"if not exist "C:\Out\1\done.txt" goto :needprep"#);
     // A run again starts from no marker of an earlier try.
-    for marker in ["lock-failed.txt", "unlock-failed.txt", "folder-absent.txt"] {
+    for marker in [
+        "lock-failed.txt",
+        "unlock-failed.txt",
+        "folder-absent.txt",
+        "provider-class-present.txt",
+        "provider-list-present.txt",
+        "provider-checked.txt",
+    ] {
         s.line(format!(r#"del "C:\Out\{n}\{marker}" 2>nul"#));
     }
     match verb {
@@ -1114,6 +1134,24 @@ fn early_lock(n: u32, title: &str, verb: &LockVerb) -> Script {
     s.line(format!(
         r#"if not exist "{EARLY_FOLDER}" >"C:\Out\{n}\folder-absent.txt" echo no install folder"#
     ));
+    // Whether the two provider keys are still there after this lock (05-114 C-d reads these for the Off step).
+    for (key, marker) in [
+        (
+            format!(r"HKLM\SOFTWARE\Classes\CLSID\{EARLY_CLSID}"),
+            "provider-class-present.txt",
+        ),
+        (
+            format!(
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EARLY_CLSID}"
+            ),
+            "provider-list-present.txt",
+        ),
+    ] {
+        s.line(format!(
+            r#"reg query "{key}" /reg:64 >nul 2>&1 && >"C:\Out\{n}\{marker}" echo present"#
+        ));
+    }
+    s.line(format!(r#">"C:\Out\{n}\provider-checked.txt" echo checked"#));
     for file in [r"Logs\LockScreen.log", "Status.json", "Config.json"] {
         s.line(format!(
             r#"if exist "{EARLY_FOLDER}\{file}" copy /y "{EARLY_FOLDER}\{file}" "C:\Out\{n}\" >nul"#
@@ -2134,6 +2172,62 @@ mod tests {
                 assert!(!code.contains('"') && !code.contains('%'), "{file}: {line}");
                 assert_eq!(code.matches('\'').count() % 2, 0, "{file}: unbalanced quotes in {line}");
             }
+        }
+    }
+
+    #[test]
+    fn the_round_f_early_prep_elevates_itself_and_every_lock_step_records_the_provider_keys() {
+        let scratch = TargetScratch::new("elevate");
+        let root = early_trial(&scratch);
+        // Step 1 works for a plain double-click: net user first, then once through a UAC prompt, and only then the refusal.
+        let prep = early_text(&root, "1-prep.cmd");
+        let first = early_line(
+            &prep,
+            r#"net user WDAGUtilityAccount Sucrose-F1! > "C:\Out\1\net-user.txt" 2>&1"#,
+        );
+        assert_eq!(prep.lines().nth(first + 1), Some("if errorlevel 1 goto :elevate"));
+        let elevate = early_line(&prep, ":elevate");
+        let asked = early_line(&prep, "-Verb RunAs -Wait -PassThru");
+        assert!(elevate < asked && asked < early_line(&prep, ":needadmin"), "{prep}");
+        let ask = prep.lines().nth(asked).expect("the prompt line");
+        assert!(
+            ask.contains("net user WDAGUtilityAccount Sucrose-F1! > C:\\Out\\1\\net-user.txt 2>&1")
+                && ask.ends_with("exit $p.ExitCode\""),
+            "{ask}"
+        );
+        assert_eq!(prep.lines().nth(asked + 1), Some("if errorlevel 1 goto :needadmin"));
+        assert_eq!(prep.lines().nth(asked + 2), Some("goto :passwordset"));
+        assert!(early_line(&prep, ":passwordset") < early_line(&prep, "The password of this Sandbox user"));
+        assert!(
+            !prep.contains("Run as administrator"),
+            "no manual elevation is asked for"
+        );
+        // Every lock step records, after its lock, whether each provider key is still there and that it looked.
+        for n in 2..=5 {
+            let text = early_text(&root, EARLY_STEP_FILES[n - 1]);
+            let lock = early_line(&text, "LockWorkStation");
+            for (key, marker) in [
+                (
+                    r"HKLM\SOFTWARE\Classes\CLSID\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}",
+                    "provider-class-present.txt",
+                ),
+                (
+                    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}",
+                    "provider-list-present.txt",
+                ),
+            ] {
+                let expected = format!(r#"reg query "{key}" /reg:64 >nul 2>&1 && >"C:\Out\{n}\{marker}" echo present"#);
+                let line = early_line(&text, "reg query");
+                let line = text.lines().skip(line).position(|l| l == expected).map(|at| at + line);
+                let line = line.unwrap_or_else(|| panic!("step {n} holds {expected}"));
+                assert!(line > lock, "step {n}: the keys are read after the lock");
+                assert!(
+                    text.lines().any(|l| l == format!(r#"del "C:\Out\{n}\{marker}" 2>nul"#)),
+                    "step {n}: an old marker is removed first"
+                );
+            }
+            let checked = format!(r#">"C:\Out\{n}\provider-checked.txt" echo checked"#);
+            assert!(early_line(&text, &checked) > lock, "step {n}");
         }
     }
 
