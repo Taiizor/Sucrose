@@ -588,11 +588,14 @@ impl Session {
         }
     }
 
-    /// How the session ended, once it did.
+    /// How the session ended, once it did. The images going away is the quiet end at once ([`Phase::Lost`], also while the
+    /// window is hidden after it): at the unlock LogonUI ends its process a moment later, before the window goes or
+    /// [`LOST_END_MS`] runs out, so the status says it when the log does. Images found again withdraw it.
     #[must_use]
     pub fn end_kind(&self) -> Option<EndKind> {
         match self.phase {
-            Phase::Ended(_) => Some(EndKind::Quiet),
+            Phase::Ended(_) | Phase::Lost { .. } => Some(EndKind::Quiet),
+            Phase::Suspended { .. } if matches!(self.resume_to, Phase::Lost { .. }) => Some(EndKind::Quiet),
             Phase::Stopped(_) => Some(EndKind::FailSafe),
             _ => None,
         }
@@ -1390,6 +1393,38 @@ mod tests {
             Action::ImagesAway(E_POINTER)
         );
         assert_eq!(session.take_strike_change(), Some(0));
+    }
+
+    #[test]
+    fn the_images_going_away_is_the_end_in_the_status_at_once_and_found_again_withdraws_it() {
+        // 05-114 E2: the log had the images-went-away line and LogonUI ended the process before anything else ran, while
+        // the status still said end: null. The end is in the status as soon as the line is in the log.
+        let mut session = Session::new();
+        assert_eq!(session.guard(0), GuardDecision::Start { strikes: 1 });
+        assert_eq!(session.observe(WindowState::Visible, 0), Action::Continue);
+        assert_eq!(session.tick(scanned(2), 0), Action::Continue);
+        assert_eq!(session.tick(TickOutcome::FrameShown, 33), Action::Continue);
+        assert_eq!(session.end_kind(), None, "playing");
+        assert_eq!(
+            session.tick(TickOutcome::Error(E_POINTER), 66),
+            Action::ImagesAway(E_POINTER)
+        );
+        assert!(!session.is_finished(), "still watching the window");
+        assert_eq!(session.end_kind(), Some(EndKind::Quiet));
+        assert_eq!(session.observe(WindowState::Hidden, 100), Action::SkipXaml);
+        assert_eq!(
+            session.end_kind(),
+            Some(EndKind::Quiet),
+            "a hide after the images went away keeps the end"
+        );
+        assert_eq!(session.observe(WindowState::Visible, 200), Action::Continue);
+        assert_eq!(session.end_kind(), Some(EndKind::Quiet));
+        assert_eq!(session.tick(scanned(2), 200), Action::Continue);
+        assert_eq!(session.phase(), Phase::Showing);
+        assert_eq!(session.end_kind(), None, "found again: the lock goes on");
+        // A hide while playing is not an end.
+        assert_eq!(session.observe(WindowState::Hidden, 300), Action::SkipXaml);
+        assert_eq!(session.end_kind(), None);
     }
 
     #[test]
