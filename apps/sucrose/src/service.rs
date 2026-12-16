@@ -2893,12 +2893,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let power_override = PowerOverrideWorker::new(Arc::new(sucrose_platform::run_elevated));
     // The lock screen's Apply (DESK-10): the one place that hands the OS's elevation call, the medium pipe server and the installed-state
     // reader to the worker. Its thread exists only while an Apply runs, and an Apply is made only by the Portal's request below.
-    let lock_screen = LockScreenWorker::new(lock_screen::Deps::product({
-        let notifier = notifier.clone();
-        Arc::new(move |event| {
-            notifier.send(Event::LockScreen(event));
-        })
-    }));
+    let lock_screen = LockScreenWorker::new(lock_screen::Deps::product(
+        {
+            let notifier = notifier.clone();
+            Arc::new(move |event| {
+                notifier.send(Event::LockScreen(event));
+            })
+        },
+        data_root.clone(),
+    ));
     // The update module exists only while a check runs (D-008): nothing is created until the Portal asks for one.
     let mut updates = UpdateModule::new();
     // The latest update state, sent to a Portal that registers while a check or an update runs.

@@ -33,15 +33,20 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::portal::{
-    LiveSupportView, LockApplyOutcome, LockFitView, LockProgressView, LockScreenChoice, LockScreenView, PortalEvent,
+    LiveSupportView, LockApplyOutcome, LockFitView, LockModeView, LockProgressView, LockScreenChoice, LockScreenView,
+    PortalEvent,
 };
 use sucrose_platform::{
     ELEVATE_EXE, ElevateError, ElevatedVerb, PlatformError,
+    lock_picture::{CurrentPicture, PictureSource},
     lock_screen::{InstalledState, MediumServer, ServeOutcome},
 };
 use sucrose_update::package::sha256_of;
 
-use crate::os_wallpaper::single_name;
+use crate::{
+    lock_picture::{PictureFiles, PictureState, previous_extension, render_still},
+    os_wallpaper::{single_name, thumbnail_file, wallpaper_file},
+};
 
 /// Where the worker's events go (the service sends them to the Portal on its main loop).
 pub type Sink = Arc<dyn Fn(PortalEvent) + Send + Sync>;
@@ -57,6 +62,52 @@ pub type Serve =
 /// The reader of the installed state.
 pub type Installed = Arc<dyn Fn() -> InstalledState + Send + Sync>;
 
+/// The size in pixels of the primary monitor (the canvas of a still picture), or `None` when the OS reports no monitor.
+pub type Screen = Arc<dyn Fn() -> Option<(u32, u32)> + Send + Sync>;
+
+/// The calls that read and set the account's lock screen picture (the still-image fallback, D-16). The service's `run` is the one
+/// place that passes the real ones ([`Deps::product`]); every test passes an in-memory fake, so no test reads or sets the
+/// person's real picture.
+pub trait PictureOs: Send + Sync {
+    /// The picture on the lock screen now; `Ok(None)` when neither reader of the OS gave one.
+    ///
+    /// # Errors
+    /// When the OS call could not be made.
+    fn read_current(&self) -> Result<Option<CurrentPicture>, PlatformError>;
+
+    /// Sets the lock screen picture to the file `path`.
+    ///
+    /// # Errors
+    /// When the OS refused the file or the call.
+    fn set_picture(&self, path: &Path) -> Result<(), PlatformError>;
+}
+
+/// The real picture calls of the OS.
+struct SystemPicture;
+
+impl PictureOs for SystemPicture {
+    fn read_current(&self) -> Result<Option<CurrentPicture>, PlatformError> {
+        sucrose_platform::lock_picture::read_current()
+    }
+
+    fn set_picture(&self, path: &Path) -> Result<(), PlatformError> {
+        sucrose_platform::lock_picture::set_picture(path)
+    }
+}
+
+/// The size of the primary monitor (the first one when none is marked primary).
+fn primary_screen() -> Option<(u32, u32)> {
+    let monitors = sucrose_platform::current().monitors();
+    let monitor = monitors
+        .iter()
+        .find(|monitor| monitor.primary)
+        .or_else(|| monitors.first())?;
+    Some((
+        u32::try_from(monitor.rect.width()).ok()?,
+        u32::try_from(monitor.rect.height()).ok()?,
+    ))
+}
+
 /// What the machine says about live playback, read once.
 #[derive(Debug, Clone, Copy)]
 pub struct Machine {
@@ -66,6 +117,8 @@ pub struct Machine {
     pub build: u32,
     /// This Windows update build revision.
     pub ubr: u32,
+    /// `Capabilities::lock_screen_picture`.
+    pub picture: bool,
 }
 
 /// Everything the worker calls out to.
@@ -80,14 +133,21 @@ pub struct Deps {
     pub sink: Sink,
     /// The elevated helper (the client the server accepts); the App's DLL is the one beside it.
     pub helper: PathBuf,
-    /// What the machine says about live playback.
+    /// What the machine says about live playback and the still picture.
     pub machine: Machine,
+    /// The account's lock screen picture calls.
+    pub pictures: Arc<dyn PictureOs>,
+    /// The primary monitor's size.
+    pub screen: Screen,
+    /// The data folder, where the picture mode keeps its files; `None` when the OS reports none (no still picture then).
+    pub data: Option<PathBuf>,
 }
 
 impl Deps {
-    /// The real calls: the OS's elevation prompt, the named-pipe server and the read-only installed state.
+    /// The real calls: the OS's elevation prompt, the named-pipe server, the read-only installed state and the lock screen picture
+    /// of the account. `data` is the data folder.
     #[must_use]
-    pub fn product(sink: Sink) -> Self {
+    pub fn product(sink: Sink, data: Option<PathBuf>) -> Self {
         let helper = std::env::current_exe()
             .map(|running| running.with_file_name(ELEVATE_EXE))
             .unwrap_or_else(|_| PathBuf::from(ELEVATE_EXE));
@@ -103,9 +163,38 @@ impl Deps {
                 live: sucrose_platform::current().capabilities().lock_screen_live,
                 build,
                 ubr,
+                picture: sucrose_platform::current().capabilities().lock_screen_picture,
             },
+            pictures: Arc::new(SystemPicture),
+            screen: Arc::new(primary_screen),
+            data,
         }
     }
+
+    /// The picture mode's files, when there is a data folder.
+    fn files(&self) -> Option<PictureFiles> {
+        self.data.as_deref().map(PictureFiles::new)
+    }
+
+    /// The view the Portal shows now (reads the installed state and the picture mode's files; nothing is changed).
+    fn view(&self, busy: bool) -> LockScreenView {
+        let snapshot = self
+            .files()
+            .map_or_else(PictureSnapshot::default, |files| PictureSnapshot {
+                state: files.state(),
+                previous_kept: files.previous().is_some(),
+            });
+        view_of(&(self.installed)(), &self.machine, busy, &snapshot)
+    }
+}
+
+/// What the picture mode's files say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PictureSnapshot {
+    /// The still picture that is set, if any.
+    pub state: Option<PictureState>,
+    /// Whether the person's own picture is held.
+    pub previous_kept: bool,
 }
 
 /// The folder key, the file and the kind of the medium an Apply plays.
@@ -253,6 +342,9 @@ pub enum ApplyPlan {
     Remove,
     /// `lock-apply` with this medium: one prompt.
     Apply(MediumHeader),
+    /// The still-image fallback: the theme's thumbnail drawn with the Fit and set as the account's lock screen picture (no
+    /// prompt of its own).
+    Picture,
 }
 
 impl ApplyPlan {
@@ -261,6 +353,7 @@ impl ApplyPlan {
             Self::Nothing => "nothing",
             Self::Remove => "remove",
             Self::Apply(..) => "apply",
+            Self::Picture => "picture",
         }
     }
 }
@@ -311,26 +404,51 @@ pub fn apply_plan(want: Want<'_>, installed: &InstalledState, app_dll_sha256: Op
     }
 }
 
-/// The view the Portal shows for `installed` on `machine`; `busy` is whether an Apply runs.
+/// What the machine offers on this build: live playback where the DLL can play (or has not been checked), the still picture where it
+/// cannot (live playback is not possible on this build or at all, and the OS has a lock screen picture), nothing where neither is
+/// there. Both capabilities false is `Unsupported`, never faked (D-002).
 #[must_use]
-pub fn view_of(installed: &InstalledState, machine: &Machine, busy: bool) -> LockScreenView {
+pub fn support_of(installed: &InstalledState, machine: &Machine) -> LiveSupportView {
+    match (
+        live_support(machine.live, installed.status.as_ref(), machine.build, machine.ubr),
+        machine.picture,
+    ) {
+        (LiveSupport::Supported, _) => LiveSupportView::Supported,
+        (LiveSupport::NotChecked, _) => LiveSupportView::NotChecked,
+        (LiveSupport::StillImageOnly | LiveSupport::Unsupported, true) => LiveSupportView::StillImageOnly,
+        (LiveSupport::StillImageOnly | LiveSupport::Unsupported, false) => LiveSupportView::Unsupported,
+    }
+}
+
+/// The view the Portal shows for `installed` on `machine` with the picture mode's files `picture`; `busy` is whether an Apply runs.
+/// The mode is Live while the provider is registered and enabled, else Picture while a still picture is set, else Off.
+#[must_use]
+pub fn view_of(installed: &InstalledState, machine: &Machine, busy: bool, picture: &PictureSnapshot) -> LockScreenView {
     let config = installed.config.as_ref();
-    let live = match live_support(machine.live, installed.status.as_ref(), machine.build, machine.ubr) {
-        LiveSupport::Unsupported => LiveSupportView::Unsupported,
-        LiveSupport::Supported => LiveSupportView::Supported,
-        LiveSupport::StillImageOnly => LiveSupportView::StillImageOnly,
-        LiveSupport::NotChecked => LiveSupportView::NotChecked,
+    let live_on = installed.registered && config.is_some_and(|config| config.enabled);
+    let (mode, state) = match (&picture.state, live_on) {
+        (_, true) => (LockModeView::Live, None),
+        (Some(state), false) => (LockModeView::Picture, Some(state)),
+        (None, false) => (LockModeView::Off, None),
     };
     LockScreenView {
-        enabled: installed.registered && config.is_some_and(|config| config.enabled),
-        theme: config.map(|config| config.theme.clone()).unwrap_or_default(),
-        fit: config.map_or(LockFitView::Cover, |config| fit_view(config.fit)),
-        mute: config.is_none_or(|config| config.muted),
-        sync: config.is_some_and(|config| config.sync),
+        enabled: mode != LockModeView::Off,
+        theme: state
+            .map(|state| state.theme.clone())
+            .or_else(|| config.map(|config| config.theme.clone()))
+            .unwrap_or_default(),
+        fit: state.map_or_else(
+            || config.map_or(LockFitView::Cover, |config| fit_view(config.fit)),
+            |state| state.fit,
+        ),
+        mute: state.is_some() || config.is_none_or(|config| config.muted),
+        sync: state.map_or_else(|| config.is_some_and(|config| config.sync), |state| state.sync),
         applying: busy,
-        live,
+        live: support_of(installed, machine),
         build: machine.build,
         ubr: machine.ubr,
+        mode,
+        previous_picture_kept: picture.previous_kept,
     }
 }
 
@@ -370,11 +488,7 @@ impl LockScreenWorker {
     /// The state the Portal shows now (reads the installed state; nothing is changed).
     #[must_use]
     pub fn view(&self) -> LockScreenView {
-        view_of(
-            &(self.deps.installed)(),
-            &self.deps.machine,
-            self.busy.load(Ordering::Acquire),
-        )
+        self.deps.view(self.busy.load(Ordering::Acquire))
     }
 
     /// Applies `choice` on a thread of its own and reports through the sink: `Waiting`, `Applying`, the outcome and a fresh view.
@@ -412,47 +526,50 @@ impl LockScreenWorker {
 fn finish(deps: &Deps, busy: &AtomicBool, outcome: LockApplyOutcome) {
     busy.store(false, Ordering::Release);
     (deps.sink)(PortalEvent::LockScreenApplied(outcome));
-    (deps.sink)(PortalEvent::LockScreen(view_of(
-        &(deps.installed)(),
-        &deps.machine,
-        false,
-    )));
+    (deps.sink)(PortalEvent::LockScreen(deps.view(false)));
+}
+
+/// The log line that ends an Apply (05-122 cuts the measurement by it).
+fn end(outcome: LockApplyOutcome, started: Instant) -> LockApplyOutcome {
+    tracing::info!(
+        "lock screen apply outcome={} ms={}",
+        outcome_name(outcome),
+        started.elapsed().as_millis()
+    );
+    outcome
+}
+
+/// The end of an Apply whose theme or medium could not be resolved: nothing changed.
+fn refused(choice: &LockScreenChoice, error: ResolveError, started: Instant) -> LockApplyOutcome {
+    tracing::info!("lock screen apply theme={} plan=nothing", choice.theme.escape_debug());
+    end(
+        match error {
+            ResolveError::MediumMissing => LockApplyOutcome::MediumMissing,
+            ResolveError::Unplayable => LockApplyOutcome::Failed,
+        },
+        started,
+    )
 }
 
 /// One Apply, from the choice to the outcome; the two log lines 05-122 cuts the measurement by are written here.
 fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &str) -> LockApplyOutcome {
     let started = Instant::now();
-    let end = |outcome: LockApplyOutcome, started: Instant| {
-        tracing::info!(
-            "lock screen apply outcome={} ms={}",
-            outcome_name(outcome),
-            started.elapsed().as_millis()
-        );
-        outcome
-    };
     let installed = (deps.installed)();
-    let refused = |error: ResolveError| {
-        tracing::info!("lock screen apply theme={} plan=nothing", choice.theme.escape_debug());
-        end(
-            match error {
-                ResolveError::MediumMissing => LockApplyOutcome::MediumMissing,
-                ResolveError::Unplayable => LockApplyOutcome::Failed,
-            },
-            started,
-        )
-    };
+    if choice.enable && support_of(&installed, &deps.machine) == LiveSupportView::StillImageOnly {
+        return run_picture(deps, choice, library, selected, started);
+    }
     let (theme, prepared) = if choice.enable {
         match resolve_medium(library, selected, choice).and_then(|medium| {
             let header = header_of(&medium, choice)?;
             Ok((medium, header))
         }) {
             Ok((medium, header)) => (medium.theme.clone(), Some((medium, header))),
-            Err(error) => return refused(error),
+            Err(error) => return refused(choice, error, started),
         }
     } else {
         match target_key(library, selected, choice) {
             Ok(theme) => (theme.to_owned(), None),
-            Err(error) => return refused(error),
+            Err(error) => return refused(choice, error, started),
         }
     };
     let want = match &prepared {
@@ -468,12 +585,121 @@ fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &
     let outcome = match (&plan, &prepared) {
         (ApplyPlan::Nothing, _) => LockApplyOutcome::Applied,
         (ApplyPlan::Apply(header), Some((medium, _))) => apply_with_medium(deps, &medium.file, header),
-        (ApplyPlan::Remove | ApplyPlan::Apply(_), _) => {
+        (ApplyPlan::Remove | ApplyPlan::Apply(_) | ApplyPlan::Picture, _) => {
             (deps.sink)(PortalEvent::LockScreenProgress(LockProgressView::Waiting));
             outcome_of((deps.elevate)(ElevatedVerb::LockRemove))
         }
     };
     end(outcome, started)
+}
+
+/// The picture the still-image fallback sets: the theme's thumbnail drawn with the Fit on the primary monitor's size.
+fn still_picture(
+    deps: &Deps,
+    files: &PictureFiles,
+    library: &Path,
+    key: &str,
+    fit: LockFitView,
+) -> Result<Vec<u8>, LockApplyOutcome> {
+    let thumbnail = thumbnail_file(library, key).map_err(|_| LockApplyOutcome::MediumMissing)?;
+    let native = wallpaper_file(&thumbnail, key, &files.cache()).map_err(|_| LockApplyOutcome::Failed)?;
+    let screen = (deps.screen)().ok_or_else(|| {
+        tracing::warn!("lock screen apply failed: the OS reports no monitor");
+        LockApplyOutcome::Failed
+    })?;
+    render_still(&native, fit_of(fit), screen).map_err(|error| {
+        tracing::warn!(?error, "lock screen apply failed: the picture cannot be drawn");
+        LockApplyOutcome::Failed
+    })
+}
+
+/// Saves the person's own picture once, before the first still picture: when no still picture is set and none is held yet. The log
+/// says which reader gave it. Returns whether a picture was saved now.
+fn keep_previous(deps: &Deps, files: &PictureFiles) -> bool {
+    if files.state().is_some() || files.previous().is_some() {
+        return false;
+    }
+    match deps.pictures.read_current() {
+        Ok(Some(current)) => match previous_extension(&current.bytes) {
+            Some(extension) => match files.save_previous(&current.bytes, extension) {
+                Ok(_) => {
+                    match current.source {
+                        PictureSource::OriginalFile => tracing::info!("lock picture previous saved from original file"),
+                        PictureSource::ImageStream => tracing::info!("lock picture previous saved from image stream"),
+                    }
+                    true
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "lock picture previous not saved: the file cannot be written");
+                    false
+                }
+            },
+            None => {
+                tracing::info!("lock picture previous unknown: the picture is not a jpg, png or bmp");
+                false
+            }
+        },
+        Ok(None) => {
+            tracing::info!("lock picture previous unknown");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "lock picture previous unknown: the picture cannot be read");
+            false
+        }
+    }
+}
+
+/// One still-image Apply: the picture is drawn first (so a theme without a picture changes nothing), the person's own picture is
+/// saved once, then the picture is set and remembered.
+fn run_picture(
+    deps: &Deps,
+    choice: &LockScreenChoice,
+    library: &Path,
+    selected: &str,
+    started: Instant,
+) -> LockApplyOutcome {
+    let Some(files) = deps.files() else {
+        tracing::warn!("lock screen apply failed: there is no data folder for the picture");
+        return end(LockApplyOutcome::Failed, started);
+    };
+    let key = match target_key(library, selected, choice) {
+        Ok(key) => key.to_owned(),
+        Err(error) => return refused(choice, error, started),
+    };
+    let png = match still_picture(deps, &files, library, &key, choice.fit) {
+        Ok(png) => png,
+        Err(outcome) => return end(outcome, started),
+    };
+    tracing::info!(
+        "lock screen apply theme={} plan={}",
+        choice.theme.escape_debug(),
+        ApplyPlan::Picture.name()
+    );
+    let saved_now = keep_previous(deps, &files);
+    let set = files
+        .save_picture(&png)
+        .map_err(|error| tracing::warn!(%error, "lock screen apply failed: the picture cannot be written"))
+        .ok()
+        .and_then(|path| {
+            deps.pictures
+                .set_picture(&path)
+                .map_err(|error| tracing::warn!(%error, "lock screen apply failed: the OS refused the picture"))
+                .ok()
+        })
+        .is_some();
+    let state = PictureState {
+        theme: key,
+        fit: choice.fit,
+        sync: choice.sync,
+    };
+    if set && files.save_state(&state).is_ok() {
+        return end(LockApplyOutcome::Applied, started);
+    }
+    if saved_now {
+        let _ = files.forget_previous();
+    }
+    end(LockApplyOutcome::Failed, started)
 }
 
 fn outcome_of(result: Result<(), ElevateError>) -> LockApplyOutcome {
@@ -532,6 +758,7 @@ mod tests {
     use crossbeam_channel::{Receiver, bounded, unbounded};
     use sucrose_config::model::DisplayAssignment;
     use sucrose_core::lock_screen::{CONFIG_VERSION, Elements, LockConfig, LockStatus};
+    use sucrose_ipc::portal::LockModeView;
 
     use super::*;
 
@@ -571,6 +798,22 @@ mod tests {
             }
         }
 
+        /// The data folder of the picture mode (beside `Library` and `App`).
+        fn data(&self) -> PathBuf {
+            self.0.join("Data")
+        }
+
+        /// A Video theme `key` with a 4x2 PNG thumbnail `thumb.png`.
+        fn theme_with_thumbnail(&self, key: &str) {
+            self.theme(key, 3, "video.mp4", Some(b"not really a video"));
+            let dir = self.library().join(key);
+            let info = r#"{"AppVersion":"26.10.19.0","Title":"Sample","Type":3,"Source":"video.mp4","Thumbnail":"thumb.png","License":null}"#;
+            fs::write(dir.join("SucroseInfo.json"), info).expect("info");
+            image::RgbImage::from_pixel(4, 2, image::Rgb([200, 30, 30]))
+                .save(dir.join("thumb.png"))
+                .expect("thumbnail");
+        }
+
         /// The App's DLL beside the helper, holding `bytes`.
         fn app_dll(&self, bytes: &[u8]) -> String {
             fs::write(self.helper().with_file_name(DLL_FILE), bytes).expect("dll");
@@ -588,12 +831,59 @@ mod tests {
         sha256_of(&mut std::io::Cursor::new(bytes.to_vec())).expect("hash").1
     }
 
+    /// A fake of the account's lock screen picture: what it holds, what was read and what was set (with the file's bytes at the
+    /// time of the call). The real OS calls are never reached by a test.
+    #[derive(Default)]
+    struct FakePictures {
+        current: Mutex<Option<CurrentPicture>>,
+        reads: Mutex<usize>,
+        sets: Mutex<Vec<(PathBuf, Vec<u8>)>>,
+        refuse_set: AtomicBool,
+    }
+
+    impl PictureOs for FakePictures {
+        fn read_current(&self) -> Result<Option<CurrentPicture>, PlatformError> {
+            *self.reads.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            Ok(self.current.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        }
+
+        fn set_picture(&self, path: &Path) -> Result<(), PlatformError> {
+            if self.refuse_set.load(Ordering::Acquire) {
+                return Err(PlatformError::Unsupported("a picture the fake refuses"));
+            }
+            let bytes = fs::read(path).expect("the picture file exists when it is set");
+            self.sets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((path.to_path_buf(), bytes));
+            Ok(())
+        }
+    }
+
+    impl FakePictures {
+        fn holds(&self, bytes: &[u8], source: PictureSource) {
+            *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(CurrentPicture {
+                bytes: bytes.to_vec(),
+                source,
+            });
+        }
+
+        fn reads(&self) -> usize {
+            *self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn sets(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            self.sets.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        }
+    }
+
     /// What the fakes recorded.
     #[derive(Clone, Default)]
     struct Record {
         asked: Arc<Mutex<Vec<ElevatedVerb>>>,
         served: Arc<Mutex<Vec<MediumHeader>>>,
         installed: Arc<Mutex<InstalledState>>,
+        pictures: Arc<FakePictures>,
     }
 
     impl Record {
@@ -615,6 +905,7 @@ mod tests {
             live: true,
             build: 26100,
             ubr: 1,
+            picture: true,
         }
     }
 
@@ -641,8 +932,11 @@ mod tests {
             sink: Arc::new(move |event| {
                 let _ = sender.send(event);
             }),
+            data: helper.parent().and_then(Path::parent).map(|root| root.join("Data")),
             helper,
             machine: machine(),
+            pictures: Arc::clone(&record.pictures) as Arc<dyn PictureOs>,
+            screen: Arc::new(|| Some((16, 9))),
         };
         (deps, events)
     }
@@ -1104,17 +1398,27 @@ mod tests {
             ..LockStatus::default()
         };
 
-        let view = view_of(&on(None), &machine(), false);
+        let view = view_of(&on(None), &machine(), false, &PictureSnapshot::default());
         assert!(view.enabled && view.sync && !view.mute && !view.applying);
         assert_eq!(view.theme, "Theme One");
         assert_eq!(view.fit, LockFitView::Center);
         assert_eq!((view.build, view.ubr), (26100, 1));
         assert_eq!(view.live, LiveSupportView::Supported, "26100 is a verified build");
 
-        let found = view_of(&on(Some(status(Elements::Found, 9))), &machine(), true);
+        let found = view_of(
+            &on(Some(status(Elements::Found, 9))),
+            &machine(),
+            true,
+            &PictureSnapshot::default(),
+        );
         assert_eq!(found.live, LiveSupportView::Supported, "found on this build");
         assert!(found.applying);
-        let not_found = view_of(&on(Some(status(Elements::NotFound, 1))), &machine(), false);
+        let not_found = view_of(
+            &on(Some(status(Elements::NotFound, 1))),
+            &machine(),
+            false,
+            &PictureSnapshot::default(),
+        );
         assert_eq!(
             not_found.live,
             LiveSupportView::StillImageOnly,
@@ -1124,14 +1428,26 @@ mod tests {
             build: 27000,
             ..machine()
         };
-        assert_eq!(view_of(&on(None), &unverified, false).live, LiveSupportView::NotChecked);
+        assert_eq!(
+            view_of(&on(None), &unverified, false, &PictureSnapshot::default()).live,
+            LiveSupportView::NotChecked
+        );
         let no_route = Machine {
             live: false,
+            picture: false,
             ..machine()
         };
-        assert_eq!(view_of(&on(None), &no_route, false).live, LiveSupportView::Unsupported);
+        assert_eq!(
+            view_of(&on(None), &no_route, false, &PictureSnapshot::default()).live,
+            LiveSupportView::Unsupported
+        );
 
-        let off = view_of(&InstalledState::default(), &machine(), false);
+        let off = view_of(
+            &InstalledState::default(),
+            &machine(),
+            false,
+            &PictureSnapshot::default(),
+        );
         assert!(
             !off.enabled && off.mute && !off.sync && off.theme.is_empty(),
             "no Config.json: the feature is off"
@@ -1141,8 +1457,86 @@ mod tests {
             ..on(None)
         };
         assert!(
-            !view_of(&unregistered, &machine(), false).enabled,
+            !view_of(&unregistered, &machine(), false, &PictureSnapshot::default()).enabled,
             "keys gone: off, whatever the config says"
         );
+    }
+
+    /// An installed state of a build where the lock found no element: live playback is not offered, the picture is.
+    fn still_only() -> InstalledState {
+        InstalledState {
+            status: Some(LockStatus {
+                build: 26100,
+                ubr: 1,
+                elements: Some(Elements::NotFound),
+                ..LockStatus::default()
+            }),
+            ..InstalledState::default()
+        }
+    }
+
+    /// A PNG's first bytes (the magic is all the service looks at).
+    fn png_bytes(tail: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    #[test]
+    fn a_still_apply_saves_the_previous_picture_once_and_sets_the_theme_picture() {
+        let scratch = Scratch::new("still");
+        scratch.theme_with_thumbnail("Theme One");
+        let record = Record::default();
+        record.install(still_only());
+        let own = png_bytes(b"the person's own picture");
+        record.pictures.holds(&own, PictureSource::OriginalFile);
+        let files = PictureFiles::new(&scratch.data());
+
+        let seen = run_one(&scratch, &record, Ok(()), choice("Theme One"), "");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert!(record.asked().is_empty(), "the still picture raises no prompt");
+        assert!(record.served().is_empty(), "no medium is served for a picture");
+        let sets = record.pictures.sets();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].0, files.picture(), "the picture of the cache folder is set");
+        let drawn = image::load_from_memory(&sets[0].1).expect("a PNG").into_rgb8();
+        assert_eq!(drawn.dimensions(), (16, 9), "the primary monitor's size");
+        assert_eq!(
+            fs::read(files.previous().expect("the previous picture is held")).expect("readable"),
+            own,
+            "the person's own picture is saved as it was"
+        );
+        assert!(
+            files.previous().is_some_and(|path| path.ends_with("Previous.png")),
+            "the extension comes from the bytes"
+        );
+        assert_eq!(
+            files.state(),
+            Some(PictureState {
+                theme: "Theme One".to_owned(),
+                fit: LockFitView::Fill,
+                sync: false,
+            })
+        );
+        let Some(PortalEvent::LockScreen(view)) = seen.last() else {
+            panic!("a view ends the apply: {seen:?}");
+        };
+        assert_eq!(view.mode, LockModeView::Picture);
+        assert!(view.enabled && view.previous_picture_kept && view.mute);
+        assert_eq!((view.theme.as_str(), view.fit), ("Theme One", LockFitView::Fill));
+        assert_eq!(view.live, LiveSupportView::StillImageOnly);
+
+        // A second Apply sets the picture again (the picture on the lock screen is ours now) and does not read or replace the
+        // person's own picture.
+        record.pictures.holds(&sets[0].1, PictureSource::OriginalFile);
+        let mut other = choice("Theme One");
+        other.fit = LockFitView::Fit;
+        let seen = run_one(&scratch, &record, Ok(()), other, "");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(record.pictures.reads(), 1, "the person's picture is read once");
+        assert_eq!(record.pictures.sets().len(), 2);
+        assert_eq!(fs::read(files.previous().expect("held")).expect("readable"), own);
+        assert_eq!(files.state().map(|state| state.fit), Some(LockFitView::Fit));
     }
 }

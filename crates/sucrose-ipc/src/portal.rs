@@ -966,11 +966,25 @@ pub enum LiveSupportView {
     NotChecked,
 }
 
+/// Which kind of lock screen is on (Round F, DESK-10, D-16).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LockModeView {
+    /// Nothing of Sucrose is on the lock screen.
+    #[default]
+    Off,
+    /// The theme plays live through the credential provider.
+    Live,
+    /// A still picture drawn from the theme's thumbnail, set through the OS's lock screen picture (the fallback where live
+    /// playback cannot run).
+    Picture,
+}
+
 /// What the Portal shows of the lock screen (Round F, DESK-10): read from the installed state without elevation. It carries
 /// theme folder keys and enums only, never a path.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct LockScreenView {
-    /// True while the provider is registered and its config says live playback is on.
+    /// True while a Sucrose lock screen is on: live playback registered and enabled, or a still picture set (see
+    /// [`LockScreenView::mode`]).
     pub enabled: bool,
     /// The library folder name of the theme on the lock screen (empty when unknown or off).
     pub theme: String,
@@ -988,6 +1002,12 @@ pub struct LockScreenView {
     pub build: u32,
     /// The update build revision of this Windows (0 where there is none).
     pub ubr: u32,
+    /// Which kind of lock screen is on. Live wins when the provider is registered and enabled.
+    pub mode: LockModeView,
+    /// True when the person's own picture, saved before the first still picture, is still held (so Off can set it back). In
+    /// [`LockModeView::Picture`] with this false, Off leaves the theme's picture and the dialog tells the person to choose their own
+    /// again in Windows Settings.
+    pub previous_picture_kept: bool,
 }
 
 /// Where an Apply waits.
@@ -2636,6 +2656,8 @@ mod tests {
             live: LiveSupportView::StillImageOnly,
             build: 26100,
             ubr: 1,
+            mode: LockModeView::Picture,
+            previous_picture_kept: true,
         };
         let mut events = vec![PortalEvent::LockScreen(view)];
         events.extend([LockProgressView::Waiting, LockProgressView::Applying].map(PortalEvent::LockScreenProgress));

@@ -41,6 +41,7 @@ pub mod input;
 pub mod install;
 pub mod layout;
 mod local_time;
+pub mod lock_picture;
 pub mod lock_screen;
 pub mod power_override;
 pub mod userinit;
@@ -364,6 +365,10 @@ pub struct Capabilities {
     /// width). False on macOS and Linux, never faked (D-002); whether it works on this Windows build is
     /// `sucrose_core::lock_screen::live_support`.
     pub lock_screen_live: bool,
+    /// The account's lock screen picture can be read and set ([`lock_picture::read_current`], [`lock_picture::set_picture`]): the
+    /// still-image fallback of the lock screen where live playback cannot run (DESK-10, D-16). Windows only; false on macOS and
+    /// Linux, never faked (D-002). With this and `lock_screen_live` both false the lock screen is unsupported.
+    pub lock_screen_picture: bool,
     /// The OS draws the minimize, zoom and close buttons of a window whose title bar the app draws: the macOS traffic
     /// lights. Where this is `true` a drawn title bar must not draw buttons of its own; where it is `false` (Windows and
     /// Linux) the app draws them, as the compact Update window does (G-05-12).

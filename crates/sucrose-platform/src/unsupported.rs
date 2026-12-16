@@ -407,6 +407,16 @@ pub(crate) fn receive_medium(
     }))
 }
 
+/// There is no account lock screen picture to read on these OSes (the capability says so, never faked).
+pub(crate) fn read_current_picture() -> Result<Option<crate::lock_picture::CurrentPicture>, crate::PlatformError> {
+    Err(crate::PlatformError::Unsupported("the lock screen picture"))
+}
+
+/// There is no account lock screen picture to set on these OSes.
+pub(crate) fn set_lock_picture(_path: &std::path::Path) -> Result<(), crate::PlatformError> {
+    Err(crate::PlatformError::Unsupported("the lock screen picture"))
+}
+
 /// No provider is registered on these OSes.
 pub(crate) fn provider_registered() -> bool {
     false

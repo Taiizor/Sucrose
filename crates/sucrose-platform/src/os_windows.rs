@@ -16,6 +16,7 @@ mod installer;
 mod job;
 mod known_folders;
 mod language;
+mod lock_picture;
 mod lock_screen;
 mod memory;
 mod message_box;
@@ -86,6 +87,7 @@ pub(crate) use elevate::run_elevated_at;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
 pub use job::RendererJob;
+pub(crate) use lock_picture::{read_current_picture, set_lock_picture};
 pub(crate) use lock_screen::{
     current_session_id, lock_screen_live, program_files_dir, provider_registered, receive_medium, serve_medium,
     windows_ubr,
@@ -129,6 +131,7 @@ impl Platform for Current {
             known_folders: true,
             save_dialog: true,
             lock_screen_live: lock_screen_live(),
+            lock_screen_picture: true,
             system_window_buttons: false,
         }
     }
