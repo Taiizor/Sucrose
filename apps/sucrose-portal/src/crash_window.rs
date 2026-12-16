@@ -442,7 +442,7 @@ fn run_application(
                     }
                 }
                 Err(error) => {
-                    tracing::error!(%error, "cannot open the crash window");
+                    tracing::error!(error = %crate::error_chain(&error), "cannot open the crash window");
                     cx.update(|cx| cx.quit());
                 }
             })

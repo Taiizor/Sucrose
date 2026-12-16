@@ -654,7 +654,7 @@ pub fn run_uninstall_window(host: Arc<dyn UninstallHost>, no_focus: bool) {
                 }
             }
             Err(error) => {
-                tracing::error!(%error, "cannot open the uninstaller window");
+                tracing::error!(error = %super::error_chain(&error), "cannot open the uninstaller window");
                 cx.update(|cx| cx.quit());
             }
         })

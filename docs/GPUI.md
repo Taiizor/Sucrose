@@ -13,6 +13,7 @@ Practical notes for the UI (`gpui-kit`). GPUI documentation is thin; read the so
 
 ## Gotchas found so far
 
+- Log an anyhow error with `{error:#}` (the whole chain, `crate::error_chain` in the Portal and `ui::error_chain` in the setup), never with `%error` alone: Display prints only the outermost context, so the Sandbox logs of G-05-11b said only "Creating DirectX renderer" and lost the failing step and HRESULT. The Portal, the compact Update window and the setup window also log once, when they have opened, the adapter they draw with (`Window::gpu_specs`: `adapter` and `software`; nothing where the platform gives no specs), so a log shows which adapter a window used and when.
 - `Tab::icon()` makes an icon-only tab. Use `.prefix(icon)` together with `.label()`.
 - `Select`'s outer container takes the full row width and collapses `flex_1` siblings (text renders one letter per line). Wrap it in a fixed-width `div`.
 - Inside scroll containers give content a definite width when flex children must share space.

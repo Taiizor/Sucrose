@@ -1052,7 +1052,7 @@ pub fn open_editor(
         let (handle, view) = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
-                tracing::error!(%error, "cannot open the properties editor");
+                tracing::error!(error = %crate::error_chain(&error), "cannot open the properties editor");
                 return;
             }
         };

@@ -1013,6 +1013,19 @@ pub struct RunOptions {
     pub no_focus: bool,
 }
 
+/// An error with every context it carries, outermost first (`outer: middle: inner`). Display alone prints only the outermost context,
+/// so a renderer failure logged as `Creating DirectX renderer` lost its failing step and HRESULT (G-05-11b); the alternate form
+/// prints the whole chain.
+pub(crate) fn error_chain(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
+/// The adapter a window draws with: the device name and whether it is a software rasterizer. `None` where the platform gives no specs.
+fn adapter_of(handle: AnyWindowHandle, cx: &mut App) -> Option<(String, bool)> {
+    let specs = handle.update(cx, |_, window, _| window.gpu_specs()).ok().flatten()?;
+    Some((specs.device_name, specs.is_software_emulated))
+}
+
 /// Runs the setup window until it closes and tells how the run ended ([`after_window`] decides what the process does then). The package is
 /// checked before the window opens ([`first_page`]), so a build without a payload opens on the error page without any access to the
 /// install folder.
@@ -1043,13 +1056,18 @@ pub fn run_window(host: Arc<dyn Host>, options: RunOptions) -> WindowEnd {
         });
         let no_focus = options.no_focus;
         cx.spawn(async move |cx| match task.await {
-            Ok(_) => {
+            Ok((handle, _)) => {
+                cx.update(|cx| {
+                    if let Some((adapter, software)) = adapter_of(handle, cx) {
+                        tracing::info!(adapter = %adapter, software, "setup window opened");
+                    }
+                });
                 if !no_focus {
                     cx.update(|cx| cx.activate(true));
                 }
             }
             Err(error) => {
-                tracing::error!(%error, "cannot open the setup window");
+                tracing::error!(error = %error_chain(&error), "cannot open the setup window");
                 not_opened_by_task.store(true, AtomicOrdering::SeqCst);
                 cx.update(|cx| cx.quit());
             }
@@ -1081,8 +1099,8 @@ pub(crate) mod tests {
     use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
     use super::{
         Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, QUIET_WAIT, RunTracker, SetupWindow, State,
-        StopGate, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_page, finish_update,
-        first_page, run_install_thread, run_silent, stage_percent, starts_swap, window_height,
+        StopGate, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_chain, error_page,
+        finish_update, first_page, run_install_thread, run_silent, stage_percent, starts_swap, window_height,
     };
     use sucrose_update::package::PackageError;
 
@@ -1092,6 +1110,20 @@ pub(crate) mod tests {
         install::{InstallError, InstallReport, Stage},
         layout::Installed,
     };
+
+    #[test]
+    fn error_chain_names_every_context() {
+        let error = anyhow::anyhow!("not enough memory (0x8007000E)")
+            .context("Creating DirectX resources")
+            .context("Creating DirectX renderer");
+        let text = error_chain(&error);
+        let outer = text.find("Creating DirectX renderer").expect("the outermost context");
+        let middle = text.find("Creating DirectX resources").expect("the middle context");
+        let inner = text
+            .find("not enough memory (0x8007000E)")
+            .expect("the cause with its HRESULT");
+        assert!(outer < middle && middle < inner, "outermost first: {text}");
+    }
 
     /// A host that records every call and answers what the test scripted.
     pub(crate) struct FakeHost {
