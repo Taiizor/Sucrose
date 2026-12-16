@@ -98,17 +98,12 @@ mod tests {
 
     use super::*;
 
-    /// A scratch folder below the workspace's `target` that starts empty and is removed on drop; never a path of the real profile.
+    /// A scratch folder of this test process below the system temp folder, outside the repository, that starts empty and is removed on drop. A read-only checkout (the Linux container mounts the repository so) still runs these tests, two test runs never share a folder, and it is never a path of the real profile.
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("..")
-                .join("target")
-                .join("consent-tests")
-                .join(format!("{tag}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("sucrose-setup-consent-{}-{tag}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).expect("a scratch folder");
             Self(dir)
@@ -119,6 +114,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The scratch folder belongs to this test process and lies below the system temp folder, so a read-only checkout (the Linux container mounts the repository so) runs these tests and two runs never share a folder.
+    #[test]
+    fn the_scratch_folder_is_outside_the_repository_and_removed_on_drop() {
+        let scratch = Scratch::new("scratch");
+        let path = scratch.0.clone();
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "the scratch folder {} must be below the system temp folder",
+            path.display()
+        );
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("the crate sits two folders below the workspace root");
+        assert!(
+            !path.starts_with(root),
+            "the scratch folder {} must be outside the repository",
+            path.display()
+        );
+        let name = path.file_name().expect("a folder name").to_string_lossy().into_owned();
+        assert!(
+            name.contains(&std::process::id().to_string()),
+            "the folder name {name} carries this process's id"
+        );
+        assert!(path.is_dir());
+        fs::write(path.join("probe.txt"), "x").expect("a scratch file");
+        drop(scratch);
+        assert!(!path.exists(), "the folder is removed on drop");
     }
 
     fn read(data: &Path) -> sucrose_config::model::Settings {
