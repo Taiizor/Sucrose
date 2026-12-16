@@ -8,8 +8,9 @@
 //!
 //! This crate is an FFI crate in the sense of CLAUDE.md non-negotiable 5: it implements a COM credential provider and
 //! reads ACLs, which is the rule that lets it use `unsafe` (D-011, D-039); every unsafe block has a `// SAFETY:` comment.
-//! Its dependencies are only `windows`, `windows-core` and `sucrose-core` (and, from 05-110, `image`). On macOS and Linux
-//! the library holds only the pure [`session`] module.
+//! Its dependencies are only `windows`, `windows-core`, `sucrose-core` and `image` (the GIF decoder, plus `serde_json` and
+//! `thiserror` for the records). On macOS and Linux the library holds only the pure modules: [`session`], [`driver`],
+//! [`canvas`] and [`gif`].
 //!
 //! Derived in part from lock-screen-live-wallpaper 1.1.0 by grn15RenS, GPL-3.0,
 //! https://github.com/grn15RenS/lock-screen-live-wallpaper, through the Round A spike
@@ -24,10 +25,15 @@
 #![allow(unsafe_code)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+pub mod canvas;
+pub mod driver;
+pub mod gif;
 #[cfg(windows)]
 pub mod paths;
 #[cfg(windows)]
 pub mod provider;
+#[cfg(windows)]
+pub mod record;
 pub mod session;
 #[cfg(windows)]
 pub mod trust;

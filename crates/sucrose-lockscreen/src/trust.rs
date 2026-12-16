@@ -326,6 +326,98 @@ pub fn open_trusted_existing(path: &Path, write: bool) -> Option<File> {
     file_is_trusted(&file, path).then_some(file)
 }
 
+/// Opens an existing file to replace its content in place (read and write, no truncation yet, no reparse point followed) and
+/// returns it only when the opened handle passes the rule; the caller then truncates and writes. Never creates anything,
+/// and never truncates a file before it is known to be the right one.
+#[must_use]
+pub fn open_trusted_existing_for_replace(path: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()?;
+    file_is_trusted(&file, path).then_some(file)
+}
+
+/// How the DLL opens one of its own files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    /// To read.
+    Read,
+    /// To append to.
+    Append,
+    /// To replace the content in place.
+    Replace,
+}
+
+/// The trust check the DLL's record and config code goes through, so a test can use a folder of its own while the
+/// production code keeps the unchanged protected-folder rule.
+pub trait Trust {
+    /// True when `folder` is a protected folder.
+    fn folder_is_trusted(&self, folder: &Path) -> bool;
+    /// Opens an existing file the way `how` says and returns it only when it is trusted; never creates anything.
+    fn open_existing(&self, path: &Path, how: Open) -> Option<File>;
+}
+
+/// The production check: [`folder_is_trusted`] and the opens of this module, unchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct Protected;
+
+/// The one production [`Protected`] value.
+pub const PROTECTED: Protected = Protected;
+
+impl Trust for Protected {
+    fn folder_is_trusted(&self, folder: &Path) -> bool {
+        folder_is_trusted(folder)
+    }
+
+    fn open_existing(&self, path: &Path, how: Open) -> Option<File> {
+        match how {
+            Open::Read => open_trusted_existing(path, false),
+            Open::Append => open_trusted_existing(path, true),
+            Open::Replace => open_trusted_existing_for_replace(path),
+        }
+    }
+}
+
+/// A stand-in for tests: trusts one folder (the test's own temporary folder) and the files below it, and opens them as
+/// asked without creating anything. It exists only in test builds; [`folder_is_trusted`] is never weakened.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct TestOwnFolder {
+    folder: PathBuf,
+}
+
+#[cfg(test)]
+impl TestOwnFolder {
+    /// Trusts `folder` only.
+    #[must_use]
+    pub fn new(folder: PathBuf) -> Self {
+        Self { folder }
+    }
+}
+
+#[cfg(test)]
+impl Trust for TestOwnFolder {
+    fn folder_is_trusted(&self, folder: &Path) -> bool {
+        folder == self.folder
+    }
+
+    fn open_existing(&self, path: &Path, how: Open) -> Option<File> {
+        if !path.starts_with(&self.folder) {
+            return None;
+        }
+        let mut options = OpenOptions::new();
+        match how {
+            Open::Read => options.read(true),
+            Open::Append => options.append(true),
+            Open::Replace => options.read(true).write(true),
+        };
+        options.open(path).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +522,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(verdict, (false, true), "user-owned and user-writable");
         assert!(!folder_is_trusted(&folder), "a folder that does not exist");
+    }
+
+    #[test]
+    fn the_replace_open_refuses_a_user_file_and_leaves_its_content_alone() {
+        let folder = std::env::temp_dir().join(format!("sucrose-lockscreen-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder in the temp folder");
+        let path = folder.join("Status.json");
+        std::fs::write(&path, "{\"build\":1}").expect("a scratch file");
+        let refused = PROTECTED.open_existing(&path, Open::Replace).is_none()
+            && PROTECTED.open_existing(&path, Open::Append).is_none()
+            && PROTECTED.open_existing(&path, Open::Read).is_none();
+        let content = std::fs::read_to_string(&path).expect("the scratch file");
+        let missing = PROTECTED
+            .open_existing(&folder.join("Nothing.json"), Open::Replace)
+            .is_none();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(refused, "a file a user made is not trusted, however it is opened");
+        assert_eq!(content, "{\"build\":1}", "nothing was truncated");
+        assert!(missing, "and nothing is created");
     }
 }

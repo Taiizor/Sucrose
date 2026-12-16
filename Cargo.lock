@@ -7818,7 +7818,10 @@ name = "sucrose-lockscreen"
 version = "26.11.22+1"
 dependencies = [
  "embed-resource",
+ "image",
+ "serde_json",
  "sucrose-core",
+ "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]

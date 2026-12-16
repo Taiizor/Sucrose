@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 sucrose-core = { workspace = true }
+# 05-110: the GIF frames of a lock screen medium are decoded in pure Rust (never by a native decoder as SYSTEM, T-05-305); the workspace copy, already in Cargo.lock.
+image = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -22,7 +26,10 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell",
+    "Wdk_System_SystemServices",
 ] }
 windows-core = { workspace = true }
 
