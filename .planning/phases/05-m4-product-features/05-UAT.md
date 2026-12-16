@@ -342,9 +342,17 @@ blocked: 0
 
 - gap_id: G-05-18
   truth: "A single click on the uninstaller window's title-bar close mark (X) closes the window, as one click on the setup window's mark does"
-  status: failed
+  status: resolved
+  resolved_by: 261216-moq-PLAN.md
+  resolved_at: 2026-12-16
   reason: "User reported: bir kez basınca bir şey olmadı. arka arkaya spam yapınca kapandı (= one click did nothing; it closed after clicking repeatedly)"
   severity: minor
   test: 18
-  artifacts: []
+  root_cause: "The close mark was a plain gpui-component Button inside TitleBar's Drag control area, so on Windows the hit test answered HTCAPTION over it and the press arrived as WM_NCLBUTTONDOWN; gpui-pre-windows hands a non-client press that no listener stopped to DefWindowProc, whose caption move handling swallows the release, so the Button never saw its click (the Button only calls prevent_default, it never stops propagation). A fast second press arrives as WM_NCLBUTTONDBLCLK, which starts no move loop on a window that cannot be maximized, so its release got through: it closed after clicking repeatedly. The setup window's mark was the same code. Fixed by title_close_mark (apps/sucrose-setup/src/ui/mod.rs), which stops the left press on the element around the Button; both windows use it. Evidence: setup_title_close_mark_closes_on_one_click and uninstall_title_close_mark_closes_on_one_click failed on their propagate assertion (Window::dispatch_event returned propagate true) before the fix and pass after it; and the maintainer's one-click check on the desktop (the not-installed page of target/debug/sucrose-setup.exe --uninstall with scratch data) answered 'Geçti' (the window closed on one click), the process (PID 32308) had ended and nothing was removed."
+  artifacts:
+    - path: "apps/sucrose-setup/src/ui/uninstall.rs"
+      issue: "title_bar's close mark was a Button that only prevented the default"
+    - path: "apps/sucrose-setup/src/ui/mod.rs"
+      issue: "the setup window's identical mark; title_close_mark now stops the press"
   missing: []
+  debug_session: ""
