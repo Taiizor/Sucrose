@@ -184,7 +184,7 @@ impl Notices {
             NoticeKindView::Renderer => !std::mem::take(&mut self.renderers).is_empty(),
         };
         if cleared {
-            tracing::info!(kind = ?kind, "notice dismissed kind={kind:?}");
+            tracing::info!(kind = ?kind, "notice dismissed");
             self.show();
         }
         cleared
@@ -542,5 +542,62 @@ mod tests {
             shown,
             format!("Sucrose Wallpaper Engine · {}…", "n".repeat(127 - 24 - sep - 1))
         );
+    }
+
+    /// A cloneable in-memory sink for the log formatter.
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The service log names the dismissed kind once (the maintainer's log of debug session tray-tooltip-notice-missing had it twice in one line).
+    #[test]
+    fn dismissing_a_notice_logs_its_kind_once() {
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .with_level(false)
+            .finish();
+        let mut notices = Notices::new(Some(ServiceNotice { report_saved: false }));
+        notices.add_renderer(1, "DISPLAY1");
+        // A callsite first reached on another test thread with no subscriber caches "never"; asking again makes this one see its lines.
+        let results = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            [
+                notices.dismiss(NoticeKindView::Service),
+                notices.dismiss(NoticeKindView::Renderer),
+                notices.dismiss(NoticeKindView::Service),
+            ]
+        });
+        assert_eq!(results, [true, true, false]);
+        let bytes = sink.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let text = String::from_utf8(bytes).expect("the fmt layer writes UTF-8");
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("notice dismissed")).collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "one line per cleared notice, none for an empty dismiss: {text}"
+        );
+        assert!(lines[0].contains("notice dismissed kind=Service"), "{}", lines[0]);
+        assert!(lines[1].contains("notice dismissed kind=Renderer"), "{}", lines[1]);
+        for line in lines {
+            assert_eq!(line.matches("kind=").count(), 1, "the kind is named once: {line}");
+        }
     }
 }
