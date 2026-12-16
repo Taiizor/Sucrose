@@ -382,7 +382,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn put_u16(image: &mut [u8], at: usize, value: u16) {
@@ -395,7 +395,7 @@ mod tests {
 
     /// A small image with one section (`.idata`, mapped at 0x1000, in the file at 0x400) that holds the import
     /// descriptors of `names` and their names.
-    fn image(pe32_plus: bool, names: &[&str]) -> Vec<u8> {
+    pub(crate) fn image(pe32_plus: bool, names: &[&str]) -> Vec<u8> {
         let (magic, directory_offset, optional_size) = if pe32_plus { (0x20B, 112, 240) } else { (0x10B, 96, 224) };
         let mut image = vec![0_u8; 0x400];
         image[0..2].copy_from_slice(b"MZ");
