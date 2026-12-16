@@ -3,9 +3,12 @@
 //! `start_worker` is called from `SetUsageScenario` (never from a `DllMain`) once per process, only inside `LogonUI.exe`,
 //! only in a protected folder and only when the config says live playback is on. It starts one thread that waits up to
 //! 30 s for the window of class `LogonUI Logon Window` of its own process, installs a `WH_GETMESSAGE` hook on that window's
-//! thread and posts a registered message to it when the frame thread has a new frame and once a second. The hook procedure
-//! runs on the XAML UI thread and hands every tick to the tested [`Driver`]: it finds the images `LockLogonImage` and
-//! `SwapLockLogonImage`, swaps in Sucrose's `WriteableBitmap` (`UniformToFill`) and copies each new frame into it. The
+//! thread and posts a registered message to it when the frame thread has a new frame, every [`TICK_INTERVAL`] while no
+//! tick is pending, and once a second. The hook procedure runs on the XAML UI thread and hands every tick to the tested
+//! [`Driver`]: it finds the images `LockLogonImage` and `SwapLockLogonImage`, swaps in Sucrose's `WriteableBitmap`
+//! (`UniformToFill`) and copies each new frame into it; every other message the thread takes runs the driver's liveness
+//! probe. A `WH_CALLWNDPROC` hook on the same thread sees LogonUI destroy or hide its window while it sends that, so the
+//! end of the lock is written before the process can end (05-114 showed LogonUI ending a moment after its XAML went). The
 //! frames come from a thread of their own (the GIF decoder or the Media Foundation video decoder, paced by the frame
 //! delays and presentation times).
 //!
@@ -37,9 +40,10 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::IBufferByteAccess;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, HHOOK, IsWindow,
+    CWPSTRUCT, CallNextHookEx, EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, HHOOK, IsWindow,
     IsWindowVisible, MSG, PM_REMOVE, PostMessageW, PostThreadMessageW, RegisterWindowMessageW, SM_CXSCREEN,
-    SM_CYSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    SM_CYSCREEN, SWP_HIDEWINDOW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE, WINDOWPOS,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_WINDOWPOSCHANGED,
 };
 use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -65,6 +69,11 @@ const PASSWORD_NAMES: [&str; 2] = ["LockScreenUserControl", "RequestCredentialUs
 
 /// How long the worker waits for the UI thread to see the window go before it gives up and unhooks.
 const WINDOW_GONE_WAIT: Duration = Duration::from_secs(5);
+
+/// The worker's turn (longer where the system timer is coarser): it posts a tick each turn while none is pending, so the
+/// UI thread runs the driver's liveness probe between frames too. In 05-114 LogonUI took its XAML down and ended within a
+/// fraction of a second of the unlock, and a frame every 50 ms (a GIF) or 66 ms (a 15 fps video) never fell in between.
+const TICK_INTERVAL: Duration = Duration::from_millis(10);
 
 /// What the worker needs, decided in `SetUsageScenario` from the config and the status.
 #[derive(Debug, Clone)]
@@ -95,9 +104,11 @@ static UI_THREAD: AtomicU32 = AtomicU32::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Set by the UI thread when the session is over (ended, stopped or never started): the worker ends.
 static UI_DONE: AtomicBool = AtomicBool::new(false);
+/// Set when LogonUI sends its window `WM_DESTROY`: from then on the window counts as gone.
+static WINDOW_DESTROYED: AtomicBool = AtomicBool::new(false);
 /// Set once the worker was started in this process.
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Set while a frame tick is posted and the UI thread has not taken it yet (one pending at a time).
+/// Set while a tick (a new frame's or the worker's) is posted and the UI thread has not taken it yet (one pending at a time).
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// Set by the UI thread while the lock screen is held (no input for 300 s): the frame thread stops decoding and the sound
 /// fades out.
@@ -328,6 +339,9 @@ struct HwndProbe;
 
 impl WindowProbe for HwndProbe {
     fn state(&self) -> WindowState {
+        if WINDOW_DESTROYED.load(Ordering::SeqCst) {
+            return WindowState::Gone;
+        }
         let window = HWND(WINDOW.load(Ordering::SeqCst) as *mut c_void);
         // SAFETY: plain queries on a window handle (a stale handle answers false).
         unsafe {
@@ -462,6 +476,21 @@ fn on_input() {
     });
 }
 
+/// Runs the driver's liveness probe for a message of LogonUI's own (rate-limited by the driver). A tick that is running
+/// holds the driver: then nothing happens (the tick probes itself).
+fn on_other_message() {
+    UI.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(ui) = slot.as_mut()
+        {
+            ui.driver.probe(&ui.stage, elapsed_ms());
+            if ui.driver.is_finished() {
+                finish(&mut slot);
+            }
+        }
+    });
+}
+
 /// The `WH_GETMESSAGE` hook procedure: runs on the XAML UI thread for every message that thread retrieves.
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let _ = catch_unwind(|| {
@@ -471,8 +500,77 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let msg = unsafe { &*(lparam.0 as *const MSG) };
             if msg.message == message {
                 on_tick(msg.wParam.0 == 1);
-            } else if INPUT_MESSAGES.contains(&msg.message) {
-                on_input();
+            } else {
+                if INPUT_MESSAGES.contains(&msg.message) {
+                    on_input();
+                }
+                on_other_message();
+            }
+        }
+    });
+    // SAFETY: passes the unchanged arguments on to the next hook, as the contract requires.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// What a message LogonUI sends its own window says about the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowEvent {
+    /// `WM_DESTROY`: the window is being destroyed.
+    Destroyed,
+    /// `WM_WINDOWPOSCHANGED` with `SWP_HIDEWINDOW` (also what `ShowWindow(SW_HIDE)` sends): the window was hidden.
+    Hidden,
+}
+
+/// Reads a sent message: `pos_flags` are the `WINDOWPOS` flags of a `WM_WINDOWPOSCHANGED` (0 for any other message).
+fn window_event(message: u32, pos_flags: u32) -> Option<WindowEvent> {
+    match message {
+        WM_DESTROY => Some(WindowEvent::Destroyed),
+        WM_WINDOWPOSCHANGED if pos_flags & SWP_HIDEWINDOW.0 != 0 => Some(WindowEvent::Hidden),
+        _ => None,
+    }
+}
+
+/// Hands the window's destruction or hide to the driver, on the UI thread, while LogonUI sends it. A tick that is running
+/// holds the driver: then the destruction is still seen by the next tick (the window counts as gone from now on).
+fn on_window_event(event: WindowEvent) {
+    if event == WindowEvent::Destroyed {
+        WINDOW_DESTROYED.store(true, Ordering::SeqCst);
+    }
+    UI.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(ui) = slot.as_mut()
+        {
+            let now = elapsed_ms();
+            match event {
+                WindowEvent::Destroyed => ui.driver.window_gone(&ui.stage, now),
+                WindowEvent::Hidden => ui.driver.window_hidden(&ui.stage, now),
+            }
+            if ui.driver.is_finished() {
+                finish(&mut slot);
+            }
+        }
+    });
+}
+
+/// The `WH_CALLWNDPROC` hook procedure: runs on the XAML UI thread for every message sent to a window of that thread,
+/// before the window's procedure. Only the LogonUI window's destruction and hide are read.
+unsafe extern "system" fn window_proc_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let _ = catch_unwind(|| {
+        let window = WINDOW.load(Ordering::SeqCst);
+        if code >= 0 && window != 0 && lparam.0 != 0 {
+            // SAFETY: for WH_CALLWNDPROC with code >= 0, lparam points to the CWPSTRUCT of the message being sent.
+            let sent = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+            if sent.hwnd.0 as isize != window {
+                return;
+            }
+            let pos_flags = if sent.message == WM_WINDOWPOSCHANGED && sent.lParam.0 != 0 {
+                // SAFETY: the lParam of WM_WINDOWPOSCHANGED points to the WINDOWPOS of the change.
+                unsafe { (*(sent.lParam.0 as *const WINDOWPOS)).flags.0 }
+            } else {
+                0
+            };
+            if let Some(event) = window_event(sent.message, pos_flags) {
+                on_window_event(event);
             }
         }
     });
@@ -530,8 +628,8 @@ fn own_module() -> windows::core::Result<HMODULE> {
 /// Who posts a tick.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Post {
-    /// The frame thread has a new frame (one at a time).
-    Frame,
+    /// The frame thread has a new frame, or the worker's turn came (one pending at a time).
+    Tick,
     /// The worker's once-a-second tick, and the one that follows the window going (always posted).
     Housekeeping,
     /// The worker is leaving: restore and stop.
@@ -546,7 +644,7 @@ fn post(kind: Post) {
     if message == 0 || window == 0 {
         return;
     }
-    if kind == Post::Frame && PENDING.swap(true, Ordering::SeqCst) {
+    if kind == Post::Tick && PENDING.swap(true, Ordering::SeqCst) {
         return;
     }
     let window = HWND(window as *mut c_void);
@@ -559,7 +657,7 @@ fn post(kind: Post) {
             PostThreadMessageW(UI_THREAD.load(Ordering::SeqCst), message, wparam, LPARAM(0)).is_ok()
         }
     };
-    if !posted && kind == Post::Frame {
+    if !posted && kind == Post::Tick {
         PENDING.store(false, Ordering::SeqCst);
     }
 }
@@ -575,7 +673,7 @@ fn publish_failure(start: &Start, line: &str) {
     if let Ok(mut shared) = SHARED.lock() {
         shared.failed = true;
     }
-    post(Post::Frame);
+    post(Post::Tick);
 }
 
 /// The GIF of the protected medium, opened again for every loop through the trust check.
@@ -699,7 +797,7 @@ fn pump<P: Paced>(start: &Start, player: &mut P, extras: Extras) {
                     let spare = std::mem::take(&mut shared.spare);
                     shared.frame = Some(std::mem::replace(&mut buffer, spare));
                 }
-                post(Post::Frame);
+                post(Post::Tick);
             }
             FramePoll::Pending => {}
             FramePoll::Failed => {
@@ -873,6 +971,22 @@ fn worker() {
                 return;
             }
         };
+    // SAFETY: as above: `window_proc_hook` lives in this DLL, which stays loaded, on the thread of the LogonUI window.
+    let window_hook = match unsafe {
+        SetWindowsHookExW(
+            WH_CALLWNDPROC,
+            Some(window_proc_hook),
+            Some(HINSTANCE(module.0)),
+            thread,
+        )
+    } {
+        Ok(hook) => Some(hook),
+        Err(failure) => {
+            // Not fatal: the ticks and the probe still see the end, only the window's own destruction is not seen.
+            log_line(start, &format!("hook: the window message hook was refused: {failure}"));
+            None
+        }
+    };
     log_line(start, &format!("hook: installed on thread {thread}"));
     post(Post::Housekeeping);
     let mut last_housekeeping = Instant::now();
@@ -891,10 +1005,13 @@ fn worker() {
             }
         }
         if last_housekeeping.elapsed() >= Duration::from_secs(1) {
+            // Always posted: it also frees a pending flag whose message was lost.
             post(Post::Housekeeping);
             last_housekeeping = Instant::now();
+        } else {
+            post(Post::Tick);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(TICK_INTERVAL);
     }
     STOP.store(true, Ordering::SeqCst);
     // SAFETY: plain query on a window handle.
@@ -907,6 +1024,10 @@ fn worker() {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+    if let Some(window_hook) = window_hook {
+        // SAFETY: `window_hook` came from SetWindowsHookExW above and is unhooked once.
+        let _ = unsafe { UnhookWindowsHookEx(window_hook) };
     }
     // SAFETY: `hook` came from SetWindowsHookExW above and is unhooked once.
     let unhooked = unsafe { UnhookWindowsHookEx(hook) };
@@ -986,11 +1107,43 @@ mod tests {
             item_text(code, "fn on_tick(").contains("catch_unwind("),
             "the tick on the UI thread"
         );
-        // The hook is a message hook on the thread of the window, and a quiet end leaks the UI state on purpose.
+        // The hooks are a message hook and a sent-message hook on the thread of the window, and a quiet end leaks the UI
+        // state on purpose.
         assert!(code.contains("WH_GETMESSAGE"));
+        assert!(code.contains("WH_CALLWNDPROC,") && code.contains("Some(window_proc_hook)"));
+        assert!(
+            item_text(code, "fn window_proc_hook(").contains("catch_unwind("),
+            "the sent-message hook"
+        );
         assert!(item_text(code, "fn finish(").contains("std::mem::forget"));
         // The process never gives up the DLL while the hook procedure's code is needed: that is the provider's S_FALSE.
         assert!(include_str!("provider.rs").contains("catch_unwind(|| S_FALSE)"));
+    }
+
+    #[test]
+    fn the_window_hook_reads_only_the_destruction_and_the_hide_of_the_window() {
+        assert_eq!(window_event(WM_DESTROY, 0), Some(WindowEvent::Destroyed));
+        assert_eq!(
+            window_event(WM_WINDOWPOSCHANGED, SWP_HIDEWINDOW.0),
+            Some(WindowEvent::Hidden)
+        );
+        assert_eq!(
+            window_event(WM_WINDOWPOSCHANGED, SWP_HIDEWINDOW.0 | 0x0002),
+            Some(WindowEvent::Hidden),
+            "with other flags too"
+        );
+        assert_eq!(
+            window_event(WM_WINDOWPOSCHANGED, 0x0002 | 0x0001),
+            None,
+            "a move or a size"
+        );
+        assert_eq!(window_event(WM_WINDOWPOSCHANGED, 0x0040), None, "SWP_SHOWWINDOW");
+        assert_eq!(window_event(WM_KEYDOWN, SWP_HIDEWINDOW.0), None);
+        assert_eq!(
+            window_event(0x0018, 0),
+            None,
+            "WM_SHOWWINDOW is read through the position change"
+        );
     }
 
     #[test]

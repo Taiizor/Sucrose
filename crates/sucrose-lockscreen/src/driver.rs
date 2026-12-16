@@ -8,6 +8,13 @@
 //! fail-safe puts the original sources back, newest first. The log lines are exactly the state machine's, and the status
 //! and the crash guard go to a [`RecordSink`].
 //!
+//! The unlock leaves little time: in the 05-114 Sandbox run LogonUI took its XAML down and ended its process within a
+//! fraction of a second, and only a tick that happened to carry a new frame saw it (a 30 fps video did, a 20 fps GIF and a
+//! 15 fps video did not). So the driver does not wait for a frame or a timer to notice: [`Driver::probe`] asks at most every
+//! [`PROBE_INTERVAL_MS`], at every tick and at every message the UI thread takes, whether the XAML content is still there,
+//! and the window's own destruction or hide, seen while LogonUI sends it, reaches [`Driver::window_gone`] and
+//! [`Driver::window_hidden`] at once.
+//!
 //! Derived in part from lock-screen-live-wallpaper 1.1.0 by grn15RenS, GPL-3.0,
 //! https://github.com/grn15RenS/lock-screen-live-wallpaper, through the Round A spike
 //! (`exp/LockScreen/Sucrose.LockScreenSpike/src/hook.rs`); modified: ported from C++/Windhawk to Rust, split into a
@@ -17,8 +24,15 @@ use sucrose_core::lock_screen::{CrashGuard, DecoderKind, Elements, LockStatus};
 
 use crate::session::{
     Action, Attach, ElementError, GuardDecision, ImageElement, Phase, Session, Swaps, TARGET_NAMES, TickOutcome,
-    TreeNode, WindowState, find_named,
+    TreeNode, WindowState, find_named, is_gone_hresult,
 };
+
+/// The liveness probe runs at most this often (milliseconds).
+pub const PROBE_INTERVAL_MS: u64 = 5;
+
+/// The line written when LogonUI hides its window during a session that still runs (not an end line: a hide alone ends
+/// nothing before [`crate::session::HIDDEN_END_MS`]).
+pub const WINDOW_HIDDEN_LINE: &str = "hook: the LogonUI window was hidden";
 
 /// What asking a frame source for a frame found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +194,7 @@ pub struct Driver<S: Stage, F, R, W> {
     idle: IdleHold,
     held: bool,
     cached: Option<Vec<u8>>,
+    last_probe_ms: Option<u64>,
 }
 
 impl<S, F, R, W> Driver<S, F, R, W>
@@ -214,6 +229,7 @@ where
             idle: IdleHold::default(),
             held: false,
             cached: None,
+            last_probe_ms: None,
         };
         driver.flush();
         driver
@@ -273,6 +289,77 @@ where
             }
         }
         self.frame_step(stage, now_ms);
+        self.probe_due(stage, now_ms);
+    }
+
+    /// The liveness probe, at most every [`PROBE_INTERVAL_MS`]: called by every tick and for every other message the UI
+    /// thread takes. While the images show the frames it asks whether the XAML content is still there; content that is gone
+    /// is confirmed by writing the frame on the images again (the call that failed with `E_POINTER` at the 05-114 unlock),
+    /// and a gone HRESULT is the images going away (the end line and the status at once). Any other answer is left to the
+    /// next scan or frame, so the probe never trips the fail-safe by itself; content that is missing for a moment while the
+    /// XAML lives costs one rewrite of the same frame.
+    pub fn probe(&mut self, stage: &S, now_ms: u64) {
+        self.probe_due(stage, now_ms);
+        self.flush();
+    }
+
+    /// LogonUI is destroying its window (seen while it sends the window its destruction, before the window's own
+    /// procedure): the session ends quietly at once, with no XAML call, because the process may end right after.
+    pub fn window_gone(&mut self, stage: &S, now_ms: u64) {
+        let action = self.session.observe(WindowState::Gone, now_ms);
+        self.apply(action, stage);
+        self.flush();
+    }
+
+    /// LogonUI hid its window (seen while it sends the window the change): the probe runs once more, because at the unlock
+    /// the XAML may already be gone, a running session notes the hide in the log ([`WINDOW_HIDDEN_LINE`]), and it makes no
+    /// XAML call from now on while the window stays hidden.
+    pub fn window_hidden(&mut self, stage: &S, now_ms: u64) {
+        if self.session.is_finished() {
+            return;
+        }
+        self.probe_now(stage, now_ms);
+        if !self.session.is_finished() && !matches!(self.session.phase(), Phase::Suspended { .. }) {
+            self.records.log(WINDOW_HIDDEN_LINE);
+        }
+        let action = self.session.observe(WindowState::Hidden, now_ms);
+        self.apply(action, stage);
+        self.flush();
+    }
+
+    fn probe_due(&mut self, stage: &S, now_ms: u64) {
+        if self
+            .last_probe_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) < PROBE_INTERVAL_MS)
+        {
+            return;
+        }
+        self.probe_now(stage, now_ms);
+    }
+
+    fn probe_now(&mut self, stage: &S, now_ms: u64) {
+        if self.session.phase() != Phase::Showing || !self.swaps.any() {
+            return;
+        }
+        self.last_probe_ms = Some(now_ms);
+        let hresult = match stage.root() {
+            Ok(Some(_)) => return,
+            Ok(None) if self.unwritten => {
+                // A new frame waits: writing it is the confirmation, reported like any frame.
+                self.show_frame(stage, now_ms);
+                return;
+            }
+            Ok(None) if self.buffer.is_empty() => return,
+            Ok(None) => match stage.write_frame(&self.buffer) {
+                Ok(()) => return,
+                Err(error) => error.0,
+            },
+            Err(error) => error.0,
+        };
+        if is_gone_hresult(hresult) {
+            let action = self.session.tick(TickOutcome::Error(hresult), now_ms);
+            self.apply(action, stage);
+        }
     }
 
     /// The tick (or the worker) panicked: the fail-safe puts the images back and stops for good.
@@ -344,7 +431,11 @@ where
             return;
         };
         match stage.write_frame(&frame) {
-            Ok(()) => self.records.log("hook: cached first frame shown"),
+            Ok(()) => {
+                self.records.log("hook: cached first frame shown");
+                // The frame on the images, for the probe to write again; the decoder's first frame replaces it.
+                self.buffer = frame;
+            }
             Err(error) => {
                 let action = self.session.tick(TickOutcome::Error(error.0), now_ms);
                 self.apply(action, stage);
@@ -378,6 +469,11 @@ where
             self.show_cached(stage, now_ms);
             return;
         }
+        self.show_frame(stage, now_ms);
+    }
+
+    /// Writes the new frame in the buffer to the images and reports it.
+    fn show_frame(&mut self, stage: &S, now_ms: u64) {
         let outcome = match stage.write_frame(&self.buffer) {
             Ok(()) => {
                 self.unwritten = false;
@@ -619,6 +715,11 @@ mod tests {
     struct FakeStage {
         root: FakeNode,
         dead: Rc<Cell<bool>>,
+        /// LogonUI took its XAML content down: the root is `None` (as the 05-114 E2 tick found it), not an error.
+        no_content: Rc<Cell<bool>>,
+        /// A root call that fails with this HRESULT.
+        root_error: Cell<Option<i32>>,
+        root_calls: Cell<u32>,
         ours: u32,
         frames: RefCell<Vec<[u8; 4]>>,
     }
@@ -628,8 +729,15 @@ mod tests {
         type Image = FakeImage;
 
         fn root(&self) -> Result<Option<FakeNode>, ElementError> {
+            self.root_calls.set(self.root_calls.get() + 1);
+            if self.no_content.get() {
+                return Ok(None);
+            }
             if self.dead.get() {
                 return Err(ElementError(E_POINTER));
+            }
+            if let Some(hresult) = self.root_error.get() {
+                return Err(ElementError(hresult));
             }
             Ok(Some(self.root.clone()))
         }
@@ -660,6 +768,7 @@ mod tests {
         swap: FakeImage,
         window: Rc<Cell<WindowState>>,
         dead: Rc<Cell<bool>>,
+        no_content: Rc<Cell<bool>>,
     }
 
     fn world() -> World {
@@ -680,10 +789,14 @@ mod tests {
             }],
             image: None,
         };
+        let no_content = Rc::new(Cell::new(false));
         World {
             stage: FakeStage {
                 root,
                 dead: Rc::clone(&dead),
+                no_content: Rc::clone(&no_content),
+                root_error: Cell::new(None),
+                root_calls: Cell::new(0),
                 ours: OURS,
                 frames: RefCell::new(Vec::new()),
             },
@@ -691,6 +804,7 @@ mod tests {
             swap,
             window: Rc::new(Cell::new(WindowState::Visible)),
             dead,
+            no_content,
         }
     }
 
@@ -1155,5 +1269,383 @@ mod tests {
         );
         assert_eq!(frames.iter().filter(|frame| **frame == [7, 7, 7, 255]).count(), 1);
         assert!(records.has_line("hook: first frame shown"));
+    }
+
+    /// A decoder with a new frame every `interval` ms, at its multiples (a 20 fps GIF is 50 ms, a 15 fps video 66 ms).
+    struct Every {
+        interval: u64,
+        next: u64,
+    }
+
+    impl Every {
+        fn new(interval: u64) -> Self {
+            Self { interval, next: 0 }
+        }
+    }
+
+    impl FrameSource for Every {
+        fn poll(&mut self, now_ms: u64, buffer: &mut Vec<u8>) -> FramePoll {
+            if now_ms < self.next {
+                return FramePoll::Pending;
+            }
+            self.next = now_ms - now_ms % self.interval + self.interval;
+            buffer.clear();
+            buffer.extend_from_slice(&[3, 3, 3, 255]);
+            FramePoll::Ready
+        }
+    }
+
+    /// What every live lock must leave at the unlock (05-CONTEXT D-01 Round F confirmation 12, 05-114 C-a, 05-122 K1): an
+    /// end line, no error line, and the end in the status, all written before anything else runs (LogonUI may end the
+    /// process at once).
+    fn the_unlock_is_recorded(records: &MemRecords) {
+        let lines = records.lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(QUIET_END) || line.starts_with(IMAGES_AWAY)),
+            "an end line: {lines:?}"
+        );
+        assert!(no_error_line(records), "no error line: {lines:?}");
+        assert_eq!(
+            records.0.borrow().status.as_ref().and_then(|status| status.end),
+            Some(EndKind::Quiet),
+            "the status has the end: {lines:?}"
+        );
+    }
+
+    /// Ticks at the frame times of `interval` from 0 to 2000 ms; returns the time of the last tick.
+    fn play(driver: &mut Driver<FakeStage, Every, MemRecords, FakeProbe>, world: &World, interval: u64) -> u64 {
+        let mut now = 0;
+        let mut last = 0;
+        while now <= 2000 {
+            driver.tick(&world.stage, now);
+            last = now;
+            now += interval;
+        }
+        assert!(driver.session().first_frame_shown());
+        last
+    }
+
+    fn no_call_on_the_gone_images(world: &World) {
+        for image in [&world.lock, &world.swap] {
+            assert_eq!(image.0.calls_after_dead.get(), 0, "no call on a gone image");
+            assert_eq!(image.0.set_source_calls.get(), 1, "one swap and no restore call");
+        }
+    }
+
+    #[test]
+    fn e2_a_frame_write_that_finds_the_xaml_gone_leaves_the_end_in_the_log_and_the_status() {
+        // 05-114 E2 (H.264, 30 fps): the frame tick right after LogonUI took its XAML down found no content, the frame
+        // write failed with 0x80004003, and LogonUI ended the process before anything else ran. The log had the line, the
+        // status kept end: null.
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Always,
+            Some(DecoderKind::Hardware),
+            26100,
+            9974,
+        );
+        let mut now = 0;
+        while now <= 2000 {
+            driver.tick(&world.stage, now);
+            now += 33;
+        }
+        assert!(driver.session().first_frame_shown());
+        assert_eq!(
+            records.0.borrow().status.as_ref().and_then(|status| status.end),
+            None,
+            "playing: no end yet"
+        );
+        world.no_content.set(true);
+        world.dead.set(true);
+        driver.tick(&world.stage, now);
+        // LogonUI ends its process here: nothing else runs.
+        the_unlock_is_recorded(&records);
+        assert!(
+            records
+                .lines()
+                .iter()
+                .any(|line| line == "hook: the lock screen images went away (0x80004003)"),
+            "{:?}",
+            records.lines()
+        );
+        assert_eq!(
+            records.0.borrow().guard,
+            Some(0),
+            "gone after a first frame: the guard is reset"
+        );
+        no_call_on_the_gone_images(&world);
+    }
+
+    #[test]
+    fn e3_e4_a_tick_without_a_new_frame_sees_the_xaml_go_and_leaves_the_end() {
+        // 05-114 E3 (GIF, a frame every 50 ms) and E4 (15 fps video, 66 ms): LogonUI took its XAML down between two frames
+        // and ended the process before the next one. What ran in between was a tick with no new frame and no XAML call,
+        // so nothing was seen and nothing written.
+        for interval in [50, 66] {
+            let world = world();
+            let records = MemRecords::with_guard(0);
+            let mut driver = Driver::new(
+                records.clone(),
+                FakeProbe(Rc::clone(&world.window)),
+                Every::new(interval),
+                Some(DecoderKind::Gif),
+                26100,
+                9974,
+            );
+            let last = play(&mut driver, &world, interval);
+            let frames = world.stage.frames.borrow().len();
+            world.no_content.set(true);
+            world.dead.set(true);
+            // The worker's tick, 10 ms later: the next frame is not due yet.
+            driver.tick(&world.stage, last + 10);
+            the_unlock_is_recorded(&records);
+            assert_eq!(records.0.borrow().guard, Some(0), "interval {interval}");
+            assert_eq!(
+                world.stage.frames.borrow().len(),
+                frames,
+                "no frame reached the gone XAML"
+            );
+            no_call_on_the_gone_images(&world);
+        }
+    }
+
+    #[test]
+    fn a_message_logonui_takes_between_two_ticks_is_enough_to_see_the_xaml_go() {
+        // The same order when the only thing the UI thread does before the process ends is take one of LogonUI's own
+        // messages (the hook sees every one): the probe runs there too.
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Every::new(66),
+            Some(DecoderKind::Software),
+            26100,
+            9974,
+        );
+        let last = play(&mut driver, &world, 66);
+        world.no_content.set(true);
+        world.dead.set(true);
+        driver.probe(&world.stage, last + PROBE_INTERVAL_MS);
+        the_unlock_is_recorded(&records);
+        assert_eq!(records.0.borrow().guard, Some(0));
+        no_call_on_the_gone_images(&world);
+    }
+
+    #[test]
+    fn the_window_destroyed_inside_logonui_ends_the_lock_quietly_with_no_tick_and_no_xaml_call() {
+        // The order where LogonUI destroys its window without taking another message: the hook sees the destruction
+        // while LogonUI sends it, before the process can end.
+        for xaml_gone in [false, true] {
+            let world = world();
+            let records = MemRecords::with_guard(0);
+            let mut driver = Driver::new(
+                records.clone(),
+                FakeProbe(Rc::clone(&world.window)),
+                Every::new(50),
+                Some(DecoderKind::Gif),
+                26100,
+                9974,
+            );
+            let last = play(&mut driver, &world, 50);
+            if xaml_gone {
+                world.no_content.set(true);
+                world.dead.set(true);
+            }
+            let (roots, frames) = (world.stage.root_calls.get(), world.stage.frames.borrow().len());
+            driver.window_gone(&world.stage, last + 10);
+            assert!(driver.ended_quietly());
+            assert!(
+                records
+                    .lines()
+                    .iter()
+                    .any(|line| line == "hook: the lock session ended (window gone)"),
+                "{:?}",
+                records.lines()
+            );
+            the_unlock_is_recorded(&records);
+            assert_eq!(records.0.borrow().guard, Some(0), "a quiet end resets the guard");
+            assert_eq!(world.stage.root_calls.get(), roots, "no XAML call");
+            assert_eq!(world.stage.frames.borrow().len(), frames, "no frame");
+            no_call_on_the_gone_images(&world);
+            // Finished: a later tick or signal does nothing.
+            let lines = records.lines().len();
+            driver.window_gone(&world.stage, last + 20);
+            driver.probe(&world.stage, last + 30);
+            driver.tick(&world.stage, last + 40);
+            assert_eq!(records.lines().len(), lines);
+        }
+    }
+
+    #[test]
+    fn a_hide_after_the_xaml_went_leaves_the_end_and_a_hide_while_playing_only_notes_it() {
+        {
+            // At the unlock: the hide comes after the XAML went, so the probe at the hide sees it.
+            let world = world();
+            let records = MemRecords::with_guard(0);
+            let mut driver = Driver::new(
+                records.clone(),
+                FakeProbe(Rc::clone(&world.window)),
+                Every::new(50),
+                Some(DecoderKind::Gif),
+                26100,
+                9974,
+            );
+            let last = play(&mut driver, &world, 50);
+            world.no_content.set(true);
+            world.dead.set(true);
+            driver.window_hidden(&world.stage, last + 1);
+            the_unlock_is_recorded(&records);
+            assert!(records.has_line(IMAGES_AWAY));
+            no_call_on_the_gone_images(&world);
+        }
+
+        // During the lock: a hide is noted, ends nothing, and no XAML call is made while the window stays hidden.
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Every::new(50),
+            Some(DecoderKind::Gif),
+            26100,
+            9974,
+        );
+        let last = play(&mut driver, &world, 50);
+        world.window.set(WindowState::Hidden);
+        driver.window_hidden(&world.stage, last + 1);
+        assert!(records.has_line(WINDOW_HIDDEN_LINE));
+        assert!(!records.has_line(QUIET_END) && !records.has_line(IMAGES_AWAY));
+        assert_eq!(records.0.borrow().status.as_ref().and_then(|status| status.end), None);
+        let (roots, frames) = (world.stage.root_calls.get(), world.stage.frames.borrow().len());
+        for now in (last + 10..last + 1000).step_by(10) {
+            driver.tick(&world.stage, now);
+            driver.probe(&world.stage, now + 5);
+        }
+        assert_eq!(world.stage.root_calls.get(), roots, "no XAML call while hidden");
+        assert_eq!(world.stage.frames.borrow().len(), frames);
+        world.window.set(WindowState::Visible);
+        driver.tick(&world.stage, last + 1000);
+        driver.tick(&world.stage, last + 1050);
+        assert!(world.stage.frames.borrow().len() > frames, "shown again: frames again");
+        assert_eq!(
+            records
+                .lines()
+                .iter()
+                .filter(|line| *line == WINDOW_HIDDEN_LINE)
+                .count(),
+            1
+        );
+        assert!(no_error_line(&records));
+    }
+
+    #[test]
+    fn content_missing_for_a_moment_while_the_xaml_lives_costs_one_rewrite_and_ends_nothing() {
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Every::new(50),
+            Some(DecoderKind::Gif),
+            26100,
+            9974,
+        );
+        let last = play(&mut driver, &world, 50);
+        let frames = world.stage.frames.borrow().len();
+        world.no_content.set(true);
+        driver.probe(&world.stage, last + 10);
+        assert_eq!(
+            world.stage.frames.borrow().len(),
+            frames + 1,
+            "the shown frame, written again"
+        );
+        assert_eq!(world.stage.frames.borrow().last().copied(), Some([3, 3, 3, 255]));
+        assert!(!records.has_line(QUIET_END) && !records.has_line(IMAGES_AWAY));
+        assert_eq!(driver.session().phase(), Phase::Showing);
+        assert_eq!(records.0.borrow().status.as_ref().and_then(|status| status.end), None);
+        world.no_content.set(false);
+        driver.tick(&world.stage, last + 50);
+        assert_eq!(world.stage.frames.borrow().len(), frames + 2, "playing on");
+        assert!(no_error_line(&records));
+    }
+
+    #[test]
+    fn the_probe_runs_only_while_the_frames_show_at_most_every_interval_and_never_trips_the_fail_safe() {
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Never,
+            Some(DecoderKind::Gif),
+            26100,
+            9974,
+        );
+        driver.probe(&world.stage, 0);
+        assert_eq!(world.stage.root_calls.get(), 0, "nothing is swapped yet");
+        driver.tick(&world.stage, 0);
+        assert_eq!(driver.session().phase(), Phase::Showing);
+        let roots = world.stage.root_calls.get();
+        driver.probe(&world.stage, 100);
+        assert_eq!(world.stage.root_calls.get(), roots + 1);
+        driver.probe(&world.stage, 100 + PROBE_INTERVAL_MS - 1);
+        assert_eq!(world.stage.root_calls.get(), roots + 1, "not again so soon");
+        driver.probe(&world.stage, 100 + PROBE_INTERVAL_MS);
+        assert_eq!(world.stage.root_calls.get(), roots + 2);
+        // An error that does not mean "gone" is left to the scan: the probe writes nothing and stops nothing.
+        world.stage.root_error.set(Some(E_FAIL));
+        driver.probe(&world.stage, 200);
+        assert!(!driver.is_finished());
+        assert!(no_error_line(&records), "{:?}", records.lines());
+        driver.tick(&world.stage, 1000);
+        assert!(driver.is_finished(), "the scan decides, by the rules of 05-109");
+        assert!(records.has_line("hook: error 0x80004005"));
+    }
+
+    #[test]
+    fn before_the_decoders_first_frame_the_cached_frame_confirms_that_the_xaml_went() {
+        // A very quick unlock: the cached first frame is on the images, the decoder has not shown its own yet.
+        let world = world();
+        let records = MemRecords::with_guard(0);
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Late,
+            Some(DecoderKind::Software),
+            26100,
+            9974,
+        );
+        driver.set_cached_frame(vec![7, 7, 7, 255]);
+        driver.tick(&world.stage, 0);
+        driver.tick(&world.stage, 100);
+        assert!(records.has_line("hook: cached first frame shown"));
+        assert!(!driver.session().first_frame_shown());
+        world.no_content.set(true);
+        world.dead.set(true);
+        driver.probe(&world.stage, 200);
+        the_unlock_is_recorded(&records);
+        assert_eq!(
+            records.0.borrow().guard,
+            Some(1),
+            "no first frame of the decoder in this session: the strike stays (confirmation 11)"
+        );
+        no_call_on_the_gone_images(&world);
+    }
+
+    #[test]
+    fn the_hidden_line_is_neither_an_end_line_nor_an_error_line() {
+        assert!(!WINDOW_HIDDEN_LINE.starts_with(QUIET_END));
+        assert!(!WINDOW_HIDDEN_LINE.starts_with(IMAGES_AWAY));
+        assert!(
+            !ERROR_VOCABULARY
+                .iter()
+                .any(|start| WINDOW_HIDDEN_LINE.starts_with(start))
+        );
     }
 }
