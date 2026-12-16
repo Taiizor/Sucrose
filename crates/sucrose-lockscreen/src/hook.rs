@@ -26,9 +26,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use sucrose_core::lock_screen::{DecoderKind, Elements, EndKind, Fit, LockStatus, MediumKind};
+use sucrose_core::lock_screen::{CACHE_FOLDER, DecoderKind, Elements, EndKind, Fit, LockStatus, MediumKind};
 use windows::Storage::Streams::IBuffer;
 use windows::Win32::Foundation::{E_FAIL, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::{
@@ -39,10 +39,12 @@ use windows::Win32::System::WinRT::IBufferByteAccess;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, HHOOK, IsWindow,
     IsWindowVisible, MSG, PM_REMOVE, PostMessageW, PostThreadMessageW, RegisterWindowMessageW, SM_CXSCREEN,
-    SM_CYSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
+    SM_CYSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
 };
 use windows::core::{BOOL, Interface, PCWSTR, w};
 
+use crate::audio::{AudioPlayer, wants_audio};
+use crate::cache;
 use crate::canvas::Canvas;
 use crate::driver::{Driver, FramePoll, FrameSource, RecordSink, Stage, WindowProbe};
 use crate::gif::{GifPlayer, GifSource, Opener, ReadSeek};
@@ -75,6 +77,8 @@ pub struct Start {
     pub kind: MediumKind,
     /// How it scales to the screen.
     pub fit: Fit,
+    /// True when the sound is off (a GIF has none).
+    pub muted: bool,
     /// The Windows build number.
     pub build: u32,
     /// The update build revision.
@@ -95,6 +99,9 @@ static UI_DONE: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// Set while a frame tick is posted and the UI thread has not taken it yet (one pending at a time).
 static PENDING: AtomicBool = AtomicBool::new(false);
+/// Set by the UI thread while the lock screen is held (no input for 300 s): the frame thread stops decoding and the sound
+/// fades out.
+static HELD: AtomicBool = AtomicBool::new(false);
 /// What the worker was started with.
 static START: OnceLock<Start> = OnceLock::new();
 /// The clock of the session (the start of the worker).
@@ -310,6 +317,10 @@ impl FrameSource for SharedFrames {
     fn decoder(&self) -> Option<DecoderKind> {
         published_decoder()
     }
+
+    fn hold(&mut self, held: bool) {
+        HELD.store(held, Ordering::SeqCst);
+    }
 }
 
 /// The state of the LogonUI window, from its handle.
@@ -388,6 +399,14 @@ fn ui_tick(slot: &mut Option<Ui>, stop: bool) {
             "hook: first tick on the UI thread; bitmap {}x{}",
             canvas.width, canvas.height
         ));
+        if start.kind == MediumKind::Video {
+            // The first frame of the last lock stands on the images until the decoder has its own.
+            let name = cache::cache_name(&start.medium.to_string_lossy(), canvas, start.fit);
+            if let Some(bgra) = cache::read_cached(&PROTECTED, &start.folder.join(CACHE_FOLDER), &name, canvas) {
+                driver.set_cached_frame(bgra);
+                driver.records_mut().log("hook: cached first frame read");
+            }
+        }
         *slot = Some(Ui { driver, stage });
     }
     let Some(ui) = slot.as_mut() else { return };
@@ -425,6 +444,24 @@ fn on_tick(stop: bool) {
     }));
 }
 
+/// A key press, mouse movement or click, or pointer touch: what resets the idle clock (legacy section 4.3).
+const INPUT_MESSAGES: [u32; 4] = [WM_KEYDOWN, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_POINTERDOWN];
+
+/// `WM_POINTERDOWN` (the `windows` crate has it in a module this crate does not need).
+const WM_POINTERDOWN: u32 = 0x0246;
+
+/// Tells the driver that input arrived. A tick that is running holds the driver: that input is not counted (the tick itself
+/// is proof enough that the lock screen is alive, and the next input counts).
+fn on_input() {
+    UI.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(ui) = slot.as_mut()
+        {
+            ui.driver.note_input(elapsed_ms());
+        }
+    });
+}
+
 /// The `WH_GETMESSAGE` hook procedure: runs on the XAML UI thread for every message that thread retrieves.
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let _ = catch_unwind(|| {
@@ -434,6 +471,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let msg = unsafe { &*(lparam.0 as *const MSG) };
             if msg.message == message {
                 on_tick(msg.wParam.0 == 1);
+            } else if INPUT_MESSAGES.contains(&msg.message) {
+                on_input();
             }
         }
     });
@@ -553,6 +592,11 @@ fn medium_opener(path: PathBuf) -> Opener {
 trait Paced: FrameSource {
     /// When the next frame is due, in the milliseconds of the session clock, if the source knows.
     fn due(&self) -> Option<u64>;
+
+    /// True once after the stream ended and started again (the sound goes back to its start).
+    fn looped(&mut self) -> bool {
+        false
+    }
 }
 
 impl Paced for GifPlayer {
@@ -564,6 +608,10 @@ impl Paced for GifPlayer {
 impl Paced for VideoSource {
     fn due(&self) -> Option<u64> {
         self.due_ms()
+    }
+
+    fn looped(&mut self) -> bool {
+        self.take_looped()
     }
 }
 
@@ -590,25 +638,62 @@ fn published_decoder() -> Option<DecoderKind> {
     }
 }
 
-/// Polls the source and hands every new frame to the UI thread until the session ends. `label` is the decoder's name for the
-/// log line of the first frame (a video's; the GIF has none).
-fn pump<P: Paced>(start: &Start, player: &mut P, label: Option<(&str, Instant)>) {
+/// What the frame thread does besides decoding.
+struct Extras {
+    /// The decoder's name for the log line of the first frame, and when the decoder started (a video's; the GIF has none).
+    label: Option<(&'static str, Instant)>,
+    /// The sound of a video whose Mute switch is off.
+    audio: Option<AudioPlayer>,
+    /// Where the first frame is cached: the folder, the file name and the canvas.
+    cache: Option<(PathBuf, String, Canvas)>,
+}
+
+/// The first decoded frame: the decoder's log line, the cache file and the pruning of the old ones (legacy section 4.7).
+fn first_frame(start: &Start, extras: &Extras, frame: &[u8]) {
+    if let Some((name, began)) = &extras.label {
+        log_line(
+            start,
+            &format!(
+                "hook: decoder: {name}, first frame after {} ms",
+                began.elapsed().as_millis()
+            ),
+        );
+    }
+    if let Some((folder, name, canvas)) = &extras.cache {
+        if cache::write_cached(&PROTECTED, folder, name, *canvas, frame) {
+            log_line(start, "hook: cached the first frame");
+        }
+        cache::prune(&PROTECTED, folder, SystemTime::now());
+    }
+}
+
+/// Polls the source and hands every new frame to the UI thread until the session ends. While the lock screen is held (the UI
+/// thread says so after 300 s without input) nothing is decoded and the sound fades out; the first input resumes both.
+fn pump<P: Paced>(start: &Start, player: &mut P, extras: Extras) {
     let mut buffer = Vec::new();
     let mut first = true;
+    let mut held = false;
     while !STOP.load(Ordering::SeqCst) && !UI_DONE.load(Ordering::SeqCst) {
+        let now_held = HELD.load(Ordering::SeqCst);
+        if now_held != held {
+            held = now_held;
+            if let Some(audio) = &extras.audio {
+                if held {
+                    audio.hold();
+                } else {
+                    audio.resume();
+                }
+            }
+        }
+        if held {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         match player.poll(elapsed_ms(), &mut buffer) {
             FramePoll::Ready => {
                 if first {
                     first = false;
-                    if let Some((name, began)) = &label {
-                        log_line(
-                            start,
-                            &format!(
-                                "hook: decoder: {name}, first frame after {} ms",
-                                began.elapsed().as_millis()
-                            ),
-                        );
-                    }
+                    first_frame(start, &extras, &buffer);
                 }
                 if let Ok(mut shared) = SHARED.lock() {
                     let spare = std::mem::take(&mut shared.spare);
@@ -621,6 +706,11 @@ fn pump<P: Paced>(start: &Start, player: &mut P, label: Option<(&str, Instant)>)
                 publish_failure(start, "hook: decoder: the medium could not be decoded");
                 return;
             }
+        }
+        if player.looped()
+            && let Some(audio) = &extras.audio
+        {
+            audio.rewind();
         }
         let wait = player
             .due()
@@ -642,9 +732,32 @@ fn frames_loop(start: &Start) {
             };
             publish_decoder(DecoderKind::Gif);
             let mut player = GifPlayer::new(source, canvas, start.fit, screen_width);
-            pump(start, &mut player, None);
+            let extras = Extras {
+                label: None,
+                audio: None,
+                cache: None,
+            };
+            pump(start, &mut player, extras);
         }
         MediumKind::Video => video_loop(start, canvas, screen_width),
+    }
+}
+
+/// The sound of the video, when Mute is off: one log line either way (a GIF has none).
+fn start_audio(start: &Start) -> Option<AudioPlayer> {
+    if !wants_audio(start.muted, start.kind) {
+        log_line(start, "hook: audio: muted");
+        return None;
+    }
+    match AudioPlayer::start(&start.medium) {
+        Ok(player) => {
+            log_line(start, "hook: audio: started");
+            Some(player)
+        }
+        Err(error) => {
+            log_line(start, &format!("hook: audio: unavailable (0x{:08X})", error.code()));
+            None
+        }
     }
 }
 
@@ -678,7 +791,16 @@ fn video_loop(start: &Start, canvas: Canvas, screen_width: u32) {
         VideoPath::Hardware => DecoderKind::Hardware,
         VideoPath::Software => DecoderKind::Software,
     });
-    pump(start, &mut video, Some((path.name(), began)));
+    let extras = Extras {
+        label: Some((path.name(), began)),
+        audio: start_audio(start),
+        cache: Some((
+            start.folder.join(CACHE_FOLDER),
+            cache::cache_name(&start.medium.to_string_lossy(), canvas, start.fit),
+            canvas,
+        )),
+    };
+    pump(start, &mut video, extras);
 }
 
 fn frames_thread() {

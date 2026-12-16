@@ -3,44 +3,143 @@
 //!
 //! A file is `Cache\frame_<16 hex>.bgra`: a 16-byte header (the magic `LVW4`, the width, the height and a pad, each a little-endian
 //! 32-bit number) and the BGRA pixels of the canvas. The DLL creates these files only inside the protected `Cache` folder, new
-//! names only, and reads them back through the same trust check; a file is used only when its magic and size match the canvas.
+//! names only (`CREATE_NEW`, no reparse point followed), and reads them back through the same trust check; a file is used only
+//! when its magic and size match the canvas (T-05-311).
 
+use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sucrose_core::lock_screen::Fit;
 
 use crate::canvas::Canvas;
-use crate::trust::Trust;
+use crate::trust::{Open, Trust};
+
+/// The magic of a cache file, `LVW4` as the 32-bit number the legacy component wrote.
+const MAGIC: u32 = 0x4C56_5734;
+
+/// The bytes before the pixels.
+const HEADER_BYTES: usize = 16;
+
+/// How many cache files [`prune`] keeps.
+const KEEP_NEWEST: usize = 5;
+
+/// How old a cache file may get.
+const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// The start of a cache file name.
+const PREFIX: &str = "frame_";
+
+/// The end of a cache file name.
+const SUFFIX: &str = ".bgra";
 
 /// The FNV-1a 64-bit hash of `bytes`.
 #[must_use]
-pub fn fnv1a_64(_bytes: &[u8]) -> u64 {
-    0
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
-/// The file name of the cached first frame of `medium` on `canvas` with `fit`.
+/// The word of a fit mode in the cache key.
+const fn fit_word(fit: Fit) -> &'static str {
+    match fit {
+        Fit::Cover => "cover",
+        Fit::Fill => "fill",
+        Fit::Fit => "fit",
+        Fit::Center => "center",
+    }
+}
+
+/// The file name of the cached first frame of `medium` on `canvas` with `fit`: `frame_<hash>.bgra`, the hash being the FNV-1a 64 of
+/// `<medium>|<width>|<height>|<fit>|raw` (the legacy key; the frame is cached before any colour work).
 #[must_use]
-pub fn cache_name(_medium: &str, _canvas: Canvas, _fit: Fit) -> String {
-    String::new()
+pub fn cache_name(medium: &str, canvas: Canvas, fit: Fit) -> String {
+    let key = format!("{medium}|{}|{}|{}|raw", canvas.width, canvas.height, fit_word(fit));
+    format!("{PREFIX}{:016x}{SUFFIX}", fnv1a_64(key.as_bytes()))
+}
+
+fn word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
 /// The pixels of the cached frame `name` in `folder`, when the file is there, trusted and fits `canvas`.
 #[must_use]
-pub fn read_cached(_trust: &dyn Trust, _folder: &Path, _name: &str, _canvas: Canvas) -> Option<Vec<u8>> {
-    None
+pub fn read_cached(trust: &dyn Trust, folder: &Path, name: &str, canvas: Canvas) -> Option<Vec<u8>> {
+    if !trust.folder_is_trusted(folder) {
+        return None;
+    }
+    let mut file = trust.open_existing(&folder.join(name), Open::Read)?;
+    let expected = HEADER_BYTES + canvas.bytes();
+    if file.metadata().ok()?.len() != u64::try_from(expected).ok()? {
+        return None;
+    }
+    let mut data = Vec::with_capacity(expected);
+    file.read_to_end(&mut data).ok()?;
+    if data.len() != expected
+        || word(&data[0..4]) != MAGIC
+        || word(&data[4..8]) != canvas.width
+        || word(&data[8..12]) != canvas.height
+    {
+        return None;
+    }
+    data.drain(..HEADER_BYTES);
+    Some(data)
 }
 
 /// Writes `bgra` (the canvas) as the new cache file `name`; false when the folder is not protected, the file exists or the
 /// write fails.
 #[must_use]
-pub fn write_cached(_trust: &dyn Trust, _folder: &Path, _name: &str, _canvas: Canvas, _bgra: &[u8]) -> bool {
+pub fn write_cached(trust: &dyn Trust, folder: &Path, name: &str, canvas: Canvas, bgra: &[u8]) -> bool {
+    if bgra.len() != canvas.bytes() || !trust.folder_is_trusted(folder) {
+        return false;
+    }
+    let path = folder.join(name);
+    let Some(mut file) = trust.create_new(&path) else {
+        return false;
+    };
+    let mut data = Vec::with_capacity(HEADER_BYTES + bgra.len());
+    for number in [MAGIC, canvas.width, canvas.height, 0] {
+        data.extend_from_slice(&number.to_le_bytes());
+    }
+    data.extend_from_slice(bgra);
+    if file.write_all(&data).is_ok() {
+        return true;
+    }
+    // A half-written file would never be used (its size is wrong) and its name would stay taken: take it away again.
+    drop(file);
+    let _ = fs::remove_file(&path);
     false
 }
 
 /// Deletes the cache files older than 30 days and all but the 5 newest; returns how many it deleted.
-pub fn prune(_trust: &dyn Trust, _folder: &Path, _now: SystemTime) -> usize {
-    0
+pub fn prune(trust: &dyn Trust, folder: &Path, now: SystemTime) -> usize {
+    if !trust.folder_is_trusted(folder) {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return 0;
+    };
+    let mut files: Vec<(SystemTime, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // A plain file with a cache name; a link or a folder is left alone.
+            name.starts_with(PREFIX) && name.ends_with(SUFFIX) && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
+    let mut deleted = 0;
+    for (index, (modified, path)) in files.iter().enumerate() {
+        let age = now.duration_since(*modified).unwrap_or(Duration::ZERO);
+        if (index >= KEEP_NEWEST || age > MAX_AGE) && fs::remove_file(path).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
 }
 
 #[cfg(test)]

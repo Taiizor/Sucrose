@@ -764,6 +764,8 @@ mod mf {
     }
 }
 #[cfg(windows)]
+pub(crate) use mf::Runtime;
+#[cfg(windows)]
 pub use mf::{VideoError, VideoSource};
 
 #[cfg(test)]

@@ -171,6 +171,7 @@ fn start_live() {
         medium: path,
         kind: config.kind,
         fit: config.fit,
+        muted: config.muted,
         build,
         ubr,
     });

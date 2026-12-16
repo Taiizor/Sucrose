@@ -58,11 +58,14 @@ pub struct IdleHold {
 
 impl IdleHold {
     /// Input arrived at `now_ms`.
-    pub fn note_input(&mut self, _now_ms: u64) {}
+    pub fn note_input(&mut self, now_ms: u64) {
+        self.last_input_ms = Some(now_ms);
+    }
 
     /// True when no input came for [`IDLE_HOLD_MS`] at `now_ms` (the clock starts with the first question).
-    pub fn is_held(&mut self, _now_ms: u64) -> bool {
-        self.last_input_ms.is_some() && false
+    pub fn is_held(&mut self, now_ms: u64) -> bool {
+        let last = *self.last_input_ms.get_or_insert(now_ms);
+        now_ms.saturating_sub(last) >= IDLE_HOLD_MS
     }
 }
 
@@ -224,7 +227,7 @@ where
     /// The cached first frame of the medium (opaque BGRA, the canvas size): it is shown on the first swap, before the decoder
     /// has a frame of its own.
     pub fn set_cached_frame(&mut self, bgra: Vec<u8>) {
-        let _ = bgra;
+        self.cached = Some(bgra);
     }
 
     /// True when the session ended, was stopped or never started.
@@ -319,12 +322,48 @@ where
         })
     }
 
+    /// The idle hold: true while no input has come for [`IDLE_HOLD_MS`]. The source is told when it starts and when it ends.
+    fn update_hold(&mut self, now_ms: u64) -> bool {
+        let held = self.idle.is_held(now_ms);
+        if held != self.held {
+            self.held = held;
+            self.frames.hold(held);
+            self.records.log(if held {
+                "hook: idle hold: no input for 300 s, the playback holds"
+            } else {
+                "hook: idle hold ended: input, the playback resumes"
+            });
+        }
+        held
+    }
+
+    /// Shows the cached first frame, once, while the decoder has no frame of its own. It is not the decoder's first frame: the
+    /// session's first-frame timer keeps running.
+    fn show_cached(&mut self, stage: &S, now_ms: u64) {
+        let Some(frame) = self.cached.take() else {
+            return;
+        };
+        match stage.write_frame(&frame) {
+            Ok(()) => self.records.log("hook: cached first frame shown"),
+            Err(error) => {
+                let action = self.session.tick(TickOutcome::Error(error.0), now_ms);
+                self.apply(action, stage);
+            }
+        }
+    }
+
     fn frame_step(&mut self, stage: &S, now_ms: u64) {
         if !matches!(self.session.phase(), Phase::Searching | Phase::Showing) {
             return;
         }
+        if self.update_hold(now_ms) {
+            return;
+        }
         match self.frames.poll(now_ms, &mut self.buffer) {
-            FramePoll::Ready => self.unwritten = true,
+            FramePoll::Ready => {
+                self.unwritten = true;
+                self.cached = None;
+            }
             FramePoll::Pending => {}
             FramePoll::Failed => {
                 let action = self.session.tick(TickOutcome::DecoderFailed, now_ms);
@@ -332,7 +371,11 @@ where
                 return;
             }
         }
-        if self.session.phase() != Phase::Showing || !self.unwritten || !self.swaps.any() {
+        if self.session.phase() != Phase::Showing || !self.swaps.any() {
+            return;
+        }
+        if !self.unwritten {
+            self.show_cached(stage, now_ms);
             return;
         }
         let outcome = match stage.write_frame(&self.buffer) {
@@ -1046,7 +1089,7 @@ mod tests {
             driver.tick(&world.stage, now);
             now += 1000;
         }
-        assert_eq!(written(), before + 1, "the hold came at 400 s: one more frame at most");
+        assert_eq!(written(), before, "the hold came at 400 s: no frame after it");
         assert_eq!(*holds.borrow(), vec![true]);
         assert!(records.has_line("hook: idle hold"));
         // An input resumes them, within a tick.
