@@ -1237,17 +1237,17 @@ fn use_plays_a_web_theme() {
 }
 
 /// Turning Loop Mode off in the Portal reaches the playing wallpaper (PLAY-01): the switch's change is saved, comes back
-/// as Changed, and the renderer logs `loop changed` with `looping=false`. The scratch folder has no settings file, so the
-/// service migrates the maintainer's legacy settings read-only and plays the Video theme they select; that opens a real
-/// wallpaper on the desktop, so the test only runs when asked for (`--include-ignored`) and the service is stopped
-/// when it ends.
+/// as Changed, and the renderer logs `loop changed` with `looping=false`. The harness writes the scratch settings from the
+/// maintainer's legacy settings (read-only) with the update check, the data switches and Discord off, and the service plays
+/// the Video theme they select; that opens a real wallpaper on the desktop, so the test only runs when asked for
+/// (`--include-ignored`) and the service is stopped when it ends.
 #[test]
 #[ignore = "plays the maintainer's selected Video theme on the desktop from a scratch data folder; plan 14 runs it"]
 fn a_loop_change_reaches_the_running_renderer() {
     if !service_runs("a_loop_change_reaches_the_running_renderer") {
         return;
     }
-    let service = TestService::start_migrated("loop-live");
+    let service = TestService::start_migrated("loop-live", &json!({}));
     let (mut portal, first) = PortalClient::hello(&service, None);
     assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -6652,18 +6652,59 @@ fn a_migrated_start_starts_no_update_check_telemetry_or_discord() {
     let _ = std::fs::remove_dir_all(&classic);
 }
 
-/// The way `TestService::start_migrated` turns Discord off before the module's first try: over IPC, as a Portal would. It is
-/// proven on a harness service (Discord already off), because `start_migrated` itself plays a real wallpaper.
+/// The file `write_migrated_settings` makes from classic settings with every switch on, and that an override wins only for
+/// the key it names. It starts no service, so it runs on every OS.
 #[test]
-fn the_harness_turns_discord_off_over_ipc() {
-    if !service_runs("the_harness_turns_discord_off_over_ipc") {
-        return;
-    }
-    let service = TestService::start("harness-discord-off-ipc", &json!({}));
+fn a_migrated_start_writes_the_quiet_keys_over_the_classic_settings() {
+    let classic = fake_classic_folder("quiet-file");
+    let dir = classic.join("Data");
+    let settings_path = dir.join("Setting").join("Sucrose.json");
 
-    service.turn_discord_off();
+    common::write_migrated_settings(&dir, &classic, &json!({}));
+    let bytes = std::fs::read(&settings_path).expect("the written settings can be read");
+    let file: Value = serde_json::from_slice(&bytes).expect("the written settings are JSON");
+    assert_eq!(file["Update"]["Auto"], json!(false));
+    assert_eq!(file["Hook"]["DiscordConnect"], json!(false));
+    assert_eq!(file["General"]["ConsentAnswered"], json!(true));
+    assert_eq!(file["General"]["TelemetryData"], json!(false));
+    assert_eq!(file["General"]["ExceptionData"], json!(false));
+    assert_eq!(
+        file["Portal"]["LibraryPagination"],
+        json!(12),
+        "a migrated value that is not a quiet key survives"
+    );
+    assert_eq!(file["General"]["AppVisible"], json!(false));
+    assert_eq!(
+        file["Library"]["Location"],
+        json!(classic.join("Library").to_string_lossy()),
+        "the classic library is kept by its path"
+    );
+    let typed = sucrose_config::model::Settings::from_slice(&bytes).expect("the service's parser reads the file");
+    assert!(!typed.update.auto);
+    assert!(!typed.hook.discord_connect);
+    assert!(typed.general.consent_answered);
+    assert!(!typed.general.telemetry_data);
+    assert!(!typed.general.exception_data);
+    assert_eq!(typed.portal.library_pagination, 12);
 
-    assert_eq!(service.settings_file()["Hook"]["DiscordConnect"], json!(false));
+    common::write_migrated_settings(
+        &dir,
+        &classic,
+        &json!({ "Update": { "Auto": true }, "Portal": { "LibraryPagination": 20 } }),
+    );
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).expect("the rewritten settings can be read"))
+            .expect("the rewritten settings are JSON");
+    assert_eq!(file["Update"]["Auto"], json!(true), "an override wins");
+    assert_eq!(file["Portal"]["LibraryPagination"], json!(20));
+    assert_eq!(
+        file["Hook"]["DiscordConnect"],
+        json!(false),
+        "the other quiet keys stay"
+    );
+    assert_eq!(file["General"]["ConsentAnswered"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&classic);
 }
 
 /// Sends `request` and reads until the whole new settings view and the System answer of `action` have both arrived (in either

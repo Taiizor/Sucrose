@@ -24,7 +24,7 @@ use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
-        SettingChange, UseOutcome,
+        UseOutcome,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -118,37 +118,13 @@ impl TestService {
         Self::spawn_on(dir, log_filter)
     }
 
-    /// Starts the service on `<target tmp>/portal/<name>` with no settings file at all, so it migrates the legacy
-    /// settings of this machine (read only) and plays the Video theme they select. It plays a real wallpaper on the
-    /// desktop: only an ignored test that says so may use it.
-    pub fn start_migrated(name: &str) -> Self {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
-        }
-        fs::create_dir_all(&dir).expect("the scratch folder can be created");
-        let service = Self::spawn_on(dir, None);
-        // The migrated settings may have Discord on, and the maintainer's own Discord runs on this machine: turn the module
-        // off as soon as the endpoint answers, long before its first try (5 s after it starts, SVC-02).
-        service.turn_discord_off();
-        service
-    }
-
-    /// Sends `SettingChange::DiscordConnect(false)` as a Portal would and waits for the service to say it was stored.
-    pub fn turn_discord_off(&self) {
-        let (mut portal, first) = PortalClient::hello(self, None);
-        assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
-        portal.request(&PortalRequest::Change(SettingChange::DiscordConnect(false)));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            match portal.next_event() {
-                Some(PortalEvent::Changed(SettingChange::DiscordConnect(false))) => return,
-                Some(PortalEvent::Rejected { change, reason }) => panic!("{change:?} was rejected: {reason}"),
-                Some(_) => {}
-                None => break,
-            }
-        }
-        panic!("the service did not store DiscordConnect=false in time");
+    /// Starts the service on `<target tmp>/portal/<name>` with the settings of this machine's classic (C#) install, read
+    /// only, written by [`write_migrated_settings`]: the update check, the data question (answered, both switches off) and
+    /// Discord are off unless `overrides` turn one on on purpose. The service plays the Video theme they select, a real
+    /// wallpaper on the desktop: only an ignored test that says so may use it.
+    pub fn start_migrated(name: &str, overrides: &Value) -> Self {
+        let legacy_root = sucrose_core::paths::legacy_data_dir().expect("this OS reports a config directory");
+        Self::start_migrated_from(name, &legacy_root, overrides)
     }
 
     /// Starts the service on the classic settings of `legacy_root` as [`write_migrated_settings`] writes them. A test passes a
