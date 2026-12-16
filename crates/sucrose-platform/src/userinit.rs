@@ -43,6 +43,14 @@ pub enum ElevatedVerb {
     /// Removes every machine-wide entry of Sucrose in one prompt: its Userinit token, the recorded power overrides and the
     /// `HKLM\Software\Sucrose` keys (the uninstaller's one elevated step, 05-90, [`uninstall_machine_with`]).
     UninstallMachine,
+    /// Installs the lock screen: the checked DLL, the medium received over a one-shot pipe, the protected config, and the
+    /// provider registration last (D-17, D-18, [`crate::lock_screen::apply_with`]).
+    LockApply,
+    /// Removes the lock screen: the two provider keys, then every file of it ([`crate::lock_screen::remove_with`]).
+    LockRemove,
+    /// Replaces only the installed lock screen DLL while the provider is registered (the updater's step,
+    /// [`crate::lock_screen::refresh_with`]).
+    LockRefresh,
 }
 
 impl ElevatedVerb {
@@ -56,6 +64,19 @@ impl ElevatedVerb {
             Self::PowerOverrideRemove => "power-override-remove",
             Self::UserinitReplaceLegacy => "userinit-replace-legacy",
             Self::UninstallMachine => "uninstall-machine",
+            Self::LockApply => "lock-apply",
+            Self::LockRemove => "lock-remove",
+            Self::LockRefresh => "lock-refresh",
+        }
+    }
+
+    /// How long the caller waits for the elevated process once it started: 10 minutes for `lock-apply` (it receives a medium of up
+    /// to 2 GiB), 60 s for every other verb.
+    #[must_use]
+    pub const fn wait_limit_ms(self) -> u32 {
+        match self {
+            Self::LockApply => 10 * 60 * 1000,
+            _ => 60 * 1000,
         }
     }
 
@@ -69,6 +90,9 @@ impl ElevatedVerb {
             Self::PowerOverrideRemove,
             Self::UserinitReplaceLegacy,
             Self::UninstallMachine,
+            Self::LockApply,
+            Self::LockRemove,
+            Self::LockRefresh,
         ]
         .into_iter()
         .find(|verb| verb.as_arg() == arg)
@@ -384,7 +408,13 @@ pub fn run_verb_with(verb: ElevatedVerb, elevated: bool, exe: &Path, store: &mut
             apply_with(store, |current| replace_legacy_token(current, &legacy, ours))
         }
         // The uninstaller's step has its own stores and entry point ([`uninstall_machine_with`]): it never reaches this one.
-        ElevatedVerb::PowerOverrideAdd | ElevatedVerb::PowerOverrideRemove | ElevatedVerb::UninstallMachine => {
+        // The lock screen verbs have their own machine ([`crate::lock_screen`]): they never reach the Userinit store.
+        ElevatedVerb::PowerOverrideAdd
+        | ElevatedVerb::PowerOverrideRemove
+        | ElevatedVerb::UninstallMachine
+        | ElevatedVerb::LockApply
+        | ElevatedVerb::LockRemove
+        | ElevatedVerb::LockRefresh => {
             return EXIT_REFUSED;
         }
     };
@@ -474,6 +504,10 @@ pub fn elevate_result(code: u32) -> Result<(), crate::ElevateError> {
         Ok(EXIT_NOT_KEPT) => Err(ElevateError::NotKept),
         Ok(EXIT_REGISTRY) => Err(ElevateError::Failed("a registry call failed".to_owned())),
         Ok(EXIT_NOT_ELEVATED) => Err(ElevateError::Failed("the process was not elevated".to_owned())),
+        Ok(crate::lock_screen::EXIT_MEDIUM) => Err(ElevateError::Failed(
+            "the medium did not arrive or was refused".to_owned(),
+        )),
+        Ok(crate::lock_screen::EXIT_FILES) => Err(ElevateError::Failed("a file step failed".to_owned())),
         _ => Err(ElevateError::Failed(format!(
             "the elevated process ended with code {code}"
         ))),
@@ -674,6 +708,41 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_verbs_parse_and_lock_apply_waits_ten_minutes() {
+        for (arg, verb) in [
+            ("lock-apply", ElevatedVerb::LockApply),
+            ("lock-remove", ElevatedVerb::LockRemove),
+            ("lock-refresh", ElevatedVerb::LockRefresh),
+        ] {
+            assert_eq!(ElevatedVerb::parse(arg), Some(verb));
+            assert_eq!(verb.as_arg(), arg);
+            for other in [
+                format!("{arg} "),
+                arg.to_uppercase(),
+                format!("{arg}=C:\\x"),
+                format!("{arg} C:\\x"),
+            ] {
+                assert_eq!(ElevatedVerb::parse(&other), None, "{other:?}");
+            }
+        }
+        assert_eq!(ElevatedVerb::parse("lock"), None);
+        assert_eq!(ElevatedVerb::LockApply.wait_limit_ms(), 600_000);
+        for verb in [
+            ElevatedVerb::LockRemove,
+            ElevatedVerb::LockRefresh,
+            ElevatedVerb::UserinitAdd,
+            ElevatedVerb::PowerOverrideAdd,
+            ElevatedVerb::UninstallMachine,
+        ] {
+            assert_eq!(verb.wait_limit_ms(), 60_000, "{verb:?}");
+        }
+        assert!(matches!(
+            elevate_result(u32::from(crate::lock_screen::EXIT_MEDIUM)),
+            Err(crate::ElevateError::Failed(_))
+        ));
+    }
+
+    #[test]
     fn userinit_a_process_that_is_not_elevated_touches_nothing() {
         let mut store = Memory::new(DEFAULT);
 
@@ -684,6 +753,9 @@ mod tests {
             ElevatedVerb::PowerOverrideRemove,
             ElevatedVerb::UserinitReplaceLegacy,
             ElevatedVerb::UninstallMachine,
+            ElevatedVerb::LockApply,
+            ElevatedVerb::LockRemove,
+            ElevatedVerb::LockRefresh,
         ] {
             assert_eq!(
                 run_verb_with(verb, false, Path::new(OURS), &mut store),
@@ -702,6 +774,9 @@ mod tests {
             ElevatedVerb::PowerOverrideAdd,
             ElevatedVerb::PowerOverrideRemove,
             ElevatedVerb::UninstallMachine,
+            ElevatedVerb::LockApply,
+            ElevatedVerb::LockRemove,
+            ElevatedVerb::LockRefresh,
         ] {
             assert_eq!(run_verb_with(verb, true, Path::new(OURS), &mut store), EXIT_REFUSED);
         }
@@ -1011,6 +1086,9 @@ mod tests {
             ElevatedVerb::PowerOverrideRemove,
             ElevatedVerb::UserinitReplaceLegacy,
             ElevatedVerb::UninstallMachine,
+            ElevatedVerb::LockApply,
+            ElevatedVerb::LockRemove,
+            ElevatedVerb::LockRefresh,
         ] {
             assert_eq!(ElevatedVerb::parse(verb.as_arg()), Some(verb));
         }

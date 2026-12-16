@@ -3,7 +3,8 @@
 //! The service starts it through the OS's own elevation prompt (`Platform::run_elevated`). It does one verb of the closed
 //! set on the machine-wide Userinit value and ends with the exit code of `sucrose_platform::userinit`. It takes no path from its
 //! command line, opens no window, writes no log and reads neither the settings nor the data folder: it holds rights the
-//! service does not. Its import table holds only KnownDLLs and API sets (`cargo xtask check-imports`).
+//! service does not. Only `lock-apply` opens one pipe, to receive the medium the service serves (D-069); the lock screen verbs
+//! `lock-apply`, `lock-remove` and `lock-refresh` join the closed set and take no argument either. Its import table holds only KnownDLLs and API sets (`cargo xtask check-imports`).
 
 use std::process::ExitCode;
 
@@ -88,6 +89,28 @@ mod tests {
         ] {
             assert_eq!(parse_args(&args(bad)), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_lock_verbs_reach_the_helper_and_take_no_argument() {
+        for (arg, verb) in [
+            ("lock-apply", ElevatedVerb::LockApply),
+            ("lock-remove", ElevatedVerb::LockRemove),
+            ("lock-refresh", ElevatedVerb::LockRefresh),
+        ] {
+            assert_eq!(parse_args(&args(&["--elevated", arg])), Some(verb));
+            for bad in [
+                vec!["--elevated", arg, r"C:\x"],
+                vec!["--elevated", arg, "medium.mp4"],
+                vec!["--elevated", &format!("{arg}=x")],
+                vec!["--elevated", &arg.to_uppercase()],
+                vec![arg],
+            ] {
+                assert_eq!(parse_args(&args(&bad)), None, "{bad:?}");
+            }
+        }
+        assert_eq!(parse_args(&args(&["--elevated", r"lock-apply C:\x"])), None);
+        assert_eq!(parse_args(&args(&["--elevated", "lock"])), None);
     }
 
     #[test]

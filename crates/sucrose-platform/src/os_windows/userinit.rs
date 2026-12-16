@@ -273,6 +273,19 @@ pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
         // The power overrides take no path at all: the names are constants of the pure plan.
         ElevatedVerb::PowerOverrideAdd => add_recorded(is_elevated(), &mut WindowsOverrides),
         ElevatedVerb::PowerOverrideRemove => remove_recorded(is_elevated(), &mut WindowsOverrides),
+        // The lock screen: the helper's own folder and the pipe are the only inputs (D-069).
+        ElevatedVerb::LockApply | ElevatedVerb::LockRemove | ElevatedVerb::LockRefresh => {
+            let Ok(helper) = std::env::current_exe() else {
+                return crate::userinit::EXIT_REFUSED;
+            };
+            let mut machine = super::lock_screen::WindowsLockMachine::new();
+            let elevated = is_elevated();
+            match verb {
+                ElevatedVerb::LockApply => crate::lock_screen::apply_with(elevated, &helper, &mut machine),
+                ElevatedVerb::LockRefresh => crate::lock_screen::refresh_with(elevated, &helper, &mut machine),
+                _ => crate::lock_screen::remove_with(elevated, &mut machine),
+            }
+        }
         // The uninstaller's step: the token is `sucrose.exe` beside the helper, the overrides and keys are constants.
         ElevatedVerb::UninstallMachine => {
             let Ok(helper) = std::env::current_exe() else {

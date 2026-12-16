@@ -22,10 +22,6 @@ use windows::{
 
 use crate::{ELEVATE_EXE, ElevateError, ElevatedVerb, userinit::elevate_result};
 
-/// How long the elevated process may run once it started (the prompt itself is not counted: the shell call returns
-/// after the user answered it). The process keeps running when the wait gives up.
-const WAIT_LIMIT_MS: u32 = 60 * 1000;
-
 /// NUL-terminated UTF-16 of `text`.
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -114,7 +110,9 @@ pub(crate) fn run_elevated_at(helper: &Path, verb: ElevatedVerb) -> Result<(), E
     // SAFETY: `process` is the valid handle ShellExecuteExW returned and is closed exactly once, after the wait and the
     // exit code are read.
     unsafe {
-        let waited = WaitForSingleObject(process, WAIT_LIMIT_MS);
+        // How long the elevated process may run once it started (the prompt itself is not counted: the shell call returns after
+        // the user answered it) depends on the verb; the process keeps running when the wait gives up.
+        let waited = WaitForSingleObject(process, verb.wait_limit_ms());
         let result = if waited == WAIT_OBJECT_0 {
             let mut code = 0_u32;
             match GetExitCodeProcess(process, &raw mut code) {
