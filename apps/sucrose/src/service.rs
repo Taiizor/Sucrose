@@ -8300,9 +8300,20 @@ fn handle_use_on(
     }
 }
 
-/// The folders cycling may pick from, in the order the Portal lists the library.
+/// The folders cycling may pick from, in the order the Portal lists the library. A library folder that does not exist yet
+/// (a fresh install, before the library maintenance the Portal asks for creates it) gives no themes with a debug line, as
+/// the legacy `Cycyling.Check` and `Change` returned quietly when `Directory.Exists` was false; an error is a location
+/// that exists but cannot be listed.
 fn scan_cycle_themes(settings: &Settings, root: &Path) -> std::io::Result<Vec<String>> {
-    let scan = library::scan(&settings.library_location(root), &app_version())?;
+    let location = settings.library_location(root);
+    let scan = match library::scan(&location, &app_version()) {
+        Ok(scan) => scan,
+        Err(error) if library::folder_missing(&location, &error) => {
+            tracing::debug!(%error, "cycling finds no library folder yet");
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
     Ok(cycling::library_order(
         scan.themes,
         PLAYABLE,
@@ -12273,6 +12284,81 @@ mod tests {
         let value = tracing::subscriber::with_default(collector, run);
         let lines = lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         (value, lines)
+    }
+
+    /// A log writer that appends to a shared buffer.
+    #[derive(Clone, Default)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs `run` and returns its value with every event it logged on this thread, one line per event that names its
+    /// level, without colors or time stamps.
+    fn log_during<T>(run: impl FnOnce() -> T) -> (T, String) {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let value = tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (value, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn missing_library_folder_gives_cycling_no_themes_and_no_warning() {
+        let (fleet, _renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "cycling-library-missing");
+        assert!(!dir.join("Library").exists());
+        let ((input, scanned), log) = log_during(|| {
+            let input = cycle_input(&host, &fleet, Some(&dir), &mut cycling::ThemeCache::default());
+            (input, scan_cycle_themes(host.settings(), &dir))
+        });
+        let input = input.expect("a library root gives an input");
+        assert!(input.themes.is_empty());
+        assert!(scanned.expect("a missing folder is no error").is_empty());
+        assert!(!log.contains("WARN") && !log.contains("ERROR"), "{log}");
+        assert!(log.contains("cycling finds no library folder yet"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_library_folder_rule_keeps_the_cycling_warning_for_a_location_that_is_a_file() {
+        let (fleet, _renderers, _logs, host, dir) =
+            per_display_fleet(&[(D1, "main")], &both_monitors(), "cycling-library-file");
+        std::fs::write(dir.join("Library"), b"").expect("a file where the library folder belongs");
+        let location = host.settings().library_location(&dir);
+        let ((input, scanned), log) = log_during(|| {
+            let scanned = scan_cycle_themes(host.settings(), &dir);
+            let input = cycle_input(&host, &fleet, Some(&dir), &mut cycling::ThemeCache::default());
+            (input, scanned)
+        });
+        let error = scanned.expect_err("a file is no library");
+        assert!(!library::folder_missing(&location, &error));
+        assert!(input.expect("a library root gives an input").themes.is_empty());
+        let warnings: Vec<&str> = log.lines().filter(|line| line.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        assert!(warnings[0].contains("cycling cannot read the library"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The lines of `lines` that carry `text`.

@@ -292,7 +292,8 @@ pub fn is_staging(folder: &str) -> bool {
 
 /// Scans `location` read-only. Every folder is a theme (also one that needs a newer app) or a corrupt folder; entries
 /// that are not folders, and staging folders (`*.tmp`), are only counted. An error means the location itself is missing or unreadable, in which case
-/// nothing may be concluded about its contents.
+/// nothing may be concluded about its contents; [`folder_missing`] tells a folder that does not exist yet from one that
+/// cannot be read.
 pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
     let mut entries = fs::read_dir(location)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(DirEntry::file_name);
@@ -321,6 +322,22 @@ pub fn scan(location: &Path, app: &LegacyVersion) -> io::Result<Scan> {
         }
     }
     Ok(scan)
+}
+
+/// Whether an error that [`scan`] returned for `location` means the library folder does not exist (yet). A location that
+/// holds a file, a link to nothing or a folder that cannot be listed exists and is not missing. It reads the file system
+/// once, so callers run it where they run the scan, never on a UI thread.
+///
+/// Legacy: the C# library page created a missing folder (`LibraryPage.xaml.cs` `InitializeThemes`) and the C# cycling
+/// returned quietly (`Cycyling.cs` `Check` and `Change`); here the service's library maintenance creates it.
+///
+/// The second check keeps a file where the folder should be a read failure on every OS: listing a file reports
+/// `NotADirectory` on Linux and usually on Windows, but some Windows paths report `ERROR_PATH_NOT_FOUND`, which is
+/// `NotFound` too.
+#[must_use]
+pub fn folder_missing(location: &Path, error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        && fs::symlink_metadata(location).is_err_and(|probe| probe.kind() == io::ErrorKind::NotFound)
 }
 
 /// The size in bytes of the files inside `dir`, counted for the Theme Review dialog. It walks every folder below `dir` and adds

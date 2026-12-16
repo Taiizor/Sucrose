@@ -163,6 +163,7 @@ enum Phase {
 }
 
 /// What the background scan returns.
+#[derive(Default)]
 struct Scanned {
     themes: Vec<LibraryTheme>,
     corrupt: usize,
@@ -171,10 +172,55 @@ struct Scanned {
     thumb_times: HashMap<PathBuf, Option<SystemTime>>,
 }
 
+/// Why the background scan failed.
+enum ScanFailure {
+    /// The library folder does not exist ([`library::folder_missing`]).
+    Missing(io::Error),
+    /// The location exists but cannot be listed.
+    Unreadable(io::Error),
+}
+
+/// What a finished scan means for the page.
+enum ScanVerdict {
+    /// The folder was read.
+    Loaded(Scanned),
+    /// The folder does not exist yet and the service's library maintenance has not reported: the library is empty.
+    NotCreatedYet,
+    /// The folder cannot be read.
+    Unreadable,
+}
+
+/// Decides what `result` means and logs it. Until this connection's library maintenance has reported (`maintained`), a
+/// missing folder is one the service has not created yet (legacy: the C# library page created it and showed the empty
+/// page, `LibraryPage.xaml.cs` `InitializeThemes`); afterwards it is a real failure (a drive that is gone, a maintenance
+/// that could not create it, which logs its own warning in the service). The location is never logged.
+fn judge_scan(result: Result<Scanned, ScanFailure>, maintained: bool) -> ScanVerdict {
+    match result {
+        Ok(scanned) => ScanVerdict::Loaded(scanned),
+        Err(ScanFailure::Missing(error)) if !maintained => {
+            tracing::debug!(
+                %error,
+                "the library folder does not exist yet, the library is empty until the service creates it"
+            );
+            ScanVerdict::NotCreatedYet
+        }
+        Err(ScanFailure::Missing(error) | ScanFailure::Unreadable(error)) => {
+            tracing::warn!(%error, "the library folder cannot be read");
+            ScanVerdict::Unreadable
+        }
+    }
+}
+
 /// Scans `location` and sorts the themes in the alphabetical order of `language` (a locale code); runs on the background
 /// executor.
-fn scan_library(location: &Path, mode: SortMode, kind: SortKind, language: &str) -> io::Result<Scanned> {
-    let mut scan = library::scan(location, &app_version())?;
+fn scan_library(location: &Path, mode: SortMode, kind: SortKind, language: &str) -> Result<Scanned, ScanFailure> {
+    let mut scan = library::scan(location, &app_version()).map_err(|error| {
+        if library::folder_missing(location, &error) {
+            ScanFailure::Missing(error)
+        } else {
+            ScanFailure::Unreadable(error)
+        }
+    })?;
     library::sort(&mut scan.themes, mode, kind, language);
     let thumb_times = scan
         .themes
@@ -279,6 +325,11 @@ pub struct LibraryView {
     /// Whether this connection already asked the service to maintain the library (once per connection, after the first
     /// scan).
     maintain_sent: bool,
+    /// Whether this connection's library maintenance has reported; until then a missing library folder is one the service
+    /// has not created yet.
+    maintained: bool,
+    /// The last scan found no library folder before the maintenance reported; the maintenance's report scans again.
+    folder_missing: bool,
     /// Whether the service is maintaining the library and has not reported yet: first run, showcase copy.
     preparing: bool,
     /// The folder of the last Use click that the service has not answered yet; its card shows the spinner.
@@ -355,6 +406,8 @@ impl LibraryView {
             engines: None,
             connected: false,
             maintain_sent: false,
+            maintained: false,
+            folder_missing: false,
             preparing: false,
             pending_use: None,
             focus: Vec::new(),
@@ -430,6 +483,8 @@ impl LibraryView {
             self.pending_use = None;
             // The next connection asks again; a report that was on its way is lost with this one.
             self.maintain_sent = false;
+            // A new connection brings a new maintenance; `folder_missing` stays, so its report scans again.
+            self.maintained = false;
             self.preparing = false;
             // An export that was on its way is lost with the connection: the dialog's button is free again.
             self.exporting.clear();
@@ -458,10 +513,14 @@ impl LibraryView {
     }
 
     /// The service finished maintaining the library: the preparing line goes, and the folder is scanned again when the
-    /// maintenance changed it (themes copied or moved) or when the first scan failed (the folder may exist now).
+    /// maintenance changed it (themes copied or moved), when the first scan found no folder (the maintenance creates it, as
+    /// the legacy library page did) or when the first scan failed (the folder may exist now). A folder still missing on that
+    /// scan is judged unreadable: the warning and the unreadable page with Try Again and Change Library Location.
     pub fn on_maintained(&mut self, report: &MaintainReport, cx: &mut Context<Self>) {
+        self.maintained = true;
         self.preparing = false;
-        if report.showcase_copied > 0 || report.corrupt_moved > 0 || self.phase == Phase::Failed {
+        if report.showcase_copied > 0 || report.corrupt_moved > 0 || self.phase == Phase::Failed || self.folder_missing
+        {
             self.reload(cx);
         }
         cx.notify();
@@ -892,44 +951,30 @@ impl LibraryView {
         &mut self,
         generation: u64,
         sorted_by: (SortMode, SortKind),
-        result: io::Result<Scanned>,
+        result: Result<Scanned, ScanFailure>,
         cx: &mut Context<Self>,
     ) {
         if generation != self.generation {
             return;
         }
         self.skeleton_task = None;
-        match result {
-            Ok(scanned) => {
+        match judge_scan(result, self.maintained) {
+            ScanVerdict::Loaded(scanned) => {
                 tracing::info!(
                     themes = scanned.themes.len(),
                     corrupt = scanned.corrupt,
                     ignored = scanned.ignored,
                     "library loaded"
                 );
-                // The cards below are new; whatever plays belongs to the old list.
-                self.stop_preview(cx);
-                self.themes = scanned.themes;
-                self.thumb_times = scanned.thumb_times;
-                self.preview_failed.clear();
-                if let Some(settings) = &self.settings
-                    && (settings.sort_mode, settings.sort_kind) != sorted_by
-                {
-                    // The sort settings changed while the scan ran.
-                    library::sort(
-                        &mut self.themes,
-                        settings.sort_mode,
-                        settings.sort_kind,
-                        &applied_locale(),
-                    );
-                }
-                self.refilter();
-                self.page = self.page.clamp(1, self.pages().max(1));
-                self.phase = Phase::Ready;
-                self.request_page(cx);
+                self.folder_missing = false;
+                self.show_scanned(scanned, sorted_by, cx);
             }
-            Err(error) => {
-                tracing::warn!(%error, "the library folder cannot be read");
+            ScanVerdict::NotCreatedYet => {
+                self.folder_missing = true;
+                self.show_scanned(Scanned::default(), sorted_by, cx);
+            }
+            ScanVerdict::Unreadable => {
+                self.folder_missing = false;
                 self.themes.clear();
                 self.refilter();
                 self.phase = Phase::Failed;
@@ -938,6 +983,30 @@ impl LibraryView {
         self.request_maintenance();
         cx.emit(ScanFinished);
         cx.notify();
+    }
+
+    /// Shows the themes of a scan (an empty one gives the Empty page).
+    fn show_scanned(&mut self, scanned: Scanned, sorted_by: (SortMode, SortKind), cx: &mut Context<Self>) {
+        // The cards below are new; whatever plays belongs to the old list.
+        self.stop_preview(cx);
+        self.themes = scanned.themes;
+        self.thumb_times = scanned.thumb_times;
+        self.preview_failed.clear();
+        if let Some(settings) = &self.settings
+            && (settings.sort_mode, settings.sort_kind) != sorted_by
+        {
+            // The sort settings changed while the scan ran.
+            library::sort(
+                &mut self.themes,
+                settings.sort_mode,
+                settings.sort_kind,
+                &applied_locale(),
+            );
+        }
+        self.refilter();
+        self.page = self.page.clamp(1, self.pages().max(1));
+        self.phase = Phase::Ready;
+        self.request_page(cx);
     }
 
     /// Shows page `page` (counted from 1; out of range values are clamped) and scrolls to its top.
@@ -1680,5 +1749,97 @@ mod tests {
         let settings = settings();
         assert_eq!(page_after_settings_change(&settings, &settings, 5, 40), 2);
         assert_eq!(page_after_settings_change(&settings, &settings, 1, 0), 1);
+    }
+
+    /// A log writer that appends to a shared buffer.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Everything `run` logs on this thread, one line per event that names its level.
+    fn captured<T>(run: impl FnOnce() -> T) -> (T, String) {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let value = tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (value, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A per-process scratch folder that does not exist yet.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sucrose-portal-library-missing-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn scan_of(location: &std::path::Path) -> Result<super::Scanned, super::ScanFailure> {
+        super::scan_library(location, SortMode::Name, SortKind::Ascending, "en")
+    }
+
+    #[test]
+    fn missing_library_folder_before_the_maintenance_is_an_empty_library_without_a_warning() {
+        let location = scratch("before").join("Library");
+        let result = scan_of(&location);
+        assert!(matches!(result, Err(super::ScanFailure::Missing(_))));
+        let (verdict, log) = captured(|| super::judge_scan(result, false));
+        assert!(matches!(verdict, super::ScanVerdict::NotCreatedYet));
+        assert!(!log.contains("WARN") && !log.contains("ERROR"), "{log}");
+        assert!(log.contains("the library folder does not exist yet"), "{log}");
+    }
+
+    #[test]
+    fn missing_library_folder_after_the_maintenance_is_unreadable_with_a_warning() {
+        let location = scratch("after").join("Library");
+        let result = scan_of(&location);
+        assert!(matches!(result, Err(super::ScanFailure::Missing(_))));
+        let (verdict, log) = captured(|| super::judge_scan(result, true));
+        assert!(matches!(verdict, super::ScanVerdict::Unreadable));
+        let warnings: Vec<&str> = log.lines().filter(|line| line.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        assert!(warnings[0].contains("the library folder cannot be read"), "{log}");
+    }
+
+    #[test]
+    fn missing_library_folder_rule_keeps_the_warning_for_a_location_that_is_a_file() {
+        let root = scratch("file");
+        std::fs::create_dir_all(&root).expect("create scratch folder");
+        let file = root.join("Library");
+        std::fs::write(&file, b"").expect("a file where the library folder belongs");
+        let result = scan_of(&file);
+        assert!(matches!(result, Err(super::ScanFailure::Unreadable(_))));
+        let (verdict, log) = captured(|| super::judge_scan(result, false));
+        assert!(matches!(verdict, super::ScanVerdict::Unreadable));
+        assert_eq!(log.lines().filter(|line| line.contains("WARN")).count(), 1, "{log}");
+
+        // An existing empty folder is a loaded, empty library and logs nothing here.
+        let empty = root.join("Empty");
+        std::fs::create_dir_all(&empty).expect("create empty library");
+        let (verdict, log) = captured(|| super::judge_scan(scan_of(&empty), false));
+        assert!(matches!(verdict, super::ScanVerdict::Loaded(scanned) if scanned.themes.is_empty()));
+        assert!(!log.contains("WARN"), "{log}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

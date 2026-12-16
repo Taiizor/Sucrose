@@ -8,8 +8,8 @@ use std::{
 use serde_json::json;
 use sucrose_core::{
     library::{
-        Compatibility, CorruptReason, LibraryTheme, Scan, check_theme, display_description, display_title, folder_size,
-        is_staging, is_url, scan, search, sort,
+        Compatibility, CorruptReason, LibraryTheme, Scan, check_theme, display_description, display_title,
+        folder_missing, folder_size, is_staging, is_url, scan, search, sort,
     },
     paths::legacy_setting_dir,
     settings::{SortKind, SortMode},
@@ -189,6 +189,25 @@ fn a_missing_location_is_an_error_and_an_empty_one_is_an_empty_scan() {
     assert!(scan(&scratch.0.join("nope"), &app_version()).is_err());
     let scan = scan(&scratch.0, &app_version()).expect("scans");
     assert!(scan.themes.is_empty() && scan.corrupt.is_empty() && scan.ignored == 0);
+}
+
+#[test]
+fn folder_missing_is_true_only_when_nothing_is_at_the_location() {
+    let scratch = Scratch::new("folder-missing");
+    let never = scratch.0.join("Library");
+    let error = scan(&never, &app_version()).expect_err("a folder that was never created is an error");
+    assert!(folder_missing(&never, &error));
+    let deep = scratch.0.join("gone").join("Library");
+    let error = scan(&deep, &app_version()).expect_err("a folder below a missing parent is an error");
+    assert!(folder_missing(&deep, &error));
+    let file = scratch.0.join("file");
+    fs::write(&file, b"").expect("write file");
+    let error = scan(&file, &app_version()).expect_err("a file is no library");
+    assert!(!folder_missing(&file, &error));
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).expect("create folder");
+    let scanned = scan(&empty, &app_version()).expect("an empty folder scans");
+    assert!(scanned.themes.is_empty());
 }
 
 #[test]
