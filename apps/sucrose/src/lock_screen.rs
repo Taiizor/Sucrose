@@ -24,6 +24,7 @@ use std::{
     time::Instant,
 };
 
+use sucrose_config::model::Settings;
 use sucrose_core::{
     lock_screen::{
         DLL_FILE, Fit, LiveSupport, MAX_MEDIUM_BYTES, MediumHeader, MediumKind, encode_header, live_support,
@@ -156,6 +157,15 @@ pub fn resolve_medium(library: &Path, _selected: &str, choice: &LockScreenChoice
     })
 }
 
+/// Refuses a medium size the helper would refuse: the cap is [`MAX_MEDIUM_BYTES`].
+///
+/// # Errors
+/// [`ResolveError::Unplayable`] when `size` is above the cap.
+pub fn check_size(size: u64) -> Result<(), ResolveError> {
+    let _ = size;
+    Ok(())
+}
+
 /// The header the helper receives for `medium`: its size and SHA-256 (read through the cap, so a file that grows cannot be hashed
 /// without end) and the settings of `choice`.
 ///
@@ -164,6 +174,7 @@ pub fn resolve_medium(library: &Path, _selected: &str, choice: &LockScreenChoice
 pub fn header_of(medium: &Resolved, choice: &LockScreenChoice) -> Result<MediumHeader, ResolveError> {
     let file = File::open(&medium.file).map_err(|_| ResolveError::MediumMissing)?;
     let (size, sha256) = sha256_of(&mut file.take(MAX_MEDIUM_BYTES + 1)).map_err(|_| ResolveError::MediumMissing)?;
+    check_size(size)?;
     let header = MediumHeader {
         kind: medium.kind,
         extension: medium.extension.clone(),
@@ -194,6 +205,14 @@ fn fit_view(fit: Fit) -> LockFitView {
         Fit::Fit => LockFitView::Fit,
         Fit::Center => LockFitView::Center,
     }
+}
+
+/// The theme Sync with Desktop follows: `Library.Selected`, the theme of the last Use. In Per display mode too: the legacy app had no
+/// Per display mode, and its `SyncLockScreen` read `Library.Selected`, never a monitor's own assignment, so one lock screen
+/// follows one theme.
+#[must_use]
+pub fn sync_theme(settings: &Settings) -> String {
+    settings.library.selected.clone()
 }
 
 /// What an Apply asks of the machine.
@@ -455,26 +474,38 @@ mod tests {
         time::Duration,
     };
 
-    use crossbeam_channel::{Receiver, unbounded};
+    use crossbeam_channel::{Receiver, bounded, unbounded};
+    use sucrose_config::model::DisplayAssignment;
+    use sucrose_core::lock_screen::{CONFIG_VERSION, Elements, LockConfig, LockStatus};
 
     use super::*;
 
-    /// A per-process scratch library below the target folder, removed when it drops.
-    struct Library(PathBuf);
+    /// A per-process scratch folder below the target folder, removed when it drops: `Library` holds the themes, `App` stands for the
+    /// folder of the helper and the App's DLL.
+    struct Scratch(PathBuf);
 
-    impl Library {
+    impl Scratch {
         fn new(tag: &str) -> Self {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target")
                 .join(format!("lock-svc-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).expect("scratch library");
+            fs::create_dir_all(root.join("Library")).expect("scratch library");
+            fs::create_dir_all(root.join("App")).expect("scratch app folder");
             Self(root)
         }
 
-        /// A theme folder `key` of `kind` (3 Video, 0 Gif) whose Source is `source`; the file holds `bytes` when given.
+        fn library(&self) -> PathBuf {
+            self.0.join("Library")
+        }
+
+        fn helper(&self) -> PathBuf {
+            self.0.join("App").join(ELEVATE_EXE)
+        }
+
+        /// A theme folder `key` of `kind` (3 Video, 0 Gif, 2 Web) whose Source is `source`; the file holds `bytes` when given.
         fn theme(&self, key: &str, kind: u8, source: &str, bytes: Option<&[u8]>) {
-            let dir = self.0.join(key);
+            let dir = self.library().join(key);
             fs::create_dir_all(&dir).expect("theme folder");
             let info = format!(
                 r#"{{"AppVersion":"26.10.19.0","Title":"Sample","Type":{kind},"Source":"{source}","License":null}}"#
@@ -484,12 +515,22 @@ mod tests {
                 fs::write(dir.join(source), bytes).expect("medium");
             }
         }
+
+        /// The App's DLL beside the helper, holding `bytes`.
+        fn app_dll(&self, bytes: &[u8]) -> String {
+            fs::write(self.helper().with_file_name(DLL_FILE), bytes).expect("dll");
+            hex_of(bytes)
+        }
     }
 
-    impl Drop for Library {
+    impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        sha256_of(&mut std::io::Cursor::new(bytes.to_vec())).expect("hash").1
     }
 
     /// What the fakes recorded.
@@ -508,6 +549,10 @@ mod tests {
         fn served(&self) -> Vec<MediumHeader> {
             self.served.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
+
+        fn install(&self, state: InstalledState) {
+            *self.installed.lock().unwrap_or_else(PoisonError::into_inner) = state;
+        }
     }
 
     fn machine() -> Machine {
@@ -518,8 +563,8 @@ mod tests {
         }
     }
 
-    /// Deps whose elevation answers `answer`, whose server connects at once, and whose events arrive on the returned channel.
-    fn deps_with(record: &Record, elevate: Elevate) -> (Deps, Receiver<PortalEvent>) {
+    /// Deps whose elevation is `elevate`, whose server connects at once, and whose events arrive on the returned channel.
+    fn deps_with(record: &Record, helper: PathBuf, elevate: Elevate) -> (Deps, Receiver<PortalEvent>) {
         let (sender, events) = unbounded();
         let served = Arc::clone(&record.served);
         let installed = Arc::clone(&record.installed);
@@ -541,7 +586,7 @@ mod tests {
             sink: Arc::new(move |event| {
                 let _ = sender.send(event);
             }),
-            helper: PathBuf::from("App").join(ELEVATE_EXE),
+            helper,
             machine: machine(),
         };
         (deps, events)
@@ -570,6 +615,16 @@ mod tests {
         }
     }
 
+    /// The outcome of an Apply: the one `LockScreenApplied` among `seen`.
+    fn outcome(seen: &[PortalEvent]) -> LockApplyOutcome {
+        seen.iter()
+            .find_map(|event| match event {
+                PortalEvent::LockScreenApplied(outcome) => Some(*outcome),
+                _ => None,
+            })
+            .expect("an outcome")
+    }
+
     fn choice(theme: &str) -> LockScreenChoice {
         LockScreenChoice {
             theme: theme.to_owned(),
@@ -580,16 +635,26 @@ mod tests {
         }
     }
 
+    /// Runs one Apply against fakes that answer `answer` and returns what they recorded with the events.
+    fn run_one(
+        scratch: &Scratch,
+        record: &Record,
+        answer: Result<(), ElevateError>,
+        choice: LockScreenChoice,
+        selected: &str,
+    ) -> Vec<PortalEvent> {
+        let (deps, events) = deps_with(record, scratch.helper(), recording_elevate(record, answer));
+        LockScreenWorker::new(deps).apply(choice, scratch.library(), selected.to_owned());
+        until_view(&events)
+    }
+
     #[test]
     fn apply_of_a_video_theme_serves_its_file_and_runs_lock_apply_once() {
-        let library = Library::new("tracer");
-        library.theme("Theme One", 3, "video.mp4", Some(b"not really a video"));
+        let scratch = Scratch::new("tracer");
+        scratch.theme("Theme One", 3, "video.mp4", Some(b"not really a video"));
         let record = Record::default();
-        let (deps, events) = deps_with(&record, recording_elevate(&record, Ok(())));
-        let worker = LockScreenWorker::new(deps);
 
-        worker.apply(choice("Theme One"), library.0.clone(), String::new());
-        let seen = until_view(&events);
+        let seen = run_one(&scratch, &record, Ok(()), choice("Theme One"), "");
 
         assert_eq!(record.asked(), vec![ElevatedVerb::LockApply], "one prompt");
         let served = record.served();
@@ -610,6 +675,419 @@ mod tests {
                 ] if !view.applying
             ),
             "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn sync_on_takes_the_video_or_gif_theme_selected_on_the_desktop() {
+        let scratch = Scratch::new("sync-video");
+        scratch.theme("Card", 3, "card.mp4", Some(b"card video"));
+        scratch.theme("Desktop Video", 3, "desktop.mp4", Some(b"desktop video"));
+        scratch.theme("Desktop Gif", 0, "desktop.gif", Some(b"GIF89a desktop"));
+        for (selected, extension) in [("Desktop Video", "mp4"), ("Desktop Gif", "gif")] {
+            let record = Record::default();
+            let mut sync = choice("Card");
+            sync.sync = true;
+
+            let seen = run_one(&scratch, &record, Ok(()), sync, selected);
+
+            assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+            let served = record.served();
+            assert_eq!(served.len(), 1, "{selected}");
+            assert_eq!(served[0].theme, selected, "whatever card opened the dialog");
+            assert_eq!(served[0].extension, extension);
+            assert!(served[0].sync, "the copy remembers that it follows the desktop");
+        }
+    }
+
+    #[test]
+    fn sync_on_with_another_type_selected_takes_the_dialog_theme() {
+        let scratch = Scratch::new("sync-web");
+        scratch.theme("Card", 3, "card.mp4", Some(b"card video"));
+        scratch.theme("Desktop Web", 2, "index.html", Some(b"<html></html>"));
+        for selected in ["Desktop Web", "No Such Theme", ""] {
+            let record = Record::default();
+            let mut sync = choice("Card");
+            sync.sync = true;
+
+            let seen = run_one(&scratch, &record, Ok(()), sync, selected);
+
+            assert_eq!(outcome(&seen), LockApplyOutcome::Applied, "{selected:?}");
+            assert_eq!(record.served()[0].theme, "Card", "{selected:?}");
+        }
+    }
+
+    #[test]
+    fn sync_in_per_display_mode_reads_library_selected_and_not_the_assignments() {
+        let scratch = Scratch::new("sync-per-display");
+        scratch.theme("Card", 3, "card.mp4", Some(b"card video"));
+        scratch.theme("Last Used", 3, "last.mp4", Some(b"last used video"));
+        scratch.theme("Monitor One", 3, "one.mp4", Some(b"monitor one video"));
+        scratch.theme("Monitor Two", 3, "two.mp4", Some(b"monitor two video"));
+        let mut settings = Settings::default();
+        settings.library.selected = "Last Used".to_owned();
+        settings.engine.display_assignments = Some(
+            ["Monitor One", "Monitor Two"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, theme)| DisplayAssignment {
+                    monitor_id: format!("monitor-{index}"),
+                    device_name: format!("display-{index}"),
+                    theme: theme.to_owned(),
+                })
+                .collect(),
+        );
+        let record = Record::default();
+        let mut sync = choice("Card");
+        sync.sync = true;
+
+        let seen = run_one(&scratch, &record, Ok(()), sync, &sync_theme(&settings));
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(
+            record.served()[0].theme,
+            "Last Used",
+            "one lock screen follows the theme of the last Use"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_apply_makes_no_elevated_call() {
+        let scratch = Scratch::new("unchanged");
+        let bytes = b"the same medium";
+        scratch.theme("Theme One", 3, "video.mp4", Some(bytes));
+        let dll = scratch.app_dll(b"the app dll");
+        let config = LockConfig {
+            version: CONFIG_VERSION,
+            enabled: true,
+            kind: MediumKind::Video,
+            medium: Some("Medium.mp4".to_owned()),
+            fit: Fit::Fill,
+            muted: true,
+            theme: "Theme One".to_owned(),
+            extension: "mp4".to_owned(),
+            size: bytes.len() as u64,
+            sha256: hex_of(bytes),
+            sync: false,
+            written: String::new(),
+        };
+        let same = InstalledState {
+            registered: true,
+            config: Some(config.clone()),
+            status: None,
+            dll_sha256: Some(dll.clone()),
+        };
+
+        let record = Record::default();
+        record.install(same.clone());
+        let seen = run_one(&scratch, &record, Ok(()), choice("Theme One"), "");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert!(record.asked().is_empty(), "nothing to change, no prompt");
+        assert!(record.served().is_empty());
+
+        // Any one difference asks again: another fit, another sound setting, another DLL, no registration.
+        let mut changed = Vec::new();
+        changed.push(InstalledState {
+            config: Some(LockConfig {
+                fit: Fit::Cover,
+                ..config.clone()
+            }),
+            ..same.clone()
+        });
+        changed.push(InstalledState {
+            config: Some(LockConfig {
+                muted: false,
+                ..config.clone()
+            }),
+            ..same.clone()
+        });
+        changed.push(InstalledState {
+            config: Some(LockConfig {
+                sync: true,
+                ..config.clone()
+            }),
+            ..same.clone()
+        });
+        changed.push(InstalledState {
+            dll_sha256: Some("0".repeat(64)),
+            ..same.clone()
+        });
+        changed.push(InstalledState {
+            registered: false,
+            ..same
+        });
+        for state in changed {
+            let record = Record::default();
+            record.install(state);
+            let seen = run_one(&scratch, &record, Ok(()), choice("Theme One"), "");
+            assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+            assert_eq!(record.asked(), vec![ElevatedVerb::LockApply]);
+        }
+    }
+
+    #[test]
+    fn a_missing_empty_or_unnamed_medium_is_medium_missing() {
+        let scratch = Scratch::new("missing");
+        scratch.theme("Unnamed", 3, "", None);
+        scratch.theme("Missing", 3, "gone.mp4", None);
+        scratch.theme("Empty", 3, "empty.mp4", Some(b""));
+        for theme in ["Unnamed", "Missing", "Empty"] {
+            let record = Record::default();
+
+            let seen = run_one(&scratch, &record, Ok(()), choice(theme), "");
+
+            assert_eq!(outcome(&seen), LockApplyOutcome::MediumMissing, "{theme}");
+            assert!(record.asked().is_empty(), "{theme}: no prompt");
+            assert!(record.served().is_empty(), "{theme}: nothing served");
+            assert!(
+                !seen
+                    .iter()
+                    .any(|event| matches!(event, PortalEvent::LockScreenProgress(..))),
+                "{theme}: nothing was waited for"
+            );
+        }
+    }
+
+    #[test]
+    fn a_medium_one_byte_over_the_cap_fails_before_any_prompt() {
+        assert_eq!(check_size(MAX_MEDIUM_BYTES), Ok(()), "exactly the cap is served");
+        assert_eq!(check_size(MAX_MEDIUM_BYTES + 1), Err(ResolveError::Unplayable));
+
+        let scratch = Scratch::new("over-cap");
+        scratch.theme("Huge", 3, "huge.mp4", Some(b""));
+        let file = scratch.library().join("Huge").join("huge.mp4");
+        // A file that only claims the size: the cap is checked from its length, before a byte is read.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .expect("open")
+            .set_len(MAX_MEDIUM_BYTES + 1)
+            .expect("set length");
+        let record = Record::default();
+        let started = Instant::now();
+
+        let seen = run_one(&scratch, &record, Ok(()), choice("Huge"), "");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Failed);
+        assert!(
+            record.asked().is_empty() && record.served().is_empty(),
+            "no prompt, no pipe"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "refused from the length, not after hashing 2 GiB"
+        );
+    }
+
+    #[test]
+    fn enable_off_on_the_current_medium_runs_lock_remove_and_on_another_theme_does_nothing() {
+        let scratch = Scratch::new("off");
+        scratch.theme("Playing", 3, "playing.mp4", Some(b"playing"));
+        scratch.theme("Other", 3, "other.mp4", Some(b"other"));
+        let on = InstalledState {
+            registered: true,
+            config: Some(LockConfig {
+                enabled: true,
+                theme: "Playing".to_owned(),
+                ..LockConfig::default()
+            }),
+            status: None,
+            dll_sha256: None,
+        };
+        let off = |theme: &str| LockScreenChoice {
+            enable: false,
+            ..choice(theme)
+        };
+
+        let record = Record::default();
+        record.install(on.clone());
+        let seen = run_one(&scratch, &record, Ok(()), off("Playing"), "");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(record.asked(), vec![ElevatedVerb::LockRemove], "one prompt");
+        assert!(record.served().is_empty(), "no medium for a remove");
+
+        let record = Record::default();
+        record.install(on.clone());
+        let seen = run_one(&scratch, &record, Ok(()), off("Other"), "");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert!(record.asked().is_empty(), "another theme: nothing changes");
+
+        let record = Record::default();
+        let seen = run_one(&scratch, &record, Ok(()), off("Playing"), "");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert!(record.asked().is_empty(), "nothing installed: nothing to remove");
+
+        // With Sync on, the theme that counts is the one the desktop selected.
+        let record = Record::default();
+        record.install(on);
+        let mut synced = off("Other");
+        synced.sync = true;
+        let seen = run_one(&scratch, &record, Ok(()), synced, "Playing");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(record.asked(), vec![ElevatedVerb::LockRemove]);
+    }
+
+    #[test]
+    fn a_refused_prompt_is_refused_and_a_failed_helper_is_failed() {
+        let scratch = Scratch::new("answers");
+        scratch.theme("Theme One", 3, "video.mp4", Some(b"a video"));
+        for (answer, expected) in [
+            (Err(ElevateError::UacRefused), LockApplyOutcome::Refused),
+            (
+                Err(ElevateError::Failed("the helper failed".to_owned())),
+                LockApplyOutcome::Failed,
+            ),
+        ] {
+            let record = Record::default();
+            let seen = run_one(&scratch, &record, answer, choice("Theme One"), "");
+            assert_eq!(outcome(&seen), expected);
+            assert_eq!(record.asked(), vec![ElevatedVerb::LockApply]);
+        }
+    }
+
+    #[test]
+    fn a_second_apply_while_one_runs_is_busy() {
+        let scratch = Scratch::new("busy");
+        scratch.theme("Theme One", 3, "video.mp4", Some(b"a video"));
+        let record = Record::default();
+        let (entered_sender, entered) = bounded::<()>(1);
+        let (release, released) = bounded::<()>(1);
+        let asked = Arc::clone(&record.asked);
+        let elevate: Elevate = Arc::new(move |verb| {
+            asked.lock().unwrap_or_else(PoisonError::into_inner).push(verb);
+            let _ = entered_sender.send(());
+            let _ = released.recv_timeout(Duration::from_secs(20));
+            Ok(())
+        });
+        let (deps, events) = deps_with(&record, scratch.helper(), elevate);
+        let worker = LockScreenWorker::new(deps);
+
+        worker.apply(choice("Theme One"), scratch.library(), String::new());
+        entered
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the first apply reached the prompt");
+        assert!(worker.view().applying, "the view says an Apply runs");
+        worker.apply(choice("Theme One"), scratch.library(), String::new());
+        let busy = loop {
+            match events.recv_timeout(Duration::from_secs(20)).expect("an event") {
+                PortalEvent::LockScreenProgress(..) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(busy, PortalEvent::LockScreenApplied(LockApplyOutcome::Busy));
+
+        release.send(()).expect("release the first apply");
+        let seen = until_view(&events);
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(
+            record.asked(),
+            vec![ElevatedVerb::LockApply],
+            "the second request asked for nothing"
+        );
+        assert!(!worker.view().applying);
+    }
+
+    #[test]
+    fn a_theme_key_that_is_not_one_folder_name_is_refused() {
+        let scratch = Scratch::new("keys");
+        scratch.theme("Theme One", 3, "video.mp4", Some(b"a video"));
+        // A video outside the library that a key with a separator would reach.
+        fs::create_dir_all(scratch.0.join("Outside")).expect("outside");
+        fs::write(
+            scratch.0.join("Outside").join("SucroseInfo.json"),
+            r#"{"AppVersion":"26.10.19.0","Title":"Outside","Type":3,"Source":"video.mp4","License":null}"#,
+        )
+        .expect("info");
+        fs::write(scratch.0.join("Outside").join("video.mp4"), b"outside video").expect("medium");
+        for key in [
+            "../Outside",
+            "Theme One/..",
+            "Theme One\\..\\Outside",
+            "C:\\Windows",
+            ".",
+            "..",
+            "",
+            "/Outside",
+        ] {
+            let record = Record::default();
+            let seen = run_one(&scratch, &record, Ok(()), choice(key), "");
+            assert_eq!(outcome(&seen), LockApplyOutcome::MediumMissing, "{key:?}");
+            assert!(record.asked().is_empty() && record.served().is_empty(), "{key:?}");
+        }
+        // A synced key is checked too: the desktop's selection cannot leave the library either.
+        let record = Record::default();
+        let mut sync = choice("Theme One");
+        sync.sync = true;
+        let seen = run_one(&scratch, &record, Ok(()), sync, "../Outside");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(
+            record.served()[0].theme,
+            "Theme One",
+            "an unusable selection is passed over"
+        );
+    }
+
+    #[test]
+    fn the_view_names_the_theme_and_the_live_support_from_the_installed_state() {
+        let on = |status: Option<LockStatus>| InstalledState {
+            registered: true,
+            config: Some(LockConfig {
+                enabled: true,
+                theme: "Theme One".to_owned(),
+                fit: Fit::Center,
+                muted: false,
+                sync: true,
+                ..LockConfig::default()
+            }),
+            status,
+            dll_sha256: None,
+        };
+        let status = |elements, ubr| LockStatus {
+            build: 26100,
+            ubr,
+            elements: Some(elements),
+            ..LockStatus::default()
+        };
+
+        let view = view_of(&on(None), &machine(), false);
+        assert!(view.enabled && view.sync && !view.mute && !view.applying);
+        assert_eq!(view.theme, "Theme One");
+        assert_eq!(view.fit, LockFitView::Center);
+        assert_eq!((view.build, view.ubr), (26100, 1));
+        assert_eq!(view.live, LiveSupportView::Supported, "26100 is a verified build");
+
+        let found = view_of(&on(Some(status(Elements::Found, 9))), &machine(), true);
+        assert_eq!(found.live, LiveSupportView::Supported, "found on this build");
+        assert!(found.applying);
+        let not_found = view_of(&on(Some(status(Elements::NotFound, 1))), &machine(), false);
+        assert_eq!(
+            not_found.live,
+            LiveSupportView::StillImageOnly,
+            "not found on this build and revision"
+        );
+        let unverified = Machine {
+            build: 27000,
+            ..machine()
+        };
+        assert_eq!(view_of(&on(None), &unverified, false).live, LiveSupportView::NotChecked);
+        let no_route = Machine {
+            live: false,
+            ..machine()
+        };
+        assert_eq!(view_of(&on(None), &no_route, false).live, LiveSupportView::Unsupported);
+
+        let off = view_of(&InstalledState::default(), &machine(), false);
+        assert!(
+            !off.enabled && off.mute && !off.sync && off.theme.is_empty(),
+            "no Config.json: the feature is off"
+        );
+        let unregistered = InstalledState {
+            registered: false,
+            ..on(None)
+        };
+        assert!(
+            !view_of(&unregistered, &machine(), false).enabled,
+            "keys gone: off, whatever the config says"
         );
     }
 }

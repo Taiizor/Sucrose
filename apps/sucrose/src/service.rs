@@ -3973,7 +3973,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         .as_deref()
                                         .map(|root| host.settings().library_location(root))
                                     {
-                                        lock_screen.apply(choice, library, host.settings().library.selected.clone());
+                                        lock_screen.apply(choice, library, lock_screen::sync_theme(host.settings()));
                                     } else {
                                         portals.send(PortalEvent::LockScreenApplied(
                                             sucrose_ipc::portal::LockApplyOutcome::MediumMissing,
