@@ -3085,7 +3085,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=9ee4df6eeaadf0ab372ac1d546222763875bb971#9ee4df6eeaadf0ab372ac1d546222763875bb971"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3206,7 +3206,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-d3d11"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=9ee4df6eeaadf0ab372ac1d546222763875bb971#9ee4df6eeaadf0ab372ac1d546222763875bb971"
 dependencies = [
  "anyhow",
  "etagere",
@@ -3554,7 +3554,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.16"
-source = "git+https://github.com/Taiizor/gpui-pre?rev=72cf839c0cf7c71a12e766e862d237bf43e3c50f#72cf839c0cf7c71a12e766e862d237bf43e3c50f"
+source = "git+https://github.com/Taiizor/gpui-pre?rev=9ee4df6eeaadf0ab372ac1d546222763875bb971#9ee4df6eeaadf0ab372ac1d546222763875bb971"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
