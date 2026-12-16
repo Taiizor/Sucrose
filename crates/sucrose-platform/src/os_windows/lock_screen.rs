@@ -1289,6 +1289,17 @@ mod tests {
         }
     }
 
+    /// Waits until a server has made the pipe (a listening instance exists), at most 10 s.
+    fn wait_for_pipe(pipe: &str) {
+        let name = wide(pipe);
+        let started = Instant::now();
+        // SAFETY: `name` is NUL-terminated and outlives the call; a wait of 1 ms only asks whether an instance listens.
+        while !unsafe { windows::Win32::System::Pipes::WaitNamedPipeW(PCWSTR(name.as_ptr()), 1) }.as_bool() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no server made the pipe");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn unique_pipe() -> String {
         format!(
             r"\\.\pipe\Sucrose.LockScreen.test-{}-{}",
@@ -1452,7 +1463,7 @@ mod tests {
 
         let refused = std::thread::scope(|scope| {
             let serving = scope.spawn(|| serve_medium(&first, &cancel, &mut || {}));
-            std::thread::sleep(Duration::from_millis(300));
+            wait_for_pipe(&first.pipe);
             let refused = serve_medium(&second, &AtomicBool::new(false), &mut || {});
             cancel.store(true, Ordering::Release);
             let _ = serving.join();
