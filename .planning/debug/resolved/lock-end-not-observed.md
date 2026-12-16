@@ -1,8 +1,8 @@
 ---
-status: awaiting_human_verify
+status: resolved
 trigger: "lock-end-not-observed: In the 05-114 early Windows Sandbox run 2 (2026-12-16), the production lock screen DLL did not log the end of the lock session at the unlock for the GIF lock (E3) and the video-with-sound lock (E4), and Status.json kept end=null on all three live locks (E2 too, although E2 logged the images-went-away line). The maintainer chose \"Düzelt\" (fix before 05-115) at the 05-114 Task 4 decision."
 created: 2026-12-16T21:34:07.124Z
-updated: 2026-12-16T22:10:52.652Z
+updated: 2026-12-16T22:20:33.916Z
 ---
 
 ## Current Focus
@@ -10,10 +10,10 @@ updated: 2026-12-16T22:10:52.652Z
 
 bug_class: Bohrbug in the code, with a timing-dependent trigger (LogonUI's deterministic teardown; whether a tick sees it depends on the medium's frame interval)
 known_pattern_candidate: none (knowledge-base.md has no lock-screen / LogonUI entry)
-hypothesis: "confirmed H1 + H2 (see Resolution.root_cause)"
+hypothesis: "confirmed H1 + H2 (see Resolution.root_cause); fix confirmed by the maintainer's Sandbox run 3"
 test: "driver/session fake tests for the three observed orders, manual mutants, revert-and-reconfirm, 20x loop of the crate's test binaries, then cargo xtask ci"
 expecting: "all green; every mutant at a fix site killed; the old behaviour fails the three order tests"
-next_action: "wait for the orchestrator's resume with the maintainer's verbatim E1..E6 replies and the check-114.sh output of run 3 (out folder target/sandbox/round-f-early/out); then decide C-a for E2, E3, E4 and C-b's end field, and finish the session (resolved only when C-a passes for every live lock)"
+next_action: "none: resolved (run 3 clean on E2, E3, E4); Round F continues with 05-115"
 
 reasoning_checkpoint:
   hypothesis: "The end of a live lock is not logged because the DLL can see the unlock only on a UI-thread tick that makes a XAML call (a frame write when a new frame was posted, or the once-a-second scan); LogonUI tears its XAML down and ends the process within a fraction of a second, so at 50 ms (GIF) and 66 ms (15 fps video) frame intervals no such tick fell in between (E3, E4), while at 33 ms one did (E2, also S1 at 30 ticks/s). Status.json keeps end=null even with an end line because Session::end_kind() is None in Phase::Lost (E2)."
@@ -94,6 +94,11 @@ reproduction: The early trial `target/sandbox/round-f-early` (generator `cargo x
   found: "05-114 Task 1's automated check passes (wsb, payload, six steps, empty out); all six payload hashes OK; check-imports ok for sucrose-elevate.exe, sucrose_lockscreen.dll and xtask.exe; test-check-114.sh ALL OK. New sucrose_lockscreen.dll sha256 74987ba3cf3ce6f92d86a73cbd1f6ce24be795deb7facc1dd7658bbb0933517c; sucrose-elevate.exe 563150d2... and xtask.exe 8a511a3f... are the bytes of run 2 (unchanged). Build record target/round-f-proofs/U1-build-debug.txt"
   implication: "the trial is ready to open; nothing was opened or started"
 
+- timestamp: 2026-12-16T22:20:33.916Z
+  checked: "run 3 of the early trial in Windows Sandbox (the maintainer, 2026-12-16 22:12-22:18Z) with the DLL 74987ba3..., check-114.sh on target/sandbox/round-f-early/out, the E2..E4 log slices and Status.json, sampler-114.py"
+  found: "E1..E6 all 'tamam'; E2, E3, E4 each 'played smoothly until the unlock and the unlock worked'. C-a PASS on all three live locks (error grep exit 1, end grep exit 0); C-b end=quiet on all three; C-c, C-d, C-e PASS. In every lock the unlock wrote, within 2 ms: 'hook: the lock screen images went away (0x80004003)', 'hook: the LogonUI window was hidden', 'hook: the lock session ended (window gone)' (E2 also 'hook: no XAML content yet; looking again every second' first: its tick was a scan tick; E3 and E4 have no such line, so the probe saw it). No error-vocabulary line. E4 also has 'hook: re-attached LockLogonImage (LogonUI had set another source)' at 1 s (05-109's Reattached, not an error, unrelated)"
+  implication: "the fix works in the real environment. LogonUI's order is now known: XAML content goes, then the window is hidden, then destroyed, all within about 2 ms; the hide comes after the XAML (the hide-first hypothesis is false) and the window's WM_DESTROY is sent, so both new mechanisms (the probe and the WH_CALLWNDPROC hook) see every unlock"
+
 ## Resolution
 <!-- OVERWRITE as understanding evolves -->
 
@@ -105,8 +110,15 @@ verification:
   no_op_deletion: { result: pass, deletion_justified_by_rca: n/a, note: "additions only; Post::Frame renamed Post::Tick; the worker's 20 ms sleep became the 10 ms TICK_INTERVAL" }
   adjacent_tests: { result: pass, suites_run: ["cargo test -p sucrose-lockscreen (20x loop of its three binaries)", "cargo xtask ci: fmt, clippy -D warnings, cargo test --workspace (4387 passed, 0 failed)"] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true }
-  real_environment: "pending: the maintainer's Sandbox re-check (E1..E6) of the DLL 74987ba3...; the defect is seen only inside LogonUI"
+  real_environment: { result: pass, run: "05-114 early trial, run 3, Windows Sandbox 10.0.26100.9974, 2026-12-16 22:12-22:18Z, DLL sha256 74987ba3cf3ce6f92d86a73cbd1f6ce24be795deb7facc1dd7658bbb0933517c (HEAD e871d00b)", lines: ["C-a E2 PASS clean unlock (error grep exit 1, end grep exit 0, B=0, slice 653 bytes)", "C-a E3 PASS clean unlock (error grep exit 1, end grep exit 0, B=653, slice 445 bytes)", "C-a E4 PASS clean unlock (error grep exit 1, end grep exit 0, B=1098, slice 668 bytes)", "C-b E2 PASS elements=found decoder=hardware end=quiet build=26100.9974", "C-b E3 PASS elements=found decoder=gif end=quiet build=26100.9974", "C-b E4 PASS elements=found decoder=hardware end=quiet build=26100.9974", "C-c E2 PASS, C-c E4 PASS, C-d E5 PASS, C-e E6 PASS, S-1 E1 PASS"], replies: "E1..E6 tamam; E2..E4 played smoothly until the unlock" }
   guardrail_verdict: accepted
+prevention:
+  five_whys:
+    - "code: why no end line? the end was decided on ticks that made a XAML call and on 2 s / 30 s / 5 s waits -> why? the design assumed LogonUI keeps pumping after the unlock (the S1 spike, 30 ticks a second, happened to catch it) -> why not questioned? the S1 record showed only one 30 Hz run, and the slower media of 05-114 were the first to differ"
+    - "code: why end=null with an end line? Status.json derived the end only from finished phases, while the images-went-away state deliberately stays open for a re-found element"
+    - "environment: LogonUI on 26100 takes its XAML down, hides and destroys its window within about 2 ms and then ends; no in-process timer can outlive that"
+  why_not_caught: "no gate could run LogonUI before 05-114; the driver fakes modelled the unlock as 'every call fails from now on' with ticks every 33 ms and a window that later goes, so a frame always landed after the teardown, and no test asked for the status end at the moment of the images-went-away line"
+  recurrence_guard: "driver::tests::{e2_a_frame_write_that_finds_the_xaml_gone_leaves_the_end_in_the_log_and_the_status, e3_e4_a_tick_without_a_new_frame_sees_the_xaml_go_and_leaves_the_end, a_message_logonui_takes_between_two_ticks_is_enough_to_see_the_xaml_go, the_window_destroyed_inside_logonui_ends_the_lock_quietly_with_no_tick_and_no_xaml_call} and session::tests::the_images_going_away_is_the_end_in_the_status_at_once_and_found_again_withdraws_it (the helper the_unlock_is_recorded asserts the end line, no error line and the status end with nothing running after the signal); the 05-122 K1 clean-unlock check; KB pattern below"
 files_changed: [crates/sucrose-lockscreen/src/session.rs, crates/sucrose-lockscreen/src/driver.rs, crates/sucrose-lockscreen/src/hook.rs]
 commits: [9e637951 "fix(debug): Status.json records the end when the lock screen images go away", e871d00b "fix(debug): the lock screen DLL sees the unlock before LogonUI ends"]
 names_later_plans_rely_on: "new public: driver::PROBE_INTERVAL_MS (5), driver::WINDOW_HIDDEN_LINE ('hook: the LogonUI window was hidden'), Driver::{probe, window_gone, window_hidden}; Session::end_kind() is Some(Quiet) in Phase::Lost and while suspended from it. Private in hook.rs: TICK_INTERVAL (10 ms), WindowEvent, window_event, window_proc_hook, WINDOW_DESTROYED; Post::Frame renamed Post::Tick. New log lines: 'hook: the LogonUI window was hidden', 'hook: the window message hook was refused: <error>'. Unchanged: QUIET_END, IMAGES_AWAY, ERROR_VOCABULARY, EndReason, HIDDEN_END_MS, LOST_END_MS, the guard rules"
