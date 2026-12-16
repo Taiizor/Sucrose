@@ -240,6 +240,14 @@ jobs:
         run: |
           cargo build -p sucrose-elevate ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           cargo xtask check-imports ${{ matrix.target && format('target/{0}/debug/sucrose-elevate.exe', matrix.target) || 'target/debug/sucrose-elevate.exe' }}
+      # D-054's rule for the lock screen DLL that LogonUI loads as SYSTEM (05-113): built for the leg's own target, and it may import no
+      # Visual C++ runtime library (it links the static runtime), so nothing has to be installed beside it.
+      - name: Check the lock screen DLL's imports
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          cargo build -p sucrose-lockscreen ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+          cargo xtask check-imports --no-vc-runtime ${{ matrix.target && format('target/{0}/debug/sucrose_lockscreen.dll', matrix.target) || 'target/debug/sucrose_lockscreen.dll' }}
       - run: rustup target add x86_64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin

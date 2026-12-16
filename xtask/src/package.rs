@@ -43,6 +43,11 @@ const PROGRAMS: [&str; 4] = [
     "sucrose-setup.exe",
 ];
 
+/// Sucrose's own libraries every package lists at its root beside [`PROGRAMS`] (05-113): the lock screen's credential provider, which
+/// the elevated helper finds in its own folder and copies to `%ProgramFiles%\Sucrose\LockScreen` (D-069). Never the development client
+/// `xtask`.
+pub const OWN_LIBRARIES: [&str; 1] = ["sucrose_lockscreen.dll"];
+
 /// The service inside [`PROGRAMS`]: the one program a trial package takes from the trial build.
 const SERVICE_EXE: &str = "sucrose.exe";
 
@@ -260,7 +265,16 @@ fn package_names(target: Target, version: &str) -> (String, String, String) {
 pub fn release_build_args(triple: &str) -> Vec<String> {
     ["build", "--release", "--target", triple]
         .into_iter()
-        .chain(["-p", "sucrose", "-p", "sucrose-portal", "-p", "sucrose-elevate"])
+        .chain([
+            "-p",
+            "sucrose",
+            "-p",
+            "sucrose-portal",
+            "-p",
+            "sucrose-elevate",
+            "-p",
+            "sucrose-lockscreen",
+        ])
         .map(str::to_owned)
         .collect()
 }
@@ -415,6 +429,10 @@ fn build_binaries(options: &Options) -> Result<PathBuf, String> {
         fs::remove_dir_all(&folder).map_err(|error| format!("cannot clear {}: {error}", folder.display()))?;
     }
     fs::create_dir_all(&folder).map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
+    for name in OWN_LIBRARIES {
+        let source = release.join(name);
+        fs::copy(&source, folder.join(name)).map_err(|error| format!("cannot copy {}: {error}", source.display()))?;
+    }
     for name in PROGRAMS {
         let source = if name == SETUP_EXE {
             setup.clone()
@@ -535,6 +553,11 @@ fn plan_payload(binaries: &Path, folders: &EngineFolders, root: &Path) -> Result
         .iter()
         .map(|name| ((*name).to_owned(), binaries.join(name)))
         .collect();
+    files.extend(
+        OWN_LIBRARIES
+            .iter()
+            .map(|name| ((*name).to_owned(), binaries.join(name))),
+    );
     files.push(("libmpv-2.dll".to_owned(), folders.libmpv_dll.clone()));
     files.extend(cef_files(&folders.cef_dist)?);
     files.extend(vlc_files(&folders.vlc_dist)?);
@@ -602,7 +625,7 @@ fn build_installer_image(
     let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(files.len());
     for (name, path) in &files {
         let bytes = fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        if PROGRAMS.contains(&name.as_str()) {
+        if PROGRAMS.contains(&name.as_str()) || OWN_LIBRARIES.contains(&name.as_str()) {
             check_program(name, &bytes, target, version).map_err(|reason| {
                 format!(
                     "the programs in {} are not this package's: {reason}",
@@ -823,7 +846,11 @@ fn execute(options: &Options, version: &str) -> Result<(), String> {
     if matches!(options.stage, Stage::All | Stage::Binaries) {
         let folder = build_binaries(options)?;
         if options.sign_dev {
-            let programs: Vec<PathBuf> = PROGRAMS.iter().map(|name| folder.join(name)).collect();
+            let programs: Vec<PathBuf> = PROGRAMS
+                .iter()
+                .chain(&OWN_LIBRARIES)
+                .map(|name| folder.join(name))
+                .collect();
             sign_files(&programs)?;
         }
         println!("programs: {}", folder.display());
@@ -932,7 +959,16 @@ fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Resu
             return fail("programs", format!("files.json does not list {program}"));
         }
     }
-    lines.push(format!("ok programs: {} are listed at the root", PROGRAMS.join(", ")));
+    for library in OWN_LIBRARIES {
+        if !manifest.files.iter().any(|entry| entry.path == library) {
+            return fail("programs", format!("files.json does not list {library}"));
+        }
+    }
+    lines.push(format!(
+        "ok programs: {} and {} are listed at the root",
+        PROGRAMS.join(", "),
+        OWN_LIBRARIES.join(", ")
+    ));
 
     // Every listed file is read back through the package, which checks its size and SHA-256.
     let mut extracted: Vec<(String, PathBuf)> = Vec::new();
@@ -992,7 +1028,7 @@ fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Resu
         manifest.arch
     ));
 
-    for program in PROGRAMS {
+    for program in PROGRAMS.iter().chain(&OWN_LIBRARIES).copied() {
         let Some((_, file)) = extracted.iter().find(|(path, _)| path == program) else {
             return fail("version", format!("{program} was not extracted"));
         };
@@ -1006,7 +1042,7 @@ fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Resu
         })?;
     }
     lines.push(format!(
-        "ok version: the four programs carry ProductName Sucrose and ProductVersion {}",
+        "ok version: the four programs and the lock screen DLL carry ProductName Sucrose and ProductVersion {}",
         manifest.version
     ));
 
@@ -1040,7 +1076,7 @@ fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Resu
     let mut unsupported = false;
     let mut plugins = 0_usize;
     for (path, file) in &pe_files {
-        let sucrose = PROGRAMS.contains(&path.as_str()) || *path == name;
+        let sucrose = PROGRAMS.contains(&path.as_str()) || OWN_LIBRARIES.contains(&path.as_str()) || *path == name;
         let publisher = match signer(file) {
             Ok(publisher) => publisher,
             Err(TrustError::Unsupported) => {
@@ -1218,6 +1254,13 @@ mod tests {
                 &fake_pe(target.machine, Some(("Sucrose", VERSION)), &body),
             );
         }
+        for (index, name) in OWN_LIBRARIES.iter().enumerate() {
+            let body = vec![0xA0 + u8::try_from(index).expect("small"); 48];
+            write_file(
+                &binaries.join(name),
+                &fake_pe(target.machine, Some(("Sucrose", VERSION)), &body),
+            );
+        }
         let engines = scratch.0.join("target");
         let folders = fetch_engines::engine_folders(target.arch, &engines).expect("pinned folders");
         write_file(&folders.libmpv_dll, &fake_pe(target.machine, None, b"mpv"));
@@ -1268,6 +1311,40 @@ mod tests {
             .iter()
             .map(|entry| entry.path.clone())
             .collect()
+    }
+
+    #[test]
+    fn the_payload_holds_the_lock_screen_dll_beside_the_programs() {
+        let scratch = Scratch::new("payload-lock");
+        let target = TARGETS[0];
+        let build = lay_out(&scratch, target);
+        let image =
+            build_installer_image(target, VERSION, &build.binaries, &build.folders, &build.root).expect("installer");
+        let paths = paths_of(&image);
+
+        assert_eq!(OWN_LIBRARIES, ["sucrose_lockscreen.dll"]);
+        for name in PROGRAMS.iter().chain(&OWN_LIBRARIES) {
+            assert!(
+                paths.iter().any(|path| path == name),
+                "{name} is at the payload root: {paths:?}"
+            );
+        }
+        assert!(
+            !paths.iter().any(|path| path.contains("xtask")),
+            "the development client is never packaged: {paths:?}"
+        );
+        // A DLL built for another architecture or with another product version is refused like a program.
+        let wrong = fake_pe(TARGETS[1].machine, Some(("Sucrose", VERSION)), b"other machine");
+        write_file(&build.binaries.join(OWN_LIBRARIES[0]), &wrong);
+        assert!(
+            build_installer_image(target, VERSION, &build.binaries, &build.folders, &build.root).is_err(),
+            "the DLL of another machine type does not go into the package"
+        );
+        // The DLL is part of the package, so a missing one is named.
+        fs::remove_file(build.binaries.join(OWN_LIBRARIES[0])).expect("remove the DLL");
+        let error = build_installer_image(target, VERSION, &build.binaries, &build.folders, &build.root)
+            .expect_err("a package without the DLL");
+        assert!(error.contains(OWN_LIBRARIES[0]), "{error}");
     }
 
     #[test]
@@ -1439,7 +1516,10 @@ mod tests {
             .filter(|pair| pair[0] == "-p")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert_eq!(packages, ["sucrose", "sucrose-portal", "sucrose-elevate"]);
+        assert_eq!(
+            packages,
+            ["sucrose", "sucrose-portal", "sucrose-elevate", "sucrose-lockscreen"]
+        );
         let setup = setup_build_args("i686-pc-windows-msvc", Path::new("target/setup"));
         assert!(setup.iter().any(|arg| arg == "sucrose-setup") && !setup.iter().any(|arg| arg == "--features"));
         assert_eq!(setup.last().map(String::as_str), Some("target/setup"));
