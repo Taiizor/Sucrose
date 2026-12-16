@@ -766,13 +766,29 @@ fn a_second_setup_on_the_same_root_ends_at_once() {
         .expect("the lock file");
     held.try_lock().expect("the first setup holds the lock");
     let os = FakeOs::new(layout.root());
-    let result = install(&layout, &mut package("1.0.0.1", &files("v1")), &os);
+    let mut stages = Vec::new();
+    let result = run_install(&layout, &mut package("1.0.0.1", &files("v1")), &os, &mut |stage| {
+        stages.push(stage)
+    });
     assert!(matches!(result, Err(InstallError::AlreadyRunning)), "{result:?}");
+    assert!(
+        stages.is_empty(),
+        "a setup that finds the lock held reports no stage (the setup window reads a first stage as holding the lock): {stages:?}"
+    );
     assert!(tree(layout.root()).is_empty(), "nothing was written");
     assert!(layout.lock_path().is_file(), "the other setup's lock is not removed");
     assert!(os.started.borrow().is_empty() && os.stopped.borrow().is_empty());
     drop(held);
-    install(&layout, &mut package("1.0.0.1", &files("v1")), &os).expect("a setup that finds the lock free installs");
+    let mut stages = Vec::new();
+    run_install(&layout, &mut package("1.0.0.1", &files("v1")), &os, &mut |stage| {
+        stages.push(stage)
+    })
+    .expect("a setup that finds the lock free installs");
+    assert_eq!(
+        stages.first(),
+        Some(&Stage::Unpacking),
+        "the first stage means this setup holds the lock"
+    );
 }
 
 #[test]

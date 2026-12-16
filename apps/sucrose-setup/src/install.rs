@@ -396,6 +396,8 @@ pub fn run_install<R: Read + Seek>(
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
     fs::create_dir_all(root).map_err(io_error("cannot create the install folder"))?;
+    // No stage is reported before this lock is held: the setup window reads a first stage as this setup holding the lock
+    // (RunTracker::wait_quiet, quick 261216-mox).
     let lock = match lock_root(layout) {
         Ok(lock) => lock,
         Err(InstallError::AlreadyRunning) => {

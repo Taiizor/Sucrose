@@ -512,9 +512,7 @@ impl RunTracker {
     #[must_use]
     pub fn wait_quiet(&self, timeout: Duration) -> UpdateEnd {
         let quiet = |state: &TrackerState| {
-            state.end.is_some()
-                || state.parked.is_some()
-                || state.stage.map_or(!state.launched, is_before_closing)
+            state.end.is_some() || state.parked.is_some() || state.stage.map_or(!state.launched, is_before_closing)
         };
         let guard = self.state();
         let (state, _) = self
@@ -1122,8 +1120,9 @@ pub(crate) mod tests {
     use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
     use super::{
         Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, QUIET_WAIT, RunTracker, SetupWindow, State,
-        StopGate, TrackerSlot, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_chain, error_page,
-        finish_update, first_page, run_install_thread, run_silent, stage_percent, starts_swap, window_height,
+        StopGate, TrackerSlot, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_chain,
+        error_page, finish_update, first_page, run_install_thread, run_silent, stage_percent, starts_swap,
+        window_height,
     };
     use sucrose_update::package::PackageError;
 
@@ -1539,6 +1538,111 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stop_before_the_lock_keeps_the_rule_for_every_other_end() {
+        for running in [false, true] {
+            // The lock is this setup's: it reports its stages, and the stopped gate parks it at Closing.
+            let mut host = FakeHost::ok(rust("26.12.1.1"));
+            host.running = running;
+            host.stages = vec![Stage::Unpacking, Stage::Closing, Stage::Finishing];
+            host.before_lock = Duration::from_millis(50);
+            let host = Arc::new(host);
+            let (gate, tracker) = (Arc::new(StopGate::new()), Arc::new(RunTracker::default()));
+            tracker.launch();
+            assert!(gate.stop());
+            spawn_install(&host, &gate, &tracker);
+            let code = after_window(host.as_ref(), WindowEnd::Closed(Arc::clone(&tracker)), true);
+            assert_eq!(code, EXIT_FAILED, "the lock is this setup's (running={running})");
+            assert_eq!(
+                host.started.load(Count::SeqCst),
+                usize::from(!running),
+                "the lock is this setup's, Sucrose is started only when none runs (running={running})"
+            );
+            assert_eq!(wait_parked(&tracker), Stage::Closing, "running={running}");
+            let events = events(&host);
+            assert!(events.contains(&"enter:closing".to_owned()), "{events:?}");
+            assert!(
+                !events.contains(&"work:closing".to_owned()),
+                "nothing was closed: {events:?}"
+            );
+
+            // Every error that ends before the swap, before any stage.
+            for (error, end) in every_error() {
+                if end != UpdateEnd::BeforeSwap {
+                    continue;
+                }
+                let label = format!("{error:?} (running={running})");
+                let mut host = failing(error, running);
+                host.stages = Vec::new();
+                host.before_lock = Duration::from_millis(50);
+                let host = Arc::new(host);
+                let (gate, tracker) = (Arc::new(StopGate::new()), Arc::new(RunTracker::default()));
+                tracker.launch();
+                assert!(gate.stop());
+                spawn_install(&host, &gate, &tracker);
+                let code = after_window(host.as_ref(), WindowEnd::Closed(tracker), true);
+                assert_eq!(code, EXIT_FAILED, "{label}");
+                assert_eq!(
+                    host.started.load(Count::SeqCst),
+                    usize::from(!running),
+                    "{label}: Sucrose is started only when none runs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_launched_install_is_waited_for_until_it_decides_the_lock() {
+        let long = Duration::from_secs(5);
+        let tracker = RunTracker::default();
+        assert!(!tracker.launched());
+        let begun = Instant::now();
+        assert_eq!(tracker.wait_quiet(long), UpdateEnd::BeforeSwap, "no install launched");
+        assert!(
+            begun.elapsed() < Duration::from_secs(1),
+            "no install launched is decided at once"
+        );
+
+        let tracker = RunTracker::default();
+        tracker.launch();
+        assert!(tracker.launched());
+        let begun = Instant::now();
+        assert_eq!(
+            tracker.wait_quiet(Duration::from_millis(50)),
+            UpdateEnd::BeforeSwap,
+            "a thread that never ran: nothing was closed"
+        );
+        assert!(
+            begun.elapsed() >= Duration::from_millis(50),
+            "a launched install with no stage is waited for"
+        );
+
+        let tracker = RunTracker::default();
+        tracker.launch();
+        tracker.enter(Stage::Unpacking);
+        let begun = Instant::now();
+        assert_eq!(
+            tracker.wait_quiet(long),
+            UpdateEnd::BeforeSwap,
+            "the first stage: the lock is held"
+        );
+        assert!(
+            begun.elapsed() < Duration::from_secs(1),
+            "a first stage is decided at once"
+        );
+
+        let tracker = RunTracker::default();
+        tracker.launch();
+        tracker.finish(UpdateEnd::OtherSetup);
+        let begun = Instant::now();
+        assert_eq!(
+            tracker.wait_quiet(long),
+            UpdateEnd::OtherSetup,
+            "another setup owns the install"
+        );
+        assert!(begun.elapsed() < Duration::from_secs(1), "an end is decided at once");
+    }
+
+    #[test]
     fn a_missing_payload_opens_the_error_page_before_any_install_is_detected() {
         for installed in [Installed::None, Installed::Classic, rust("26.12.1.1"), Installed::Both] {
             let host = FakeHost::new(Err("no trailer".to_owned()), installed);
@@ -1947,7 +2051,10 @@ pub(crate) mod tests {
         // would reject from another thread.
         entity.update(window, |setup, _| setup.run = None);
         window.run_until_parked();
-        assert_eq!(after_window(host.as_ref(), WindowEnd::Closed(tracker), true), EXIT_FAILED);
+        assert_eq!(
+            after_window(host.as_ref(), WindowEnd::Closed(tracker), true),
+            EXIT_FAILED
+        );
         assert_eq!(
             host.started.load(Count::SeqCst),
             0,
@@ -1960,6 +2067,44 @@ pub(crate) mod tests {
         let mut host = FakeHost::ok(installed);
         host.answered = true;
         host
+    }
+
+    #[gpui_kit::test]
+    fn the_window_launches_its_install_before_the_thread_runs(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let language = Language::from_code("EN").expect("one of the 25 languages");
+        cx.update(|cx| crate::i18n::apply_direction(language, cx));
+        // An --update window begins its install at once; the job never runs, so the tracker has not seen the thread.
+        let host = Arc::new(FakeHost::ok(rust("26.12.1.1")));
+        let startup = first_page(true, host.as_ref());
+        let slot = TrackerSlot::default();
+        let (actions, _calls) = recording(false);
+        let shared: Arc<dyn Host> = host.clone();
+        let window_slot = Arc::clone(&slot);
+        let (_entity, _window) = cx.add_window_view(move |_, cx| {
+            SetupWindow::with_tracker_slot(shared, startup, Texts::new(language), actions, window_slot, cx)
+        });
+        let tracker = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .expect("the window began an install");
+        assert!(tracker.launched(), "launched before the thread runs");
+
+        // A damaged package opens the error page: no install begins and the slot stays empty.
+        let host = Arc::new(FakeHost::new(Err("no trailer".to_owned()), rust("26.12.1.1")));
+        let startup = first_page(true, host.as_ref());
+        let slot = TrackerSlot::default();
+        let (actions, _calls) = recording(false);
+        let shared: Arc<dyn Host> = host.clone();
+        let window_slot = Arc::clone(&slot);
+        let (_entity, _window) = cx.add_window_view(move |_, cx| {
+            SetupWindow::with_tracker_slot(shared, startup, Texts::new(language), actions, window_slot, cx)
+        });
+        assert!(
+            slot.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "no install began on the error page"
+        );
     }
 
     #[gpui_kit::test]
