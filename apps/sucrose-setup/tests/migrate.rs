@@ -186,6 +186,10 @@ impl InstallOs for FakeOs {
             .collect())
     }
 
+    fn ask_sucrose_to_close(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn stop(&self, pids: &[u32]) -> Result<(), String> {
         self.stopped.borrow_mut().extend_from_slice(pids);
         Ok(())

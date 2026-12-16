@@ -10,12 +10,17 @@ use std::{
     time::Duration,
 };
 
+use sucrose_ipc::{
+    Listener,
+    portal::{Launch, LaunchReply},
+    protocol::ToService,
+};
 use sucrose_platform::{
     Arch, ElevateError, VcRedist,
     install::{InstallFolders, UninstallValues, is_under},
 };
 use sucrose_setup::{
-    install::{InstallError, InstallOs, InstallReport, Stage, run_install},
+    install::{InstallError, InstallOs, InstallReport, Stage, ask_service_to_close, run_install},
     layout::{CLASSIC_FOLDERS, Installed, Layout, REQUIRED_FILES, detect},
     payload,
     prereq::{RunError, RuntimeCheck},
@@ -100,6 +105,10 @@ struct FakeOs {
     fail_first_start: Cell<bool>,
     asked: RefCell<Vec<PathBuf>>,
     stopped: RefCell<Vec<u32>>,
+    /// The close requests and the stops in the order they were made (`close`, then `stop <pids>`).
+    events: RefCell<Vec<String>>,
+    /// Whether the close request is answered with an error.
+    close_fails: bool,
     /// The program file and its bytes at the moment each start was asked for.
     started: RefCell<Vec<(PathBuf, Vec<u8>)>>,
     old_while_watching: RefCell<Vec<bool>>,
@@ -221,7 +230,17 @@ impl InstallOs for FakeOs {
             .collect())
     }
 
+    fn ask_sucrose_to_close(&self) -> Result<(), String> {
+        self.events.borrow_mut().push("close".to_owned());
+        if self.close_fails {
+            Err("refused".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
     fn stop(&self, pids: &[u32]) -> Result<(), String> {
+        self.events.borrow_mut().push(format!("stop {pids:?}"));
         self.stopped.borrow_mut().extend_from_slice(pids);
         Ok(())
     }
@@ -542,6 +561,123 @@ fn only_processes_under_the_app_folder_are_stopped() {
         "{:?}",
         os.asked
     );
+}
+
+#[test]
+fn closing_asks_sucrose_to_close_before_it_stops_the_app_processes() {
+    let scratch = Scratch::new("close-order");
+    let layout = installed_v1(&scratch);
+    let mut os = FakeOs::new(layout.root());
+    os.processes = vec![
+        (11, layout.app().join("sucrose.exe")),
+        (12, layout.root().join("Elsewhere").join("x.exe")),
+    ];
+    install(&layout, &mut package("2.0.0.1", &files("v2")), &os).expect("the update");
+    assert_eq!(
+        *os.events.borrow(),
+        ["close", "stop [11]"],
+        "the request first, then the stop of the pids found before it"
+    );
+
+    // No process inside App: no request and no stop.
+    let scratch = Scratch::new("close-none");
+    let layout = installed_v1(&scratch);
+    let os = FakeOs::new(layout.root());
+    install(&layout, &mut package("2.0.0.1", &files("v2")), &os).expect("the update");
+    assert!(os.events.borrow().is_empty(), "{:?}", os.events);
+}
+
+#[test]
+fn a_close_request_that_fails_still_stops_the_app_processes() {
+    let scratch = Scratch::new("close-fails");
+    let layout = installed_v1(&scratch);
+    let mut os = FakeOs::new(layout.root());
+    os.processes = vec![(11, layout.app().join("sucrose.exe"))];
+    os.close_fails = true;
+    install(&layout, &mut package("2.0.0.1", &files("v2")), &os).expect("the update finishes");
+    assert_eq!(*os.events.borrow(), ["close", "stop [11]"]);
+    assert_eq!(*os.stopped.borrow(), [11]);
+}
+
+/// A pipe name of this test process only, so no test meets the real service endpoint or another test.
+fn scratch_endpoint(tag: &str) -> String {
+    format!("Sucrose.Setup.Test.{tag}.{}", std::process::id())
+}
+
+/// A service that accepts one connection, checks the first message and answers `reply` (or nothing) before it ends the connection.
+fn serve_once(
+    endpoint: &str,
+    reply: Option<LaunchReply>,
+    release: std::sync::mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<ToService> {
+    let listener = Listener::bind(endpoint, None).expect("a scratch endpoint");
+    std::thread::spawn(move || {
+        let mut connection = listener.accept().expect("the setup connects");
+        let first = connection.recv::<ToService>().expect("the first message");
+        if let Some(reply) = reply {
+            connection.send(&reply).expect("the answer");
+        }
+        // A service that does not answer keeps the connection until the test lets go.
+        let _ = release.recv_timeout(Duration::from_secs(10));
+        first
+    })
+}
+
+#[test]
+fn the_close_request_is_sent_on_the_wire_and_closing_is_ok() {
+    let endpoint = scratch_endpoint("closing");
+    let (keep, release) = std::sync::mpsc::channel();
+    let service = serve_once(&endpoint, Some(LaunchReply::Closing), release);
+    let result = ask_service_to_close(&endpoint, Duration::from_secs(5));
+    let _ = keep.send(());
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        service.join().expect("the service thread"),
+        ToService::Launch(Launch::CloseForUpdate)
+    );
+}
+
+#[test]
+fn a_refusal_carries_its_reason_and_another_answer_is_an_error() {
+    let endpoint = scratch_endpoint("refused");
+    let (keep, release) = std::sync::mpsc::channel();
+    let service = serve_once(
+        &endpoint,
+        Some(LaunchReply::Refused {
+            reason: "a library move".to_owned(),
+        }),
+        release,
+    );
+    let result = ask_service_to_close(&endpoint, Duration::from_secs(5));
+    let _ = keep.send(());
+    service.join().expect("the service thread");
+    assert_eq!(result, Err("a library move".to_owned()));
+
+    let endpoint = scratch_endpoint("other");
+    let (keep, release) = std::sync::mpsc::channel();
+    let service = serve_once(&endpoint, Some(LaunchReply::Opened), release);
+    let result = ask_service_to_close(&endpoint, Duration::from_secs(5));
+    let _ = keep.send(());
+    service.join().expect("the service thread");
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn a_service_that_does_not_answer_ends_the_wait_and_a_missing_one_is_an_error() {
+    let endpoint = scratch_endpoint("silent");
+    let (keep, release) = std::sync::mpsc::channel();
+    let service = serve_once(&endpoint, None, release);
+    let started = std::time::Instant::now();
+    let result = ask_service_to_close(&endpoint, Duration::from_millis(300));
+    let waited = started.elapsed();
+    let _ = keep.send(());
+    service.join().expect("the service thread");
+    assert_eq!(result, Err("the service did not answer in time".to_owned()));
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+
+    // No service listens on this name: the request fails at once instead of hanging.
+    let result = ask_service_to_close(&scratch_endpoint("nobody"), Duration::from_secs(5));
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[test]

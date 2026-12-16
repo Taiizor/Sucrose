@@ -7880,6 +7880,7 @@ dependencies = [
  "sucrose-core",
  "sucrose-engine",
  "sucrose-http",
+ "sucrose-ipc",
  "sucrose-log",
  "sucrose-platform",
  "sucrose-update",

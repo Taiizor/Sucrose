@@ -13,11 +13,16 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicU32, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use sucrose_ipc::{
+    portal::{Launch, LaunchReply},
+    protocol::ToService,
+};
 use sucrose_platform::{
     Arch, ElevateError, ElevatedVerb,
     autostart::SCHEDULER_TASK,
@@ -34,6 +39,8 @@ use crate::{
 
 /// How long the processes inside `App\` get to end on their own before they are terminated.
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long the setup waits for the running service's answer to its close request.
+pub const CLOSE_REPLY_WAIT: Duration = Duration::from_secs(5);
 /// How long the new service must keep running before the previous program files are deleted.
 pub const RUN_WINDOW: Duration = Duration::from_secs(5);
 /// How often a rename that the OS refuses (a scanner or the shell holds a handle) is tried, with [`RENAME_PAUSE`] between.
@@ -129,6 +136,12 @@ pub trait InstallOs {
     /// # Errors
     /// The process list cannot be read.
     fn processes_under(&self, folder: &Path) -> Result<Vec<u32>, String>;
+    /// Asks the running service to close every Sucrose application, as the legacy Bundle closed Sucrose before it replaced it. The
+    /// answer does not decide anything: the stop that follows does.
+    ///
+    /// # Errors
+    /// The service could not be reached, did not answer in time or refused (a library move is under way).
+    fn ask_sucrose_to_close(&self) -> Result<(), String>;
     /// Ends the processes `pids`: they get [`STOP_WAIT`] to end on their own, then they are terminated.
     ///
     /// # Errors
@@ -229,6 +242,11 @@ impl InstallOs for RealOs {
         platform::processes_under(folder)
             .map(|list| list.into_iter().map(|process| process.pid).collect())
             .map_err(|error| error.to_string())
+    }
+
+    fn ask_sucrose_to_close(&self) -> Result<(), String> {
+        let endpoint = sucrose_ipc::service_endpoint().map_err(|error| error.to_string())?;
+        ask_service_to_close(&endpoint.name, CLOSE_REPLY_WAIT)
     }
 
     fn stop(&self, pids: &[u32]) -> Result<(), String> {
@@ -621,13 +639,59 @@ fn unpack<R: Read + Seek>(
     Ok(())
 }
 
+/// Asks the service listening on `endpoint` to close for the install ([`Launch::CloseForUpdate`]) and reads its one answer.
+///
+/// The exchange runs on a thread of its own because a pipe read has no timeout; a service that does not answer within `wait` is an
+/// error, never a hang (the helper thread ends when the service's end of the connection does).
+///
+/// # Errors
+/// The service cannot be reached, answers [`LaunchReply::Refused`] or something else than [`LaunchReply::Closing`], or does not
+/// answer in time.
+pub fn ask_service_to_close(endpoint: &str, wait: Duration) -> Result<(), String> {
+    let (result, answer) = mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    thread::Builder::new()
+        .name("close-request".to_owned())
+        .spawn(move || {
+            // The receiver is gone after a timeout; the answer is then of no use.
+            let _ = result.send(exchange_close(&endpoint));
+        })
+        .map_err(|error| format!("cannot start the request thread: {error}"))?;
+    match answer.recv_timeout(wait) {
+        Ok(Ok(LaunchReply::Closing)) => Ok(()),
+        Ok(Ok(LaunchReply::Refused { reason })) => Err(reason),
+        Ok(Ok(other)) => Err(format!("unexpected answer {other:?}")),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("the service did not answer in time".to_owned()),
+    }
+}
+
+/// One request and one reply on a connection of its own.
+fn exchange_close(endpoint: &str) -> Result<LaunchReply, String> {
+    let mut connection =
+        sucrose_ipc::connect(endpoint).map_err(|error| format!("cannot reach the service: {error}"))?;
+    connection
+        .send(&ToService::Launch(Launch::CloseForUpdate))
+        .map_err(|error| format!("cannot send the request: {error}"))?;
+    connection
+        .recv::<LaunchReply>()
+        .map_err(|error| format!("cannot read the answer: {error}"))
+}
+
 /// Ends the processes whose program file lies inside the App folder (and only those: never the C# folders beside it).
+///
+/// When processes run there, the running Sucrose is first asked to close (as the legacy Bundle closed it), then the processes found
+/// before that request that are still running are stopped; the answer to the request decides nothing.
 fn close_app(os: &dyn InstallOs, app: &Path) -> Result<(), InstallError> {
     let pids = os.processes_under(app).map_err(InstallError::Os)?;
     if pids.is_empty() {
         return Ok(());
     }
     tracing::info!("setup closing processes={}", pids.len());
+    match os.ask_sucrose_to_close() {
+        Ok(()) => tracing::info!("setup asked Sucrose to close"),
+        Err(reason) => tracing::info!(%reason, "setup could not ask Sucrose to close"),
+    }
     os.stop(&pids).map_err(InstallError::Os)
 }
 
