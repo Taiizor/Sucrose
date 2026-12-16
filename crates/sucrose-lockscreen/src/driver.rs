@@ -193,6 +193,11 @@ where
         matches!(self.session.phase(), Phase::Ended(_))
     }
 
+    /// The record sink (the worker writes its own lines through it).
+    pub fn records_mut(&mut self) -> &mut R {
+        &mut self.records
+    }
+
     /// The state machine (read only).
     #[must_use]
     pub fn session(&self) -> &Session {

@@ -2,7 +2,8 @@
 //!
 //! `SetUsageScenario` decides once: the host image must be `LogonUI.exe` (a CredUI prompt in another process also
 //! enumerates providers and must stay inert and read nothing) and the folder of this DLL must pass [`crate::trust`]. What
-//! it starts after a positive decision is added by 05-110.
+//! it starts after a positive decision (05-110): the config, the medium and the checks of [`crate::driver::preflight`] decide
+//! whether [`crate::hook::start_worker`] runs.
 //!
 //! Derived in part from lock-screen-live-wallpaper 1.1.0 by grn15RenS, GPL-3.0, through the Round A spike; modified:
 //! ported from C++/Windhawk to Rust, the LogonUI host check and the crash guard around every entry point (D-19).
@@ -24,6 +25,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
+use sucrose_core::lock_screen::{MEDIA_EXTENSIONS, MEDIA_FOLDER, MEDIUM_STEM, MediumKind};
+
+use crate::driver::{Preflight, RecordSink, preflight};
+use crate::hook::{self, Start};
+use crate::record::{FileRecords, windows_build};
+use crate::trust::{Open, PROTECTED, Trust};
 use crate::{paths, trust};
 
 /// The provider's CLSID as a GUID, built from [`PROVIDER_CLSID`] (the one place the CLSID is written).
@@ -106,6 +113,67 @@ fn on_usage_scenario() {
         paths::own_folder().is_some_and(|folder| trust::folder_is_trusted(&folder))
     });
     LAST_DECISION.store(decision as u8, Ordering::SeqCst);
+    if decision == Decision::Ready {
+        start_live();
+    }
+}
+
+/// True when `name` is what the helper calls the protected copy: `Medium.` and a media extension, no folder part.
+#[must_use]
+pub fn medium_name_is_plain(name: &str) -> bool {
+    name.strip_prefix(MEDIUM_STEM)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|extension| {
+            !name.contains(['\\', '/', ':'])
+                && MEDIA_EXTENSIONS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+}
+
+/// After a positive decision: starts the worker when the config asks for live playback, the protected medium is there and
+/// the guard and the status do not keep the DLL inert. Every refusal is one log line; nothing is created.
+fn start_live() {
+    if hook::worker_started() {
+        return;
+    }
+    let Some(folder) = paths::own_folder() else {
+        return;
+    };
+    let mut records = FileRecords::new(&PROTECTED, folder.clone());
+    let Some(config) = records.read_config() else {
+        return;
+    };
+    if !config.enabled {
+        records.log("hook: inert, live playback is off");
+        return;
+    }
+    let Some(medium) = config.medium.as_deref().filter(|name| medium_name_is_plain(name)) else {
+        records.log("hook: inert, the config names no medium");
+        return;
+    };
+    let extension = medium.rsplit('.').next().unwrap_or_default();
+    if MediumKind::for_extension(extension) != Some(config.kind) {
+        records.log("hook: inert, the medium does not fit its kind");
+        return;
+    }
+    let path = folder.join(MEDIA_FOLDER).join(medium);
+    if PROTECTED.open_existing(&path, Open::Read).is_none() {
+        records.log("hook: inert, the medium is missing or not protected");
+        return;
+    }
+    let (build, ubr) = windows_build();
+    if preflight(&mut records, build, ubr) != Preflight::Run {
+        return;
+    }
+    hook::start_worker(Start {
+        folder,
+        medium: path,
+        kind: config.kind,
+        fit: config.fit,
+        build,
+        ubr,
+    });
 }
 
 /// The dummy credential provider: no tile, ever.
@@ -328,6 +396,27 @@ mod tests {
                 .expect("scenario");
         }
         assert_eq!(last_decision(), Decision::NotLogonUi, "the test process is not LogonUI");
+    }
+
+    #[test]
+    fn the_medium_name_is_the_protected_copy_and_nothing_else() {
+        for plain in ["Medium.gif", "Medium.mp4", "Medium.MKV"] {
+            assert!(medium_name_is_plain(plain), "{plain}");
+        }
+        for odd in [
+            "",
+            "Medium",
+            "Medium.",
+            "Medium.exe",
+            "Other.gif",
+            "..\\Medium.gif",
+            "Medium.gif\\x",
+            "sub/Medium.gif",
+            "C:Medium.gif",
+            "Medium.gif:stream",
+        ] {
+            assert!(!medium_name_is_plain(odd), "{odd:?}");
+        }
     }
 
     /// The text of the item that starts at `start` in `source`, up to its closing brace at the start of a line.

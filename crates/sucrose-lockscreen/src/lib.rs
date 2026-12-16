@@ -29,6 +29,8 @@ pub mod canvas;
 pub mod driver;
 pub mod gif;
 #[cfg(windows)]
+pub mod hook;
+#[cfg(windows)]
 pub mod paths;
 #[cfg(windows)]
 pub mod provider;
@@ -37,3 +39,9 @@ pub mod record;
 pub mod session;
 #[cfg(windows)]
 pub mod trust;
+// The generated Windows.UI.Xaml bindings, copied from the spike (the `windows` crate has no Windows.UI.Xaml namespace);
+// rustfmt leaves the generated file as the spike has it.
+#[cfg(windows)]
+#[rustfmt::skip]
+#[allow(warnings, clippy::all, clippy::pedantic, unsafe_op_in_unsafe_fn)]
+mod xaml;

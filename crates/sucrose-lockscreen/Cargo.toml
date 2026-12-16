@@ -20,6 +20,19 @@ thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
+    "ApplicationModel",
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+    "Foundation_Numerics",
+    "Media",
+    "Media_Casting",
+    "Media_PlayTo",
+    "Storage_Streams",
+    "UI",
+    "UI_Composition",
+    "UI_Core",
+    "UI_Input",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -28,7 +41,10 @@ windows = { workspace = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
     "Wdk_System_SystemServices",
 ] }
 windows-core = { workspace = true }

@@ -4,6 +4,8 @@
 
 > Rust spike (D-055): `exp/LockScreen/Sucrose.LockScreenSpike` (`lib.rs` and `hook.rs`) ports the LogonUI host check, the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow, the `LockLogonImage`/`SwapLockLogonImage` search, the fail-safe restore and the crash guard of the Windhawk mod `lock-screen-live-wallpaper` 1.1.0 by grn15RenS (GPL-3.0, https://github.com/grn15RenS/lock-screen-live-wallpaper), modified: C++/Windhawk to Rust (D-19).
 
+> Rust production DLL (05-110): `crates/sucrose-lockscreen` ports from the Windhawk mod lock-screen-live-wallpaper 1.1.0 by grn15RenS (GPL-3.0, https://github.com/grn15RenS/lock-screen-live-wallpaper), modified: C++/Windhawk to Rust (D-19), the LogonUI host check (`provider.rs`), the `LogonUI Logon Window` search and the `WH_GETMESSAGE` hook flow (`hook.rs`), the `LockLogonImage`/`SwapLockLogonImage` search (`session.rs`), the fail-safe restore (`driver.rs`, `session.rs`) and the crash guard (`session.rs`, `record.rs`); the same notice heads `hook.rs`, `driver.rs` and `session.rs`. What differs from the legacy native component (the pure-Rust GIF decoder instead of WIC, the status and guard files, the 1 MiB log stop, the quiet end at the unlock) is in D-068 and `docs/ARCHITECTURE.md`.
+
 **Path roots used below (relative to the repository root, on that branch):**
 - `N` = `src/Native/Sucrose.LockScreen.Core`
 - `P` = `src/Portal/Sucrose.Portal`
