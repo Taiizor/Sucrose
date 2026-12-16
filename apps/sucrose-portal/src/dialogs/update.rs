@@ -460,8 +460,14 @@ impl UpdateDialog {
                 .detach();
             }
             LinkEvent::Event(PortalEvent::Focus { .. }) => cx.activate(true),
-            // Another Portal is open, the service stops or refuses this one: there is nothing left to show.
-            LinkEvent::Event(PortalEvent::AlreadyOpen { .. } | PortalEvent::Close | PortalEvent::Refused { .. }) => {
+            // The service stops (Close Applications, or the setup asked Sucrose to close for an update): the window goes with it. The
+            // line says it was heard; the service waits for this process to end, and ends it after its close grace.
+            LinkEvent::Event(PortalEvent::Close) => {
+                tracing::info!("the service is stopping, closing the Update window");
+                cx.quit();
+            }
+            // Another Portal is open, or the service refuses this one: there is nothing left to show.
+            LinkEvent::Event(PortalEvent::AlreadyOpen { .. } | PortalEvent::Refused { .. }) => {
                 cx.quit();
             }
             LinkEvent::Failed => {
@@ -770,6 +776,9 @@ pub fn run_window(
             })
             .detach();
         });
+    // GPUI's loop has returned: what is left is the end of the process. With the line of the Close above it shows where a window that
+    // outlived its service stopped (debug session update-window-outlives-close).
+    tracing::info!("the Update window ended");
     ExitCode::SUCCESS
 }
 

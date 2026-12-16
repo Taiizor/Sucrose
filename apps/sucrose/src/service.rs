@@ -148,6 +148,14 @@ enum Event {
         /// Identifies the connection.
         connection: u64,
     },
+    /// The watcher of the process of the Portal that Close Applications told to close found it ended, or found it cannot watch it
+    /// ([`watch_portal_process`]).
+    PortalProcess {
+        /// The Portal's process id, as it said in its hello.
+        pid: u32,
+        /// What the watcher found.
+        watch: PortalWatch,
+    },
     /// A launcher (a second `sucrose`) asked the service to open the Portal. The answer goes back through `reply`.
     Launch {
         /// The page the Portal is to show.
@@ -276,7 +284,8 @@ fn maintenance_decision(running: bool, moving: bool) -> MaintenanceDecision {
 struct PortalGoneEffect {
     /// Re-check the exit rule: the service may have been kept alive only by this Portal.
     check_exit: bool,
-    /// Tell the closing sequence its Portal is gone. Only the registered Portal is the one it waits for.
+    /// Tell the closing sequence its Portal's connection ended (the Portal's process may still run). Only the registered Portal is the
+    /// one it waits for.
     tell_closing: bool,
 }
 
@@ -2203,6 +2212,47 @@ const CLOSE_TIMER: u32 = 5;
 /// How long the Portal has to close after it was told to (TRAY-05, about 2 s).
 const CLOSE_GRACE_MS: u32 = 2000;
 
+/// How long the watcher of the closing Portal's process waits for its end: past [`CLOSE_GRACE_MS`], whose timer ends a Portal that is
+/// still there, so the watcher also sees the end of one the timer ended (the timer has completed the Portal's part by then anyway).
+const PORTAL_EXIT_WATCH: Duration = Duration::from_millis(CLOSE_GRACE_MS as u64 + 1000);
+
+/// What the watcher of the closing Portal's process found ([`watch_portal_process`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortalWatch {
+    /// The process has ended.
+    Ended,
+    /// The OS cannot wait for a process here: the Portal's connection decides, as it did before the watch.
+    Unwatched,
+}
+
+/// Watches the process `pid` of the Portal that Close Applications told to close, on a thread of its own, and tells the main thread
+/// when it has ended ([`Event::PortalProcess`]). The Portal ends its connection the moment it reads the Close, before its window has
+/// quit, so the connection says nothing about the process; a service that exited at the disconnect left the compact Update window
+/// running for the setup to wait for and terminate (debug session update-window-outlives-close). A process still running at the end of
+/// [`PORTAL_EXIT_WATCH`] is not reported: [`CLOSE_TIMER`] has ended it or left it alone by then. `false` when the thread cannot
+/// start; the connection then decides.
+fn watch_portal_process(pid: u32, notifier: &Notifier) -> bool {
+    let notifier = notifier.clone();
+    let started = thread::Builder::new().name("portal-exit".to_owned()).spawn(move || {
+        let watch = match sucrose_platform::install::wait_gone(&[pid], PORTAL_EXIT_WATCH) {
+            Ok(true) => PortalWatch::Ended,
+            Ok(false) => return,
+            Err(error) => {
+                tracing::debug!(%error, pid, "the Portal's process cannot be watched, its connection decides");
+                PortalWatch::Unwatched
+            }
+        };
+        notifier.send(Event::PortalProcess { pid, watch });
+    });
+    match started {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%error, "cannot start the thread that watches the Portal's process, its connection decides");
+            false
+        }
+    }
+}
+
 /// What the tray tooltip says when Open Sucrose cannot start the Portal (UI-SPEC E14), in the service's language.
 fn open_failed_tooltip() -> String {
     i18n::tr("Service.Tooltip.OpenFailed")
@@ -2754,8 +2804,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut quitting = false;
     // Set while Close Applications waits for the renderers and the Portal; the service exits when it is done.
     let mut closing: Option<Closing> = None;
-    // The pid of the Portal that Close Applications told to close, so it can be ended after the grace even when its
-    // connection was already given up.
+    // The pid of the Portal that Close Applications told to close: its process is watched (the Portal is gone when it ends,
+    // not when it ends its connection on the Close), and it can be ended after the grace even when its connection was
+    // already given up.
     let mut closing_portal: Option<u32> = None;
     // The renderers ended on the Quit path, which has no `closing`; the service still waits for a library move.
     let mut quit_done = false;
@@ -4516,7 +4567,22 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         if effect.tell_closing
                             && let Some(closing) = &mut closing
                         {
-                            closing.portal_gone();
+                            closing.portal_disconnected();
+                        }
+                    }
+                    Event::PortalProcess { pid, watch } => {
+                        if closing_portal == Some(pid)
+                            && let Some(closing) = &mut closing
+                        {
+                            match watch {
+                                PortalWatch::Ended => {
+                                    if !closing.portal_done {
+                                        tracing::info!(pid, "the Portal process ended");
+                                    }
+                                    closing.portal_gone();
+                                }
+                                PortalWatch::Unwatched => closing.portal_unwatched(),
+                            }
                         }
                     }
                     Event::PortalFocus { page } => {
@@ -4588,9 +4654,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             let (hold, os_picture_done) = crossbeam_channel::bounded(0);
                             os_picture_exit = Some(hold);
                             start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
-                            if closing_portal.is_some() {
+                            if let Some(pid) = closing_portal {
                                 portals.send(PortalEvent::Close);
                                 timers.set(CLOSE_TIMER, CLOSE_GRACE_MS);
+                                // The Portal is gone when its process has ended, not when it ends its connection on the Close.
+                                if watch_portal_process(pid, &notifier)
+                                    && let Some(closing) = &mut closing
+                                {
+                                    closing.watch_portal();
+                                }
                             }
                         } else {
                             // Exit (AppExit off): only the tray goes. The wallpaper keeps playing and the exit rule

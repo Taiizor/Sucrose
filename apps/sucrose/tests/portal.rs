@@ -22,9 +22,10 @@ use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
-        MoveOutcome, MoveRefusal, PortalEvent, PortalPage, PortalRequest, PropertiesView, PropertyFileOutcome,
-        RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView,
-        SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView, UseOutcome, UseRefusal,
+        MoveOutcome, MoveRefusal, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
+        PropertyFileOutcome, RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode,
+        SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView, UseOutcome,
+        UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -293,6 +294,273 @@ fn a_service_with_the_tray_visible_stays_when_its_only_portal_leaves() {
     assert!(
         !service.exits_within(std::time::Duration::from_secs(2)),
         "the tray keeps the service until Exit"
+    );
+}
+
+/// A process this test started, ended and waited for when dropped, so no test leaves one behind.
+struct OwnedProcess(std::process::Child);
+
+impl OwnedProcess {
+    /// A process that stands in for a Portal's own process: `cmd /c pause` reading a pipe nobody writes, so it waits without using the
+    /// CPU until it is ended.
+    fn stand_in() -> Self {
+        let child = std::process::Command::new("cmd")
+            .args(["/d", "/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the stand-in process starts");
+        Self(child)
+    }
+
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Whether the process has ended by itself.
+    fn has_ended(&mut self) -> bool {
+        self.0.try_wait().expect("the process can be polled").is_some()
+    }
+
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for OwnedProcess {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A Portal as its link behaves at a Close: says `PortalHello` as process `pid`, reads the service's events on a thread of its own
+/// and ends its connection the moment the service tells it to close (`sucrose-portal` ipc.rs `serve`: both handles are dropped
+/// there, before the window has quit). `PortalClient` keeps a second handle on its reader thread until the next event, which a
+/// closing service never sends, so it cannot show this. The receiver hears once the connection was ended.
+fn portal_that_leaves_at_close(service: &TestService, pid: u32) -> std::sync::mpsc::Receiver<()> {
+    let mut connection = service.connect().expect("the service accepts the Portal");
+    connection
+        .send(&ToService::PortalHello {
+            portal_protocol_version: PORTAL_PROTOCOL_VERSION,
+            pid,
+            page: None,
+        })
+        .expect("the PortalHello is sent");
+    let first: PortalEvent = connection.recv().expect("the service answers the PortalHello");
+    assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
+    let (left, gone) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(event) = connection.recv::<PortalEvent>() {
+            if event == PortalEvent::Close {
+                break;
+            }
+        }
+        drop(connection);
+        let _ = left.send(());
+    });
+    gone
+}
+
+/// The setup's close request (05-103) closes the Portal and then the service. A Portal ends its connection as soon as it reads the
+/// Close (its link does, before its window has quit), so the service waits for the Portal's process, not for its connection: a service
+/// that exited at the disconnect left the compact Update window running, and the setup waited its 10 s and terminated it (debug
+/// session update-window-outlives-close). The Portal here is this test, and the process it names in its hello is a stand-in that runs
+/// until the test ends it.
+#[test]
+fn the_setup_close_waits_for_the_portal_process_not_for_its_connection() {
+    let test = "the_setup_close_waits_for_the_portal_process_not_for_its_connection";
+    if !service_runs(test) {
+        return;
+    }
+    let mut service = TestService::start("setup-close-portal-process", &json!({}));
+    let mut portal_process = OwnedProcess::stand_in();
+    let portal_left = portal_that_leaves_at_close(&service, portal_process.id());
+
+    // The setup's request, on a connection of its own, as the setup's Closing stage sends it.
+    let mut setup = service.connect().expect("the service accepts the setup");
+    setup
+        .send(&ToService::Launch(Launch::CloseForUpdate))
+        .expect("the request is sent");
+    let reply: LaunchReply = setup.recv().expect("the service answers the setup");
+    assert_eq!(reply, LaunchReply::Closing);
+
+    // The Portal reads the Close and ends its connection at once; its process goes on for a while.
+    portal_left
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the Portal was told to close and left");
+    assert!(
+        !service.exits_within(std::time::Duration::from_millis(800)),
+        "the service exited while its Portal's process still ran: {}",
+        service_log(&service)
+    );
+
+    // The end of the process lets the service go, before the close grace (2 s) would have decided.
+    portal_process.end();
+    assert!(
+        service.exits_within(std::time::Duration::from_secs(5)),
+        "the service did not exit after its Portal's process ended: {}",
+        service_log(&service)
+    );
+    let log = service_log(&service);
+    assert!(log.contains("the Portal process ended"), "{log}");
+    // The exit followed the process end, not the close grace: the grace's own lines are absent.
+    assert!(
+        log.contains("the renderers ended and the Portal is gone, the service exits"),
+        "{log}"
+    );
+    for grace_line in [
+        "Close Applications is done",
+        "already gone",
+        "did not close in time",
+        "left alone",
+    ] {
+        assert!(
+            !log.contains(grace_line),
+            "the close grace decided, not the process end ({grace_line}): {log}"
+        );
+    }
+}
+
+/// The text of the Portal logs of `service`'s data folder (`<data>/Log/Portal.<date>.log`), empty while there is none yet.
+fn portal_log(service: &TestService) -> String {
+    let Ok(entries) = std::fs::read_dir(service.dir.join("Log")) else {
+        return String::new();
+    };
+    let mut files: Vec<(String, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("Portal.").then_some(())?;
+            Some((name, std::fs::read_to_string(entry.path()).ok()?))
+        })
+        .collect();
+    files.sort();
+    files.into_iter().map(|(_, text)| text).collect()
+}
+
+/// The compact Update window ends with Sucrose when the setup asks Sucrose to close (debug session update-window-outlives-close): the
+/// real `sucrose-portal UpdateWindow --no-focus` on a scratch service, the setup's close request, then the window's process must end
+/// by itself and the service after it, both within the close grace (2 s). It opens the window on the desktop, so only an ignored run
+/// does it, and only on an update-trial build: the window asks for a check, which that build sends to 127.0.0.1:8787 (nothing may
+/// listen there) and never to the real update server, so no package can be found and nothing is installed. The Portal has to be built
+/// into the same target folder first.
+#[test]
+#[ignore = "opens the compact Update window on the desktop from a scratch data folder on an update-trial build; debug update-window-outlives-close runs it"]
+#[allow(clippy::print_stderr, reason = "the timings are the result of the check")]
+fn the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close() {
+    let test = "the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close";
+    if !service_runs(test) {
+        return;
+    }
+    if !cfg!(feature = "update-trial") {
+        skipped(
+            test,
+            "it needs the update-trial build (--features update-trial), whose update check never reaches the real server",
+        );
+        return;
+    }
+    let trial_server = std::net::SocketAddr::from(([127, 0, 0, 1], 8787));
+    assert!(
+        std::net::TcpStream::connect_timeout(&trial_server, std::time::Duration::from_millis(500)).is_err(),
+        "something answers on 127.0.0.1:8787 (cargo xtask serve-update?): stop it first, the window's check must find no package"
+    );
+    let portal_exe = PathBuf::from(env!("CARGO_BIN_EXE_sucrose"))
+        .with_file_name(format!("sucrose-portal{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        portal_exe.is_file(),
+        "build the Portal into the same target folder first: {}",
+        portal_exe.display()
+    );
+    let mut service = TestService::start("update-window-close", &json!({}));
+    let mut window = OwnedProcess(
+        std::process::Command::new(&portal_exe)
+            .args(["UpdateWindow", "--no-focus"])
+            .env("SUCROSE_DATA_DIR", &service.dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the Update window starts"),
+    );
+    let window_pid = window.id();
+    let registered = format!("portal registered pid={window_pid}");
+    wait_for_service_log(&service, "the Update window registered", |log| {
+        log.contains(&registered)
+    });
+    // The window is open and its check is over: with nothing on the trial port it shows the failure.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !portal_log(&service).contains("update dialog state=Failed") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Update window never showed its check's end: {}",
+            portal_log(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        portal_log(&service).contains("Update window opened"),
+        "{}",
+        portal_log(&service)
+    );
+
+    // The setup's request, as its Closing stage sends it.
+    let mut setup = service.connect().expect("the service accepts the setup");
+    let asked = std::time::Instant::now();
+    setup
+        .send(&ToService::Launch(Launch::CloseForUpdate))
+        .expect("the request is sent");
+    let reply: LaunchReply = setup.recv().expect("the service answers the setup");
+    assert_eq!(reply, LaunchReply::Closing);
+    let mut window_gone = None;
+    let mut service_gone = None;
+    while (window_gone.is_none() || service_gone.is_none()) && asked.elapsed() < std::time::Duration::from_secs(12) {
+        if window_gone.is_none() && window.has_ended() {
+            window_gone = Some(asked.elapsed());
+        }
+        if service_gone.is_none() && service.exits_within(std::time::Duration::ZERO) {
+            service_gone = Some(asked.elapsed());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if window_gone.is_none() {
+        window.end();
+    }
+    eprintln!(
+        "{test}: Update window gone after {window_gone:?}, service gone after {service_gone:?} (from the request)"
+    );
+    let service_text = service_log(&service);
+    let portal_text = portal_log(&service);
+
+    let (Some(window_gone), Some(service_gone)) = (window_gone, service_gone) else {
+        panic!(
+            "not everything ended within 12 s: window {window_gone:?}, service {service_gone:?}\n{service_text}\n{portal_text}"
+        );
+    };
+    assert!(
+        portal_text.contains("the service is stopping, closing the Update window"),
+        "the window did not hear the Close: {portal_text}"
+    );
+    assert!(
+        !service_text.contains("did not close in time"),
+        "the service had to end the window: {service_text}\n{portal_text}"
+    );
+    assert!(
+        portal_text.contains("the Update window ended"),
+        "the window's GPUI loop never returned: {portal_text}"
+    );
+    assert!(
+        service_text.contains("the Portal process ended"),
+        "the service did not wait for the window's process: {service_text}"
+    );
+    assert!(
+        window_gone < std::time::Duration::from_secs(2),
+        "the window took {window_gone:?}, longer than the close grace"
+    );
+    assert!(
+        service_gone >= window_gone,
+        "the service ({service_gone:?}) ended before the window ({window_gone:?})"
     );
 }
 

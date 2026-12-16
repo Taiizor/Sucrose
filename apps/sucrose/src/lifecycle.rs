@@ -30,12 +30,21 @@ pub fn should_exit(tray_visible: bool, wallpaper_wanted: bool, portal_connected:
 
 /// What Close Applications still waits for (TRAY-05): the renderers to end and the Portal to be gone. Pure, so the order
 /// of the two is tested without a process.
+///
+/// The Portal is gone when its process has ended, not when its connection has: a Portal ends its connection the moment it reads
+/// the Close, before its window has quit (debug session update-window-outlives-close). While the service watches the Portal's
+/// process ([`Closing::watch_portal`]) only the end of that process, or the close grace, completes the Portal's part; where it
+/// cannot watch it, the end of the connection does, as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closing {
     /// Every renderer has ended (or was killed after the grace).
     pub renderers_done: bool,
-    /// The Portal is gone: it closed, was ended, or was never there.
+    /// The Portal is gone: its process ended, it was ended, or it was never there.
     pub portal_done: bool,
+    /// The end of the Portal's process is watched, so the end of its connection does not count.
+    portal_watched: bool,
+    /// The Portal's connection has ended.
+    portal_disconnected: bool,
 }
 
 impl Closing {
@@ -44,6 +53,8 @@ impl Closing {
         Self {
             renderers_done: renderers == 0,
             portal_done: !portal,
+            portal_watched: false,
+            portal_disconnected: false,
         }
     }
 
@@ -52,7 +63,29 @@ impl Closing {
         self.renderers_done = true;
     }
 
-    /// The Portal is gone, whether it closed on the Close it was sent, closed before that, or was ended.
+    /// The service watches the Portal's process from now on: the end of its connection no longer completes the Portal's part.
+    pub fn watch_portal(&mut self) {
+        self.portal_watched = true;
+    }
+
+    /// The Portal's connection ended. That is the Portal gone only while its process is not watched.
+    pub fn portal_disconnected(&mut self) {
+        self.portal_disconnected = true;
+        if !self.portal_watched {
+            self.portal_done = true;
+        }
+    }
+
+    /// The Portal's process cannot be watched after all (the OS cannot wait for a process): its connection decides again, and one
+    /// that has already ended completes the Portal's part now.
+    pub fn portal_unwatched(&mut self) {
+        self.portal_watched = false;
+        if self.portal_disconnected {
+            self.portal_done = true;
+        }
+    }
+
+    /// The Portal is gone: its process ended, it was ended after the grace, or it is not ours to wait for.
     pub fn portal_gone(&mut self) {
         self.portal_done = true;
     }
@@ -178,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_portal_gone_before_close_was_sent_counts() {
-        // The Portal left on its own between the choice and the Close: its disconnect is all that is awaited.
+        // The Portal left on its own between the choice and the Close: its end is all that is awaited.
         let mut closing = Closing::new(2, true);
         closing.portal_gone();
         assert!(!closing.done(), "the renderers are still closing");
@@ -199,6 +232,54 @@ mod tests {
         assert!(!portal_first.done());
         portal_first.renderers_ended();
         assert!(portal_first.done());
+    }
+
+    #[test]
+    fn a_watched_portal_is_gone_when_its_process_ends_not_when_its_connection_does() {
+        // The Portal ends its connection as soon as it reads the Close; its process can run on (the compact Update window did
+        // for 10 s, debug session update-window-outlives-close).
+        let mut closing = Closing::new(0, true);
+        closing.watch_portal();
+        closing.portal_disconnected();
+        assert!(!closing.done(), "the connection ended, the process still runs");
+        closing.portal_gone();
+        assert!(closing.done(), "the process ended");
+    }
+
+    #[test]
+    fn an_unwatched_portal_is_gone_with_its_connection() {
+        // No watch (the thread could not start): the connection decides, as before.
+        let mut closing = Closing::new(0, true);
+        closing.portal_disconnected();
+        assert!(closing.done());
+
+        // A watch that turns out impossible after the connection ended: the Portal's part is complete at once.
+        let mut closing = Closing::new(0, true);
+        closing.watch_portal();
+        closing.portal_disconnected();
+        assert!(!closing.done());
+        closing.portal_unwatched();
+        assert!(closing.done());
+
+        // ... and one that turns out impossible before: the connection's end completes it later.
+        let mut closing = Closing::new(0, true);
+        closing.watch_portal();
+        closing.portal_unwatched();
+        assert!(!closing.done(), "the connection is still open");
+        closing.portal_disconnected();
+        assert!(closing.done());
+    }
+
+    #[test]
+    fn a_watched_portal_whose_process_ends_first_is_gone_before_its_connection_ends() {
+        let mut closing = Closing::new(1, true);
+        closing.watch_portal();
+        closing.portal_gone();
+        closing.renderers_ended();
+        assert!(closing.done());
+        // The connection's end that follows changes nothing.
+        closing.portal_disconnected();
+        assert!(closing.done());
     }
 
     #[test]
