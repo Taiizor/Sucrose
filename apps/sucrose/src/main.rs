@@ -11,6 +11,7 @@
 
 mod analytic;
 mod backup;
+mod busy;
 mod clean;
 mod crash;
 mod cycling;

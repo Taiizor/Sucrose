@@ -59,7 +59,11 @@ use sucrose_store::{
 
 use sucrose_config::model::Settings;
 
-use crate::{library_ops::copy_tree, privacy};
+use crate::{
+    busy::{BusyCount, BusyHold},
+    library_ops::copy_tree,
+    privacy,
+};
 
 /// The most card refs the worker keeps queued; when more arrive the oldest are dropped.
 pub const MAX_QUEUED_CARDS: usize = 200;
@@ -162,8 +166,9 @@ impl StoreParams {
 /// Builds the steps of a new worker from the user agent.
 type Make = dyn Fn(&str) -> Box<dyn StoreFetch> + Send + Sync;
 
-/// Where the worker's answers go (the service sends them to the Portal).
-type Report = dyn Fn(PortalEvent) + Send + Sync;
+/// Where the worker's answers go (the service sends them to the Portal). A job's last answer comes with the job's hold: the worker
+/// counts as busy until the service has handled that answer ([`crate::busy`]); the answers before it come with none.
+type Report = dyn Fn(PortalEvent, Option<BusyHold>) + Send + Sync;
 
 struct State {
     /// Whether a worker thread exists.
@@ -188,10 +193,9 @@ struct State {
     reporting: bool,
     /// The installs that wait for their turn, oldest first.
     installs: VecDeque<InstallRequest>,
-    /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one.
+    /// The cards being installed now (at most [`MAX_INSTALLS`]); the worker does not end while there is one. An install's card
+    /// leaves before the Portal hears how it ended, so a second click on it is taken again.
     installing: Vec<StoreCardRef>,
-    /// Whether a job (a fetch, a preview, a search, a report) runs now: it was taken from the lists above and has not ended.
-    working: bool,
     params: StoreParams,
 }
 
@@ -223,6 +227,9 @@ struct ReportRequest {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// The jobs (a fetch, a preview, a search, a report, an install) taken from the lists above whose last answer the service has
+    /// not handled yet. A job's hold is taken in the locked step that takes it from its list.
+    busy: BusyCount,
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -259,7 +266,6 @@ impl StoreWorker {
                     reporting: false,
                     installs: VecDeque::new(),
                     installing: Vec::new(),
-                    working: false,
                     params: StoreParams {
                         hours: 3,
                         user_agent: String::new(),
@@ -269,6 +275,7 @@ impl StoreWorker {
                     },
                 }),
                 wake: Condvar::new(),
+                busy: BusyCount::default(),
             }),
             make,
             report,
@@ -294,10 +301,13 @@ impl StoreWorker {
         if started {
             self.shared.wake.notify_all();
         } else {
-            (self.report)(PortalEvent::StoreIndex(StoreIndexView {
-                stage: StoreStageView::Unknown,
-                source: None,
-            }));
+            (self.report)(
+                PortalEvent::StoreIndex(StoreIndexView {
+                    stage: StoreStageView::Unknown,
+                    source: None,
+                }),
+                None,
+            );
         }
     }
 
@@ -324,7 +334,7 @@ impl StoreWorker {
             self.shared.wake.notify_all();
         }
         for card in refused {
-            (self.report)(PortalEvent::StoreCard { card, ready: false });
+            (self.report)(PortalEvent::StoreCard { card, ready: false }, None);
         }
     }
 
@@ -348,7 +358,7 @@ impl StoreWorker {
         };
         match refused {
             None => self.shared.wake.notify_all(),
-            Some(card) => (self.report)(PortalEvent::StorePreview { card, ready: false }),
+            Some(card) => (self.report)(PortalEvent::StorePreview { card, ready: false }, None),
         }
     }
 
@@ -368,10 +378,13 @@ impl StoreWorker {
             if state.installs.len() >= MAX_WAITING_INSTALLS {
                 tracing::info!(reason = "queue full", "store install failed");
                 drop(state);
-                (self.report)(PortalEvent::StoreInstall {
-                    card,
-                    stage: StoreInstallView::Failed(StoreInstallFailure::Download),
-                });
+                (self.report)(
+                    PortalEvent::StoreInstall {
+                        card,
+                        stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+                    },
+                    None,
+                );
                 return;
             }
             state.params = params.clone();
@@ -389,10 +402,13 @@ impl StoreWorker {
         };
         match refused {
             None => self.shared.wake.notify_all(),
-            Some(card) => (self.report)(PortalEvent::StoreInstall {
-                card,
-                stage: StoreInstallView::Failed(StoreInstallFailure::Download),
-            }),
+            Some(card) => (self.report)(
+                PortalEvent::StoreInstall {
+                    card,
+                    stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+                },
+                None,
+            ),
         }
     }
 
@@ -482,7 +498,7 @@ impl StoreWorker {
             }
         };
         if refused {
-            (self.report)(PortalEvent::Report(ReportStateView::Failed { status: None }));
+            (self.report)(PortalEvent::Report(ReportStateView::Failed { status: None }), None);
         } else {
             self.shared.wake.notify_all();
         }
@@ -494,11 +510,14 @@ impl StoreWorker {
         self.shared.wake.notify_all();
     }
 
-    /// Whether the worker has work: a request waits or a job runs, an install included. A Clear Store Cache and the other clears answer
-    /// Busy while it is so (SVC-08); the idle thread that waits for the next request does not count.
+    /// Whether the worker has work: a request waits, a job runs (an install included), or a job's last answer has not been handled
+    /// by the service yet. A Clear Store Cache and the other clears answer Busy while it is so (SVC-08). The answer carries the
+    /// job's hold to the service's main loop, so a Portal that has the answer is never told Busy for that job, and a clear the loop
+    /// takes before the answer (an installed theme's Auto Start not run yet) still is. The idle thread that waits for the next
+    /// request does not count.
     pub fn busy(&self) -> bool {
         let state = lock(&self.shared);
-        state.working
+        self.shared.busy.any()
             || state.refresh_waiting > 0
             || !state.queue.is_empty()
             || !state.in_flight.is_empty()
@@ -567,6 +586,7 @@ fn enqueue(state: &mut State, cards: Vec<StoreCardRef>) -> usize {
     dropped
 }
 
+/// A job taken from the lists; it comes with its hold ([`next_job`]).
 enum Job {
     Refresh {
         hours: u8,
@@ -594,37 +614,36 @@ enum Job {
         request: ReportRequest,
         shown: Option<IndexKind>,
     },
-    End,
 }
 
-/// Marks the worker as gone when its thread panics, so the next job starts a new one. A normal end marks it itself, in
-/// the locked step that decides to end (a new worker may already run by the time this thread has dropped its steps).
+/// Marks the worker as gone when its thread panics, so the next job starts a new one (the job's hold goes as the stack
+/// unwinds). A normal end marks it itself, in the locked step that decides to end (a new worker may already run by the time this
+/// thread has dropped its steps).
 struct PanicMark<'a>(&'a Shared);
 
 impl Drop for PanicMark<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            let mut state = lock(self.0);
-            state.running = false;
-            state.working = false;
+            lock(self.0).running = false;
         }
     }
 }
 
-/// Waits for the next job; ends (and marks the worker as gone, in the same locked step) after `idle` without one.
-fn next_job(shared: &Shared, idle: Duration) -> Job {
+/// Waits for the next job and takes its hold in the locked step that takes it from its list, so [`StoreWorker::busy`] always sees
+/// it in one of the two places; ends (`None`, and marks the worker as gone, in the same locked step) after `idle` without one.
+fn next_job(shared: &Shared, idle: Duration) -> Option<(Job, BusyHold)> {
     let mut state = lock(shared);
     let mut deadline = None;
     loop {
         if state.stopping {
             state.running = false;
-            return Job::End;
+            return None;
         }
         if state.refresh_waiting > 0 {
-            state.working = true;
-            return Job::Refresh {
+            let job = Job::Refresh {
                 hours: state.params.hours,
             };
+            return Some((job, shared.busy.hold()));
         }
         // An install the person asked for starts at once, on a thread of its own; at most MAX_INSTALLS run, the rest wait.
         if state.installing.len() < MAX_INSTALLS
@@ -632,44 +651,43 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         {
             let clean = state.installing.is_empty();
             state.installing.push(request.card.clone());
-            state.working = true;
-            return Job::Install {
+            let job = Job::Install {
                 request,
                 shown: state.shown,
                 clean,
             };
+            return Some((job, shared.busy.hold()));
         }
         // A report is the person's click: it goes before the hover previews and the cards.
         if let Some(request) = state.report.take() {
-            state.working = true;
-            return Job::Report {
+            let job = Job::Report {
                 request,
                 shown: state.shown,
             };
+            return Some((job, shared.busy.hold()));
         }
         // A hover waits for a person: its preview goes before the cards of the page.
         if let Some(card) = state.preview.take() {
-            state.working = true;
-            return Job::Preview {
+            let job = Job::Preview {
                 card,
                 hours: state.params.hours,
                 shown: state.shown,
             };
+            return Some((job, shared.busy.hold()));
         }
         if let Some(job) = state.searches.pop_front() {
-            state.working = true;
-            return Job::Search { job };
+            return Some((Job::Search { job }, shared.busy.hold()));
         }
         if !state.queue.is_empty() {
             let count = state.queue.len().min(CARD_PARALLEL);
             let cards: Vec<StoreCardRef> = state.queue.drain(..count).collect();
             state.in_flight.extend(cards.iter().cloned());
-            state.working = true;
-            return Job::Cards {
+            let job = Job::Cards {
                 cards,
                 hours: state.params.hours,
                 shown: state.shown,
             };
+            return Some((job, shared.busy.hold()));
         }
         if !state.installing.is_empty() {
             // The worker is not idle while an install runs; its end wakes this loop and the idle time starts then.
@@ -685,7 +703,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
         let now = Instant::now();
         if now >= limit {
             state.running = false;
-            return Job::End;
+            return None;
         }
         state = shared
             .wake
@@ -695,18 +713,21 @@ fn next_job(shared: &Shared, idle: Duration) -> Job {
     }
 }
 
+/// The worker thread. Each job sends its last answer with the job's hold, after everything the job changes in the worker's state:
+/// the service drops the hold once it has handled that answer, so the job is busy until then and not a moment longer (SVC-08).
+/// The answers before the last one come with no hold; a search post has no answer, its hold ends with it.
 fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idle: Duration) {
     let make: &Make = &**make_arc;
     let report: &Report = &**report_arc;
+    let progress = |event: PortalEvent| report(event, None);
     let _panic_mark = PanicMark(shared);
     tracing::info!("store worker started");
     let user_agent = lock(shared).params.user_agent.clone();
     let fetch = make(&user_agent);
     // The one parsed index; parsed on the first card job after a refresh and dropped with the worker.
     let mut index: Option<StoreIndex> = None;
-    loop {
-        match next_job(shared, idle) {
-            Job::End => break,
+    while let Some((job, hold)) = next_job(shared, idle) {
+        match job {
             Job::Refresh { hours } => {
                 let outcome = fetch.refresh(hours);
                 index = None;
@@ -722,9 +743,11 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                     fetched = outcome.fetched,
                     "store index"
                 );
-                for _ in 0..answers.max(1) {
-                    report(PortalEvent::StoreIndex(view));
+                // One answer for each request the fetch answers; the last one carries the hold.
+                for _ in 1..answers.max(1) {
+                    progress(PortalEvent::StoreIndex(view));
                 }
+                report(PortalEvent::StoreIndex(view), Some(hold));
             }
             Job::Install { request, shown, clean } => {
                 // Only while no other install runs: a running install's staging folders are named like leftovers.
@@ -736,14 +759,17 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                         tracing::info!(removed, "folders of interrupted store installs were cleared");
                     }
                 }
-                start_install(shared, make_arc, report_arc, request, shown);
+                start_install(shared, make_arc, report_arc, request, shown, hold);
             }
-            Job::Search { job } => send_search(&*fetch, &job),
+            Job::Search { job } => {
+                send_search(&*fetch, &job);
+                drop(hold);
+            }
             Job::Report { request, shown } => {
-                let end = run_report(&*fetch, shown, &request, report);
+                let end = run_report(&*fetch, shown, &request, &progress);
                 // The next report is accepted before the dialog hears how this one ended.
                 lock(shared).reporting = false;
-                report(PortalEvent::Report(end));
+                report(PortalEvent::Report(end), Some(hold));
             }
             Job::Preview { card, hours, shown } => {
                 if index.is_none() {
@@ -754,7 +780,7 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                     .and_then(|index| index.find(&card.category, &card.key))
                     .is_some_and(|wallpaper| fetch.preview(&card.category, wallpaper, hours).is_ok());
                 tracing::debug!(category = %card.category, key = %card.key, ready, "store preview");
-                report(PortalEvent::StorePreview { card, ready });
+                report(PortalEvent::StorePreview { card, ready }, Some(hold));
             }
             Job::Cards { cards, hours, shown } => {
                 if index.is_none() {
@@ -762,7 +788,10 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                 }
                 let results = fetch_batch(&*fetch, index.as_ref(), &cards, hours);
                 lock(shared).in_flight.retain(|card| !cards.contains(card));
-                for (card, result) in cards.into_iter().zip(results) {
+                // The last card's answer carries the hold.
+                let mut hold = Some(hold);
+                let mut answers = cards.into_iter().zip(results).peekable();
+                while let Some((card, result)) = answers.next() {
                     tracing::debug!(
                         category = %card.category,
                         key = %card.key,
@@ -770,14 +799,17 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
                         fetched = result.fetched,
                         "store card"
                     );
-                    report(PortalEvent::StoreCard {
-                        card,
-                        ready: result.ready,
-                    });
+                    let last = answers.peek().is_none();
+                    report(
+                        PortalEvent::StoreCard {
+                            card,
+                            ready: result.ready,
+                        },
+                        if last { hold.take() } else { None },
+                    );
                 }
             }
         }
-        lock(shared).working = false;
     }
     // The client, the parsed index and the queue go with the worker.
     drop(index);
@@ -785,8 +817,8 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
     tracing::info!("store worker stopped");
 }
 
-/// Marks the install of its card as finished when its thread ends, also by a panic, and wakes the worker so the next install
-/// starts and the idle time begins.
+/// Marks the install of its card as finished when its thread drops it (just before the install's last answer, or as the stack
+/// unwinds after a panic), and wakes the worker so the next install starts and the idle time begins.
 struct InstallMark(Arc<Shared>, StoreCardRef);
 
 impl Drop for InstallMark {
@@ -797,30 +829,51 @@ impl Drop for InstallMark {
 }
 
 /// Starts the thread of one install. The thread builds its own steps (its own HTTP client), so the worker's card and preview
-/// jobs go on while it runs.
+/// jobs go on while it runs. The install's `hold` goes with its last answer, from the thread or, when the thread cannot start,
+/// from here.
 fn start_install(
     shared: &Arc<Shared>,
     make: &Arc<Make>,
     report: &Arc<Report>,
     request: InstallRequest,
     shown: Option<IndexKind>,
+    hold: BusyHold,
 ) {
     let user_agent = lock(shared).params.user_agent.clone();
     let (thread_shared, thread_make, thread_report) = (Arc::clone(shared), Arc::clone(make), Arc::clone(report));
     let card = request.card.clone();
     let mark_card = request.card.clone();
+    // Shared with the thread, so a thread that cannot start leaves the hold here for the answer below.
+    let hold = Arc::new(Mutex::new(Some(hold)));
+    let thread_hold = Arc::clone(&hold);
     let spawned = thread::Builder::new().name("store-install".to_owned()).spawn(move || {
-        let _mark = InstallMark(Arc::clone(&thread_shared), mark_card);
+        let mark = InstallMark(Arc::clone(&thread_shared), mark_card);
         let fetch = thread_make(&user_agent);
-        run_install(&*fetch, shown, &request, &*thread_report);
+        let progress = |event: PortalEvent| thread_report(event, None);
+        let stage = run_install(&*fetch, shown, &request, &progress);
+        // The card leaves the installs that run (a second click on it is taken again, the next install may start) before the
+        // Portal hears how this one ended; the hold keeps the worker busy until the service has handled that answer.
+        drop(mark);
+        let hold = thread_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        thread_report(
+            PortalEvent::StoreInstall {
+                card: request.card,
+                stage,
+            },
+            hold,
+        );
     });
     if let Err(error) = spawned {
         tracing::warn!(%error, "cannot start the store install thread");
         lock(shared).installing.retain(|running| *running != card);
-        report(PortalEvent::StoreInstall {
-            card,
-            stage: StoreInstallView::Failed(StoreInstallFailure::Download),
-        });
+        let hold = hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        report(
+            PortalEvent::StoreInstall {
+                card,
+                stage: StoreInstallView::Failed(StoreInstallFailure::Download),
+            },
+            hold,
+        );
     }
 }
 
@@ -843,8 +896,14 @@ fn progress_sender<'a>(card: &'a StoreCardRef, report: &'a dyn Fn(PortalEvent)) 
     }
 }
 
-/// Runs one install and tells the Portal how it ended.
-fn run_install(fetch: &dyn StoreFetch, shown: Option<IndexKind>, request: &InstallRequest, report: &Report) {
+/// Runs one install, telling the Portal its percent through `report`; how it ended is returned (the caller sends it as the
+/// install's last answer).
+fn run_install(
+    fetch: &dyn StoreFetch,
+    shown: Option<IndexKind>,
+    request: &InstallRequest,
+    report: &dyn Fn(PortalEvent),
+) -> StoreInstallView {
     let card = &request.card;
     let wallpaper = load_shown(fetch, shown).and_then(|index| index.find(&card.category, &card.key).cloned());
     let result = match wallpaper {
@@ -864,14 +923,10 @@ fn run_install(fetch: &dyn StoreFetch, shown: Option<IndexKind>, request: &Insta
             Err(StoreInstallFailure::Download)
         }
     };
-    let stage = match result {
+    match result {
         Ok(folder) => StoreInstallView::Done { folder },
         Err(failure) => StoreInstallView::Failed(failure),
-    };
-    report(PortalEvent::StoreInstall {
-        card: card.clone(),
-        stage,
-    });
+    }
 }
 
 const fn failure_text(failure: StoreInstallFailure) -> &'static str {
@@ -1077,7 +1132,7 @@ fn run_report(
     fetch: &dyn StoreFetch,
     shown: Option<IndexKind>,
     request: &ReportRequest,
-    report: &Report,
+    report: &dyn Fn(PortalEvent),
 ) -> ReportStateView {
     let say = |state: ReportStateView| report(PortalEvent::Report(state));
     let card = &request.card;
@@ -1719,7 +1774,7 @@ mod tests {
             })
         });
         let seen = Arc::clone(&events);
-        let report: Arc<Report> = Arc::new(move |event| seen.lock().expect("events").push(event));
+        let report: Arc<Report> = Arc::new(move |event, _| seen.lock().expect("events").push(event));
         Rig {
             worker: StoreWorker::with_idle(make, report, idle),
             counters,
@@ -3578,5 +3633,169 @@ mod tests {
         wait_until("the second answer", || finished(&rig).len() == 2);
         assert!(matches!(finished(&rig)[1], StoreInstallView::Done { .. }));
         rig.worker.stop();
+    }
+
+    // ----- the busy state ends where the answer is delivered (SVC-08) -----
+
+    /// The worker the report of a test asks: set once the worker exists (the report is made first).
+    type Slot = Arc<std::sync::OnceLock<std::sync::Weak<StoreWorker>>>;
+
+    fn asked(slot: &Slot) -> Arc<StoreWorker> {
+        slot.get()
+            .and_then(std::sync::Weak::upgrade)
+            .expect("the worker exists")
+    }
+
+    /// One answer as the report of a test saw it: the event, whether it came with the job's hold (the job's last answer), what the
+    /// clear gate ([`StoreWorker::busy`]) said once the hold was dropped, and whether no install was still running then.
+    type Seen = Arc<Mutex<Vec<(PortalEvent, bool, bool, bool)>>>;
+
+    /// A request of the Portal a test sends to the worker.
+    type Ask<'a> = Box<dyn Fn(&StoreWorker) + 'a>;
+
+    /// A worker whose report plays the service's main loop: it handles each answer at once (drops the hold that came with it) and
+    /// then takes the Portal's next request, a Clear Store Cache, which asks the worker whether it is busy. That happens on the
+    /// thread that sent the answer while it is still inside `report`, so nothing that thread does after sending can have run yet.
+    fn handling_worker(cards: usize, idle: Duration) -> (Arc<StoreWorker>, Seen) {
+        let counters = Arc::new(Counters::default());
+        *counters.info.lock().expect("info") = Some(theme_info());
+        let made = Arc::clone(&counters);
+        let make: Arc<Make> = Arc::new(move |_| {
+            Box::new(Fake {
+                counters: Arc::clone(&made),
+                gate: None,
+                cards,
+            })
+        });
+        let slot: Slot = Arc::default();
+        let seen: Seen = Arc::default();
+        let report: Arc<Report> = {
+            let (slot, seen) = (Arc::clone(&slot), Arc::clone(&seen));
+            Arc::new(move |event, hold| {
+                let last = hold.is_some();
+                drop(hold);
+                let worker = asked(&slot);
+                let busy = worker.busy();
+                let no_install = lock(&worker.shared).installing.is_empty();
+                seen.lock()
+                    .expect("the answers are writable")
+                    .push((event, last, busy, no_install));
+            })
+        };
+        let worker = Arc::new(StoreWorker::with_idle(make, report, idle));
+        slot.set(Arc::downgrade(&worker)).expect("the slot is set once");
+        (worker, seen)
+    }
+
+    fn lasts(seen: &Seen) -> usize {
+        seen.lock()
+            .expect("readable")
+            .iter()
+            .filter(|(_, last, _, _)| *last)
+            .count()
+    }
+
+    #[test]
+    fn store_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it() {
+        let scratch = Scratch::new();
+        let (worker, seen) = handling_worker(2, Duration::from_secs(30));
+
+        // One job at a time, as a Portal that waits for each answer: nothing else waits when a job's last answer comes.
+        let jobs: [Ask<'_>; 5] = [
+            Box::new(|worker| worker.refresh(params())),
+            Box::new(|worker| worker.preview(card_of(0), params())),
+            Box::new(|worker| worker.cards(refs(0..2), params())),
+            Box::new(|worker| {
+                worker.report(
+                    card(),
+                    ReportReasonView::Nudity,
+                    "someone@example.com".to_owned(),
+                    "It breaks the rules.".to_owned(),
+                    params(),
+                );
+            }),
+            // A card the index does not list: the install ends Failed at once, nothing is downloaded.
+            Box::new(|worker| worker.install(card_of(7), scratch.library(), params())),
+        ];
+        for (index, job) in jobs.iter().enumerate() {
+            job(&worker);
+            wait_until("the job's last answer", || lasts(&seen) == index + 1);
+        }
+        worker.stop();
+
+        let seen = seen.lock().expect("readable").clone();
+        let last_events: Vec<&PortalEvent> = seen
+            .iter()
+            .filter(|(_, last, _, _)| *last)
+            .map(|(event, _, _, _)| event)
+            .collect();
+        assert!(
+            matches!(
+                last_events.as_slice(),
+                [
+                    PortalEvent::StoreIndex(_),
+                    PortalEvent::StorePreview { .. },
+                    PortalEvent::StoreCard { .. },
+                    PortalEvent::Report(ReportStateView::Sent),
+                    PortalEvent::StoreInstall {
+                        stage: StoreInstallView::Failed(_),
+                        ..
+                    },
+                ]
+            ),
+            "only each job's last answer carries its hold: {last_events:?}"
+        );
+        assert!(
+            matches!(&last_events[2], PortalEvent::StoreCard { card, .. } if card.key == "k1"),
+            "the hold goes with the last card of the batch"
+        );
+        assert_eq!(
+            seen.iter().filter(|(_, last, _, _)| !last).count(),
+            3,
+            "the first card, Checking and Sending come before their job's last answer: {seen:?}"
+        );
+        assert!(
+            seen.iter().filter(|(_, last, _, _)| *last).all(|(_, _, busy, _)| !busy),
+            "a clear right after a job's last answer is not Busy: {seen:?}"
+        );
+        assert!(
+            seen.iter().filter(|(_, last, _, _)| !last).all(|(_, _, busy, _)| *busy),
+            "a clear between a job's answers is Busy, the job still runs: {seen:?}"
+        );
+        assert!(
+            seen.iter().all(|(_, _, _, no_install)| *no_install),
+            "an install's card is gone from the running installs before its answer: {seen:?}"
+        );
+    }
+
+    /// A clear the service takes before it has handled a job's last answer is still Busy (an installed theme's Auto Start has not
+    /// run yet): the job counts after the worker thread has ended, until the hold its answer carries is dropped.
+    #[test]
+    fn store_ops_a_job_is_busy_until_the_service_has_handled_its_last_answer() {
+        let counters = Arc::new(Counters::default());
+        let made = Arc::clone(&counters);
+        let make: Arc<Make> = Arc::new(move |_| {
+            Box::new(Fake {
+                counters: Arc::clone(&made),
+                gate: None,
+                cards: 1,
+            })
+        });
+        let kept: Arc<Mutex<Vec<BusyHold>>> = Arc::default();
+        let sink = Arc::clone(&kept);
+        let worker = StoreWorker::with_idle(
+            make,
+            Arc::new(move |_, hold| sink.lock().expect("the holds are writable").extend(hold)),
+            Duration::from_millis(50),
+        );
+
+        worker.preview(card_of(0), params());
+        assert!(worker.busy(), "busy from the moment it is asked for");
+        wait_until("the answer and the idle end", || {
+            kept.lock().expect("readable").len() == 1 && !lock(&worker.shared).running
+        });
+        assert!(worker.busy(), "the service has not handled the answer yet");
+        kept.lock().expect("readable").clear();
+        assert!(!worker.busy(), "handled: the job no longer counts");
     }
 }

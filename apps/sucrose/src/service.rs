@@ -61,7 +61,9 @@ use sucrose_engine_web::{args, profile::ProfileKind};
 
 use self::properties::{OpenError, PropertiesHost, ensure_imported};
 use crate::{
-    backup, clean, crash,
+    backup,
+    busy::BusyHold,
+    clean, crash,
     cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     discord::{DiscordModule, unix_now},
@@ -170,14 +172,15 @@ enum Event {
     /// The install worker reached a stage of the install the Portal asked for.
     Install(InstallStage),
     /// The store worker answered a store request of the Portal (STOR-01, STOR-02): a [`PortalEvent::StoreIndex`] or a
-    /// [`PortalEvent::StoreCard`], sent to the Portal as it is.
-    Store(PortalEvent),
+    /// [`PortalEvent::StoreCard`], sent to the Portal as it is. A job's last answer carries the job's hold: the store worker counts
+    /// as busy until the main thread has handled that answer ([`crate::busy`]).
+    Store(PortalEvent, Option<BusyHold>),
     /// The theme worker answered a request of the Portal (Round C): a [`PortalEvent::ThemeDeleted`], an import row, a create stage or a
-    /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is.
-    Theme(PortalEvent),
+    /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is. A job's last answer carries the job's hold, as for [`Event::Store`].
+    Theme(PortalEvent, Option<BusyHold>),
     /// The system worker answered a job (Round D, SVC-07) or read a restore (SVC-08), or the main loop asked itself to reset: see
-    /// [`SystemReport`].
-    System(SystemReport),
+    /// [`SystemReport`]. A job's answer carries the job's hold, as for [`Event::Store`].
+    System(SystemReport, Option<BusyHold>),
     /// The update module reported (Round E, SVC-03): a stage of the check for the Portal, or the check time to save.
     Update(update::UpdateReport),
     /// The person chose where the tray's Create Log File writes the bundle in the native save dialog.
@@ -2771,8 +2774,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         let reporter = notifier.clone();
         StoreWorker::new(
             Arc::new(|user_agent: &str| Box::new(SystemStore::new(user_agent)) as Box<dyn StoreFetch>),
-            Arc::new(move |event| {
-                reporter.send(Event::Store(event));
+            Arc::new(move |event, hold| {
+                reporter.send(Event::Store(event, hold));
             }),
         )
     };
@@ -2781,16 +2784,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         let reporter = notifier.clone();
         ThemeWorker::new(
             Arc::new(OsBin),
-            Arc::new(move |event| {
-                reporter.send(Event::Theme(event));
+            Arc::new(move |event, hold| {
+                reporter.send(Event::Theme(event, hold));
             }),
         )
     };
     // The system worker (SVC-07): a thread that exists only while a System job is queued and ends after the last one (D-008).
     let system = {
         let reporter = notifier.clone();
-        SystemWorker::new(Arc::new(move |event| {
-            reporter.send(Event::System(event));
+        SystemWorker::new(Arc::new(move |event, hold| {
+            reporter.send(Event::System(event, hold));
         }))
     };
     // Whether the native save dialog of Create Log File is open: one at a time.
@@ -3755,7 +3758,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     if fleet.library_move.is_some() || system.busy() {
                                         portals.send(system_ops::busy(SystemActionView::Reset));
                                     } else {
-                                        notifier.send(Event::System(SystemReport::Reset));
+                                        notifier.send(Event::System(SystemReport::Reset, None));
                                     }
                                 }
                                 // Dismiss Notice (SVC-05, D-31): the notice and its tooltip line go; the end of this pass tells the Portal.
@@ -4087,7 +4090,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             install_stage = Some(stage);
                         }
                     }
-                    Event::Store(event) => {
+                    Event::Store(event, hold) => {
                         let (event, next) = store_auto_start(
                             event,
                             &mut host,
@@ -4113,8 +4116,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             tray_memo.invalidate();
                         }
                         portals.send(event);
+                        // The answer went out and its Auto Start ran: the job no longer makes a clear Busy (SVC-08).
+                        drop(hold);
                     }
-                    Event::System(report) => {
+                    Event::System(report, hold) => {
                         let whole = match report {
                             // The Portal that asked (or none: the tray's bundle has no one to tell) sees how the job ended.
                             SystemReport::Answer(event) => {
@@ -4288,6 +4293,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                             }
                         }
+                        // The answer went out, a restore was applied and a clear's wallpapers started again: only now does the job
+                        // stop making a restore, a reset or a clear Busy (SVC-08). Dropped earlier, a request the loop takes before
+                        // this event would start a second job on a result that is not applied yet.
+                        drop(hold);
                     }
                     Event::LogFile(path) => {
                         // The path is the person's own choice in the native dialog and is never logged.
@@ -4325,7 +4334,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         }
                     }
-                    Event::Theme(event) => {
+                    Event::Theme(event, hold) => {
                         // A deleted theme can be the one the tray's Open Wallpaper would start: it asks about the files again.
                         tray_memo.invalidate();
                         // A created theme with Auto Start on is applied where Use would put it, here on the service loop.
@@ -4353,6 +4362,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             tray_memo.invalidate();
                         }
                         portals.send(event);
+                        // The answer went out and its Auto Start ran: the job no longer makes a clear Busy (SVC-08).
+                        drop(hold);
                     }
                     Event::StartupLegacy(read) => {
                         if let Some(info) = startup.on_read(read, &host) {

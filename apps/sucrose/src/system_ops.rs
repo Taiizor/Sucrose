@@ -22,6 +22,7 @@ use sucrose_platform::PlatformError;
 
 use crate::{
     backup::{self, BackupFailure, RestoreFailure, RestoreSet},
+    busy::{BusyCount, BusyHold},
     clean::{self, Emptied, LibraryRefused},
     logs::{self, BundleFailure, BundleOutcome},
     modules::{module_off, start_module},
@@ -363,8 +364,9 @@ fn execute(job: SystemJob) -> SystemReport {
     PortalEvent::System(SystemResultView { action, outcome }).into()
 }
 
-/// Where the worker's answers go (the service's main thread).
-type Report = dyn Fn(SystemReport) + Send + Sync;
+/// Where the worker's answers go (the service's main thread). A job other than the sizes sends its answer with its hold: the job
+/// counts as busy until the main loop has handled the answer and dropped the hold ([`crate::busy`]).
+type Report = dyn Fn(SystemReport, Option<BusyHold>) + Send + Sync;
 
 /// How the worker runs one job.
 type Runner = dyn Fn(SystemJob) -> SystemReport + Send + Sync;
@@ -374,12 +376,10 @@ struct State {
     running: bool,
     /// Whether the service is closing: the worker ends after its current job and drops the rest.
     stopping: bool,
-    /// The jobs that wait for their turn, oldest first.
-    queue: VecDeque<SystemJob>,
+    /// The jobs that wait for their turn, oldest first, each with its hold (none for the sizes).
+    queue: VecDeque<(SystemJob, Option<BusyHold>)>,
     /// Whether a sizes job is queued or runs: a sizes request that finds it so is answered by that job (the Portal asks every 3 s).
     sizes_pending: bool,
-    /// How many jobs other than sizes are queued or run: a restore, a reset and the clears are Busy while it is not zero.
-    working: usize,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -403,6 +403,8 @@ pub struct SystemWorker {
     state: Arc<Mutex<State>>,
     report: Arc<Report>,
     runner: Arc<Runner>,
+    /// The jobs other than sizes that are queued, run, or have an answer the main loop has not handled yet.
+    busy: BusyCount,
 }
 
 impl SystemWorker {
@@ -414,10 +416,10 @@ impl SystemWorker {
                 stopping: false,
                 queue: VecDeque::new(),
                 sizes_pending: false,
-                working: 0,
             })),
             report,
             runner: Arc::new(execute),
+            busy: BusyCount::default(),
         }
     }
 
@@ -445,11 +447,11 @@ impl SystemWorker {
             tracing::warn!("system job refused, the queue is full");
             return Queued::Refused;
         }
-        state.queue.push_back(job);
+        // A job other than the sizes is busy from here until the main loop has handled its answer.
+        let hold = (!sizes).then(|| self.busy.hold());
+        state.queue.push_back((job, hold));
         if sizes {
             state.sizes_pending = true;
-        } else {
-            state.working += 1;
         }
         if state.running {
             return Queued::Taken;
@@ -471,11 +473,10 @@ impl SystemWorker {
             state.running = true;
             Queued::Taken
         } else {
+            // The job and its hold go: it is answered as refused at once.
             state.queue.pop_back();
             if sizes {
                 state.sizes_pending = false;
-            } else {
-                state.working -= 1;
             }
             Queued::Refused
         }
@@ -497,27 +498,29 @@ impl SystemWorker {
     /// The service closes: the worker ends after its current job and takes no new work. A job that waited and will not run is
     /// answered as failed, so what waits for its answer (a clear that stopped the wallpapers) does not wait for ever.
     pub fn stop(&self) {
-        let dropped: Vec<SystemJob> = {
+        let dropped: Vec<(SystemJob, Option<BusyHold>)> = {
             let mut state = lock(&self.state);
             state.stopping = true;
-            let dropped: Vec<SystemJob> = state.queue.drain(..).collect();
-            if dropped.iter().any(|job| job.action().is_none()) {
+            let dropped: Vec<(SystemJob, Option<BusyHold>)> = state.queue.drain(..).collect();
+            if dropped.iter().any(|(job, _)| job.action().is_none()) {
                 state.sizes_pending = false;
             }
-            state.working = state
-                .working
-                .saturating_sub(dropped.iter().filter(|job| job.action().is_some()).count());
             dropped
         };
-        for action in dropped.iter().filter_map(SystemJob::action) {
-            (self.report)(refused(action).into());
+        for (job, hold) in dropped {
+            if let Some(action) = job.action() {
+                (self.report)(refused(action).into(), hold);
+            }
         }
     }
 
-    /// Whether a job other than the sizes runs or waits: a restore, a reset or a clear asks this first and answers Busy when it is
-    /// so (SVC-08). The sizes are read-only and the Portal asks for them all the time, so they never make anything Busy.
+    /// Whether a job other than the sizes waits, runs, or has an answer the main loop has not handled yet: a restore, a reset or a
+    /// clear asks this first and answers Busy when it is so (SVC-08). The answer carries the job's hold to the main loop, so a Portal
+    /// that has the answer is never told Busy for that job, and a request the loop takes before the answer (a restore not applied
+    /// yet, a clear whose wallpapers have not started again) still is. The sizes are read-only and the Portal asks for them all the
+    /// time, so they never make anything Busy.
     pub fn busy(&self) -> bool {
-        lock(&self.state).working > 0
+        self.busy.any()
     }
 
     /// Whether a worker thread exists.
@@ -542,10 +545,10 @@ impl Drop for PanicMark<'_> {
 fn run(state: &Mutex<State>, report: &Report, runner: &Runner) {
     let _panic_mark = PanicMark(state);
     loop {
-        let job = {
+        let (job, hold) = {
             let mut guard = lock(state);
             match guard.queue.pop_front() {
-                Some(job) if !guard.stopping => job,
+                Some(queued) if !guard.stopping => queued,
                 _ => {
                     guard.running = false;
                     module_off("system");
@@ -561,17 +564,15 @@ fn run(state: &Mutex<State>, report: &Report, runner: &Runner) {
             // The next sizes request starts a new job (it is answered by this one up to here).
             lock(state).sizes_pending = false;
         }
+        // The answer carries the job's hold: the job stops being busy when the main loop has handled the answer, not here (a Portal
+        // that has the answer must not be told Busy for this job, whenever this thread runs again).
         match (answer, action) {
-            (Ok(answer), _) => report(answer),
+            (Ok(answer), _) => report(answer, hold),
             (Err(_), Some(action)) => {
                 tracing::error!("system job failed, the job panicked");
-                report(refused(action).into());
+                report(refused(action).into(), hold);
             }
             (Err(_), None) => tracing::error!("the system sizes job panicked"),
-        }
-        if action.is_some() {
-            let mut guard = lock(state);
-            guard.working = guard.working.saturating_sub(1);
         }
     }
 }
@@ -597,10 +598,11 @@ mod tests {
         done()
     }
 
-    /// A report that keeps the answers of the jobs (the restores and resets of the main loop are not answers).
+    /// A report that keeps the answers of the jobs (the restores and resets of the main loop are not answers) and handles each at
+    /// once, as the main loop does: the hold it came with is dropped.
     fn collecting(answers: &Arc<Mutex<Vec<PortalEvent>>>) -> Arc<Report> {
         let answers = Arc::clone(answers);
-        Arc::new(move |report| {
+        Arc::new(move |report, _hold| {
             if let SystemReport::Answer(event) = report {
                 answers.lock().expect("answers").push(*event);
             }
@@ -797,7 +799,7 @@ mod tests {
 
     #[test]
     fn a_closing_worker_takes_no_new_job() {
-        let worker = SystemWorker::new(Arc::new(|_| {}));
+        let worker = SystemWorker::new(Arc::new(|_, _| {}));
         worker.stop();
 
         assert_eq!(worker.queue(job("late")), Queued::Closing);
@@ -828,6 +830,108 @@ mod tests {
                 .iter()
                 .all(|event| matches!(event, PortalEvent::System(result) if result.outcome == SystemOutcomeView::Failed(SystemFailureView::Other)))
         );
+    }
+
+    /// What the service's main loop does with a Restore request (service.rs, `PortalRequest::RestoreSettings`): Busy while a job
+    /// counts, else the job is submitted.
+    fn restore_request(worker: &SystemWorker, source: &RestoreSourceView) -> Option<PortalEvent> {
+        if worker.busy() {
+            Some(busy(SystemActionView::Restore))
+        } else {
+            worker.submit(restore_job(source), SystemActionView::Restore)
+        }
+    }
+
+    /// The CI failure of portal.rs `system_backup_reset_and_restore_round_trip` without the timing: the report plays the service's
+    /// main loop. It handles the answer of a restore that was refused (a missing zip) and takes the Portal's next restore (a relative
+    /// folder) at once, while this worker thread is still inside `report` and has run nothing after it. The next restore gets its
+    /// own answer, never Busy.
+    #[test]
+    fn a_portal_that_has_the_answer_is_not_told_busy_for_that_job() {
+        let scratch = std::env::temp_dir().join(format!("sucrose-system-{}-answered", std::process::id()));
+        let slot: Arc<Mutex<Option<SystemWorker>>> = Arc::default();
+        let next: Arc<Mutex<Vec<Option<PortalEvent>>>> = Arc::default();
+        let report: Arc<Report> = {
+            let (slot, next) = (Arc::clone(&slot), Arc::clone(&next));
+            Arc::new(move |report, hold| {
+                assert!(
+                    matches!(report, SystemReport::Restore(Err(_))),
+                    "a missing zip is refused: {report:?}"
+                );
+                assert!(hold.is_some(), "a restore's answer carries its hold");
+                // The main loop has told the Portal: the job's busy state ends with that.
+                drop(hold);
+                let worker = slot.lock().expect("the slot").clone().expect("the worker");
+                let answer = restore_request(&worker, &RestoreSourceView::ClassicFolder("Setting".to_owned()));
+                next.lock().expect("the answers").push(answer);
+            })
+        };
+        let worker = SystemWorker::new(report);
+        *slot.lock().expect("the slot") = Some(worker.clone());
+
+        let restore = SystemJob::Restore {
+            data_dir: scratch.clone(),
+            source: RestoreSource::Zip(scratch.join("missing.zip")),
+        };
+        assert_eq!(worker.queue(restore), Queued::Taken);
+
+        assert!(wait(|| !next.lock().expect("the answers").is_empty()));
+        assert_eq!(
+            *next.lock().expect("the answers"),
+            [Some(refused(SystemActionView::Restore))],
+            "the next restore is refused for its own path, not Busy"
+        );
+        assert!(wait(|| !worker.is_running()));
+        assert!(!worker.busy());
+        slot.lock().expect("the slot").take();
+    }
+
+    /// The answers a test keeps unhandled: whether each was a sizes answer, and the hold it came with.
+    type Kept = Arc<Mutex<Vec<(bool, Option<BusyHold>)>>>;
+
+    /// A request the main loop takes before it has handled a job's answer is still Busy: a restore it read is not applied yet, the
+    /// wallpapers a clear stopped have not started again. The job counts from the moment it is queued, also after the worker thread
+    /// has ended, until the hold its answer carries is dropped. A sizes answer carries none.
+    #[test]
+    fn a_job_is_busy_until_the_main_loop_has_handled_its_answer() {
+        let kept: Kept = Arc::default();
+        let report: Arc<Report> = {
+            let kept = Arc::clone(&kept);
+            Arc::new(move |report, hold| {
+                let sizes =
+                    matches!(&report, SystemReport::Answer(event) if matches!(**event, PortalEvent::SystemSizes(_)));
+                kept.lock().expect("the holds").push((sizes, hold));
+            })
+        };
+        let runner: Arc<Runner> = Arc::new(|job: SystemJob| match job.action() {
+            Some(action) => done(action).into(),
+            None => PortalEvent::SystemSizes(sucrose_ipc::portal::SystemSizesView::default()).into(),
+        });
+        let worker = SystemWorker::with_runner(report, runner);
+        assert!(!worker.busy());
+
+        assert_eq!(
+            worker.queue(SystemJob::ClearStore {
+                cache_dir: PathBuf::from("cache"),
+            }),
+            Queued::Taken
+        );
+        assert!(worker.busy(), "busy from the moment it is queued");
+        assert!(
+            wait(|| kept.lock().expect("the holds").len() == 1 && !worker.is_running()),
+            "the job was answered and the worker thread ended"
+        );
+        assert!(worker.busy(), "the main loop has not handled the answer yet");
+        let (_, hold) = kept.lock().expect("the holds").pop().expect("the answer");
+        assert!(hold.is_some(), "the answer carries the job's hold");
+        drop(hold);
+        assert!(!worker.busy(), "handled: the job no longer counts");
+
+        assert_eq!(worker.queue(sizes()), Queued::Taken);
+        assert!(wait(|| kept.lock().expect("the holds").len() == 1));
+        let (sizes_answer, hold) = kept.lock().expect("the holds").pop().expect("the sizes answer");
+        assert!(sizes_answer && hold.is_none(), "the sizes never hold anything");
+        assert!(!worker.busy());
     }
 
     #[test]

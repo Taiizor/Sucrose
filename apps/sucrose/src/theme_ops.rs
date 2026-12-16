@@ -51,6 +51,7 @@ use sucrose_platform::Thumbnail;
 use sucrose_store::{SOFERITY, install::install_key};
 
 use crate::{
+    busy::{BusyCount, BusyHold},
     library_ops::{Trash, copy_tree_cancellable},
     service::properties::{PropertiesKind, copy_path},
     theme_preview::{self, PreviewError, PreviewOutcome},
@@ -157,8 +158,9 @@ enum ThemeJob {
     },
 }
 
-/// Where the worker's answers go (the service sends them to the Portal).
-type Report = dyn Fn(PortalEvent) + Send + Sync;
+/// Where the worker's answers go (the service sends them to the Portal). A job's last answer comes with the job's hold: the worker
+/// counts as busy until the service has handled that answer ([`crate::busy`]); the answers before it come with none.
+type Report = dyn Fn(PortalEvent, Option<BusyHold>) + Send + Sync;
 
 /// How the worker asks the OS shell for the thumbnail of a file: `None` when the OS cannot or the shell has none.
 type Shell = dyn Fn(&Path) -> Option<Thumbnail> + Send + Sync;
@@ -188,15 +190,17 @@ struct State {
     /// The cancel flag of the create that runs now; none while no create runs, so a cancel that arrives late does nothing.
     running_create: Option<Arc<AtomicBool>>,
     /// The cancel flag of the publish that waits or runs; none while there is none, so a second publish is refused and a cancel
-    /// that arrives late does nothing.
+    /// that arrives late does nothing. It goes before the publish's last stage is sent, so a Portal that has heard the end can
+    /// publish again at once.
     publishing: Option<Arc<AtomicBool>>,
-    /// Whether a job runs now (it was taken from the queue and has not ended): the thread that waits for the next one is idle.
-    working: bool,
 }
 
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// The jobs taken from the queue whose last answer the service has not handled yet: the thread that waits for the next job
+    /// is idle. A job's hold is taken in the locked step that takes it from the queue.
+    busy: BusyCount,
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -239,9 +243,9 @@ impl ThemeWorker {
                     queue: VecDeque::new(),
                     running_create: None,
                     publishing: None,
-                    working: false,
                 }),
                 wake: Condvar::new(),
+                busy: BusyCount::default(),
             }),
             trash,
             report,
@@ -273,10 +277,13 @@ impl ThemeWorker {
         };
         if self.queue(job) == Queued::Refused {
             tracing::warn!(%folder, "theme delete failed, the theme worker cannot take it");
-            (self.report)(PortalEvent::ThemeDeleted {
-                folder,
-                outcome: DeleteOutcome::Failed,
-            });
+            (self.report)(
+                PortalEvent::ThemeDeleted {
+                    folder,
+                    outcome: DeleteOutcome::Failed,
+                },
+                None,
+            );
         }
     }
 
@@ -289,7 +296,7 @@ impl ThemeWorker {
         if self.queue(ThemeJob::Import { paths, library }) == Queued::Refused {
             tracing::warn!("theme import failed, the theme worker cannot take it");
             for event in import_unavailable(&rejected) {
-                (self.report)(event);
+                (self.report)(event, None);
             }
         }
     }
@@ -305,9 +312,10 @@ impl ThemeWorker {
         };
         if self.queue(job) == Queued::Refused {
             tracing::warn!(reason = "the theme worker cannot take it", "theme create failed");
-            (self.report)(PortalEvent::CreateProgress(CreateStageView::Failed(
-                CreateFailure::Library,
-            )));
+            (self.report)(
+                PortalEvent::CreateProgress(CreateStageView::Failed(CreateFailure::Library)),
+                None,
+            );
         }
     }
 
@@ -322,10 +330,13 @@ impl ThemeWorker {
         };
         if self.queue(job) == Queued::Refused {
             tracing::warn!(%folder, "theme save failed, the theme worker cannot take it");
-            (self.report)(PortalEvent::ThemeSaved {
-                folder,
-                outcome: SaveOutcome::Failed,
-            });
+            (self.report)(
+                PortalEvent::ThemeSaved {
+                    folder,
+                    outcome: SaveOutcome::Failed,
+                },
+                None,
+            );
         }
     }
 
@@ -340,10 +351,13 @@ impl ThemeWorker {
         };
         if self.queue(job) == Queued::Refused {
             tracing::warn!(%folder, "theme export failed, the theme worker cannot take it");
-            (self.report)(PortalEvent::ExportResult {
-                folder,
-                outcome: ExportOutcome::Failed,
-            });
+            (self.report)(
+                PortalEvent::ExportResult {
+                    folder,
+                    outcome: ExportOutcome::Failed,
+                },
+                None,
+            );
         }
     }
 
@@ -377,7 +391,7 @@ impl ThemeWorker {
             Queued::Refused => {
                 lock(&self.shared).publishing = None;
                 tracing::warn!("theme publish failed, the theme worker cannot take it");
-                (self.report)(PortalEvent::Publish(PublishStageView::Failed { status: None }));
+                (self.report)(PortalEvent::Publish(PublishStageView::Failed { status: None }), None);
             }
             Queued::Closing => lock(&self.shared).publishing = None,
         }
@@ -444,11 +458,13 @@ impl ThemeWorker {
         self.shared.wake.notify_all();
     }
 
-    /// Whether a job waits or runs: a clear of the library, the cache or the store cache answers Busy while it is so (SVC-08). The
-    /// idle thread that waits for the next job does not count.
+    /// Whether a job waits, runs, or has a last answer the service has not handled yet: a clear of the library, the cache or the
+    /// store cache answers Busy while it is so (SVC-08). The answer carries the job's hold to the service's main loop, so a Portal
+    /// that has the answer is never told Busy for that job, and a clear the loop takes before the answer (a created theme's Auto
+    /// Start not run yet) still is. The idle thread that waits for the next job does not count.
     pub fn busy(&self) -> bool {
         let state = lock(&self.shared);
-        state.working || !state.queue.is_empty()
+        self.shared.busy.any() || !state.queue.is_empty()
     }
 
     /// Whether a worker thread exists.
@@ -484,22 +500,22 @@ impl ThemeWorker {
     }
 }
 
-/// Marks the worker as gone when its thread panics, so the next job starts a new one. A normal end marks it itself, in the
-/// locked step that decides to end (a new worker may already run by the time this thread has finished).
+/// Marks the worker as gone when its thread panics, so the next job starts a new one (the job's hold goes as the stack unwinds).
+/// A normal end marks it itself, in the locked step that decides to end (a new worker may already run by the time this thread
+/// has finished).
 struct PanicMark<'a>(&'a Shared);
 
 impl Drop for PanicMark<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            let mut state = lock(self.0);
-            state.running = false;
-            state.working = false;
+            lock(self.0).running = false;
         }
     }
 }
 
-/// Waits for the next job; ends (and marks the worker as gone, in the same locked step) after `idle` without one.
-fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
+/// Waits for the next job and takes its hold in the locked step that takes it from the queue, so [`ThemeWorker::busy`] always sees
+/// it in one of the two places; ends (and marks the worker as gone, in the same locked step) after `idle` without one.
+fn next_job(shared: &Shared, idle: Duration) -> Option<(ThemeJob, BusyHold)> {
     let mut state = lock(shared);
     let mut deadline = None;
     loop {
@@ -511,8 +527,7 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
             if let ThemeJob::Create { cancel, .. } = &job {
                 state.running_create = Some(Arc::clone(cancel));
             }
-            state.working = true;
-            return Some(job);
+            return Some((job, shared.busy.hold()));
         }
         let limit = *deadline.get_or_insert_with(|| Instant::now() + idle);
         let now = Instant::now();
@@ -528,10 +543,14 @@ fn next_job(shared: &Shared, idle: Duration) -> Option<ThemeJob> {
     }
 }
 
+/// The worker thread. Each job sends its last answer with the job's hold, after everything the job changes in the worker's state
+/// (the publish and create flags): the service drops the hold once it has handled that answer, so the job is busy until then and
+/// not a moment longer (SVC-08). The answers before the last one come with no hold.
 fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: &Publisher, idle: Duration) {
     let _panic_mark = PanicMark(shared);
     tracing::info!("theme worker started");
-    while let Some(job) = next_job(shared, idle) {
+    let progress = |event: PortalEvent| report(event, None);
+    while let Some((job, hold)) = next_job(shared, idle) {
         match job {
             ThemeJob::Delete { folder, dirs } => {
                 // A panic in one delete answers failed and does not end the worker or leave the Portal waiting.
@@ -539,7 +558,7 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                     tracing::error!(%folder, "theme delete failed, the delete panicked");
                     DeleteOutcome::Failed
                 });
-                report(PortalEvent::ThemeDeleted { folder, outcome });
+                report(PortalEvent::ThemeDeleted { folder, outcome }, Some(hold));
             }
             ThemeJob::Save { folder, edit, library } => {
                 // A panic in one save answers failed and does not end the worker or leave the dialog waiting.
@@ -547,7 +566,7 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                     tracing::error!(%folder, "theme save failed, the save panicked");
                     SaveOutcome::Failed
                 });
-                report(PortalEvent::ThemeSaved { folder, outcome });
+                report(PortalEvent::ThemeSaved { folder, outcome }, Some(hold));
             }
             ThemeJob::Export {
                 folder,
@@ -560,7 +579,7 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                         tracing::error!(%folder, "theme export failed, the export panicked");
                         ExportOutcome::Failed
                     });
-                report(PortalEvent::ExportResult { folder, outcome });
+                report(PortalEvent::ExportResult { folder, outcome }, Some(hold));
             }
             ThemeJob::Publish {
                 folder,
@@ -571,22 +590,26 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                 cancel,
             } => {
                 let uploader = (publisher.uploader)(&user_agent, &identity);
-                let say = |stage: PublishStageView| report(PortalEvent::Publish(stage));
+                let say = |stage: PublishStageView| progress(PortalEvent::Publish(stage));
                 // A panic in one publish answers failed and does not end the worker or leave the dialog waiting; the temporary
                 // archive is deleted while the stack unwinds.
-                if catch_unwind(AssertUnwindSafe(|| {
-                    publish(&folder, &category, &library, &publisher.temp, &*uploader, &cancel, &say);
+                let end = catch_unwind(AssertUnwindSafe(|| {
+                    publish(&folder, &category, &library, &publisher.temp, &*uploader, &cancel, &say)
                 }))
-                .is_err()
-                {
+                .unwrap_or_else(|_| {
                     tracing::error!("theme publish failed, the publish panicked");
-                    say(PublishStageView::Failed { status: None });
-                }
+                    PublishStageView::Failed { status: None }
+                });
+                // The next publish is taken before the dialog hears how this one ended.
                 lock(shared).publishing = None;
+                report(PortalEvent::Publish(end), Some(hold));
             }
             ThemeJob::Import { paths, library } => {
                 let stopping = || lock(shared).stopping;
-                import_files(&paths, &library, report, &stopping, &ExtractCaps::DEFAULT);
+                // A run the closing service stopped has no summary; its hold goes with the job.
+                if let Some(done) = import_files(&paths, &library, &progress, &stopping, &ExtractCaps::DEFAULT) {
+                    report(done, Some(hold));
+                }
             }
             ThemeJob::Create { view, library, cancel } => {
                 let stopping = || lock(shared).stopping;
@@ -596,11 +619,11 @@ fn run(shared: &Shared, trash: &Bin, report: &Report, shell: &Shell, publisher: 
                 } else {
                     KnownFolders::default()
                 };
-                create_files(&view, &library, report, &stopping, shell, &known, &cancel);
+                let end = create_files(&view, &library, &progress, &stopping, shell, &known, &cancel);
                 lock(shared).running_create = None;
+                report(end, Some(hold));
             }
         }
-        lock(shared).working = false;
     }
     tracing::info!("theme worker stopped");
 }
@@ -951,12 +974,12 @@ impl Drop for TempArchive {
 
 /// Publishes the theme `folder` of `library` in the store category `category` with the steps of the legacy Theme Sharing dialog, and
 /// says each one through `say`: [`PublishStageView::Preparing`], the daily-limit check, the archive in `temp_dir`, its size (at most
-/// [`UPLOAD_MAX_BYTES`]), its check with the import's rules ([`validate_archive`]), the upload with its percent, and how it ended (the
-/// last stage said is the end: [`PublishStageView::Done`] or one of the refusals). A theme that carries `SucroseStore.json` or
-/// `SucrosePremium.json` is [`PublishStageView::Blocked`] before any step, and a `category` that is not 1 to 100 characters without a
-/// `/` or a folder that is not a theme of the library is [`PublishStageView::Failed`]. `cancel` is looked at between the steps and inside
-/// the upload. The temporary archive is deleted on every end. Nothing is retried, and nothing that is the person's own (title, author,
-/// contact, category) is logged.
+/// [`UPLOAD_MAX_BYTES`]), its check with the import's rules ([`validate_archive`]) and the upload with its percent. How it ended
+/// ([`PublishStageView::Done`] or one of the refusals) is returned and not said: the caller sends it as the job's last answer. A
+/// theme that carries `SucroseStore.json` or `SucrosePremium.json` is [`PublishStageView::Blocked`] before any step, and a
+/// `category` that is not 1 to 100 characters without a `/` or a folder that is not a theme of the library is
+/// [`PublishStageView::Failed`]. `cancel` is looked at between the steps and inside the upload. The temporary archive is deleted on
+/// every end. Nothing is retried, and nothing that is the person's own (title, author, contact, category) is logged.
 pub fn publish(
     folder: &str,
     category: &str,
@@ -965,7 +988,7 @@ pub fn publish(
     uploader: &dyn Uploader,
     cancel: &AtomicBool,
     say: &dyn Fn(PublishStageView),
-) {
+) -> PublishStageView {
     publish_within(
         folder,
         category,
@@ -975,7 +998,7 @@ pub fn publish(
         cancel,
         UPLOAD_MAX_BYTES,
         say,
-    );
+    )
 }
 
 /// [`publish`] with the largest archive it uploads as an argument, so a test can reach the size step without a 90 MiB file.
@@ -989,7 +1012,7 @@ fn publish_within(
     cancel: &AtomicBool,
     limit: u64,
     say: &dyn Fn(PublishStageView),
-) {
+) -> PublishStageView {
     let say_and_log = |stage: PublishStageView| {
         tracing::info!(stage = ?stage, "publish stage");
         say(stage);
@@ -1004,7 +1027,8 @@ fn publish_within(
         limit,
         &say_and_log,
     );
-    say_and_log(end);
+    tracing::info!(stage = ?end, "publish stage");
+    end
 }
 
 /// The steps of [`publish`]; the stage that ends it is returned and not said.
@@ -1232,21 +1256,22 @@ fn file_name_of(path: &str) -> String {
 }
 
 /// Imports the archives at `paths` into `library` in the order given: each file gets a row with `Running` and a row with how it
-/// ended, and the run ends with [`PortalEvent::ImportDone`]. `stopping` is asked between files; a service that is closing ends
-/// the run without the summary. A panic in one file is that file's `UnforeseenConsequences`.
+/// ended, and the run ends with [`PortalEvent::ImportDone`], returned and not reported (the caller sends it as the job's last
+/// answer). `stopping` is asked between files; a service that is closing ends the run without the summary (`None`). A panic in
+/// one file is that file's `UnforeseenConsequences`.
 fn import_files(
     paths: &[String],
     library: &Path,
     report: &dyn Fn(PortalEvent),
     stopping: &dyn Fn() -> bool,
     caps: &ExtractCaps,
-) {
+) -> Option<PortalEvent> {
     let total = row_count(paths.len());
     let app = app_version();
     let mut imported = 0_u32;
     for (index, path) in paths.iter().enumerate() {
         if stopping() {
-            return;
+            return None;
         }
         let file = file_name_of(path);
         let row = |outcome: ImportOutcome| PortalEvent::ImportRow {
@@ -1271,7 +1296,7 @@ fn import_files(
         }
         report(row(outcome));
     }
-    report(PortalEvent::ImportDone { imported, total });
+    Some(PortalEvent::ImportDone { imported, total })
 }
 
 /// Imports one archive: the legacy check, then the extraction into `<key>.tmp`, the library's own check of the staged folder and
@@ -1326,9 +1351,9 @@ fn import_one(path: &str, library: &Path, app: &LegacyVersion, caps: &ExtractCap
     ImportOutcome::Imported { folder: key, duplicate }
 }
 
-/// Creates the theme `view` describes and reports each stage, then how it ended: [`CreateStageView::Done`] or
-/// [`CreateStageView::Failed`]. A panic is a failure of the library. `stopping` is asked between stages; a service that is
-/// closing ends the create and leaves nothing behind.
+/// Creates the theme `view` describes and reports each stage; how it ended ([`CreateStageView::Done`], [`CreateStageView::Failed`]
+/// or [`CreateStageView::Cancelled`]) is returned and not reported (the caller sends it as the job's last answer). A panic is a
+/// failure of the library. `stopping` is asked between stages; a service that is closing ends the create and leaves nothing behind.
 fn create_files(
     view: &CreateThemeView,
     library: &Path,
@@ -1337,7 +1362,7 @@ fn create_files(
     shell: &Shell,
     known: &KnownFolders,
     cancel: &AtomicBool,
-) {
+) -> PortalEvent {
     let stage = |stage: CreateStageView| report(PortalEvent::CreateProgress(stage));
     let done = catch_unwind(AssertUnwindSafe(|| {
         create_theme(
@@ -1354,20 +1379,21 @@ fn create_files(
         tracing::error!("theme create failed, the create panicked");
         Err(CreateFailure::Library.into())
     });
-    match done {
+    let end = match done {
         Ok(folder) => {
             tracing::info!(%folder, kind = ?view.kind, "theme created");
-            stage(CreateStageView::Done { folder });
+            CreateStageView::Done { folder }
         }
         Err(CreateEnd::Failed(failure)) => {
             tracing::info!(reason = ?failure, "theme create failed");
-            stage(CreateStageView::Failed(failure));
+            CreateStageView::Failed(failure)
         }
         Err(CreateEnd::Cancelled) => {
             tracing::info!("theme create cancelled");
-            stage(CreateStageView::Cancelled);
+            CreateStageView::Cancelled
         }
-    }
+    };
+    PortalEvent::CreateProgress(end)
 }
 
 /// What a create asks the OS: the shell's thumbnails and the folders the guard refuses by name.
@@ -2088,7 +2114,7 @@ mod tests {
     fn collecting() -> (Answers, Arc<Report>) {
         let answers = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&answers);
-        let report: Arc<Report> = Arc::new(move |event| {
+        let report: Arc<Report> = Arc::new(move |event, _| {
             if let PortalEvent::ThemeDeleted { folder, outcome } = event {
                 sink.lock().expect("the answers are writable").push((folder, outcome));
             }
@@ -2272,7 +2298,8 @@ mod tests {
     fn run_import(paths: &[String], library: &Path) -> Vec<PortalEvent> {
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("the events are writable").push(event);
-        import_files(paths, library, &report, &|| false, &ExtractCaps::DEFAULT);
+        let done = import_files(paths, library, &report, &|| false, &ExtractCaps::DEFAULT);
+        report(done.expect("a run that is not stopped ends with its summary"));
         events.into_inner().expect("the events are readable")
     }
 
@@ -2459,8 +2486,9 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("the events are writable").push(event);
 
-        import_files(&[good], &library, &report, &|| true, &ExtractCaps::DEFAULT);
+        let done = import_files(&[good], &library, &report, &|| true, &ExtractCaps::DEFAULT);
 
+        assert!(done.is_none(), "no summary");
         assert!(events.lock().expect("the events are readable").is_empty());
         assert!(!library.exists(), "nothing was started");
     }
@@ -2475,7 +2503,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let report: Arc<Report> = {
             let events = Arc::clone(&events);
-            Arc::new(move |event| events.lock().expect("the events are writable").push(event))
+            Arc::new(move |event, _| events.lock().expect("the events are writable").push(event))
         };
         let worker = ThemeWorker::with_idle(Arc::clone(&bin) as Arc<Bin>, report, Duration::from_millis(150));
 
@@ -2559,7 +2587,7 @@ mod tests {
             };
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(
+        report(create_files(
             view,
             library,
             &report,
@@ -2567,7 +2595,7 @@ mod tests {
             shell,
             &KnownFolders::default(),
             &AtomicBool::new(false),
-        );
+        ));
         events.into_inner().expect("the events are readable")
     }
 
@@ -2832,7 +2860,7 @@ mod tests {
         let bin = Arc::new(FakeBin::new(&scratch, false));
         let answers = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&answers);
-        let report: Arc<Report> = Arc::new(move |event| sink.lock().expect("the answers are writable").push(event));
+        let report: Arc<Report> = Arc::new(move |event, _| sink.lock().expect("the answers are writable").push(event));
         let worker = ThemeWorker::with_idle(bin as Arc<Bin>, report, Duration::from_millis(100));
 
         worker.delete("AbCdEfGhIjKlMnOpQrStUvWxY".to_owned(), dirs.clone());
@@ -3126,7 +3154,7 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("writable").push(event);
 
-        create_files(
+        report(create_files(
             &video_view(&source),
             &library,
             &report,
@@ -3134,7 +3162,7 @@ mod tests {
             &|_| None,
             &KnownFolders::default(),
             &AtomicBool::new(true),
-        );
+        ));
 
         assert_eq!(
             events.into_inner().expect("readable"),
@@ -3170,7 +3198,7 @@ mod tests {
             };
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(
+        report(create_files(
             view,
             library,
             &report,
@@ -3178,7 +3206,7 @@ mod tests {
             &|_| None,
             known,
             &AtomicBool::new(false),
-        );
+        ));
         events.into_inner().expect("the events are readable")
     }
 
@@ -3382,7 +3410,7 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("writable").push(event);
 
-        create_files(
+        report(create_files(
             &web_view(&site.join("Index.HTML")),
             &library,
             &report,
@@ -3390,7 +3418,7 @@ mod tests {
             &|_| None,
             &KnownFolders::default(),
             &AtomicBool::new(true),
-        );
+        ));
 
         assert_eq!(
             events.into_inner().expect("readable"),
@@ -3408,7 +3436,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         let worker = ThemeWorker::new(
             Arc::new(FakeBin::new(&scratch, false)),
-            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+            Arc::new(move |event, _| sink.lock().expect("the events are writable").push(event)),
         );
         (worker, seen, scratch)
     }
@@ -3433,7 +3461,7 @@ mod tests {
             }
             events.lock().expect("the events are writable").push(stage);
         };
-        create_files(
+        report(create_files(
             &view,
             &library,
             &report,
@@ -3441,7 +3469,7 @@ mod tests {
             &|_| None,
             &KnownFolders::default(),
             &cancel,
-        );
+        ));
         let stages = events.into_inner().expect("the events are readable");
         assert_eq!(
             stages,
@@ -3462,7 +3490,7 @@ mod tests {
         let waiting = AtomicBool::new(true);
         let events = Mutex::new(Vec::new());
         let report = |event: PortalEvent| events.lock().expect("writable").push(event);
-        create_files(
+        report(create_files(
             &view,
             &library,
             &report,
@@ -3470,7 +3498,7 @@ mod tests {
             &|_| None,
             &KnownFolders::default(),
             &waiting,
-        );
+        ));
         assert_eq!(
             events.into_inner().expect("readable"),
             [PortalEvent::CreateProgress(CreateStageView::Cancelled)]
@@ -4103,10 +4131,12 @@ mod tests {
         cancel: &AtomicBool,
     ) -> Vec<PublishStageView> {
         let stages = Mutex::new(Vec::new());
-        publish(folder, "Anime", library, temp, uploader, cancel, &|stage| {
+        let end = publish(folder, "Anime", library, temp, uploader, cancel, &|stage| {
             stages.lock().expect("stages").push(stage);
         });
-        stages.into_inner().expect("stages")
+        let mut stages = stages.into_inner().expect("stages");
+        stages.push(end);
+        stages
     }
 
     /// Whether the temp folder holds no file. Windows lists a file that was deleted while a virus scanner still holds it until the
@@ -4217,7 +4247,7 @@ mod tests {
         theme_to_export(&library, "Plain");
         for category in ["", "a/b", &"c".repeat(101)] {
             let stages = Mutex::new(Vec::new());
-            publish(
+            let end = publish(
                 "Plain",
                 category,
                 &library,
@@ -4226,6 +4256,7 @@ mod tests {
                 &AtomicBool::new(false),
                 &|stage| stages.lock().expect("stages").push(stage),
             );
+            stages.lock().expect("stages").push(end);
             assert_eq!(
                 *stages.lock().expect("stages"),
                 [PublishStageView::Failed { status: None }],
@@ -4258,7 +4289,7 @@ mod tests {
         let (uploader, calls) = FakeUploader::accepting();
         let stages = Mutex::new(Vec::new());
 
-        publish_within(
+        let end = publish_within(
             "Big",
             "Anime",
             &library,
@@ -4268,6 +4299,7 @@ mod tests {
             20_000,
             &|stage| stages.lock().expect("stages").push(stage),
         );
+        stages.lock().expect("stages").push(end);
 
         assert_eq!(
             *stages.lock().expect("stages"),
@@ -4370,12 +4402,13 @@ mod tests {
         assert_eq!(stages, [PublishStageView::Preparing, PublishStageView::Cancelled]);
         let cancel = AtomicBool::new(false);
         let stages = Mutex::new(Vec::new());
-        publish("Rain", "Anime", &library, &temp, &uploader, &cancel, &|stage| {
+        let end = publish("Rain", "Anime", &library, &temp, &uploader, &cancel, &|stage| {
             if stage == (PublishStageView::Uploading { percent: 0 }) {
                 cancel.store(true, Ordering::SeqCst);
             }
             stages.lock().expect("stages").push(stage);
         });
+        stages.lock().expect("stages").push(end);
         assert_eq!(
             stages.lock().expect("stages").last(),
             Some(&PublishStageView::Cancelled)
@@ -4415,7 +4448,7 @@ mod tests {
         let recorded = Arc::clone(&identities);
         let worker = ThemeWorker::new(
             Arc::new(FakeBin::new(&scratch, false)),
-            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+            Arc::new(move |event, _| sink.lock().expect("the events are writable").push(event)),
         )
         .with_publisher(
             Box::new(move |_, identity| {
@@ -4453,7 +4486,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         let worker = ThemeWorker::new(
             Arc::new(FakeBin::new(&scratch, false)),
-            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+            Arc::new(move |event, _| sink.lock().expect("the events are writable").push(event)),
         )
         .with_publisher(
             Box::new(|_, _| {
@@ -4498,7 +4531,7 @@ mod tests {
         let counted = Arc::clone(&made);
         let worker = ThemeWorker::new(
             Arc::new(FakeBin::new(&scratch, false)),
-            Arc::new(move |event| sink.lock().expect("the events are writable").push(event)),
+            Arc::new(move |event, _| sink.lock().expect("the events are writable").push(event)),
         )
         .with_publisher(
             Box::new(move |_, _| {
@@ -4577,5 +4610,174 @@ mod tests {
                 == 2
         });
         worker.stop();
+    }
+
+    // ----- the busy state ends where the answer is delivered (SVC-08) -----
+
+    /// The worker the report of a test asks: set once the worker exists (the report is made first).
+    type Slot = Arc<std::sync::OnceLock<std::sync::Weak<ThemeWorker>>>;
+
+    fn asked(slot: &Slot) -> Arc<ThemeWorker> {
+        slot.get()
+            .and_then(std::sync::Weak::upgrade)
+            .expect("the worker exists")
+    }
+
+    /// One answer as the report of a test saw it: the event, whether it came with the job's hold (the job's last answer), and what
+    /// the clear gate ([`ThemeWorker::busy`]) said once the hold was dropped.
+    type Seen = Arc<Mutex<Vec<(PortalEvent, bool, bool)>>>;
+
+    /// A request of the Portal a test sends to the worker.
+    type Ask<'a> = Box<dyn Fn(&ThemeWorker) + 'a>;
+
+    /// A report that plays the service's main loop: it handles each answer at once (drops the hold that came with it) and then
+    /// takes the Portal's next request, a clear, which asks the worker whether it is busy. That happens on the worker thread while
+    /// it is still inside `report`, so nothing the thread does after sending the answer can have run yet.
+    fn handling(slot: &Slot, seen: &Seen) -> Arc<Report> {
+        let (slot, seen) = (Arc::clone(slot), Arc::clone(seen));
+        Arc::new(move |event, hold| {
+            let last = hold.is_some();
+            drop(hold);
+            let busy = asked(&slot).busy();
+            seen.lock().expect("the answers are writable").push((event, last, busy));
+        })
+    }
+
+    #[test]
+    fn theme_ops_a_portal_that_has_a_jobs_answer_is_not_told_busy_for_it() {
+        let scratch = Scratch::new("answered-busy");
+        let dirs = scene(&scratch, &["one"]);
+        let library = scratch.path("Library");
+        let slot: Slot = Arc::default();
+        let seen: Seen = Arc::default();
+        let worker = Arc::new(ThemeWorker::with_idle(
+            Arc::new(FakeBin::new(&scratch, false)),
+            handling(&slot, &seen),
+            Duration::from_secs(30),
+        ));
+        slot.set(Arc::downgrade(&worker)).expect("the slot is set once");
+
+        // One job at a time, as a Portal that waits for each answer: nothing else waits when a job's last answer comes.
+        let missing = scratch.path("missing.zip").to_string_lossy().into_owned();
+        let destination = scratch.path("out.zip").to_string_lossy().into_owned();
+        let jobs: [Ask<'_>; 5] = [
+            Box::new(|worker| worker.delete("one".to_owned(), dirs.clone())),
+            Box::new(|worker| worker.import(vec![missing.clone()], library.clone())),
+            Box::new(|worker| worker.create(url_view(), library.clone())),
+            Box::new(|worker| worker.save("none".to_owned(), edit_view(), library.clone())),
+            Box::new(|worker| worker.export("none".to_owned(), destination.clone(), library.clone())),
+        ];
+        for (index, job) in jobs.iter().enumerate() {
+            job(&worker);
+            wait_until("the job's last answer", || {
+                seen.lock()
+                    .expect("readable")
+                    .iter()
+                    .filter(|(_, last, _)| *last)
+                    .count()
+                    == index + 1
+            });
+        }
+        worker.stop();
+
+        let seen = seen.lock().expect("readable").clone();
+        let lasts: Vec<&PortalEvent> = seen
+            .iter()
+            .filter(|(_, last, _)| *last)
+            .map(|(event, _, _)| event)
+            .collect();
+        assert!(
+            matches!(
+                lasts.as_slice(),
+                [
+                    PortalEvent::ThemeDeleted { .. },
+                    PortalEvent::ImportDone { .. },
+                    PortalEvent::CreateProgress(CreateStageView::Done { .. }),
+                    PortalEvent::ThemeSaved { .. },
+                    PortalEvent::ExportResult { .. },
+                ]
+            ),
+            "only each job's last answer carries its hold: {lasts:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|(event, last, _)| matches!(event, PortalEvent::ImportRow { .. }) && !last),
+            "an import row is not a last answer: {seen:?}"
+        );
+        assert!(
+            seen.iter().filter(|(_, last, _)| *last).all(|(_, _, busy)| !busy),
+            "a clear right after a job's last answer is not Busy: {seen:?}"
+        );
+        assert!(
+            seen.iter().filter(|(_, last, _)| !last).all(|(_, _, busy)| *busy),
+            "a clear between a job's answers is Busy, the job still runs: {seen:?}"
+        );
+    }
+
+    /// A clear the service takes before it has handled a job's last answer is still Busy (a created theme's Auto Start has not run
+    /// yet): the job counts after the worker thread has ended, until the hold its answer carries is dropped.
+    #[test]
+    fn theme_ops_a_job_is_busy_until_the_service_has_handled_its_last_answer() {
+        let scratch = Scratch::new("unhandled-busy");
+        let dirs = scene(&scratch, &["one"]);
+        let kept: Arc<Mutex<Vec<BusyHold>>> = Arc::default();
+        let sink = Arc::clone(&kept);
+        let worker = ThemeWorker::with_idle(
+            Arc::new(FakeBin::new(&scratch, false)),
+            Arc::new(move |_, hold| sink.lock().expect("the holds are writable").extend(hold)),
+            Duration::from_millis(50),
+        );
+
+        worker.delete("one".to_owned(), dirs);
+        assert!(worker.busy(), "busy from the moment it is queued");
+        wait_until("the answer and the idle end", || {
+            kept.lock().expect("readable").len() == 1 && !worker.is_running()
+        });
+        assert!(worker.busy(), "the service has not handled the answer yet");
+        kept.lock().expect("readable").clear();
+        assert!(!worker.busy(), "handled: the job no longer counts");
+    }
+
+    /// A Portal that has heard how a publish ended can publish again at once: the publish is no longer the one that runs when its
+    /// last stage is sent.
+    #[test]
+    fn theme_ops_a_publish_is_taken_again_once_its_end_is_sent() {
+        let scratch = Scratch::new("publish-again");
+        let library = scratch.path("Library");
+        theme_to_export(&library, "Rain");
+        let temp = scratch.path("Temp");
+        fs::create_dir_all(&temp).expect("the temp folder");
+        let slot: Slot = Arc::default();
+        let ends: Arc<Mutex<Vec<(PublishStageView, bool)>>> = Arc::default();
+        let report: Arc<Report> = {
+            let (slot, ends) = (Arc::clone(&slot), Arc::clone(&ends));
+            Arc::new(move |event, hold| {
+                if let (PortalEvent::Publish(stage), Some(hold)) = (event, hold) {
+                    drop(hold);
+                    let taken = lock(&asked(&slot).shared).publishing.is_none();
+                    ends.lock().expect("the ends are writable").push((stage, taken));
+                }
+            })
+        };
+        let worker = Arc::new(
+            ThemeWorker::with_idle(Arc::new(FakeBin::new(&scratch, false)), report, Duration::from_secs(30))
+                .with_publisher(Box::new(|_, _| Box::new(FakeUploader::accepting().0)), temp),
+        );
+        slot.set(Arc::downgrade(&worker)).expect("the slot is set once");
+
+        worker.publish(
+            "Rain".to_owned(),
+            "Anime".to_owned(),
+            library,
+            String::new(),
+            String::new(),
+        );
+        wait_until("the end", || !ends.lock().expect("readable").is_empty());
+        worker.stop();
+        assert_eq!(
+            *ends.lock().expect("readable"),
+            [(PublishStageView::Done, true)],
+            "the end is the last answer and a new publish would be taken"
+        );
     }
 }
