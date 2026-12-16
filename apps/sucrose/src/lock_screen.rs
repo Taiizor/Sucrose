@@ -41,6 +41,8 @@ use sucrose_platform::{
 };
 use sucrose_update::package::sha256_of;
 
+use crate::os_wallpaper::single_name;
+
 /// Where the worker's events go (the service sends them to the Portal on its main loop).
 pub type Sink = Arc<dyn Fn(PortalEvent) + Send + Sync>;
 
@@ -128,14 +130,12 @@ pub enum ResolveError {
     Unplayable,
 }
 
-/// The medium of `choice`: the dialog's theme, which must be one library folder holding a valid Video or Gif theme.
-///
-/// # Errors
-/// [`ResolveError`] when the theme or its file is not usable.
-pub fn resolve_medium(library: &Path, _selected: &str, choice: &LockScreenChoice) -> Result<Resolved, ResolveError> {
+/// The medium of the theme `key`: a valid Video or Gif theme of the library whose file is a medium the lock screen plays, is not
+/// empty and is not over the cap (the length is read from the file system, never by reading the file).
+fn playable(library: &Path, key: &str) -> Result<Resolved, ResolveError> {
     let theme = check_selected(
         library,
-        &choice.theme,
+        key,
         &app_version(),
         &[WallpaperType::Video, WallpaperType::Gif],
     )
@@ -149,12 +149,38 @@ pub fn resolve_medium(library: &Path, _selected: &str, choice: &LockScreenChoice
         .unwrap_or_default()
         .to_ascii_lowercase();
     let kind = MediumKind::for_extension(&extension).ok_or(ResolveError::Unplayable)?;
+    let length = std::fs::metadata(&file).map_err(|_| ResolveError::MediumMissing)?.len();
+    if length == 0 {
+        return Err(ResolveError::MediumMissing);
+    }
+    check_size(length)?;
     Ok(Resolved {
-        theme: choice.theme.clone(),
+        theme: key.to_owned(),
         file,
         extension,
         kind,
     })
+}
+
+/// The theme whose medium an Apply of `choice` plays: with Sync on, the Video or Gif theme the desktop has selected (`selected`,
+/// `Library.Selected`) when it is usable, otherwise the dialog's theme (D-18: Sync updates the copy only on Apply). Every key must
+/// be one library folder name, or nothing of the library is touched.
+fn target_key<'a>(library: &Path, selected: &'a str, choice: &'a LockScreenChoice) -> Result<&'a str, ResolveError> {
+    if !single_name(&choice.theme) {
+        return Err(ResolveError::MediumMissing);
+    }
+    if choice.sync && single_name(selected) && playable(library, selected).is_ok() {
+        return Ok(selected);
+    }
+    Ok(&choice.theme)
+}
+
+/// The medium of `choice` (see [`target_key`] for which theme).
+///
+/// # Errors
+/// [`ResolveError`] when the theme or its file is not usable.
+pub fn resolve_medium(library: &Path, selected: &str, choice: &LockScreenChoice) -> Result<Resolved, ResolveError> {
+    playable(library, target_key(library, selected, choice)?)
 }
 
 /// Refuses a medium size the helper would refuse: the cap is [`MAX_MEDIUM_BYTES`].
@@ -162,8 +188,11 @@ pub fn resolve_medium(library: &Path, _selected: &str, choice: &LockScreenChoice
 /// # Errors
 /// [`ResolveError::Unplayable`] when `size` is above the cap.
 pub fn check_size(size: u64) -> Result<(), ResolveError> {
-    let _ = size;
-    Ok(())
+    if size > MAX_MEDIUM_BYTES {
+        Err(ResolveError::Unplayable)
+    } else {
+        Ok(())
+    }
 }
 
 /// The header the helper receives for `medium`: its size and SHA-256 (read through the cap, so a file that grows cannot be hashed
@@ -239,23 +268,45 @@ impl ApplyPlan {
 /// What the person wants once the theme is known.
 #[derive(Debug, Clone, Copy)]
 pub enum Want<'a> {
-    /// Turn the lock screen off.
-    Off,
+    /// Turn the lock screen off for the theme `theme` (a lock screen that plays another theme is left alone).
+    Off {
+        /// The theme key.
+        theme: &'a str,
+    },
     /// Play this medium.
     On(&'a MediumHeader),
 }
 
-/// The plan for `want` against the installed state.
+/// Whether the installed lock screen is already what `header` asks for: registered and on, the same theme, medium (SHA-256), fit,
+/// sound and Sync, and the same DLL as the App's (a new App brings a new DLL, which an Apply installs).
+fn is_current(header: &MediumHeader, installed: &InstalledState, app_dll_sha256: Option<&str>) -> bool {
+    installed.registered
+        && installed.config.as_ref().is_some_and(|config| {
+            config.enabled
+                && config.theme == header.theme
+                && config.sha256 == header.sha256
+                && config.fit == header.fit
+                && config.muted == header.muted
+                && config.sync == header.sync
+        })
+        && app_dll_sha256.is_some()
+        && installed.dll_sha256.as_deref() == app_dll_sha256
+}
+
+/// The plan for `want` against the installed state: an Apply that changes nothing asks for nothing, Off removes only the theme
+/// that is the current medium, and anything else is one elevated Apply.
 #[must_use]
-pub fn apply_plan(want: Want<'_>, installed: &InstalledState, _app_dll_sha256: Option<&str>) -> ApplyPlan {
+pub fn apply_plan(want: Want<'_>, installed: &InstalledState, app_dll_sha256: Option<&str>) -> ApplyPlan {
     match want {
-        Want::Off => {
-            if installed.registered {
+        Want::Off { theme } => {
+            let current = installed.config.as_ref().is_some_and(|config| config.theme == theme);
+            if installed.registered && current {
                 ApplyPlan::Remove
             } else {
                 ApplyPlan::Nothing
             }
         }
+        Want::On(header) if is_current(header, installed, app_dll_sha256) => ApplyPlan::Nothing,
         Want::On(header) => ApplyPlan::Apply(header.clone()),
     }
 }
@@ -380,29 +431,33 @@ fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &
         outcome
     };
     let installed = (deps.installed)();
-    let prepared = if choice.enable {
+    let refused = |error: ResolveError| {
+        tracing::info!("lock screen apply theme={} plan=nothing", choice.theme.escape_debug());
+        end(
+            match error {
+                ResolveError::MediumMissing => LockApplyOutcome::MediumMissing,
+                ResolveError::Unplayable => LockApplyOutcome::Failed,
+            },
+            started,
+        )
+    };
+    let (theme, prepared) = if choice.enable {
         match resolve_medium(library, selected, choice).and_then(|medium| {
             let header = header_of(&medium, choice)?;
             Ok((medium, header))
         }) {
-            Ok(both) => Some(both),
-            Err(error) => {
-                tracing::info!("lock screen apply theme={} plan=nothing", choice.theme.escape_debug());
-                return end(
-                    match error {
-                        ResolveError::MediumMissing => LockApplyOutcome::MediumMissing,
-                        ResolveError::Unplayable => LockApplyOutcome::Failed,
-                    },
-                    started,
-                );
-            }
+            Ok((medium, header)) => (medium.theme.clone(), Some((medium, header))),
+            Err(error) => return refused(error),
         }
     } else {
-        None
+        match target_key(library, selected, choice) {
+            Ok(theme) => (theme.to_owned(), None),
+            Err(error) => return refused(error),
+        }
     };
     let want = match &prepared {
         Some((_, header)) => Want::On(header),
-        None => Want::Off,
+        None => Want::Off { theme: &theme },
     };
     let plan = apply_plan(want, &installed, app_dll_sha256(&deps.helper).as_deref());
     tracing::info!(

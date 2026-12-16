@@ -240,7 +240,7 @@ pub fn should_save_previous(path: &Path, ours: &Ours) -> bool {
 }
 
 /// Whether the folder name is one name inside the library (no separator, no `..`).
-fn single_name(folder: &str) -> bool {
+pub(crate) fn single_name(folder: &str) -> bool {
     let mut parts = Path::new(folder).components();
     matches!(
         (parts.next(), parts.next()),
