@@ -17,6 +17,8 @@ pub mod guard;
 /// The 25 UI languages, their names and directions, and the choice between a stored code and the OS language.
 pub mod language;
 pub mod library;
+/// The lock screen contract shared by the credential-provider DLL, the elevated helper and the service (DESK-10, D-068).
+pub mod lock_screen;
 pub mod paths;
 pub mod process_lists;
 /// Property lists of themes (`SucroseProperties.json`).

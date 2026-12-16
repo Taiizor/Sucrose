@@ -100,6 +100,8 @@ webview2-com = "0.39.1"
 # Same version interprocess 2.4.9 already depends on, so no second copy is built.
 widestring = "1.2.1"
 windows = "0.62.2"
+# The #[implement] macro of the lock screen credential provider (sucrose-lockscreen); already in Cargo.lock through windows 0.62.2, so no new package.
+windows-core = "0.62.2"
 # D-039: system data from WMI queries (Win32_Processor, Win32_BIOS, Win32_BaseBoard) behind sucrose-sysinfo, Windows only; verdict OK in the 04-RESEARCH package audit.
 wmi = "0.18.4"
 # THEM-04, THEM-05, FMT-04: theme archives (check, safe extraction, export) in sucrose-core only. Approved by the maintainer on 2026-12-08 (05-CONTEXT D-01, Round C scope, Planner confirmations item 1, and its 2026-12-09 addendum for nix); brings constant_time_eq, typed-path and, on macOS and the BSDs only, nix. Default features off: only deflate through flate2 is needed, no encryption, bzip2, zstd, lzma or time. The deflate-flate2-zlib-rs feature (deflate-flate2 plus flate2's zlib-rs backend, already in Cargo.lock) is the backend choice flate2 needs when sucrose-core builds alone.

@@ -7814,6 +7814,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sucrose-lockscreen"
+version = "26.11.22+1"
+dependencies = [
+ "embed-resource",
+ "sucrose-core",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "sucrose-log"
 version = "26.11.22+1"
 dependencies = [
