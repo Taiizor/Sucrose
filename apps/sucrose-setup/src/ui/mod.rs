@@ -1089,7 +1089,7 @@ pub fn run_window(host: Arc<dyn Host>, options: RunOptions) -> WindowEnd {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering as Count},
     };
 
@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
     use super::pages::{ConsentPage, ErrorKind, ProgressPage, StartKind, StartPage};
     use super::{
         Actions, EXIT_FAILED, EXIT_OK, Host, Message, Page, PayloadFacts, QUIET_WAIT, RunTracker, SetupWindow, State,
-        StopGate, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_chain, error_page,
+        StopGate, TrackerSlot, UpdateEnd, WINDOW_WIDTH, WindowEnd, after_window, compare_versions, error_chain, error_page,
         finish_update, first_page, run_install_thread, run_silent, stage_percent, starts_swap, window_height,
     };
     use sucrose_update::package::PackageError;
@@ -1145,6 +1145,9 @@ pub(crate) mod tests {
         pub running: bool,
         /// The person presses Stop Setup right after the work of this stage.
         pub stop_after: Option<(Stage, Arc<StopGate>)>,
+        /// How long the install works before it holds the setup lock or finds another setup holding it (the real one verifies its
+        /// package and creates the root first).
+        pub before_lock: Duration,
     }
 
     impl FakeHost {
@@ -1164,6 +1167,7 @@ pub(crate) mod tests {
                 installs: AtomicUsize::new(0),
                 running: false,
                 stop_after: None,
+                before_lock: Duration::ZERO,
             }
         }
 
@@ -1211,6 +1215,7 @@ pub(crate) mod tests {
 
         fn install(&self, progress: &mut dyn FnMut(Stage)) -> Result<InstallReport, InstallError> {
             self.installs.fetch_add(1, Count::SeqCst);
+            std::thread::sleep(self.before_lock);
             for stage in &self.stages {
                 self.events.lock().expect("the events").push(format!("enter:{stage}"));
                 progress(*stage);
@@ -1879,6 +1884,49 @@ pub(crate) mod tests {
 
     fn page_of(entity: &Entity<SetupWindow>, window: &VisualTestContext) -> Page {
         entity.read_with(window, |setup, _| setup.state().page())
+    }
+
+    #[gpui_kit::test]
+    fn a_stop_before_the_lock_starts_nothing_beside_another_setup(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let language = Language::from_code("EN").expect("one of the 25 languages");
+        cx.update(|cx| crate::i18n::apply_direction(language, cx));
+        // Another setup holds Setup.lock: the install works before it finds that out and ends without reporting any stage.
+        let mut host = FakeHost::ok(rust("26.12.1.1"));
+        host.stages = Vec::new();
+        host.before_lock = Duration::from_millis(500);
+        host.running = false;
+        *host.outcome.lock().expect("outcome") = Some(Err(InstallError::AlreadyRunning));
+        let host = Arc::new(host);
+        let startup = first_page(true, host.as_ref());
+        let slot = TrackerSlot::default();
+        let actions = Actions {
+            copy: Rc::new(|_, _| {}),
+            spawn: Rc::new(|job| {
+                std::thread::spawn(job);
+            }),
+        };
+        let shared: Arc<dyn Host> = host.clone();
+        let window_slot = Arc::clone(&slot);
+        let (entity, window) = cx.add_window_view(move |_, cx| {
+            SetupWindow::with_tracker_slot(shared, startup, Texts::new(language), actions, window_slot, cx)
+        });
+        assert!(
+            entity.read_with(window, |setup, _| setup.may_close()),
+            "the close mark before the swap stops setup"
+        );
+        let tracker = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .expect("the window began an install");
+        assert_eq!(after_window(host.as_ref(), WindowEnd::Closed(tracker), true), EXIT_FAILED);
+        assert_eq!(
+            host.started.load(Count::SeqCst),
+            0,
+            "another setup owns the install, nothing is started"
+        );
+        assert_eq!(host.installs.load(Count::SeqCst), 1);
     }
 
     fn answered(installed: Installed) -> FakeHost {
