@@ -26,7 +26,11 @@ fn built_dll() -> PathBuf {
     let exe = std::env::current_exe().expect("the test executable path");
     let profile_dir = exe
         .ancestors()
-        .find(|folder| folder.file_name().is_some_and(|name| name == "debug" || name == "release"))
+        .find(|folder| {
+            folder
+                .file_name()
+                .is_some_and(|name| name == "debug" || name == "release")
+        })
         .expect("a debug or release folder above the test executable")
         .to_path_buf();
     let target_dir = profile_dir.parent().expect("the target folder").to_path_buf();
