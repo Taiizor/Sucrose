@@ -41,6 +41,29 @@ pub trait FrameSource {
     fn decoder(&self) -> Option<DecoderKind> {
         None
     }
+
+    /// Told when the lock screen is held (no input for [`IDLE_HOLD_MS`]: `true`) and when it is resumed (`false`): a source
+    /// that decodes on a thread of its own stops and starts it. The default does nothing.
+    fn hold(&mut self, _held: bool) {}
+}
+
+/// How long the lock screen may see no keyboard, mouse or pointer input before the playback holds (legacy section 4.3).
+pub const IDLE_HOLD_MS: u64 = 300_000;
+
+/// The idle clock of the lock screen: the time of the last input, and whether it is long enough ago to hold.
+#[derive(Debug, Default)]
+pub struct IdleHold {
+    last_input_ms: Option<u64>,
+}
+
+impl IdleHold {
+    /// Input arrived at `now_ms`.
+    pub fn note_input(&mut self, _now_ms: u64) {}
+
+    /// True when no input came for [`IDLE_HOLD_MS`] at `now_ms` (the clock starts with the first question).
+    pub fn is_held(&mut self, _now_ms: u64) -> bool {
+        self.last_input_ms.is_some() && false
+    }
 }
 
 /// Where the status, the crash guard and the log go. Every method may fail silently: a record that cannot be written never
@@ -151,6 +174,9 @@ pub struct Driver<S: Stage, F, R, W> {
     ubr: u32,
     decoder: Option<DecoderKind>,
     written_status: Option<LockStatus>,
+    idle: IdleHold,
+    held: bool,
+    cached: Option<Vec<u8>>,
 }
 
 impl<S, F, R, W> Driver<S, F, R, W>
@@ -182,9 +208,23 @@ where
             ubr,
             decoder,
             written_status: None,
+            idle: IdleHold::default(),
+            held: false,
+            cached: None,
         };
         driver.flush();
         driver
+    }
+
+    /// Input (a key, the mouse or a pointer) reached the lock screen at `now_ms`: the idle clock starts again.
+    pub fn note_input(&mut self, now_ms: u64) {
+        self.idle.note_input(now_ms);
+    }
+
+    /// The cached first frame of the medium (opaque BGRA, the canvas size): it is shown on the first swap, before the decoder
+    /// has a frame of its own.
+    pub fn set_cached_frame(&mut self, bgra: Vec<u8>) {
+        let _ = bgra;
     }
 
     /// True when the session ended, was stopped or never started.
@@ -947,5 +987,130 @@ mod tests {
         assert!(driver.is_finished());
         assert!(records.has_line("hook: error the decoder failed"));
         assert!(records.has_line("hook: session stopped (decoder)"));
+    }
+
+    /// A frame source with a new frame at every poll that counts the holds it was told.
+    struct Counting {
+        holds: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl FrameSource for Counting {
+        fn poll(&mut self, _now_ms: u64, buffer: &mut Vec<u8>) -> FramePoll {
+            buffer.clear();
+            buffer.extend_from_slice(&[4, 5, 6, 255]);
+            FramePoll::Ready
+        }
+
+        fn hold(&mut self, held: bool) {
+            self.holds.borrow_mut().push(held);
+        }
+    }
+
+    #[test]
+    fn no_input_for_three_hundred_seconds_holds_the_frames_and_input_resumes_them() {
+        let world = world();
+        let records = MemRecords::default();
+        let holds = Rc::new(RefCell::new(Vec::new()));
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Counting {
+                holds: Rc::clone(&holds),
+            },
+            Some(DecoderKind::Software),
+            26100,
+            1000,
+        );
+        let written = || world.stage.frames.borrow().len();
+        // The idle clock starts with the first tick; an input at 100 s starts it again, so the hold is due at 400 s.
+        driver.tick(&world.stage, 0);
+        let mut now = 1000;
+        while now < 100_000 {
+            driver.tick(&world.stage, now);
+            now += 1000;
+        }
+        driver.note_input(100_000);
+        while now < 400_000 {
+            driver.tick(&world.stage, now);
+            now += 1000;
+        }
+        assert!(
+            written() > 300,
+            "frames kept coming while input was recent: {}",
+            written()
+        );
+        assert!(holds.borrow().is_empty(), "nothing was held yet: {:?}", holds.borrow());
+        // 300 s after the last input the frames stop and the source is told.
+        let before = written();
+        while now < 450_000 {
+            driver.tick(&world.stage, now);
+            now += 1000;
+        }
+        assert_eq!(written(), before + 1, "the hold came at 400 s: one more frame at most");
+        assert_eq!(*holds.borrow(), vec![true]);
+        assert!(records.has_line("hook: idle hold"));
+        // An input resumes them, within a tick.
+        let held_count = written();
+        driver.note_input(450_500);
+        driver.tick(&world.stage, 451_000);
+        assert_eq!(written(), held_count + 1, "a frame again");
+        assert_eq!(*holds.borrow(), vec![true, false]);
+        assert!(no_error_line(&records));
+    }
+
+    /// A decoder whose first frame comes at 500 ms.
+    struct Late;
+
+    impl FrameSource for Late {
+        fn poll(&mut self, now_ms: u64, buffer: &mut Vec<u8>) -> FramePoll {
+            if now_ms < 500 {
+                return FramePoll::Pending;
+            }
+            buffer.clear();
+            buffer.extend_from_slice(&[9, 9, 9, 255]);
+            FramePoll::Ready
+        }
+    }
+
+    #[test]
+    fn a_cached_first_frame_is_shown_before_the_decoder_has_one() {
+        let world = world();
+        let records = MemRecords::default();
+        let mut driver = Driver::new(
+            records.clone(),
+            FakeProbe(Rc::clone(&world.window)),
+            Late,
+            Some(DecoderKind::Software),
+            26100,
+            1000,
+        );
+        driver.set_cached_frame(vec![7, 7, 7, 255]);
+        let mut now = 0;
+        while now < 400 {
+            driver.tick(&world.stage, now);
+            now += 33;
+        }
+        assert_eq!(
+            *world.stage.frames.borrow(),
+            vec![[7, 7, 7, 255]],
+            "the cached frame, once, before the decoder has a frame"
+        );
+        assert!(
+            !records.has_line("hook: first frame shown"),
+            "the cached picture is not the decoder's first frame"
+        );
+        while now < 800 {
+            driver.tick(&world.stage, now);
+            now += 33;
+        }
+        let frames = world.stage.frames.borrow();
+        assert_eq!(frames[0], [7, 7, 7, 255]);
+        assert_eq!(
+            frames.last().copied(),
+            Some([9, 9, 9, 255]),
+            "the decoder's frame replaced it"
+        );
+        assert_eq!(frames.iter().filter(|frame| **frame == [7, 7, 7, 255]).count(), 1);
+        assert!(records.has_line("hook: first frame shown"));
     }
 }

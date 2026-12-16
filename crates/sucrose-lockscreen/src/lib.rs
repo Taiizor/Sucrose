@@ -25,6 +25,9 @@
 #![allow(unsafe_code)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+pub mod audio;
+#[cfg(windows)]
+pub mod cache;
 pub mod canvas;
 pub mod driver;
 pub mod gif;

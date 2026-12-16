@@ -358,6 +358,9 @@ pub trait Trust {
     fn folder_is_trusted(&self, folder: &Path) -> bool;
     /// Opens an existing file the way `how` says and returns it only when it is trusted; never creates anything.
     fn open_existing(&self, path: &Path, how: Open) -> Option<File>;
+    /// Creates a new file at `path` (it must not exist) in a protected folder and opens it to write; never replaces or
+    /// follows anything that is already there.
+    fn create_new(&self, path: &Path) -> Option<File>;
 }
 
 /// The production check: [`folder_is_trusted`] and the opens of this module, unchanged.
@@ -378,6 +381,18 @@ impl Trust for Protected {
             Open::Append => open_trusted_existing(path, true),
             Open::Replace => open_trusted_existing_for_replace(path),
         }
+    }
+
+    fn create_new(&self, path: &Path) -> Option<File> {
+        if !path.parent().is_some_and(folder_is_trusted) {
+            return None;
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .ok()
     }
 }
 
@@ -415,6 +430,13 @@ impl Trust for TestOwnFolder {
             Open::Replace => options.read(true).write(true),
         };
         options.open(path).ok()
+    }
+
+    fn create_new(&self, path: &Path) -> Option<File> {
+        if !path.starts_with(&self.folder) {
+            return None;
+        }
+        OpenOptions::new().write(true).create_new(true).open(path).ok()
     }
 }
 
