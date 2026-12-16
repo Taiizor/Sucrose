@@ -30,7 +30,7 @@ use sucrose_http::{
     Client, ErrorKind, HttpError,
     soferity::{DownloadPostError, UpdateTelemetry, post_update},
 };
-use sucrose_ipc::portal::{PortalEvent, UpdateFailure, UpdateStage, UpdateView};
+use sucrose_ipc::portal::{PortalEvent, PortalPage, UpdateFailure, UpdateStage, UpdateView};
 use sucrose_platform::{PlatformError, TrustError, local_date_time};
 use sucrose_update::{
     keys::{self, TrustedKey},
@@ -271,8 +271,8 @@ pub struct WindowGate {
 }
 
 impl WindowGate {
-    /// A Portal asked for a check (its Check for Updates button, or the Focus the service sent it): it shows the dialog itself, so
-    /// the service raises no window for this check.
+    /// A Portal asked for a check (About's Check for Updates, Try Again, a launcher's Focus on the Update page while no check runs, or a
+    /// compact window started by hand): it shows the dialog itself, so the service raises no window for this check.
     pub fn asked(&mut self) {
         self.asked = true;
         self.raised = true;
@@ -940,6 +940,30 @@ impl LatestState {
     #[must_use]
     pub fn follow_up(&self) -> Option<PortalEvent> {
         self.0.clone().map(PortalEvent::UpdateState)
+    }
+
+    /// The update events a Portal gets right after its Welcome: the latest state when one is known. For the Update window this service
+    /// started for its check (`started_for_check`) a Focus on the Update page follows it, which tells the window that the service shows
+    /// its check there, so it asks for none (one action, one request: 261216-mot). That window started for an automatic check that
+    /// already failed gets Close instead, as the Withdraw step closes it once it is registered (no automatic check shows its error).
+    /// Nothing when no state is known, so a window then asks as one started by hand.
+    #[must_use]
+    pub fn after_welcome(&self, started_for_check: bool) -> Vec<PortalEvent> {
+        let Some(view) = &self.0 else {
+            return Vec::new();
+        };
+        if !started_for_check {
+            return vec![PortalEvent::UpdateState(view.clone())];
+        }
+        if view.stage == UpdateStage::Failed && !view.manual {
+            return vec![PortalEvent::Close];
+        }
+        vec![
+            PortalEvent::UpdateState(view.clone()),
+            PortalEvent::Focus {
+                page: Some(PortalPage::Update),
+            },
+        ]
     }
 }
 
@@ -1748,8 +1772,9 @@ mod tests {
                 PortalAdmission::Register
             );
             // What the service does once a Portal registered.
-            let expected = 1 + usize::from(latest.follow_up().is_some());
-            if let Some(event) = latest.follow_up() {
+            let after = latest.after_welcome(false);
+            let expected = 1 + after.len();
+            for event in after {
                 registry.send(event);
             }
             let deadline = Instant::now() + WAIT;
@@ -2022,6 +2047,48 @@ mod tests {
             gate.on_state(&view_of(UpdateStage::Failed, true), visible),
             WindowStep::None
         );
+    }
+
+    #[test]
+    fn the_update_window_the_service_started_is_told_it_shows_the_check() {
+        let focus = PortalEvent::Focus {
+            page: Some(PortalPage::Update),
+        };
+        let latest_of = |stage, manual| {
+            let mut latest = LatestState::default();
+            latest.note(&PortalEvent::UpdateState(view_of(stage, manual)));
+            latest
+        };
+        let state = |stage, manual| PortalEvent::UpdateState(view_of(stage, manual));
+
+        // No state is known: no event, so the window asks as one started by hand.
+        assert_eq!(LatestState::default().after_welcome(true), []);
+        assert_eq!(LatestState::default().after_welcome(false), []);
+
+        // Another Portal gets the state alone.
+        assert_eq!(
+            latest_of(UpdateStage::Checking, false).after_welcome(false),
+            [state(UpdateStage::Checking, false)]
+        );
+
+        // The window the service started gets the state and then the Focus, whatever the stage, a manual failure included.
+        for (stage, manual) in [
+            (UpdateStage::Checking, false),
+            (UpdateStage::Downloading, true),
+            (UpdateStage::UpToDate, false),
+            (UpdateStage::Failed, true),
+        ] {
+            assert_eq!(
+                latest_of(stage, manual).after_welcome(true),
+                [state(stage, manual), focus.clone()],
+                "{stage:?} manual={manual}"
+            );
+        }
+
+        // An automatic check that already failed: the window the service started closes, another Portal gets the failure.
+        let failed = latest_of(UpdateStage::Failed, false);
+        assert_eq!(failed.after_welcome(true), [PortalEvent::Close]);
+        assert_eq!(failed.after_welcome(false), [state(UpdateStage::Failed, false)]);
     }
 
     #[test]

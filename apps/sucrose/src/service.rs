@@ -3240,12 +3240,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 last_cycling = None;
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
-                                // What a tray click asked of the Portal that was started for it follows the Welcome.
-                                portals.deliver_held(Instant::now());
-                                // A window opened during a check shows where it is.
-                                if let Some(event) = last_update.follow_up() {
+                                // The update events first: a window opened during a check shows where it is, and the Update window
+                                // this service started for its check is told so and asks for none (261216-mot).
+                                for event in last_update.after_welcome(update_window_pid == Some(pid)) {
                                     portals.send(event);
                                 }
+                                // Then what a tray click asked of the Portal that was started for it.
+                                portals.deliver_held(Instant::now());
                             }
                             PortalAdmission::AlreadyOpen { existing_pid } => {
                                 tracing::info!(pid, existing_pid, "a second portal was told the first one is open");

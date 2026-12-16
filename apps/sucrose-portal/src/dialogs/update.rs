@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::language::{Language, Source};
-use sucrose_ipc::portal::{PortalEvent, PortalRequest, UpdateFailure, UpdateStage, UpdateView};
+use sucrose_ipc::portal::{PortalEvent, PortalPage, PortalRequest, UpdateFailure, UpdateStage, UpdateView};
 
 use super::{body, footer, open_link, review::size_text, urls};
 use crate::{
@@ -329,8 +329,12 @@ pub struct UpdateDialog {
     link: ServiceLink,
     host: Host,
     /// The compact window has not yet asked for a check: until it has, only a running state of the service is shown, so a state of an
-    /// earlier check never shows.
+    /// earlier check never shows. It stops waiting when it asks, or when the service says with a Focus on the Update page that it
+    /// started the window for its own check (a finished state is then shown, see `kept`).
     awaiting: bool,
+    /// The latest finished state that arrived while the window waits: shown only if the service says it started this window for its
+    /// own check, so a window started by hand never shows a state of an earlier check.
+    kept: Option<UpdateView>,
     focus: FocusHandle,
 }
 
@@ -343,6 +347,7 @@ impl UpdateDialog {
             link,
             host,
             awaiting: host == Host::Window,
+            kept: None,
             focus: cx.focus_handle(),
         };
         dialog.note(&view);
@@ -378,22 +383,40 @@ impl UpdateDialog {
     pub fn set_view(&mut self, view: UpdateView, cx: &mut Context<Self>) {
         if self.awaiting {
             if !is_running(view.stage) {
+                self.kept = Some(view);
                 return;
             }
             // A check is already under way: the window shows it and asks for nothing.
             self.awaiting = false;
+            self.kept = None;
         }
         self.note(&view);
         self.view = view;
         cx.notify();
     }
 
-    /// The compact window's first decision, a moment after the Welcome: ask for a check unless the service already showed a running state.
+    /// The service said with a Focus on the Update page that it started this window for its own check: the window shows that check, its
+    /// end included, and asks for none (one action, one request: 261216-mot).
+    fn shown_for_service_check(&mut self, cx: &mut Context<Self>) {
+        if !self.awaiting {
+            return;
+        }
+        self.awaiting = false;
+        if let Some(view) = self.kept.take() {
+            self.note(&view);
+            self.view = view;
+            cx.notify();
+        }
+    }
+
+    /// The compact window's first decision, a moment after the Welcome: ask for a check unless the service already showed a running
+    /// state or said it started this window for its own check.
     pub fn check_unless_running(&mut self, cx: &mut Context<Self>) {
         if !self.awaiting {
             return;
         }
         self.awaiting = false;
+        self.kept = None;
         self.link.send(PortalRequest::CheckForUpdates);
         let view = initial_view(None);
         self.note(&view);
@@ -407,6 +430,7 @@ impl UpdateDialog {
             Action::StopDownload => self.link.send(PortalRequest::StopUpdate),
             Action::TryAgain => {
                 self.awaiting = false;
+                self.kept = None;
                 self.link.send(PortalRequest::CheckForUpdates);
                 let view = initial_view(None);
                 self.note(&view);
@@ -459,6 +483,12 @@ impl UpdateDialog {
                 })
                 .detach();
             }
+            LinkEvent::Event(PortalEvent::Focus {
+                page: Some(PortalPage::Update),
+            }) => {
+                self.shown_for_service_check(cx);
+                cx.activate(true);
+            }
             LinkEvent::Event(PortalEvent::Focus { .. }) => cx.activate(true),
             // The service stops (Close Applications, or the setup asked Sucrose to close for an update): the window goes with it. The
             // line says it was heard; the service waits for this process to end, and ends it after its close grace.
@@ -472,6 +502,7 @@ impl UpdateDialog {
             }
             LinkEvent::Failed => {
                 self.awaiting = false;
+                self.kept = None;
                 let view = UpdateView {
                     stage: UpdateStage::Failed,
                     version: None,
@@ -648,7 +679,8 @@ struct Latest(Option<UpdateView>);
 impl Global for Latest {}
 
 /// Opens the Update window as a dialog of the Portal window. It starts on the running state the service told, else on Checking
-/// (the person's click asks for a check at the same time). Escape and a click outside close it only where the state allows.
+/// (About's click asks for a check at the same time; for the service's Focus the state of the service's check follows, or a launcher's
+/// Focus asks). Escape and a click outside close it only where the state allows.
 pub fn open_modal(link: ServiceLink, window: &mut Window, cx: &mut App) {
     let latest = cx.try_global::<Latest>().and_then(|latest| latest.0.clone());
     let view = initial_view(latest.as_ref());
@@ -689,6 +721,20 @@ pub fn remember_time(text: &str, cx: &mut App) {
 #[must_use]
 pub fn last_checked(cx: &App) -> Option<String> {
     cx.try_global::<Checked>().map(|checked| checked.0.clone())
+}
+
+/// Whether the latest state the service sent since the Welcome is a running one: a check of the service is under way.
+#[must_use]
+pub fn service_check_runs(cx: &App) -> bool {
+    cx.try_global::<Latest>()
+        .and_then(|latest| latest.0.as_ref())
+        .is_some_and(|view| is_running(view.stage))
+}
+
+/// Forgets the kept state: one of an earlier service connection is not the current one (the service sends the current one right after
+/// its Welcome).
+pub fn forget_state(cx: &mut App) {
+    cx.set_global(Latest(None));
 }
 
 /// The service reported a state: it is kept for a window opened later, and an open dialog shows it.
@@ -788,7 +834,7 @@ mod tests {
     // Not `use super::*`: the module's glob import of GPUI brings its `test` macro, which would shadow the built-in attribute.
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
     use sucrose_core::language::{Language, Source};
-    use sucrose_ipc::portal::{PortalEvent, PortalRequest, UpdateFailure, UpdateStage, UpdateView};
+    use sucrose_ipc::portal::{PortalEvent, PortalPage, PortalRequest, UpdateFailure, UpdateStage, UpdateView};
 
     use super::{
         Action, DialogState, Host, UpdateDialog, WINDOW_HEIGHT, WINDOW_WIDTH, dialog_state, initial_view, release_page,
@@ -1174,6 +1220,64 @@ mod tests {
             UpdateStage::Downloading
         );
         assert!(sent(&requests).is_empty());
+    }
+
+    /// The compact window the service starts for its check shows that check, its end included, and asks for none; one tray click made
+    /// two full checks in the 2026-12-16 Sandbox re-run.
+    #[gpui_kit::test]
+    fn update_window_started_for_a_check_shows_its_end_and_asks_for_none(cx: &mut TestAppContext) {
+        let finished = view(UpdateStage::UpToDate, Some("26.12.2.1"), 0, 0, None);
+        let focus_update = || {
+            LinkEvent::Event(PortalEvent::Focus {
+                page: Some(PortalPage::Update),
+            })
+        };
+
+        // The check ended before the window was ready: the service's Focus on the Update page shows its end, and nothing is asked.
+        let (dialog, window, requests) = drawn("EN", initial_view(None), cx);
+        dialog.update(window, |dialog, cx| {
+            dialog.on_link_event(LinkEvent::Event(PortalEvent::UpdateState(finished.clone())), cx);
+        });
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.view().stage),
+            UpdateStage::Checking
+        );
+        dialog.update(window, |dialog, cx| dialog.on_link_event(focus_update(), cx));
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.view().stage),
+            UpdateStage::UpToDate
+        );
+        dialog.update(window, |dialog, cx| dialog.check_unless_running(cx));
+        assert!(sent(&requests).is_empty(), "the service's check is shown, not repeated");
+
+        // The Focus first: every later state shows, a failure included.
+        let (dialog, window, requests) = drawn("EN", initial_view(None), cx);
+        dialog.update(window, |dialog, cx| dialog.on_link_event(focus_update(), cx));
+        dialog.update(window, |dialog, cx| {
+            dialog.on_link_event(
+                LinkEvent::Event(PortalEvent::UpdateState(failed(UpdateFailure::NoConnection))),
+                cx,
+            );
+        });
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.view().stage),
+            UpdateStage::Failed
+        );
+        dialog.update(window, |dialog, cx| dialog.check_unless_running(cx));
+        assert!(sent(&requests).is_empty());
+
+        // A Focus without a page (the tray's Open) says nothing about a check: the window started by hand still asks, once.
+        let (dialog, window, requests) = drawn("EN", initial_view(None), cx);
+        dialog.update(window, |dialog, cx| {
+            dialog.on_link_event(LinkEvent::Event(PortalEvent::UpdateState(finished.clone())), cx);
+            dialog.on_link_event(LinkEvent::Event(PortalEvent::Focus { page: None }), cx);
+        });
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.view().stage),
+            UpdateStage::Checking
+        );
+        dialog.update(window, |dialog, cx| dialog.check_unless_running(cx));
+        assert_eq!(sent(&requests), [PortalRequest::CheckForUpdates]);
     }
 
     #[gpui_kit::test]
