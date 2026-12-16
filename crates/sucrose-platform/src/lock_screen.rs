@@ -591,7 +591,7 @@ pub fn provider_registered() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use sucrose_core::lock_screen::{Fit, MediumKind};
@@ -601,11 +601,11 @@ mod tests {
     const NATIVE: u16 = 0x8664;
 
     /// A machine in memory that records every call, in order.
-    struct Fake {
-        calls: Vec<String>,
-        files: BTreeMap<PathBuf, Vec<u8>>,
-        folders: BTreeMap<PathBuf, FolderState>,
-        provider: Option<ProviderEntry>,
+    pub(crate) struct Fake {
+        pub(crate) calls: Vec<String>,
+        pub(crate) files: BTreeMap<PathBuf, Vec<u8>>,
+        pub(crate) folders: BTreeMap<PathBuf, FolderState>,
+        pub(crate) provider: Option<ProviderEntry>,
         wow64: bool,
         signers: HashMap<PathBuf, Option<String>>,
         machines: HashMap<PathBuf, u16>,
@@ -614,7 +614,7 @@ mod tests {
         drop_read_back: bool,
     }
 
-    fn pf() -> PathBuf {
+    pub(crate) fn pf() -> PathBuf {
         PathBuf::from("ProgramFiles")
     }
 
@@ -645,7 +645,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let mut files = BTreeMap::new();
             files.insert(helper().with_file_name(DLL_FILE), b"dll".to_vec());
             let mut machines = HashMap::new();
@@ -666,7 +666,7 @@ mod tests {
         }
 
         /// A machine with the whole install in place and the provider registered.
-        fn installed() -> Self {
+        pub(crate) fn installed() -> Self {
             let mut fake = Self::new();
             let folder = install_folder(&pf());
             for path in folders(&pf()) {

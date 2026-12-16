@@ -333,13 +333,15 @@ pub struct MachineEntries {
     pub power_overrides: bool,
     /// The saved Userinit value exists (`HKLM\Software\Sucrose\UserinitBackup`).
     pub userinit_backup: bool,
+    /// The lock screen is installed: the production provider key or `%ProgramFiles%\Sucrose\LockScreen` exists (05-113).
+    pub lock_screen: bool,
 }
 
 impl MachineEntries {
     /// Whether any entry exists, so the elevated step has something to remove.
     #[must_use]
     pub const fn any(&self) -> bool {
-        self.userinit_token || self.power_overrides || self.userinit_backup
+        self.userinit_token || self.power_overrides || self.userinit_backup || self.lock_screen
     }
 }
 
@@ -529,9 +531,28 @@ mod tests {
                 userinit_backup: true,
                 ..MachineEntries::default()
             },
+            MachineEntries {
+                lock_screen: true,
+                ..MachineEntries::default()
+            },
         ] {
             assert!(entries.any(), "{entries:?}");
         }
+    }
+
+    #[test]
+    fn a_lock_screen_alone_makes_the_uninstaller_ask() {
+        let only_the_lock_screen = MachineEntries {
+            lock_screen: true,
+            ..MachineEntries::default()
+        };
+        assert!(only_the_lock_screen.any(), "the one prompt is needed to remove it");
+        assert!(!only_the_lock_screen.userinit_token && !only_the_lock_screen.power_overrides);
+        assert!(!only_the_lock_screen.userinit_backup);
+        assert!(
+            !MachineEntries::default().lock_screen,
+            "nothing installed, nothing to ask for"
+        );
     }
 
     #[test]

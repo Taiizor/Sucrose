@@ -297,6 +297,7 @@ pub(crate) fn run_verb(verb: ElevatedVerb) -> u8 {
                 &mut RegistryStore,
                 &mut WindowsOverrides,
                 &mut RegistryKeys,
+                &mut super::lock_screen::WindowsLockMachine::new(),
             )
         }
     }

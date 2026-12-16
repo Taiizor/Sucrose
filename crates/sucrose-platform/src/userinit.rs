@@ -450,7 +450,8 @@ pub trait MachineKeyStore {
 
 /// The work of `uninstall-machine`, the uninstaller's one elevated step (05-90): removes Sucrose's own token `exe` from the Userinit
 /// value (every other token stays), then the recorded power overrides ([`crate::power_override::remove_recorded`]), then the
-/// `UserinitBackup` key and `HKLM\Software\Sucrose` when nothing else is left in it. Every step is tried, and the exit code is the
+/// `UserinitBackup` key and `HKLM\Software\Sucrose` when nothing else is left in it, and last the lock screen
+/// ([`crate::lock_screen::remove_with`]: its two provider keys, then its folder, 05-113). Every step is tried, and the exit code is the
 /// first failure's ([`EXIT_DONE`] when none failed). The one exception is the backup key: it holds the value from before Sucrose
 /// changed it, which is the way back while the token may still be there, so it stays when the token could not be removed. A value
 /// that is missing or not a plain string holds no token of ours, so that is not a failure. A process that is not elevated touches
@@ -461,6 +462,7 @@ pub fn uninstall_machine_with(
     userinit: &mut impl UserinitStore,
     overrides: &mut impl crate::power_override::OverrideStore,
     keys: &mut impl MachineKeyStore,
+    lock: &mut impl crate::lock_screen::LockMachine,
 ) -> u8 {
     if !elevated {
         return EXIT_NOT_ELEVATED;
@@ -488,6 +490,7 @@ pub fn uninstall_machine_with(
             .err()
             .map_or(EXIT_DONE, |error| exit_code(&error)),
     );
+    note(crate::lock_screen::remove_with(true, lock));
     first
 }
 
@@ -1257,6 +1260,63 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_machine_also_removes_the_lock_screen() {
+        use crate::lock_screen::{
+            install_folder,
+            tests::{Fake, pf},
+        };
+
+        let exe = Path::new(OURS);
+        let mut userinit = Memory::new(&format!("{DEFAULT}{OURS},"));
+        let mut overrides = Overrides::default();
+        let mut keys = Keys::default();
+        let mut lock = Fake::installed();
+        let folder = install_folder(&pf());
+        assert!(lock.provider.is_some() && lock.files.keys().any(|file| file.starts_with(&folder)));
+
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys, &mut lock);
+
+        assert_eq!(code, EXIT_DONE, "{:?}", lock.calls);
+        assert!(lock.provider.is_none(), "the provider keys are gone");
+        assert!(
+            !lock.files.keys().any(|file| file.starts_with(&folder)),
+            "the install folder is gone: {:?}",
+            lock.files.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(keys.calls, ["backup", "root"], "the other steps ran too");
+        assert_eq!(
+            lock.calls.iter().position(|call| call == "remove_provider"),
+            Some(0),
+            "the keys go before the files: {:?}",
+            lock.calls
+        );
+    }
+
+    #[test]
+    fn uninstall_machine_returns_the_lock_screens_failure_when_nothing_else_failed() {
+        use crate::lock_screen::tests::Fake;
+
+        let mut userinit = Memory::new(DEFAULT);
+        let mut keys = Keys::default();
+        let mut lock = Fake::installed();
+        // A folder others can change is never walked with elevated rights.
+        let folder = crate::lock_screen::install_folder(&crate::lock_screen::tests::pf());
+        lock.folders.insert(folder, crate::lock_screen::FolderState::Untrusted);
+
+        let code = uninstall_machine_with(
+            true,
+            Path::new(OURS),
+            &mut userinit,
+            &mut Overrides::default(),
+            &mut keys,
+            &mut lock,
+        );
+
+        assert_eq!(code, EXIT_REFUSED, "the first failure is the lock screen's");
+        assert_eq!(keys.calls, ["backup", "root"], "the registry steps still ran");
+    }
+
+    #[test]
     fn uninstall_machine_removes_the_token_the_records_and_the_backup() {
         let exe = Path::new(OURS);
         let mut userinit = Memory::new(&format!("{DEFAULT}{LEGACY},{OURS},"));
@@ -1268,7 +1328,8 @@ mod tests {
         };
         let mut keys = Keys::default();
 
-        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+        let mut lock = crate::lock_screen::tests::Fake::new();
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys, &mut lock);
 
         assert_eq!(code, EXIT_DONE);
         assert_eq!(
@@ -1304,7 +1365,8 @@ mod tests {
             ..Keys::default()
         };
 
-        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+        let mut lock = crate::lock_screen::tests::Fake::new();
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys, &mut lock);
 
         assert_eq!(code, EXIT_REGISTRY);
         assert!(overrides.overrides.is_empty());
@@ -1323,7 +1385,8 @@ mod tests {
         };
         let mut keys = Keys::default();
 
-        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys);
+        let mut lock = crate::lock_screen::tests::Fake::new();
+        let code = uninstall_machine_with(true, exe, &mut userinit, &mut overrides, &mut keys, &mut lock);
 
         assert_eq!(code, EXIT_NOT_KEPT, "the first failure is the token's");
         assert!(overrides.overrides.is_empty(), "the other steps are still tried");
@@ -1340,7 +1403,15 @@ mod tests {
         let mut userinit = Memory::new(DEFAULT);
         let mut keys = Keys::default();
 
-        let code = uninstall_machine_with(true, exe, &mut userinit, &mut Overrides::default(), &mut keys);
+        let mut lock = crate::lock_screen::tests::Fake::new();
+        let code = uninstall_machine_with(
+            true,
+            exe,
+            &mut userinit,
+            &mut Overrides::default(),
+            &mut keys,
+            &mut lock,
+        );
 
         assert_eq!(code, EXIT_DONE);
         assert_eq!(
@@ -1357,7 +1428,15 @@ mod tests {
         let mut overrides = Overrides::default();
         let mut keys = Keys::default();
 
-        let code = uninstall_machine_with(false, Path::new(OURS), &mut userinit, &mut overrides, &mut keys);
+        let mut lock = crate::lock_screen::tests::Fake::new();
+        let code = uninstall_machine_with(
+            false,
+            Path::new(OURS),
+            &mut userinit,
+            &mut overrides,
+            &mut keys,
+            &mut lock,
+        );
 
         assert_eq!(code, EXIT_NOT_ELEVATED);
         assert!(userinit.calls.is_empty() && overrides.calls.is_empty() && keys.calls.is_empty());

@@ -34,6 +34,10 @@ const USERINIT_SETTING: &str = r"HKLM\Software\Microsoft\Windows NT\CurrentVersi
 /// The record key of the power overrides and the saved Userinit value, as the details name them.
 const POWER_SETTING: &str = r"HKLM\Software\Sucrose\PowerOverride";
 const BACKUP_SETTING: &str = r"HKLM\Software\Sucrose\UserinitBackup";
+/// The lock screen's provider key as the details of an entry left name it (05-113): the key LogonUI lists the provider under.
+const LOCK_SCREEN_SETTING: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}";
+/// The lock screen's install folder as the details of an entry left name it.
+const LOCK_SCREEN_FOLDER_SETTING: &str = r"%ProgramFiles%\Sucrose\LockScreen";
 
 /// The start of the name of the temporary copy the uninstaller runs from.
 pub const TEMP_COPY_PREFIX: &str = "Sucrose-Uninstall-";
@@ -245,6 +249,11 @@ fn describe(entries: MachineEntries, os: &dyn UninstallOs) -> (String, String) {
         names.push("UserinitBackup");
         lines.push(BACKUP_SETTING.to_owned());
     }
+    if entries.lock_screen {
+        names.push("LockScreen");
+        lines.push(LOCK_SCREEN_SETTING.to_owned());
+        lines.push(LOCK_SCREEN_FOLDER_SETTING.to_owned());
+    }
     (names.join(","), lines.join("\n"))
 }
 
@@ -266,6 +275,7 @@ fn machine_step(layout: &Layout, os: &dyn UninstallOs) -> Option<String> {
         userinit_token: true,
         power_overrides: true,
         userinit_backup: true,
+        lock_screen: true,
     });
     match os.uninstall_machine(&startup::helper_exe(layout)) {
         Ok(()) => None,
@@ -532,5 +542,156 @@ impl UninstallOs for RealUninstallOs {
 
     fn delete_after_exit(&self, file: &Path) -> Result<(), String> {
         platform::delete_after_exit(file).map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An OS that answers only the three calls of the machine-wide step; every other call is a test bug.
+    struct MachineOnly {
+        entries: Result<MachineEntries, String>,
+        prompt: Result<(), ElevateError>,
+        asked: std::cell::Cell<bool>,
+    }
+
+    impl UninstallOs for MachineOnly {
+        fn manifest_exists(&self, _manifest: &Path) -> bool {
+            unreachable!("not part of the machine step")
+        }
+        fn lock(&self, _path: &Path) -> Result<Held, LockError> {
+            unreachable!("not part of the machine step")
+        }
+        fn processes_under(&self, _folder: &Path) -> Result<Vec<u32>, String> {
+            unreachable!("not part of the machine step")
+        }
+        fn stop(&self, _pids: &[u32]) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn desktop_icons_hidden(&self) -> bool {
+            unreachable!("not part of the machine step")
+        }
+        fn show_desktop_icons(&self) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn disable_run_value(&self) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn disable_task(&self) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn machine_entries(&self, _service_exe: &Path) -> Result<MachineEntries, String> {
+            self.entries.clone()
+        }
+        fn userinit_value(&self) -> Option<String> {
+            None
+        }
+        fn uninstall_machine(&self, _helper: &Path) -> Result<(), ElevateError> {
+            self.asked.set(true);
+            self.prompt.clone()
+        }
+        fn remove_gpu_values_under(&self, _folder: &Path) -> Result<Vec<String>, String> {
+            unreachable!("not part of the machine step")
+        }
+        fn shell_folders(&self) -> Result<InstallFolders, String> {
+            unreachable!("not part of the machine step")
+        }
+        fn shortcut_target(&self, _link: &Path) -> Option<PathBuf> {
+            unreachable!("not part of the machine step")
+        }
+        fn remove_shortcut(&self, _link: &Path) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn remove_uninstall_entry(&self) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn data_dir(&self) -> Option<PathBuf> {
+            unreachable!("not part of the machine step")
+        }
+        fn start_detached(&self, _exe: &Path, _args: &[String]) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+        fn delete_after_exit(&self, _file: &Path) -> Result<(), String> {
+            unreachable!("not part of the machine step")
+        }
+    }
+
+    fn lock_screen_only() -> MachineEntries {
+        MachineEntries {
+            lock_screen: true,
+            ..MachineEntries::default()
+        }
+    }
+
+    #[test]
+    fn a_refused_prompt_names_the_lock_screen_entry_left() {
+        let layout = Layout::new("target-uninstall-unit-never-created");
+        let os = MachineOnly {
+            entries: Ok(lock_screen_only()),
+            prompt: Err(ElevateError::UacRefused),
+            asked: std::cell::Cell::new(false),
+        };
+
+        let details = machine_step(&layout, &os).expect("a refused prompt leaves the lock screen");
+
+        assert!(
+            os.asked.get(),
+            "an install whose only entry is the lock screen still asks for the prompt"
+        );
+        assert!(
+            details.contains(LOCK_SCREEN_SETTING),
+            "the provider key is named: {details}"
+        );
+        assert!(
+            details.contains(LOCK_SCREEN_FOLDER_SETTING),
+            "and the folder: {details}"
+        );
+        assert_eq!(details.lines().count(), 2, "nothing else is named: {details}");
+        assert_eq!(
+            LOCK_SCREEN_SETTING,
+            format!(r"HKLM\{}", sucrose_platform::lock_screen::provider_list_key()),
+            "the text names the key the helper deletes"
+        );
+        assert_eq!(
+            crate::ui::uninstall::entry_names(&details),
+            "Credential Providers {EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}, Sucrose LockScreen",
+            "the end page's sentence"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_machine_state_is_asked_and_names_the_lock_screen_too() {
+        let layout = Layout::new("target-uninstall-unit-never-created");
+        let os = MachineOnly {
+            entries: Err("the registry cannot be read".to_owned()),
+            prompt: Err(ElevateError::UacRefused),
+            asked: std::cell::Cell::new(false),
+        };
+
+        let details = machine_step(&layout, &os).expect("a refused prompt leaves entries");
+
+        assert!(os.asked.get());
+        assert!(details.contains(LOCK_SCREEN_SETTING), "{details}");
+    }
+
+    #[test]
+    fn no_entry_asks_nothing_and_a_done_prompt_leaves_nothing() {
+        let layout = Layout::new("target-uninstall-unit-never-created");
+        let none = MachineOnly {
+            entries: Ok(MachineEntries::default()),
+            prompt: Err(ElevateError::UacRefused),
+            asked: std::cell::Cell::new(false),
+        };
+        assert!(machine_step(&layout, &none).is_none());
+        assert!(!none.asked.get(), "no entry, no prompt");
+
+        let done = MachineOnly {
+            entries: Ok(lock_screen_only()),
+            prompt: Ok(()),
+            asked: std::cell::Cell::new(false),
+        };
+        assert!(machine_step(&layout, &done).is_none());
+        assert!(done.asked.get());
     }
 }

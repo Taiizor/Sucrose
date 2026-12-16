@@ -325,7 +325,7 @@ pub(crate) fn remove_gpu_preferences_under(prefix: &Path) -> Result<Vec<String>,
 }
 
 /// Which machine-wide entries of Sucrose exist, read without elevation (HKLM is readable by every user): the token of
-/// `service_exe` in the Userinit value, a recorded power override and the Userinit backup key.
+/// `service_exe` in the Userinit value, a recorded power override, the Userinit backup key and the lock screen (05-113).
 pub(crate) fn machine_entries(service_exe: &Path) -> Result<crate::install::MachineEntries, PlatformError> {
     use crate::power_override::{OVERRIDE_PROCESSES, OverrideStore as _};
     use windows::Win32::System::Registry::KEY_QUERY_VALUE as QUERY;
@@ -350,6 +350,7 @@ pub(crate) fn machine_entries(service_exe: &Path) -> Result<crate::install::Mach
         userinit_token,
         power_overrides,
         userinit_backup,
+        lock_screen: super::lock_screen::lock_screen_installed(),
     })
 }
 

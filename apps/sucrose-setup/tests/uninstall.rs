@@ -393,6 +393,7 @@ fn a_quiet_uninstall_keeps_the_data_and_removes_everything_else() {
         userinit_token: true,
         power_overrides: true,
         userinit_backup: true,
+        lock_screen: true,
     };
 
     let (outcome, lines) = uninstall(&layout, Choice::KeepSettings, true, &os);

@@ -76,8 +76,8 @@ use crate::{
     PlatformError,
     lock_screen::{
         FolderState, LockError, LockMachine, MediumError, MediumServer, PIPE_IDLE_MS, ProviderEntry, Received,
-        ServeOutcome, THREADING_MODEL, class_key, inproc_key, pe_machine_of, pipe_name, provider_list_key,
-        provider_name,
+        ServeOutcome, THREADING_MODEL, class_key, inproc_key, install_folder, pe_machine_of, pipe_name,
+        provider_list_key, provider_name,
     },
 };
 
@@ -842,6 +842,14 @@ fn read_entry() -> Option<ProviderEntry> {
 /// See [`crate::lock_screen::provider_registered`]: read only.
 pub(crate) fn provider_registered() -> bool {
     read_entry().is_some_and(|entry| entry.listed && entry.dll.is_some())
+}
+
+/// Whether the lock screen is installed: any key of the provider exists or its install folder does. Read only and needs no
+/// elevation, so the uninstaller asks for its prompt only when something is there (05-113).
+pub(crate) fn lock_screen_installed() -> bool {
+    read_entry().is_some()
+        || folder_path(&FOLDERID_ProgramFiles)
+            .is_some_and(|program_files| fs::symlink_metadata(install_folder(&program_files)).is_ok())
 }
 
 /// The id of the session this process runs in; 0 when it cannot be told.
