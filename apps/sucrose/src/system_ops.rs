@@ -40,7 +40,8 @@ pub enum SystemReport {
     Answer(Box<PortalEvent>),
     /// A restore that was read and checked, or why it was refused: the main loop applies the first and answers the second.
     Restore(Result<Box<RestoreSet>, RestoreFailure>),
-    /// A reset the main loop asked itself to apply, so a reset and a restore end in the same place.
+    /// A reset the main loop asked itself to apply, so a reset and a restore end in the same place. It comes with a hold of the
+    /// worker ([`SystemWorker::hold`]): until the loop has applied it, a restore, a reset or a clear is Busy as for a job.
     Reset,
 }
 
@@ -403,7 +404,8 @@ pub struct SystemWorker {
     state: Arc<Mutex<State>>,
     report: Arc<Report>,
     runner: Arc<Runner>,
-    /// The jobs other than sizes that are queued, run, or have an answer the main loop has not handled yet.
+    /// The jobs other than sizes that are queued, run, or have an answer the main loop has not handled yet, and the resets the
+    /// main loop has not applied yet.
     busy: BusyCount,
 }
 
@@ -514,13 +516,19 @@ impl SystemWorker {
         }
     }
 
-    /// Whether a job other than the sizes waits, runs, or has an answer the main loop has not handled yet: a restore, a reset or a
-    /// clear asks this first and answers Busy when it is so (SVC-08). The answer carries the job's hold to the main loop, so a Portal
-    /// that has the answer is never told Busy for that job, and a request the loop takes before the answer (a restore not applied
-    /// yet, a clear whose wallpapers have not started again) still is. The sizes are read-only and the Portal asks for them all the
-    /// time, so they never make anything Busy.
+    /// Whether a job other than the sizes waits, runs, or has an answer the main loop has not handled yet, or a reset waits for the
+    /// main loop to apply it: a restore, a reset or a clear asks this first and answers Busy when it is so (SVC-08). The answer
+    /// carries the job's hold to the main loop, so a Portal that has the answer is never told Busy for that job, and a request the
+    /// loop takes before the answer (a restore not applied yet, a clear whose wallpapers have not started again) still is. The sizes
+    /// are read-only and the Portal asks for them all the time, so they never make anything Busy.
     pub fn busy(&self) -> bool {
         self.busy.any()
+    }
+
+    /// One more piece of system work that is not done yet and that the main loop applies itself (a reset): the worker counts as
+    /// busy until the returned hold is dropped, as for a job whose answer the loop has not handled yet.
+    pub fn hold(&self) -> BusyHold {
+        self.busy.hold()
     }
 
     /// Whether a worker thread exists.

@@ -179,7 +179,7 @@ enum Event {
     /// [`PortalEvent::ThemeSaved`], sent to the Portal as it is. A job's last answer carries the job's hold, as for [`Event::Store`].
     Theme(PortalEvent, Option<BusyHold>),
     /// The system worker answered a job (Round D, SVC-07) or read a restore (SVC-08), or the main loop asked itself to reset: see
-    /// [`SystemReport`]. A job's answer carries the job's hold, as for [`Event::Store`].
+    /// [`SystemReport`]. A job's answer carries the job's hold, as for [`Event::Store`], and so does the reset ([`reset_event`]).
     System(SystemReport, Option<BusyHold>),
     /// The update module reported (Round E, SVC-03): a stage of the check for the Portal, or the check time to save.
     Update(update::UpdateReport),
@@ -1209,6 +1209,13 @@ fn clear_busy(
         themes: themes.busy(),
         system: system.busy(),
     }
+}
+
+/// The event by which the main loop asks itself to apply Reset Settings (SVC-08, D-29) where a restore is applied. It holds the
+/// system worker busy until the loop has handled it, as a job's answer does ([`crate::busy`]): a restore, a reset or a clear the loop
+/// takes while the reset waits in its channel is Busy, as one taken while a restore is read.
+fn reset_event(system: &SystemWorker) -> Event {
+    Event::System(SystemReport::Reset, Some(system.hold()))
 }
 
 /// Whether `event` is the system worker's answer to the clear the wallpapers were stopped for: the clear waits in
@@ -3753,12 +3760,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         }
                                     }
                                 }
-                                // Reset (SVC-08, D-29): nothing is read, so the loop asks itself to apply it where a restore is applied.
+                                // Reset (SVC-08, D-29): nothing is read, so the loop asks itself to apply it where a restore is applied,
+                                // and the system worker is busy until it has.
                                 PortalRequest::ResetSettings => {
                                     if fleet.library_move.is_some() || system.busy() {
                                         portals.send(system_ops::busy(SystemActionView::Reset));
                                     } else {
-                                        notifier.send(Event::System(SystemReport::Reset, None));
+                                        notifier.send(reset_event(&system));
                                     }
                                 }
                                 // Dismiss Notice (SVC-05, D-31): the notice and its tooltip line go; the end of this pass tells the Portal.
@@ -9731,6 +9739,23 @@ mod tests {
             launch_route(Launch::ForegroundGranted { page: None }),
             LaunchRoute::Unexpected
         );
+    }
+
+    #[test]
+    fn a_reset_keeps_the_system_worker_busy_until_the_main_loop_has_handled_it() {
+        let system = SystemWorker::new(Arc::new(|_: SystemReport, _: Option<BusyHold>| {}));
+        assert!(!system.busy(), "nothing was asked yet");
+        // The loop sent itself the reset: while the event waits in its channel, a restore, a reset or a clear the loop takes
+        // first is Busy (the gates read busy()), as while a restore job is read.
+        let reset = reset_event(&system);
+        assert!(matches!(reset, Event::System(SystemReport::Reset, _)), "{reset:?}");
+        assert!(
+            system.busy(),
+            "a reset the loop has not applied yet holds the system worker"
+        );
+        // The loop applied it and dropped the event at the end of its arm: nothing holds the worker any more.
+        drop(reset);
+        assert!(!system.busy(), "a reset the loop has handled holds nothing");
     }
 
     #[test]
