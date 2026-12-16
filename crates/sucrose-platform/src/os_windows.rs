@@ -86,7 +86,10 @@ pub(crate) use elevate::run_elevated_at;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
 pub use job::RendererJob;
-pub(crate) use lock_screen::{current_session_id, provider_registered, receive_medium, serve_medium};
+pub(crate) use lock_screen::{
+    current_session_id, lock_screen_live, program_files_dir, provider_registered, receive_medium, serve_medium,
+    windows_ubr,
+};
 pub(crate) use memory::memory_detail;
 pub(crate) use message_box::{error_sound, show_error_box};
 pub(crate) use press::{press_lands_on_desktop, primary_button};
@@ -125,6 +128,7 @@ impl Platform for Current {
             shell_thumbnail: true,
             known_folders: true,
             save_dialog: true,
+            lock_screen_live: lock_screen_live(),
             system_window_buttons: false,
         }
     }

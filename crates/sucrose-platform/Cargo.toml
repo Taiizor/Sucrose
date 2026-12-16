@@ -12,12 +12,12 @@ sucrose-core = { workspace = true }
 serde = { workspace = true }
 raw-window-handle = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 trash = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-sha2 = { workspace = true }
 tray-icon = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",

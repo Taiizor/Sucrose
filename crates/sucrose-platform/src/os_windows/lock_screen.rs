@@ -852,6 +852,40 @@ pub(crate) fn lock_screen_installed() -> bool {
             .is_some_and(|program_files| fs::symlink_metadata(install_folder(&program_files)).is_ok())
 }
 
+/// The `%ProgramFiles%` folder, where the lock screen installs (read only).
+pub(crate) fn program_files_dir() -> Option<PathBuf> {
+    folder_path(&FOLDERID_ProgramFiles)
+}
+
+/// Whether this process can serve LogonUI a DLL of its own width: it is not a WOW64 process (an x86 package on 64-bit Windows
+/// cannot, D-002). Unknown counts as not live.
+pub(crate) fn lock_screen_live() -> bool {
+    !is_wow64_process()
+}
+
+/// The update build revision (`UBR`) of this Windows, read only from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`; 0 when
+/// the value cannot be read.
+pub(crate) fn windows_ubr() -> u32 {
+    let subkey = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let name = wide("UBR");
+    let mut value = 0_u32;
+    let mut size = 4_u32;
+    // SAFETY: both names are NUL-terminated and outlive the call; `value` is a valid four-byte buffer and `size` says so.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            windows::Win32::System::Registry::RRF_RT_REG_DWORD
+                | windows::Win32::System::Registry::RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some((&raw mut value).cast::<c_void>()),
+            Some(&raw mut size),
+        )
+    };
+    if status == ERROR_SUCCESS { value } else { 0 }
+}
+
 /// The id of the session this process runs in; 0 when it cannot be told.
 pub(crate) fn current_session_id() -> u32 {
     let mut session = 0_u32;

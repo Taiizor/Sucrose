@@ -24,7 +24,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 18;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 19;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -422,6 +422,14 @@ pub enum PortalRequest {
     /// [`UpdateFailure::Stopped`]; with no check running it does nothing. Appended after [`PortalRequest::CheckForUpdates`]
     /// (protocol 18, no bump).
     StopUpdate,
+    /// Ask for the lock screen's state (Round F, DESK-10): the service reads the installed state without elevation and answers with
+    /// [`PortalEvent::LockScreen`]. Nothing is changed. Appended after [`PortalRequest::StopUpdate`] (protocol 19).
+    GetLockScreen,
+    /// Apply a lock screen choice (Round F, DESK-10, D-18): the service resolves the theme (or the desktop's with Sync), serves its
+    /// file to the elevated helper behind one prompt and reports [`PortalEvent::LockScreenProgress`] and, when it ends,
+    /// [`PortalEvent::LockScreenApplied`] and a fresh [`PortalEvent::LockScreen`]. One Apply runs at a time: a second is answered
+    /// [`LockApplyOutcome::Busy`]. Appended after [`PortalRequest::GetLockScreen`] (protocol 19).
+    ApplyLockScreen(LockScreenChoice),
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -647,6 +655,8 @@ impl PortalRequest {
             Self::GetSystemSizes => "GetSystemSizes",
             Self::CheckForUpdates => "CheckForUpdates",
             Self::StopUpdate => "StopUpdate",
+            Self::GetLockScreen => "GetLockScreen",
+            Self::ApplyLockScreen(..) => "ApplyLockScreen",
         }
     }
 }
@@ -901,6 +911,107 @@ pub enum PortalEvent {
     /// Where an update check or an update is (Round E, SVC-03): one event for each stage the service enters, with how it ended.
     /// Appended after [`PortalEvent::SystemSizes`] (protocol 18).
     UpdateState(UpdateView),
+    /// The lock screen's state (Round F, DESK-10): the answer to a [`PortalRequest::GetLockScreen`] and what follows every Apply.
+    /// Appended after [`PortalEvent::UpdateState`] (protocol 19).
+    LockScreen(LockScreenView),
+    /// Where an Apply waits (Round F, DESK-10): sent before the OS's prompt and again when the elevated helper has connected.
+    /// Appended after [`PortalEvent::LockScreen`] (protocol 19).
+    LockScreenProgress(LockProgressView),
+    /// How an Apply ended (Round F, DESK-10); a [`PortalEvent::LockScreen`] follows. Appended after
+    /// [`PortalEvent::LockScreenProgress`] (protocol 19).
+    LockScreenApplied(LockApplyOutcome),
+}
+
+/// How a lock screen medium scales to the screen (Round F, DESK-10): the four modes of the dialog, in its order.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LockFitView {
+    /// Crop and fill (the default).
+    #[default]
+    Cover,
+    /// Stretch to the screen.
+    Fill,
+    /// Letterbox to the screen.
+    Fit,
+    /// 1:1, centered.
+    Center,
+}
+
+/// What a [`LockScreenChoice`] asks of the lock screen (Round F, DESK-10, D-18). The theme is a library folder name, never a path.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LockScreenChoice {
+    /// The library folder name of the theme the dialog was opened for. With [`LockScreenChoice::sync`] on and a Video or Gif
+    /// theme selected on the desktop, the service uses that theme instead (the legacy Sync with Desktop, applied on Apply only).
+    pub theme: String,
+    /// True to play the theme on the lock screen, false to turn the lock screen off.
+    pub enable: bool,
+    /// How the medium scales.
+    pub fit: LockFitView,
+    /// True when the sound is off.
+    pub mute: bool,
+    /// True when the lock screen follows the desktop's theme at every Apply.
+    pub sync: bool,
+}
+
+/// Whether live playback on the lock screen is offered on this computer (Round F, DESK-10, D-002): the rule is
+/// `sucrose_core::lock_screen::live_support`, never faked.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveSupportView {
+    /// This OS (or this package on this OS) has no live route.
+    Unsupported,
+    /// Live playback is known to work on this Windows build.
+    Supported,
+    /// The last lock on this build found no elements: only the still image works.
+    StillImageOnly,
+    /// No lock has been checked on this build yet.
+    NotChecked,
+}
+
+/// What the Portal shows of the lock screen (Round F, DESK-10): read from the installed state without elevation. It carries
+/// theme folder keys and enums only, never a path.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LockScreenView {
+    /// True while the provider is registered and its config says live playback is on.
+    pub enabled: bool,
+    /// The library folder name of the theme on the lock screen (empty when unknown or off).
+    pub theme: String,
+    /// How the medium scales (the default while there is no config).
+    pub fit: LockFitView,
+    /// True when the sound is off.
+    pub mute: bool,
+    /// True when the lock screen follows the desktop's theme at every Apply.
+    pub sync: bool,
+    /// True while an Apply runs.
+    pub applying: bool,
+    /// Whether live playback is offered here.
+    pub live: LiveSupportView,
+    /// This Windows build number (0 where there is none).
+    pub build: u32,
+    /// The update build revision of this Windows (0 where there is none).
+    pub ubr: u32,
+}
+
+/// Where an Apply waits.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockProgressView {
+    /// The OS's permission prompt is up or about to be.
+    Waiting,
+    /// The elevated helper has connected and the medium is being sent and checked.
+    Applying,
+}
+
+/// How an Apply ended.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockApplyOutcome {
+    /// The lock screen is as asked (a changed Apply or one that needed no change).
+    Applied,
+    /// The person refused the OS's prompt; nothing changed.
+    Refused,
+    /// The helper or the medium failed; nothing changed (the helper writes the registration last).
+    Failed,
+    /// The theme has no playable medium file (an empty Source, a missing or empty file, a name that is not one library folder).
+    MediumMissing,
+    /// Another Apply is running.
+    Busy,
 }
 
 /// The stage of an update (Round E, SVC-03). The enum is appended whole in protocol 18 so the Update window can draw every
@@ -2497,8 +2608,51 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_is_18_for_round_e() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 18);
+    fn protocol_version_is_19_for_round_f() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 19);
+    }
+
+    #[test]
+    fn the_lock_screen_messages_round_trip_under_protocol_19() {
+        let choice = LockScreenChoice {
+            theme: "Theme One".to_owned(),
+            enable: true,
+            fit: LockFitView::Fill,
+            mute: true,
+            sync: false,
+        };
+        for request in [PortalRequest::GetLockScreen, PortalRequest::ApplyLockScreen(choice)] {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        }
+        assert_eq!(PortalRequest::GetLockScreen.kind(), "GetLockScreen");
+        let view = LockScreenView {
+            enabled: true,
+            theme: "Theme One".to_owned(),
+            fit: LockFitView::Center,
+            mute: false,
+            sync: true,
+            applying: false,
+            live: LiveSupportView::StillImageOnly,
+            build: 26100,
+            ubr: 1,
+        };
+        let mut events = vec![PortalEvent::LockScreen(view)];
+        events.extend([LockProgressView::Waiting, LockProgressView::Applying].map(PortalEvent::LockScreenProgress));
+        events.extend(
+            [
+                LockApplyOutcome::Applied,
+                LockApplyOutcome::Refused,
+                LockApplyOutcome::Failed,
+                LockApplyOutcome::MediumMissing,
+                LockApplyOutcome::Busy,
+            ]
+            .map(PortalEvent::LockScreenApplied),
+        );
+        for event in events {
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
     }
 
     #[test]

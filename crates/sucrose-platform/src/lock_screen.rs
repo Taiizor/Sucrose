@@ -17,8 +17,8 @@ use std::{
 
 use sucrose_core::lock_screen::{
     CACHE_FOLDER, CONFIG_FILE, CONFIG_VERSION, CrashGuard, DLL_FILE, FramingError, GUARD_FILE, INSTALL_FOLDERS,
-    LOG_FILE, LOGS_FOLDER, LockConfig, MAX_MEDIUM_BYTES, MEDIA_EXTENSIONS, MEDIA_FOLDER, MEDIUM_STEM, MediumHeader,
-    PROVIDER_CLSID, PROVIDER_NAME, STATUS_FILE, magic_matches,
+    LOG_FILE, LOGS_FOLDER, LockConfig, LockStatus, MAX_MEDIUM_BYTES, MEDIA_EXTENSIONS, MEDIA_FOLDER, MEDIUM_STEM,
+    MediumHeader, PROVIDER_CLSID, PROVIDER_NAME, STATUS_FILE, magic_matches,
 };
 
 use crate::{
@@ -588,6 +588,84 @@ pub fn receive_medium(dest: &Path, session: u32) -> Result<Received, MediumError
 #[must_use]
 pub fn provider_registered() -> bool {
     crate::imp::provider_registered()
+}
+
+/// The longest `Config.json` or `Status.json` the reader takes: the files are a few hundred bytes, so anything larger is not ours.
+const MAX_STATE_FILE_BYTES: u64 = 64 * 1024;
+
+/// What the install folder says, as the service reads it without elevation (05-115): the provider keys, `Config.json`,
+/// `Status.json` and the SHA-256 of the installed DLL. Users may read `%ProgramFiles%\Sucrose\LockScreen`; nothing is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstalledState {
+    /// The provider keys exist and name a DLL.
+    pub registered: bool,
+    /// `Config.json`, when it exists and parses (a missing or unreadable file means the feature is off).
+    pub config: Option<LockConfig>,
+    /// `Status.json`, when the DLL wrote one (a zero-byte new file reads as none).
+    pub status: Option<LockStatus>,
+    /// The SHA-256 of the installed DLL in lower-case hex, when it exists.
+    pub dll_sha256: Option<String>,
+}
+
+/// The lower-case hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A file of at most [`MAX_STATE_FILE_BYTES`], regular and not a link; `None` for anything else.
+fn read_small(path: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_STATE_FILE_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// Reads the state of the install folder below `program_files`; `registered` is what the keys said. Read only, never fails: a
+/// piece that is missing or does not parse is `None`.
+#[must_use]
+pub fn read_installed_at(program_files: &Path, registered: bool) -> InstalledState {
+    let folder = install_folder(program_files);
+    let config = read_small(&folder.join(CONFIG_FILE))
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| LockConfig::parse(text.trim_start_matches('\u{FEFF}')).ok());
+    let status =
+        read_small(&folder.join(STATUS_FILE)).and_then(|bytes| serde_json::from_slice::<LockStatus>(&bytes).ok());
+    // The DLL is read whole: it is a few megabytes at most, and a link or a folder under that name is no DLL.
+    let dll_sha256 = installed_dll(program_files)
+        .symlink_metadata()
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() <= 64 * 1024 * 1024)
+        .and_then(|_| std::fs::read(installed_dll(program_files)).ok())
+        .map(|bytes| sha256_hex(&bytes));
+    InstalledState {
+        registered,
+        config,
+        status,
+        dll_sha256,
+    }
+}
+
+/// The installed state of this machine, read without elevation (05-115). Where there is no `%ProgramFiles%` (macOS, Linux) it is
+/// the default: nothing registered, no files.
+#[must_use]
+pub fn read_installed() -> InstalledState {
+    let registered = provider_registered();
+    crate::imp::program_files_dir().map_or_else(
+        || InstalledState {
+            registered,
+            ..InstalledState::default()
+        },
+        |program_files| read_installed_at(&program_files, registered),
+    )
+}
+
+/// The build number and the update build revision (`UBR`) of this Windows, read only; (0, 0) where there is none. The status the
+/// DLL writes names the same two numbers, so a Windows update tries a failed build again (D-055).
+#[must_use]
+pub fn windows_build_and_ubr() -> (u32, u32) {
+    (crate::os_build(), crate::imp::windows_ubr())
 }
 
 #[cfg(test)]
@@ -1192,5 +1270,76 @@ pub(crate) mod tests {
         assert_eq!(inproc_key(), format!(r"{}\InprocServer32", class_key()));
         assert!(provider_list_key().ends_with(r"Credential Providers\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}"));
         assert_eq!(provider_name(), "Sucrose Lock Screen");
+    }
+
+    /// A per-process scratch folder below the target folder, removed when it drops.
+    struct ScratchProgramFiles(PathBuf);
+
+    impl ScratchProgramFiles {
+        fn new(tag: &str) -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(format!("lock-installed-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(install_folder(&root)).expect("scratch folder");
+            Self(root)
+        }
+    }
+
+    impl Drop for ScratchProgramFiles {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_installed_state_reads_config_status_and_the_dll_hash_and_a_bad_file_reads_as_none() {
+        let scratch = ScratchProgramFiles::new("read");
+        let folder = install_folder(&scratch.0);
+        let config = LockConfig {
+            enabled: true,
+            theme: "Theme One".to_owned(),
+            sha256: "ab".repeat(32),
+            ..LockConfig::default()
+        };
+        std::fs::write(
+            folder.join(CONFIG_FILE),
+            serde_json::to_vec_pretty(&config).expect("json"),
+        )
+        .expect("config");
+        std::fs::write(folder.join(STATUS_FILE), b"").expect("status");
+        std::fs::write(installed_dll(&scratch.0), b"abc").expect("dll");
+
+        let state = read_installed_at(&scratch.0, true);
+        assert!(state.registered);
+        assert_eq!(state.config, Some(config));
+        assert_eq!(state.status, None, "a zero-byte new Status.json is no status");
+        assert_eq!(
+            state.dll_sha256.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            "the SHA-256 of abc"
+        );
+
+        std::fs::write(folder.join(CONFIG_FILE), b"not json").expect("config");
+        std::fs::write(
+            folder.join(STATUS_FILE),
+            br#"{"build":26100,"ubr":3,"elements":"found"}"#,
+        )
+        .expect("status");
+        let state = read_installed_at(&scratch.0, false);
+        assert!(!state.registered);
+        assert_eq!(
+            state.config, None,
+            "a config that does not parse means the feature is off"
+        );
+        assert_eq!(state.status.map(|status| status.build), Some(26100));
+    }
+
+    #[test]
+    fn an_empty_install_folder_reads_as_nothing_installed() {
+        let scratch = ScratchProgramFiles::new("empty");
+        assert_eq!(read_installed_at(&scratch.0, false), InstalledState::default());
+        let missing = scratch.0.join("nowhere");
+        assert_eq!(read_installed_at(&missing, false), InstalledState::default());
     }
 }

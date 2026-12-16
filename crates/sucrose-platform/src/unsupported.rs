@@ -412,6 +412,16 @@ pub(crate) fn provider_registered() -> bool {
     false
 }
 
+/// There is no `%ProgramFiles%` folder of the lock screen on these OSes.
+pub(crate) fn program_files_dir() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// There is no Windows update revision on these OSes.
+pub(crate) fn windows_ubr() -> u32 {
+    0
+}
+
 /// Always fails on this OS: the audio sessions cannot be read.
 pub fn audio_session_levels(_processes: &[u32]) -> Result<Vec<SessionLevel>, PlatformError> {
     Err(PlatformError::Unsupported("reading audio session levels"))

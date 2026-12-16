@@ -1135,6 +1135,16 @@ impl PortalApp {
                     tracing::debug!(stage = ?view.stage, failure = ?view.failure, "the service sent an update state");
                     update::on_state(view, window, cx);
                 }
+                // The lock screen's state and Apply (DESK-10): only logged here; 05-117 adds the Lock Screen dialog that shows them.
+                PortalEvent::LockScreen(view) => {
+                    tracing::debug!(enabled = view.enabled, live = ?view.live, applying = view.applying, "the service sent the lock screen state");
+                }
+                PortalEvent::LockScreenProgress(progress) => {
+                    tracing::debug!(?progress, "the service sent a lock screen progress");
+                }
+                PortalEvent::LockScreenApplied(outcome) => {
+                    tracing::debug!(?outcome, "the service sent a lock screen outcome");
+                }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {
                     tracing::debug!(

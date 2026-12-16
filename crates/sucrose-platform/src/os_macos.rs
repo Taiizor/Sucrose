@@ -8,8 +8,8 @@ pub use crate::unsupported::{
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, device_names, disable_autostart,
     enable_autostart, error_sound, init_dpi_awareness, legacy_entry, monotonic_ns, pick_save_path,
-    press_lands_on_desktop, primary_button, provider_registered, receive_medium, refresh_desktop, run_verb,
-    serve_medium, show_error_box, spawn_detached, userinit_value,
+    press_lands_on_desktop, primary_button, program_files_dir, provider_registered, receive_medium, refresh_desktop,
+    run_verb, serve_medium, show_error_box, spawn_detached, userinit_value, windows_ubr,
 };
 
 pub(crate) struct Current;

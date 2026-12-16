@@ -359,6 +359,11 @@ pub struct Capabilities {
     /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows only until Phases 6 and 7
     /// add their own; where this is `false` the item does nothing and says so in the log, never faked (D-002).
     pub save_dialog: bool,
+    /// The live lock screen (a credential-provider DLL that plays the theme inside LogonUI, DESK-10) can run in this process's
+    /// package: Windows when the process is not WOW64 (an x86 package on 64-bit Windows cannot serve LogonUI a DLL of its own
+    /// width). False on macOS and Linux, never faked (D-002); whether it works on this Windows build is
+    /// `sucrose_core::lock_screen::live_support`.
+    pub lock_screen_live: bool,
     /// The OS draws the minimize, zoom and close buttons of a window whose title bar the app draws: the macOS traffic
     /// lights. Where this is `true` a drawn title bar must not draw buttons of its own; where it is `false` (Windows and
     /// Linux) the app draws them, as the compact Update window does (G-05-12).

@@ -25,6 +25,7 @@ mod install;
 mod keep_awake;
 mod library_ops;
 mod lifecycle;
+mod lock_screen;
 mod logs;
 mod modules;
 mod notices;

@@ -75,6 +75,7 @@ use crate::{
     keep_awake::{self, KeepAwake},
     library_ops::{self, FinishStats, MaintainInput, MoveFailure, MovePlanDone, MoveStats, RealOps},
     lifecycle::{Closing, should_exit, start_actions},
+    lock_screen::{self, LockScreenWorker},
     logs,
     modules::{
         MEMORY_TIMER, MemoryModule, ModuleAction, PortalEnd, end_portal, module_off, pids_by_slot, start_module,
@@ -191,6 +192,8 @@ enum Event {
     System(SystemReport, Option<BusyHold>),
     /// The update module reported (Round E, SVC-03): a stage of the check for the Portal, or the check time to save.
     Update(update::UpdateReport),
+    /// The lock screen worker has an event for the Portal (05-115): a progress step, an outcome or a fresh view.
+    LockScreen(PortalEvent),
     /// The person chose where the tray's Create Log File writes the bundle in the native save dialog.
     LogFile(PathBuf),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
@@ -2888,6 +2891,14 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The Stay Awake override (D-065): the one place that hands the OS's elevation call to the worker. The worker's thread
     // exists only while a request runs, and a request is made only by an accepted Stay Awake change below.
     let power_override = PowerOverrideWorker::new(Arc::new(sucrose_platform::run_elevated));
+    // The lock screen's Apply (DESK-10): the one place that hands the OS's elevation call, the medium pipe server and the installed-state
+    // reader to the worker. Its thread exists only while an Apply runs, and an Apply is made only by the Portal's request below.
+    let lock_screen = LockScreenWorker::new(lock_screen::Deps::product({
+        let notifier = notifier.clone();
+        Arc::new(move |event| {
+            notifier.send(Event::LockScreen(event));
+        })
+    }));
     // The update module exists only while a check runs (D-008): nothing is created until the Portal asks for one.
     let mut updates = UpdateModule::new();
     // The latest update state, sent to a Portal that registers while a check or an update runs.
@@ -3952,6 +3963,23 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                                 // Stop Update (SVC-03): the download of the check that runs ends and the check says Stopped.
                                 PortalRequest::StopUpdate => updates.stop(),
+                                // The lock screen's state, read from the install folder without elevation.
+                                PortalRequest::GetLockScreen => {
+                                    portals.send(PortalEvent::LockScreen(lock_screen.view()));
+                                }
+                                // Apply to Lock Screen: one Apply at a time on a thread of its own; the events come back as Event::LockScreen.
+                                PortalRequest::ApplyLockScreen(choice) => {
+                                    if let Some(library) = data_root
+                                        .as_deref()
+                                        .map(|root| host.settings().library_location(root))
+                                    {
+                                        lock_screen.apply(choice, library, host.settings().library.selected.clone());
+                                    } else {
+                                        portals.send(PortalEvent::LockScreenApplied(
+                                            sucrose_ipc::portal::LockApplyOutcome::MediumMissing,
+                                        ));
+                                    }
+                                }
                                 PortalRequest::CancelCreate => {
                                     // Stop Creating: the theme worker stops the create that runs or waits; one that finished is left as it is.
                                     themes.cancel_create();
@@ -4393,6 +4421,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 show_update_window(&mut portals, &mut portal_spawned, &mut update_window_pid);
                             }
                         }
+                    }
+                    Event::LockScreen(event) => {
+                        portals.send(event);
                     }
                     Event::Theme(event, hold) => {
                         // A deleted theme can be the one the tray's Open Wallpaper would start: it asks about the files again.
