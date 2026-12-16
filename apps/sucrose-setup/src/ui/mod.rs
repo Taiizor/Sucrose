@@ -430,7 +430,8 @@ pub fn run_silent(host: &dyn Host, update: bool) -> u8 {
 }
 
 /// How long the setup waits for a stopped install to be quiet: [`crate::install::STOP_WAIT`] (10 s) plus the 5 s wait after a terminate
-/// plus a margin. It only matters when the install is inside its Closing stage; before it the gate keeps the thread from touching Sucrose.
+/// plus a margin. It matters inside the Closing stage and while a launched install has not decided the setup lock yet (the real host
+/// verifies its package first); before the Closing stage the gate keeps the thread from touching Sucrose.
 pub const QUIET_WAIT: Duration = Duration::from_secs(20);
 
 /// Whether `stage` comes before the Closing stage, so nothing was closed yet.
@@ -446,10 +447,13 @@ struct TrackerState {
     parked: Option<Stage>,
     /// How the install ended.
     end: Option<UpdateEnd>,
+    /// The window launched an install thread for this tracker; until it enters a stage or ends it has not decided the setup lock.
+    launched: bool,
 }
 
 /// What the install thread did, shared by the install thread, the window and `main`: after the window closes the setup asks it whether the
-/// install is quiet (parked or finished) before it decides whether Sucrose must be started again ([`finish_update`]).
+/// install is quiet (parked or finished) before it decides whether Sucrose must be started again ([`finish_update`]). The window marks the
+/// tracker launched before the install thread runs.
 #[derive(Debug, Default)]
 pub struct RunTracker {
     state: Mutex<TrackerState>,
@@ -459,6 +463,18 @@ pub struct RunTracker {
 impl RunTracker {
     fn state(&self) -> MutexGuard<'_, TrackerState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The window is about to hand an install thread to its runner.
+    pub fn launch(&self) {
+        self.state().launched = true;
+        self.changed.notify_all();
+    }
+
+    /// Whether an install thread was launched for this tracker.
+    #[must_use]
+    pub fn launched(&self) -> bool {
+        self.state().launched
     }
 
     /// The install thread entered `stage`.
@@ -485,15 +501,20 @@ impl RunTracker {
         self.state().parked
     }
 
-    /// How the install ended once the install thread is quiet, waiting at most `timeout` while it is inside the Closing stage or later.
+    /// How the install ended once the install thread is quiet, waiting at most `timeout` while that is not decided yet.
     ///
-    /// Finished: its end. Parked: before the swap. No install began, or none got to the Closing stage: before the swap at once (the
-    /// stopped gate parks the thread before it closes anything). Inside the Closing stage or later and not quiet when `timeout` ends:
-    /// a WARN, then before the swap for Closing and after the swap for a swap stage.
+    /// Finished: its end. Parked, a stage before Closing, or no install launched: before the swap at once (the stopped gate parks the
+    /// thread before it closes anything). A launched install that has not entered a stage is waited for: only its first stage (this setup
+    /// holds `Setup.lock`, because `run_install` takes the lock before it reports any stage) or its end (`AlreadyRunning`: another setup
+    /// owns the install, nothing is started) tells whether this setup owns the install. Not quiet when `timeout` ends: a WARN, then
+    /// before the swap for no stage or Closing, after the swap for a swap stage. A thread that never ran (the runner could not start it)
+    /// costs one timeout and is decided before the swap.
     #[must_use]
     pub fn wait_quiet(&self, timeout: Duration) -> UpdateEnd {
         let quiet = |state: &TrackerState| {
-            state.end.is_some() || state.parked.is_some() || state.stage.is_none_or(is_before_closing)
+            state.end.is_some()
+                || state.parked.is_some()
+                || state.stage.map_or(!state.launched, is_before_closing)
         };
         let guard = self.state();
         let (state, _) = self
@@ -506,8 +527,8 @@ impl RunTracker {
         if quiet(&state) {
             return UpdateEnd::BeforeSwap;
         }
-        tracing::warn!(stage = ?state.stage, "the install is not quiet after the wait, the setup decides without it");
-        if state.stage == Some(Stage::Closing) {
+        tracing::warn!(stage = ?state.stage, launched = state.launched, "the install is not quiet after the wait, the setup decides without it");
+        if state.stage.is_none_or(|stage| stage == Stage::Closing) {
             UpdateEnd::BeforeSwap
         } else {
             UpdateEnd::AfterSwap
@@ -793,6 +814,8 @@ impl SetupWindow {
         let gate = Arc::clone(&self.gate);
         let choice = self.choice;
         let tracker = Arc::new(RunTracker::default());
+        // Launched before the slot holds it and before the thread runs: a stop never sees an unlaunched tracker of a begun install.
+        tracker.launch();
         *self.tracker_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&tracker));
         self.run = Some(cx.spawn(async move |this, cx| {
             while let Ok(message) = receiver.recv().await {
@@ -1920,6 +1943,10 @@ pub(crate) mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("the window began an install");
+        // Nobody listens to the install any more (the window is closing): its last message wakes no GPUI task, which the test scheduler
+        // would reject from another thread.
+        entity.update(window, |setup, _| setup.run = None);
+        window.run_until_parked();
         assert_eq!(after_window(host.as_ref(), WindowEnd::Closed(tracker), true), EXIT_FAILED);
         assert_eq!(
             host.started.load(Count::SeqCst),
