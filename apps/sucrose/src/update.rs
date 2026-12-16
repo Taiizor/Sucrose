@@ -949,17 +949,17 @@ impl LatestState {
     /// Nothing when no state is known, so a window then asks as one started by hand.
     #[must_use]
     pub fn after_welcome(&self, started_for_check: bool) -> Vec<PortalEvent> {
-        let Some(view) = &self.0 else {
+        let (Some(state), Some(view)) = (self.follow_up(), &self.0) else {
             return Vec::new();
         };
         if !started_for_check {
-            return vec![PortalEvent::UpdateState(view.clone())];
+            return vec![state];
         }
         if view.stage == UpdateStage::Failed && !view.manual {
             return vec![PortalEvent::Close];
         }
         vec![
-            PortalEvent::UpdateState(view.clone()),
+            state,
             PortalEvent::Focus {
                 page: Some(PortalPage::Update),
             },
