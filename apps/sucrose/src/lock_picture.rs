@@ -216,6 +216,14 @@ impl PictureFiles {
         write_atomic(&self.folder().join(STATE_FILE), text.to_string().as_bytes())
     }
 
+    /// Forgets the state; a state that is not there is forgotten already.
+    ///
+    /// # Errors
+    /// When the file exists and cannot be removed.
+    pub fn forget_state(&self) -> io::Result<()> {
+        remove_if_there(&self.folder().join(STATE_FILE))
+    }
+
     /// The saved previous picture of the person, if one is held.
     #[must_use]
     pub fn previous(&self) -> Option<PathBuf> {
@@ -254,6 +262,14 @@ impl PictureFiles {
         let path = self.picture();
         write_atomic(&path, png)?;
         Ok(path)
+    }
+
+    /// Deletes the picture handed to the OS; one that is not there is deleted already.
+    ///
+    /// # Errors
+    /// When the file exists and cannot be removed.
+    pub fn forget_picture(&self) -> io::Result<()> {
+        remove_if_there(&self.picture())
     }
 }
 

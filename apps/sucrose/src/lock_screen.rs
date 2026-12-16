@@ -343,8 +343,10 @@ pub enum ApplyPlan {
     /// `lock-apply` with this medium: one prompt.
     Apply(MediumHeader),
     /// The still-image fallback: the theme's thumbnail drawn with the Fit and set as the account's lock screen picture (no
-    /// prompt of its own).
+    /// prompt of its own; a provider that is still registered is removed first, with one prompt).
     Picture,
+    /// Off in the picture mode: the person's own picture is set back when it is held, and the picture mode is forgotten.
+    Restore,
 }
 
 impl ApplyPlan {
@@ -354,6 +356,7 @@ impl ApplyPlan {
             Self::Remove => "remove",
             Self::Apply(..) => "apply",
             Self::Picture => "picture",
+            Self::Restore => "restore",
         }
     }
 }
@@ -555,8 +558,23 @@ fn refused(choice: &LockScreenChoice, error: ResolveError, started: Instant) -> 
 fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &str) -> LockApplyOutcome {
     let started = Instant::now();
     let installed = (deps.installed)();
-    if choice.enable && support_of(&installed, &deps.machine) == LiveSupportView::StillImageOnly {
-        return run_picture(deps, choice, library, selected, started);
+    let support = support_of(&installed, &deps.machine);
+    if support == LiveSupportView::Unsupported {
+        tracing::info!(
+            "lock screen apply theme={} plan=nothing: this OS offers neither live playback nor a lock screen picture",
+            choice.theme.escape_debug()
+        );
+        return end(LockApplyOutcome::Failed, started);
+    }
+    if choice.enable && support == LiveSupportView::StillImageOnly {
+        return run_picture(deps, choice, library, selected, &installed, started);
+    }
+    if !choice.enable
+        && let Some(files) = deps.files()
+        && let Some(state) = files.state()
+        && target_key(library, selected, choice).is_ok_and(|theme| theme == state.theme)
+    {
+        return run_restore(deps, &files, &state, started);
     }
     let (theme, prepared) = if choice.enable {
         match resolve_medium(library, selected, choice).and_then(|medium| {
@@ -585,7 +603,9 @@ fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &
     let outcome = match (&plan, &prepared) {
         (ApplyPlan::Nothing, _) => LockApplyOutcome::Applied,
         (ApplyPlan::Apply(header), Some((medium, _))) => apply_with_medium(deps, &medium.file, header),
-        (ApplyPlan::Remove | ApplyPlan::Apply(_) | ApplyPlan::Picture, _) => {
+        // The picture plans are made and run by `run_picture` and `run_restore`, never here.
+        (ApplyPlan::Picture | ApplyPlan::Restore, _) => LockApplyOutcome::Failed,
+        (ApplyPlan::Remove | ApplyPlan::Apply(_), _) => {
             (deps.sink)(PortalEvent::LockScreenProgress(LockProgressView::Waiting));
             outcome_of((deps.elevate)(ElevatedVerb::LockRemove))
         }
@@ -657,6 +677,7 @@ fn run_picture(
     choice: &LockScreenChoice,
     library: &Path,
     selected: &str,
+    installed: &InstalledState,
     started: Instant,
 ) -> LockApplyOutcome {
     let Some(files) = deps.files() else {
@@ -676,6 +697,15 @@ fn run_picture(
         choice.theme.escape_debug(),
         ApplyPlan::Picture.name()
     );
+    // A provider that is still registered cannot play on this build: it is removed first (one prompt), and a refused or failed
+    // removal changes nothing, so no picture is set and the person's own picture is not touched.
+    if installed.registered {
+        (deps.sink)(PortalEvent::LockScreenProgress(LockProgressView::Waiting));
+        let removed = outcome_of((deps.elevate)(ElevatedVerb::LockRemove));
+        if removed != LockApplyOutcome::Applied {
+            return end(removed, started);
+        }
+    }
     let saved_now = keep_previous(deps, &files);
     let set = files
         .save_picture(&png)
@@ -700,6 +730,34 @@ fn run_picture(
         let _ = files.forget_previous();
     }
     end(LockApplyOutcome::Failed, started)
+}
+
+/// Off in the picture mode: the person's own picture is set back when one is held (and deleted after it was set), otherwise the
+/// theme's picture stays and the view said so before. The picture mode is forgotten either way.
+fn run_restore(deps: &Deps, files: &PictureFiles, state: &PictureState, started: Instant) -> LockApplyOutcome {
+    tracing::info!(
+        "lock screen apply theme={} plan={}",
+        state.theme.escape_debug(),
+        ApplyPlan::Restore.name()
+    );
+    let previous = files.previous();
+    if let Some(previous) = &previous {
+        if let Err(error) = deps.pictures.set_picture(previous) {
+            tracing::warn!(%error, "lock screen apply failed: the OS refused the saved picture");
+            return end(LockApplyOutcome::Failed, started);
+        }
+        tracing::info!("lock picture previous restored");
+    } else {
+        tracing::info!("lock picture previous not held: the theme's picture stays");
+    }
+    if let Err(error) = files.forget_state() {
+        tracing::warn!(%error, "lock screen apply failed: the picture state cannot be removed");
+        return end(LockApplyOutcome::Failed, started);
+    }
+    if let Err(error) = files.forget_previous().and_then(|()| files.forget_picture()) {
+        tracing::warn!(%error, "lock picture files left behind");
+    }
+    end(LockApplyOutcome::Applied, started)
 }
 
 fn outcome_of(result: Result<(), ElevateError>) -> LockApplyOutcome {
