@@ -260,3 +260,45 @@ The scratch records are in `target/round-f-proofs/` (`steps-114.txt`, `114-fails
 - The Task 3 and Task 4 verify commands both exit 0 (`VERIFY3_OK`, `VERIFY4_OK`).
 - `git diff plan_head_before HEAD -- Cargo.lock` is empty: no new package.
 - DESK-10 is not listed in `requirements-completed`; the failed check is flagged for /gsd-debug and for /gsd-verify-work (Complete rule, case 2).
+
+## Addendum: run 3 after /gsd-debug lock-end-not-observed (2026-12-16)
+
+Run 2's record above stays as it was: its two C-a FAILs (E3, E4) and the null `end` in Status.json were handed to `/gsd-debug` (session `.planning/debug/resolved/lock-end-not-observed.md`) and are resolved by this run.
+
+**Cause and fix.** The DLL saw the unlock only on a UI-thread tick that made a XAML call (a frame write or the once-a-second scan) and through the 2 s / 30 s / 5 s waits, while LogonUI removes its XAML and ends its process within a fraction of a second: run 2's 33 ms H.264 frames caught it (E2), the 50 ms GIF (E3) and the 66 ms tone video (E4) did not. Status.json took its end only from a finished session, so E2's images-went-away line left `end: null`. Commits:
+- `9e637951` fix(debug): Status.json records the end when the lock screen images go away
+- `e871d00b` fix(debug): the lock screen DLL sees the unlock before LogonUI ends (a liveness probe at every tick and every other message of the UI thread, a tick every 10 ms, and a `WH_CALLWNDPROC` hook that reads the window's `WM_DESTROY` and hide)
+
+No timer number, crash guard rule or pinned log line changed (no `docs/DECISIONS.md` entry). `cargo xtask ci` before the run: exit 0, 4387 passed, 0 failed.
+
+**Build of run 3:** HEAD `e871d00b`, release; `sucrose_lockscreen.dll` sha256 `74987ba3cf3ce6f92d86a73cbd1f6ce24be795deb7facc1dd7658bbb0933517c`; `sucrose-elevate.exe` `563150d2601c1a296deb83fd1f1085495a4894da767590ac4a6707bddbd05c2e` and `xtask.exe` `8a511a3fd072b9e109bb35239c333c344e83c8844d65422ea5b74096539a545e` are run 2's bytes. The trial was generated again as in Task 1 with an empty `out` folder (run 2's folder kept as `target/round-f-proofs/run2-out`); the payload hashes, `check-imports --no-vc-runtime` on the three payload programs and `test-check-114.sh` (ALL OK) were checked before the run.
+
+**Replies (verbatim, translations in brackets).** E1..E4 were asked in one window at 22:12:34Z (each question held the Turkish steps and, new, that the picture must keep playing smoothly until the unlock, a freeze being `sorun var`) and answered at 22:16:22Z; E5 and E6 were asked at 22:16:26Z and answered at 22:18:40Z.
+- E1 "tamam" [ok]
+- E2 "tamam" [ok: it played smoothly until the unlock and the unlock worked]
+- E3 "tamam" [ok: it played smoothly until the unlock and the unlock worked]
+- E4 "tamam" [ok: it played smoothly until the unlock and the unlock worked]
+- E5 "tamam" [ok]
+- E6 "tamam" [ok]
+
+**Checks of run 3** (`check-114.sh`, quoted lines from `out/<n>/`; step record `target/round-f-proofs/steps-114-run3.txt`, not committed):
+
+| Check | Result | Evidence |
+|---|---|---|
+| S-1 E1 | PASS | 6 hashes ok, net user exit code 0, xtask.exe status exit code 0; provider, list key and folder absent |
+| C-a E2 | PASS | clean unlock (error grep exit 1, end grep exit 0, B=0, slice 653 bytes): `22:15:23.577 hook: the lock screen images went away (0x80004003)`, `22:15:23.578 hook: the lock session ended (window gone)` |
+| C-b E2 | PASS | `elements=found decoder=hardware end=quiet build=26100.9974`; `22:15:09.195 hook: decoder: hardware, first frame after 677 ms` |
+| C-c E2 | PASS | `22:15:09.191 hook: audio: muted` |
+| C-a E3 | PASS | clean unlock (error grep exit 1, end grep exit 0, B=653, slice 445 bytes): `22:15:43.892 hook: the lock screen images went away (0x80004003)`, `22:15:43.894 hook: the lock session ended (window gone)` |
+| C-b E3 | PASS | `elements=found decoder=gif end=quiet build=26100.9974` |
+| C-a E4 | PASS | clean unlock (error grep exit 1, end grep exit 0, B=1098, slice 668 bytes): `22:16:10.823 hook: the lock screen images went away (0x80004003)`, `22:16:10.825 hook: the lock session ended (window gone)` |
+| C-b E4 | PASS | `elements=found decoder=hardware end=quiet build=26100.9974`; `22:15:59.212 hook: decoder: hardware, first frame after 3011 ms` |
+| C-c E4 | PASS | `22:15:59.208 hook: audio: started` |
+| C-d E5 | PASS | provider keys and `C:\Program Files\Sucrose\LockScreen` absent; `lockscreen remove: done`, exit code 0 |
+| C-e E6 | PASS | no Application Error 1000/1001/1002 and no WER folder naming LogonUI or sucrose_lockscreen (the one filtered event line is blank) |
+
+At every unlock the log has, within 2 ms, `hook: the lock screen images went away (0x80004003)`, `hook: the LogonUI window was hidden` and `hook: the lock session ended (window gone)` (E2 first also `hook: no XAML content yet; looking again every second`, its tick being a scan tick), and no line of the error vocabulary; Status.json says `"end": "quiet"` on E2, E3 and E4. So LogonUI's order on 26100 is: the XAML goes, then the window is hidden, then destroyed. E4 also logged `hook: re-attached LockLogonImage (LogonUI had set another source)` one second after its start (05-109's re-attach, not an error).
+
+**Sampler (run 3, `sampler-114.py`):** four LogonUI.exe processes, one per lock. E2 video: peak working set 163.0 MiB, peak private 157.5 MiB, CPU 2.859 s over 14.9 s. E3 GIF: 103.0 MiB, 31.3 MiB, 1.312 s over 10.9 s. E4 video with sound: 183.8 MiB, 155.0 MiB, 3.266 s over 14.5 s. E5 after Off: 89.5 MiB, 23.2 MiB, 0.469 s over 4.6 s. sucrose-elevate: 8.8 MiB working set, 1.4 MiB private (2 samples). The locks were shorter than in run 2, and the cumulative CPU includes LogonUI's own start, so the CPU per second of the two runs cannot be compared to measure the cost of the 10 ms tick and the probe (one run each). The row is in `docs/MEASUREMENTS.md`.
+
+**Result:** 05-114's checks C-a..C-e all PASS on run 3; the Task 4 decision "Düzelt" is closed, and Round F continues with 05-115. DESK-10 stays out of `requirements-completed` (only 05-122 marks it).
