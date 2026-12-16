@@ -61,7 +61,7 @@ crates/
 apps/
   sucrose/              # service + renderer binary
   sucrose-portal/       # GPUI UI, built from scratch (exp/GPUI/Sucrose.Portal is not its base)
-  sucrose-setup/        # installer and uninstaller (D-019); exists: the silent install of the package with stage, verify, swap and rollback (05-86), installing over a C# install with its startup entry, shortcuts and Uninstall entry moved (05-87); the window and the uninstaller are planned
+  sucrose-setup/        # installer and uninstaller (D-019); exists: the silent install of the package with stage, verify, swap and rollback (05-86), installing over a C# install with its startup entry, shortcuts and Uninstall entry moved (05-87), the window (05-88) and the uninstaller (05-90); at its Closing stage it asks the running service to close with `Launch::CloseForUpdate` (05-104) before it stops the processes it found in `App\`, so it depends on `sucrose-ipc` and nothing else new
 xtask/                  # build, package, localize, release
 docs/
 src/                    # LEGACY C# reference (read-only, see src/CLAUDE.md)
