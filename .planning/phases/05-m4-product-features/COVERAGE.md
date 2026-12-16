@@ -1,6 +1,6 @@
 # API Coverage — Phase 5 Rounds A, B, C, D and E (Windows system APIs, the shared HTTP client, the Soferity v8 API surface, theme archives, Discord IPC, the updater, the installer, SignPath)
 
-> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target), Round D 05-55..05-75 (the Online, Analytic and Exception posts, Discord IPC, the save dialog, the crash message box), Round E 05-76..05-99 (the Update post, release downloads, the update signature, the installer and uninstaller OS calls, the Stay Awake override, SignPath, Windows Sandbox); Round F adds the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
+> Full coverage by default. Opt-outs are explicit, reasoned decisions. Round A covers 05-01..05-20, Round B 05-21..05-33 (the Soferity store reads, the report and the Download and Search posts), Round C 05-38..05-54 (theme upload, archives, the shell thumbnail, the Media Foundation frame grab, the GPUI drop target), Round D 05-55..05-75 (the Online, Analytic and Exception posts, Discord IPC, the save dialog, the crash message box), Round E 05-76..05-99 (the Update post, release downloads, the update signature, the installer and uninstaller OS calls, the Stay Awake override, SignPath, Windows Sandbox), Round F 05-109..05-122 (the lock screen: the credential provider and its registration, the XAML hook in LogonUI, Media Foundation and WASAPI playback inside the DLL, the medium pipe, the WinRT lock-screen picture); Round F adds the rows of their APIs (upload, the other telemetry, release; Discord IPC; the updater and installer) and turn the "not needed yet" rows below into decisions of their own.
 
 | capability | decision | reason |
 |---|---|---|
@@ -44,9 +44,9 @@
 | Win32: powercfg /requestsoverride | INTEGRATE | 05-84 (D-065): add and remove for sucrose.exe and msedgewebview2.exe through the helper, recorded under HKLM Software Sucrose PowerOverride |
 | Win32: IDesktopWallpaper wallpapers, position, slideshow status | INTEGRATE | 05-12 |
 | Win32: IDesktopWallpaper slideshow configuration | OPT-OUT | explicitly out of scope: Sucrose only turns the slideshow off (DESK-09) |
-| WinRT: LockScreen SetImageFileAsync and OriginalImageFile | INTEGRATE | spike S0, 05-19 |
+| WinRT: LockScreen SetImageFileAsync and OriginalImageFile | INTEGRATE | spike S0, 05-19; the still-image fallback and the previous picture, 05-116 |
 | Win32: ICredentialProvider without a tile, class factory | INTEGRATE | spike S1, 05-19 |
-| WinRT XAML in LogonUI: Image, WriteableBitmap, IBufferByteAccess | INTEGRATE | spike S1, 05-19 |
+| WinRT XAML in LogonUI: Image, WriteableBitmap, IBufferByteAccess | INTEGRATE | spike S1, 05-19; the production hook, 05-110 |
 | Win32: ICredentialProvider tiles, fields, serialization | OPT-OUT | explicitly out of scope: a dummy provider with no tile loads the DLL only (D-15) |
 | zip crate: read (entries, enclosed names, sizes) and write (deflate) | INTEGRATE | 05-40 (validate, extract, compress); default features off, deflate-flate2 only |
 | zip crate: AES and ZipCrypto encryption, bzip2, zstd, lzma, xz, deflate64 | OPT-OUT | explicitly out of scope: legacy theme archives are plain deflate; the legacy Encrypt check was commented out |
@@ -78,3 +78,15 @@
 | Windows Sandbox: .wsb MappedFolders, LogonCommand, Networking | INTEGRATE | 05-93 (D-08), opened by the maintainer at 05-99 |
 | Windows Sandbox: wsb command line (start, exec, share) | OPT-OUT | not needed: the maintainer opens the .wsb; no agent drives the Sandbox (D-08) |
 | Microsoft Visual C++ Redistributable download and install | INTEGRATE | 05-89 (the setup, with the Microsoft signature check; ENG-06's address) |
+| WinRT: LockScreen GetImageStream | INTEGRATE | 05-116: the previous picture when OriginalImageFile names no readable file (the D-055 defect) |
+| WinRT: LockScreen SetImageStreamAsync and the image feed calls | OPT-OUT | not needed: the still picture is a file Sucrose renders; image feeds are a slideshow API |
+| Win32: credential provider registration in HKLM (64-bit view) | INTEGRATE | 05-112: written last and read back by lock-apply, removed first by lock-remove |
+| Win32: one-shot named pipe, identification-only client, client image check | INTEGRATE | 05-112: the medium from the service to the elevated helper, no path |
+| Win32: IsWow64Process2, PE machine, MoveFileExW delay until reboot | INTEGRATE | 05-112: the architecture rule and a DLL in use at Off |
+| Win32: WH_GETMESSAGE thread hook and EnumWindows inside LogonUI | INTEGRATE | 05-110 (ported from the spike and the Windhawk mod, D-19) |
+| Media Foundation: source reader playback, D3D11 hardware, software fallback | INTEGRATE | 05-111 (inside the lock screen DLL) |
+| Media Foundation: audio stream to float PCM | INTEGRATE | 05-111 (the sound when Mute is off) |
+| WASAPI: IAudioClient shared render on the default endpoint | INTEGRATE | 05-111 (legacy AudioEngine) |
+| WASAPI: exclusive mode, other endpoints | OPT-OUT | not needed: legacy played on the default device in shared mode |
+| image crate: GIF decoding into frames | INTEGRATE | 05-110 (the lock screen GIF, pure Rust inside LogonUI) |
+| WIC: GIF decoding inside LogonUI | OPT-OUT | explicitly out of scope: a pure-Rust decoder parses the untrusted GIF as SYSTEM (D-069) |
