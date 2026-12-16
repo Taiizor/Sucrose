@@ -1539,4 +1539,180 @@ mod tests {
         assert_eq!(fs::read(files.previous().expect("held")).expect("readable"), own);
         assert_eq!(files.state().map(|state| state.fit), Some(LockFitView::Fit));
     }
+
+    /// Applies the still picture of `theme` on a still-image-only build and returns the events.
+    fn still_apply(scratch: &Scratch, record: &Record, theme: &str) -> Vec<PortalEvent> {
+        run_one(scratch, record, Ok(()), choice(theme), "")
+    }
+
+    fn off(theme: &str) -> LockScreenChoice {
+        LockScreenChoice {
+            enable: false,
+            ..choice(theme)
+        }
+    }
+
+    fn last_view(seen: &[PortalEvent]) -> LockScreenView {
+        match seen.last() {
+            Some(PortalEvent::LockScreen(view)) => view.clone(),
+            other => panic!("a view ends the apply: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_previous_picture_falls_back_to_the_image_stream_when_the_original_file_is_unknown() {
+        let scratch = Scratch::new("stream");
+        scratch.theme_with_thumbnail("Theme One");
+        let record = Record::default();
+        record.install(still_only());
+        let own = [0xFF, 0xD8, 0xFF, 0xE0, b'j', b'p', b'g'];
+        record.pictures.holds(&own, PictureSource::ImageStream);
+
+        let seen = still_apply(&scratch, &record, "Theme One");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        let files = PictureFiles::new(&scratch.data());
+        let previous = files.previous().expect("the picture of the stream is saved");
+        assert!(
+            previous.ends_with("Previous.jpg"),
+            "the extension comes from the bytes' magic"
+        );
+        assert_eq!(fs::read(previous).expect("readable"), own);
+    }
+
+    #[test]
+    fn off_restores_the_saved_previous_picture_and_forgets_it() {
+        let scratch = Scratch::new("restore");
+        scratch.theme_with_thumbnail("Theme One");
+        let record = Record::default();
+        record.install(still_only());
+        let own = png_bytes(b"own");
+        record.pictures.holds(&own, PictureSource::OriginalFile);
+        let files = PictureFiles::new(&scratch.data());
+        still_apply(&scratch, &record, "Theme One");
+        let held = files.previous().expect("held");
+
+        let seen = run_one(&scratch, &record, Ok(()), off("Theme One"), "");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        let sets = record.pictures.sets();
+        assert_eq!(sets.len(), 2, "the theme's picture, then the person's own");
+        assert_eq!(sets[1].0, held, "the saved picture is set back");
+        assert_eq!(sets[1].1, own);
+        assert!(
+            !held.exists() && files.previous().is_none(),
+            "the saved copy is deleted"
+        );
+        assert_eq!(files.state(), None);
+        assert!(!files.picture().exists(), "the theme's picture is deleted");
+        assert!(record.asked().is_empty());
+        let view = last_view(&seen);
+        assert_eq!(view.mode, LockModeView::Off);
+        assert!(!view.enabled && !view.previous_picture_kept);
+    }
+
+    #[test]
+    fn off_without_a_saved_previous_picture_leaves_the_picture_and_the_view_says_so() {
+        let scratch = Scratch::new("unknown");
+        scratch.theme_with_thumbnail("Theme One");
+        let record = Record::default();
+        record.install(still_only());
+        let files = PictureFiles::new(&scratch.data());
+        let seen = still_apply(&scratch, &record, "Theme One");
+        assert_eq!(record.pictures.reads(), 1, "the person's picture was asked for");
+        let before = last_view(&seen);
+        assert_eq!(before.mode, LockModeView::Picture);
+        assert!(!before.previous_picture_kept, "neither reader gave a picture");
+        assert!(files.previous().is_none());
+
+        let seen = run_one(&scratch, &record, Ok(()), off("Theme One"), "");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(
+            record.pictures.sets().len(),
+            1,
+            "nothing is set back: the theme's picture stays"
+        );
+        assert_eq!(files.state(), None);
+        assert_eq!(last_view(&seen).mode, LockModeView::Off);
+        // The next Apply asks again: the unknown picture was not "saved".
+        still_apply(&scratch, &record, "Theme One");
+        assert_eq!(record.pictures.reads(), 2);
+    }
+
+    #[test]
+    fn still_image_only_with_a_registered_provider_removes_it_first_and_a_refusal_changes_nothing() {
+        let scratch = Scratch::new("registered");
+        scratch.theme_with_thumbnail("Theme One");
+        let registered = InstalledState {
+            registered: true,
+            config: Some(LockConfig {
+                enabled: true,
+                theme: "Theme One".to_owned(),
+                ..LockConfig::default()
+            }),
+            ..still_only()
+        };
+        let files = PictureFiles::new(&scratch.data());
+        for (answer, expected) in [
+            (Err(ElevateError::UacRefused), LockApplyOutcome::Refused),
+            (Err(ElevateError::Failed("no".to_owned())), LockApplyOutcome::Failed),
+        ] {
+            let record = Record::default();
+            record.install(registered.clone());
+            record.pictures.holds(&png_bytes(b"own"), PictureSource::OriginalFile);
+
+            let seen = run_one(&scratch, &record, answer, choice("Theme One"), "");
+
+            assert_eq!(outcome(&seen), expected);
+            assert_eq!(
+                record.asked(),
+                vec![ElevatedVerb::LockRemove],
+                "one removal, nothing else"
+            );
+            assert!(record.pictures.sets().is_empty(), "no picture is set");
+            assert_eq!(record.pictures.reads(), 0, "the person's picture is not touched either");
+            assert_eq!((files.state(), files.previous()), (None, None));
+        }
+
+        let record = Record::default();
+        record.install(registered);
+        record.pictures.holds(&png_bytes(b"own"), PictureSource::OriginalFile);
+        let seen = still_apply(&scratch, &record, "Theme One");
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(record.asked(), vec![ElevatedVerb::LockRemove]);
+        assert_eq!(record.pictures.sets().len(), 1, "the picture is set after the removal");
+        assert!(
+            seen.iter()
+                .any(|event| matches!(event, PortalEvent::LockScreenProgress(LockProgressView::Waiting))),
+            "the person is told the prompt is up"
+        );
+    }
+
+    #[test]
+    fn a_platform_without_either_lock_screen_capability_reports_unsupported() {
+        let scratch = Scratch::new("unsupported");
+        scratch.theme_with_thumbnail("Theme One");
+        let record = Record::default();
+        let (mut deps, events) = deps_with(&record, scratch.helper(), recording_elevate(&record, Ok(())));
+        deps.machine = Machine {
+            live: false,
+            picture: false,
+            ..machine()
+        };
+        let worker = LockScreenWorker::new(deps);
+        assert_eq!(worker.view().live, LiveSupportView::Unsupported);
+        assert_eq!(worker.view().mode, LockModeView::Off);
+
+        worker.apply(choice("Theme One"), scratch.library(), String::new());
+        let seen = until_view(&events);
+        assert_eq!(outcome(&seen), LockApplyOutcome::Failed);
+        worker.apply(off("Theme One"), scratch.library(), String::new());
+        assert_eq!(outcome(&until_view(&events)), LockApplyOutcome::Failed);
+        assert!(
+            record.asked().is_empty() && record.served().is_empty(),
+            "no call is made"
+        );
+        assert!(record.pictures.sets().is_empty() && record.pictures.reads() == 0);
+    }
 }
