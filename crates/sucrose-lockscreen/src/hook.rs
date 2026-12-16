@@ -6,8 +6,8 @@
 //! thread and posts a registered message to it when the frame thread has a new frame and once a second. The hook procedure
 //! runs on the XAML UI thread and hands every tick to the tested [`Driver`]: it finds the images `LockLogonImage` and
 //! `SwapLockLogonImage`, swaps in Sucrose's `WriteableBitmap` (`UniformToFill`) and copies each new frame into it. The
-//! frames come from a thread of their own (the GIF decoder, paced by the frame delays); a video has no decoder before
-//! 05-111 and ends in the decoder fail-safe.
+//! frames come from a thread of their own (the GIF decoder or the Media Foundation video decoder, paced by the frame
+//! delays and presentation times).
 //!
 //! The XAML and Win32 parts can only run inside LogonUI: they are compiled and source-tested here, and first run in the
 //! Windows Sandbox (05-114). The driver, the state machine, the decoder and the records they use are tested on fakes.
@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use std::io::BufReader;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,7 @@ use crate::gif::{GifPlayer, GifSource, Opener, ReadSeek};
 use crate::record::FileRecords;
 use crate::session::{ElementError, GIVE_UP_MS, ImageElement, TreeNode, WindowState, find_named};
 use crate::trust::{Open, PROTECTED, Trust};
+use crate::video::{VideoPath, VideoSource};
 use crate::xaml::Windows::UI::Xaml::Controls::Image;
 use crate::xaml::Windows::UI::Xaml::Media::Imaging::WriteableBitmap;
 use crate::xaml::Windows::UI::Xaml::Media::{ImageSource, Stretch, VisualTreeHelper};
@@ -305,6 +306,10 @@ impl FrameSource for SharedFrames {
             None => FramePoll::Pending,
         }
     }
+
+    fn decoder(&self) -> Option<DecoderKind> {
+        published_decoder()
+    }
 }
 
 /// The state of the LogonUI window, from its handle.
@@ -357,9 +362,10 @@ fn ui_tick(slot: &mut Option<Ui>, stop: bool) {
             UI_DONE.store(true, Ordering::SeqCst);
             return;
         }
+        // A video's decoder is known only when the frame thread has opened it (the status follows it).
         let decoder = match start.kind {
-            MediumKind::Gif => DecoderKind::Gif,
-            MediumKind::Video => DecoderKind::MediaFoundation,
+            MediumKind::Gif => Some(DecoderKind::Gif),
+            MediumKind::Video => None,
         };
         let records = FileRecords::new(&PROTECTED, start.folder.clone());
         let mut driver = Driver::new(records, HwndProbe, SharedFrames, decoder, start.build, start.ubr);
@@ -543,25 +549,67 @@ fn medium_opener(path: PathBuf) -> Opener {
     })
 }
 
-fn frames_loop(start: &Start) {
-    if start.kind != MediumKind::Gif {
-        // The video decoder comes with 05-111: until then a video ends in the decoder fail-safe.
-        publish_failure(start, "hook: decoder: no video decoder in this build");
-        return;
+/// A frame source the frame thread paces: it knows when its next frame is due.
+trait Paced: FrameSource {
+    /// When the next frame is due, in the milliseconds of the session clock, if the source knows.
+    fn due(&self) -> Option<u64>;
+}
+
+impl Paced for GifPlayer {
+    fn due(&self) -> Option<u64> {
+        self.due_ms()
     }
-    let (canvas, screen_width) = screen();
-    let source = match GifSource::open(medium_opener(start.medium.clone())) {
-        Ok(source) => source,
-        Err(error) => {
-            publish_failure(start, &format!("hook: decoder: {error}"));
-            return;
-        }
-    };
-    let mut player = GifPlayer::new(source, canvas, start.fit, screen_width);
+}
+
+impl Paced for VideoSource {
+    fn due(&self) -> Option<u64> {
+        self.due_ms()
+    }
+}
+
+/// The decoder in use, for the status (0 until the frame thread knows it).
+static DECODER: AtomicU8 = AtomicU8::new(0);
+
+fn publish_decoder(kind: DecoderKind) {
+    DECODER.store(
+        match kind {
+            DecoderKind::Hardware => 1,
+            DecoderKind::Software => 2,
+            DecoderKind::Gif => 3,
+        },
+        Ordering::SeqCst,
+    );
+}
+
+fn published_decoder() -> Option<DecoderKind> {
+    match DECODER.load(Ordering::SeqCst) {
+        1 => Some(DecoderKind::Hardware),
+        2 => Some(DecoderKind::Software),
+        3 => Some(DecoderKind::Gif),
+        _ => None,
+    }
+}
+
+/// Polls the source and hands every new frame to the UI thread until the session ends. `label` is the decoder's name for the
+/// log line of the first frame (a video's; the GIF has none).
+fn pump<P: Paced>(start: &Start, player: &mut P, label: Option<(&str, Instant)>) {
     let mut buffer = Vec::new();
+    let mut first = true;
     while !STOP.load(Ordering::SeqCst) && !UI_DONE.load(Ordering::SeqCst) {
         match player.poll(elapsed_ms(), &mut buffer) {
             FramePoll::Ready => {
+                if first {
+                    first = false;
+                    if let Some((name, began)) = &label {
+                        log_line(
+                            start,
+                            &format!(
+                                "hook: decoder: {name}, first frame after {} ms",
+                                began.elapsed().as_millis()
+                            ),
+                        );
+                    }
+                }
                 if let Ok(mut shared) = SHARED.lock() {
                     let spare = std::mem::take(&mut shared.spare);
                     shared.frame = Some(std::mem::replace(&mut buffer, spare));
@@ -570,15 +618,67 @@ fn frames_loop(start: &Start) {
             }
             FramePoll::Pending => {}
             FramePoll::Failed => {
-                publish_failure(start, "hook: decoder: the GIF could not be decoded");
+                publish_failure(start, "hook: decoder: the medium could not be decoded");
                 return;
             }
         }
         let wait = player
-            .due_ms()
+            .due()
             .map_or(10, |due| due.saturating_sub(elapsed_ms()).clamp(1, 50));
         std::thread::sleep(Duration::from_millis(wait));
     }
+}
+
+fn frames_loop(start: &Start) {
+    let (canvas, screen_width) = screen();
+    match start.kind {
+        MediumKind::Gif => {
+            let source = match GifSource::open(medium_opener(start.medium.clone())) {
+                Ok(source) => source,
+                Err(error) => {
+                    publish_failure(start, &format!("hook: decoder: {error}"));
+                    return;
+                }
+            };
+            publish_decoder(DecoderKind::Gif);
+            let mut player = GifPlayer::new(source, canvas, start.fit, screen_width);
+            pump(start, &mut player, None);
+        }
+        MediumKind::Video => video_loop(start, canvas, screen_width),
+    }
+}
+
+/// The video of the protected medium: the hardware decoder first, the software one when it does not work.
+fn video_loop(start: &Start, canvas: Canvas, screen_width: u32) {
+    let began = Instant::now();
+    // The protected copy is checked as the GIF's opener does; Media Foundation then opens it by its path inside the same
+    // protected folder.
+    if PROTECTED.open_existing(&start.medium, Open::Read).is_none() {
+        publish_failure(start, "hook: decoder: the medium is not trusted");
+        return;
+    }
+    let mut video = match VideoSource::open(&start.medium, canvas, start.fit, screen_width, VideoPath::Hardware) {
+        Ok(video) => video,
+        Err(error) => {
+            publish_failure(start, &format!("hook: decoder: {error}"));
+            return;
+        }
+    };
+    if let Some(error) = video.hardware_failure() {
+        log_line(
+            start,
+            &format!(
+                "hook: decoder: hardware unavailable (0x{:08X}), using software",
+                error.code()
+            ),
+        );
+    }
+    let path = video.path();
+    publish_decoder(match path {
+        VideoPath::Hardware => DecoderKind::Hardware,
+        VideoPath::Software => DecoderKind::Software,
+    });
+    pump(start, &mut video, Some((path.name(), began)));
 }
 
 fn frames_thread() {
@@ -617,10 +717,10 @@ fn worker() {
                 build: start.build,
                 ubr: start.ubr,
                 elements: Some(Elements::NotFound),
-                decoder: Some(match start.kind {
-                    MediumKind::Gif => DecoderKind::Gif,
-                    MediumKind::Video => DecoderKind::MediaFoundation,
-                }),
+                decoder: match start.kind {
+                    MediumKind::Gif => Some(DecoderKind::Gif),
+                    MediumKind::Video => None,
+                },
                 end: Some(EndKind::FailSafe),
             });
             STOP.store(true, Ordering::SeqCst);

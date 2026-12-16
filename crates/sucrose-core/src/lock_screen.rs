@@ -235,8 +235,10 @@ pub enum Elements {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecoderKind {
-    /// Media Foundation (video).
-    MediaFoundation,
+    /// Media Foundation on a Direct3D 11 device (video).
+    Hardware,
+    /// Media Foundation without a device (video).
+    Software,
     /// The pure Rust GIF decoder.
     Gif,
 }
@@ -537,15 +539,11 @@ mod tests {
             build: 26100,
             ubr: 9974,
             elements: Some(Elements::NotFound),
-            decoder: Some(DecoderKind::MediaFoundation),
+            decoder: Some(DecoderKind::Hardware),
             end: Some(EndKind::FailSafe),
         };
         let text = serde_json::to_string(&status).expect("json");
-        assert!(
-            text.contains(r#""not_found""#)
-                && text.contains(r#""media_foundation""#)
-                && text.contains(r#""fail_safe""#)
-        );
+        assert!(text.contains(r#""not_found""#) && text.contains(r#""hardware""#) && text.contains(r#""fail_safe""#));
         assert_eq!(serde_json::from_str::<LockStatus>(&text).expect("status"), status);
         assert_eq!(
             serde_json::from_str::<LockStatus>("{}").expect("empty"),

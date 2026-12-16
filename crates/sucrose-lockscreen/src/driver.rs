@@ -35,6 +35,12 @@ pub enum FramePoll {
 pub trait FrameSource {
     /// Gives the frame that is due at `now_ms`, if any, by filling `buffer` with the opaque BGRA canvas.
     fn poll(&mut self, now_ms: u64, buffer: &mut Vec<u8>) -> FramePoll;
+
+    /// The decoder that actually feeds the frames, once the source knows it (a video decoder learns whether the hardware
+    /// path worked only after it opened); `None` while it does not.
+    fn decoder(&self) -> Option<DecoderKind> {
+        None
+    }
 }
 
 /// Where the status, the crash guard and the log go. Every method may fail silently: a record that cannot be written never
@@ -143,7 +149,7 @@ pub struct Driver<S: Stage, F, R, W> {
     said_first_frame: bool,
     build: u32,
     ubr: u32,
-    decoder: DecoderKind,
+    decoder: Option<DecoderKind>,
     written_status: Option<LockStatus>,
 }
 
@@ -156,7 +162,7 @@ where
 {
     /// A driver for a session that starts now: the crash guard counts the start (the strike is written before any XAML
     /// call) or, with two strikes, keeps the session inert.
-    pub fn new(mut records: R, probe: W, frames: F, decoder: DecoderKind, build: u32, ubr: u32) -> Self {
+    pub fn new(mut records: R, probe: W, frames: F, decoder: Option<DecoderKind>, build: u32, ubr: u32) -> Self {
         let strikes = records.guard_strikes().unwrap_or(0);
         let mut session = Session::new();
         if session.guard(strikes) == GuardDecision::Inert {
@@ -340,7 +346,7 @@ where
             build: self.build,
             ubr: self.ubr,
             elements: Some(elements),
-            decoder: Some(self.decoder),
+            decoder: self.frames.decoder().or(self.decoder),
             end: self.session.end_kind(),
         };
         if self.written_status.as_ref() != Some(&status) {
@@ -638,7 +644,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             player,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -729,7 +735,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Always,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -768,7 +774,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Always,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -816,7 +822,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Never,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -879,7 +885,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Never,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -894,7 +900,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Never,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -905,7 +911,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Never,
-            DecoderKind::Gif,
+            Some(DecoderKind::Gif),
             26100,
             1000,
         );
@@ -933,7 +939,7 @@ mod tests {
             records.clone(),
             FakeProbe(Rc::clone(&world.window)),
             Broken,
-            DecoderKind::MediaFoundation,
+            Some(DecoderKind::Software),
             26100,
             1000,
         );

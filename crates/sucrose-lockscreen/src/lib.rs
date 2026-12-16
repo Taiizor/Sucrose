@@ -10,7 +10,7 @@
 //! reads ACLs, which is the rule that lets it use `unsafe` (D-011, D-039); every unsafe block has a `// SAFETY:` comment.
 //! Its dependencies are only `windows`, `windows-core`, `sucrose-core` and `image` (the GIF decoder, plus `serde_json` and
 //! `thiserror` for the records). On macOS and Linux the library holds only the pure modules: [`session`], [`driver`],
-//! [`canvas`] and [`gif`].
+//! [`canvas`], [`gif`] and the pure part of [`video`].
 //!
 //! Derived in part from lock-screen-live-wallpaper 1.1.0 by grn15RenS, GPL-3.0,
 //! https://github.com/grn15RenS/lock-screen-live-wallpaper, through the Round A spike
@@ -39,6 +39,7 @@ pub mod record;
 pub mod session;
 #[cfg(windows)]
 pub mod trust;
+pub mod video;
 // The generated Windows.UI.Xaml bindings, copied from the spike (the `windows` crate has no Windows.UI.Xaml namespace);
 // rustfmt leaves the generated file as the spike has it.
 #[cfg(windows)]
