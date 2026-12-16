@@ -69,8 +69,7 @@ pub const GONE_HRESULTS: [i32; 5] = [
 /// True when `hresult` is one of [`GONE_HRESULTS`].
 #[must_use]
 pub fn is_gone_hresult(hresult: i32) -> bool {
-    let _ = hresult;
-    false
+    GONE_HRESULTS.contains(&hresult)
 }
 
 /// The start of the line that says the session ended quietly; the reason and a closing bracket follow.
@@ -602,36 +601,130 @@ impl Session {
     /// The crash guard at the start: with `strikes` from the guard file at [`MAX_STRIKES`] or more the session stays
     /// inert; otherwise it adds a strike (see [`Self::take_strike_change`]) and starts searching. Only the first call acts.
     pub fn guard(&mut self, strikes: u8) -> GuardDecision {
-        let _ = strikes;
-        GuardDecision::Start { strikes: 0 }
+        if self.phase != Phase::Idle {
+            return if self.phase == Phase::Inert {
+                GuardDecision::Inert
+            } else {
+                GuardDecision::Start { strikes: self.strikes }
+            };
+        }
+        self.strikes = strikes;
+        if strikes >= MAX_STRIKES {
+            self.phase = Phase::Inert;
+            return GuardDecision::Inert;
+        }
+        let next = strikes.saturating_add(1);
+        self.phase = Phase::Searching;
+        self.set_strikes(next);
+        GuardDecision::Start { strikes: next }
     }
 
     /// The first question of a tick: what the window and the timers say. `Continue` means the XAML work may run;
     /// `SkipXaml` means it must not (hidden, or the session is over); the other actions end the session.
     pub fn observe(&mut self, window: WindowState, now_ms: u64) -> Action {
-        let _ = (window, now_ms);
-        Action::Continue
+        if !matches!(
+            self.phase,
+            Phase::Searching | Phase::Showing | Phase::Lost { .. } | Phase::Suspended { .. }
+        ) {
+            return Action::SkipXaml;
+        }
+        let started = *self.started_ms.get_or_insert(now_ms);
+        match window {
+            WindowState::Gone => return self.end(EndReason::WindowGone),
+            WindowState::Hidden => {
+                if let Phase::Suspended { since_ms } = self.phase {
+                    if now_ms.saturating_sub(since_ms) >= HIDDEN_END_MS {
+                        return self.end(EndReason::WindowHidden);
+                    }
+                } else {
+                    self.resume_to = self.phase;
+                    self.phase = Phase::Suspended { since_ms: now_ms };
+                }
+                return Action::SkipXaml;
+            }
+            WindowState::Visible => {}
+        }
+        if matches!(self.phase, Phase::Suspended { .. }) {
+            self.phase = self.resume_to;
+            self.resume_scan = true;
+        }
+        let elapsed = now_ms.saturating_sub(started);
+        match self.phase {
+            Phase::Searching if elapsed >= GIVE_UP_MS => self.fail(FailReason::NothingFound),
+            Phase::Showing if !self.first_frame_shown && elapsed >= FIRST_FRAME_MS => self.fail(FailReason::NoFrame),
+            Phase::Lost { since_ms } if now_ms.saturating_sub(since_ms) >= LOST_END_MS => {
+                self.end(EndReason::ImagesGone)
+            }
+            _ => Action::Continue,
+        }
     }
 
     /// True when this tick should scan the XAML tree: once a second, and at once when the window was shown again.
     #[must_use]
     pub fn wants_scan(&self, now_ms: u64) -> bool {
-        let _ = now_ms;
-        false
+        matches!(self.phase, Phase::Searching | Phase::Showing | Phase::Lost { .. })
+            && (self.resume_scan
+                || self
+                    .last_scan_ms
+                    .is_none_or(|last| now_ms.saturating_sub(last) >= SCAN_INTERVAL_MS))
     }
 
     /// The second question of a tick: what the XAML work found.
     pub fn tick(&mut self, outcome: TickOutcome, now_ms: u64) -> Action {
-        let _ = (outcome, now_ms);
-        Action::Continue
+        if !matches!(self.phase, Phase::Searching | Phase::Showing | Phase::Lost { .. }) {
+            return Action::SkipXaml;
+        }
+        match outcome {
+            TickOutcome::Scanned { found, password_screen } => {
+                self.last_scan_ms = Some(now_ms);
+                self.resume_scan = false;
+                self.watch_password_screen(password_screen, now_ms);
+                if found > 0 {
+                    self.elements_found = true;
+                    if matches!(self.phase, Phase::Searching | Phase::Lost { .. }) {
+                        self.phase = Phase::Showing;
+                    }
+                }
+                Action::Continue
+            }
+            TickOutcome::FrameShown => {
+                if self.phase == Phase::Showing {
+                    self.first_frame_shown = true;
+                }
+                Action::Continue
+            }
+            TickOutcome::Error(hresult) if is_gone_hresult(hresult) => {
+                if matches!(self.phase, Phase::Lost { .. }) {
+                    return Action::Continue;
+                }
+                self.phase = Phase::Lost { since_ms: now_ms };
+                if self.first_frame_shown {
+                    self.set_strikes(0);
+                }
+                Action::ImagesAway(hresult)
+            }
+            TickOutcome::Error(hresult) => self.fail(FailReason::Error(hresult)),
+            TickOutcome::Panic => self.fail(FailReason::Panic),
+            TickOutcome::DecoderFailed => self.fail(FailReason::Decoder),
+        }
     }
 
     /// The log line of an action, if it has one: the pinned vocabulary of [`QUIET_END`], [`IMAGES_AWAY`] and
     /// [`ERROR_VOCABULARY`]. Only [`Action::FailSafe`] gives a line that starts with an [`ERROR_VOCABULARY`] entry.
     #[must_use]
     pub fn log_line(action: &Action) -> Option<String> {
-        let _ = action;
-        None
+        match action {
+            Action::Continue | Action::SkipXaml => None,
+            Action::ImagesAway(hresult) => Some(format!("{IMAGES_AWAY}{:08X})", hresult.cast_unsigned())),
+            Action::EndQuietly(reason) => Some(format!("{QUIET_END}{})", reason.text())),
+            Action::FailSafe(reason) => Some(match reason {
+                FailReason::Error(hresult) => format!("hook: error {:#010X}", hresult.cast_unsigned()),
+                FailReason::Panic => "hook: panic in the tick".to_owned(),
+                FailReason::Decoder => "hook: error the decoder failed".to_owned(),
+                FailReason::NoFrame => "hook: error no first frame within 30 s".to_owned(),
+                FailReason::NothingFound => "hook: error no lock screen image found within 30 s".to_owned(),
+            }),
+        }
     }
 
     /// The line the fail-safe writes for one image it handled (`None` when the image was left as LogonUI set it).
@@ -955,7 +1048,7 @@ mod tests {
                 "nothing after the end"
             );
             assert_eq!(session.tick(TickOutcome::FrameShown, 233), Action::SkipXaml);
-            assert_eq!(session.wants_scan(5_000), false);
+            assert!(!session.wants_scan(5_000));
             assert_eq!((lock.calls(), swap.calls()), calls);
             if phase_setup == 2 {
                 assert!(swaps.restore_all(&OURS).is_empty());

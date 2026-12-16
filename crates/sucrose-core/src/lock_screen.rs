@@ -101,8 +101,10 @@ impl Fit {
     /// The mode of a config text: case-insensitive, anything else is [`Fit::Cover`] (legacy).
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let _ = text;
-        Self::Cover
+        Self::ALL
+            .into_iter()
+            .find(|fit| fit.as_str().eq_ignore_ascii_case(text.trim()))
+            .unwrap_or_default()
     }
 }
 
@@ -128,8 +130,14 @@ impl MediumKind {
     /// [`MEDIA_EXTENSIONS`].
     #[must_use]
     pub fn for_extension(extension: &str) -> Option<Self> {
-        let _ = extension;
-        None
+        let extension = normalize_extension(extension);
+        if !MEDIA_EXTENSIONS.contains(&extension.as_str()) {
+            None
+        } else if extension == "gif" {
+            Some(Self::Gif)
+        } else {
+            Some(Self::Video)
+        }
     }
 }
 
@@ -203,8 +211,11 @@ impl LockConfig {
     /// # Errors
     /// [`ConfigError::Malformed`] for text that is not a config, [`ConfigError::Newer`] for a newer version.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let _ = text;
-        Ok(Self::default())
+        let config: Self = serde_json::from_str(text).map_err(|error| ConfigError::Malformed(error.to_string()))?;
+        if config.version > CONFIG_VERSION {
+            return Err(ConfigError::Newer { found: config.version });
+        }
+        Ok(config)
     }
 }
 
@@ -336,8 +347,17 @@ fn check_header(header: &MediumHeader) -> Result<(), FramingError> {
 /// # Errors
 /// The header's extension, kind or size is refused (see [`FramingError`]).
 pub fn encode_header(header: &MediumHeader) -> Result<Vec<u8>, FramingError> {
-    let _ = header;
-    Ok(Vec::new())
+    check_header(header)?;
+    let text = serde_json::to_vec(header).map_err(|error| FramingError::Malformed(error.to_string()))?;
+    if text.len() > MAX_HEADER_BYTES {
+        return Err(FramingError::TooLong);
+    }
+    let length = u32::try_from(text.len()).map_err(|_| FramingError::TooLong)?;
+    let mut frame = Vec::with_capacity(8 + text.len());
+    frame.extend_from_slice(&HEADER_MAGIC);
+    frame.extend_from_slice(&length.to_le_bytes());
+    frame.extend_from_slice(&text);
+    Ok(frame)
 }
 
 /// Reads a header from the start of `bytes` and returns it with the number of bytes it took.
@@ -345,8 +365,26 @@ pub fn encode_header(header: &MediumHeader) -> Result<Vec<u8>, FramingError> {
 /// # Errors
 /// A wrong magic, a cut-off or oversized frame, or a header that fails the checks of [`encode_header`].
 pub fn decode_header(bytes: &[u8]) -> Result<(MediumHeader, usize), FramingError> {
-    let _ = bytes;
-    Err(FramingError::Truncated)
+    if bytes.len() < 4 {
+        return Err(FramingError::Truncated);
+    }
+    if bytes[..4] != HEADER_MAGIC {
+        return Err(FramingError::BadMagic);
+    }
+    let Some(length_bytes) = bytes.get(4..8) else {
+        return Err(FramingError::Truncated);
+    };
+    let length = u32::from_le_bytes([length_bytes[0], length_bytes[1], length_bytes[2], length_bytes[3]]) as usize;
+    if length > MAX_HEADER_BYTES {
+        return Err(FramingError::TooLong);
+    }
+    let Some(text) = bytes.get(8..8 + length) else {
+        return Err(FramingError::Truncated);
+    };
+    let header: MediumHeader =
+        serde_json::from_slice(text).map_err(|error| FramingError::Malformed(error.to_string()))?;
+    check_header(&header)?;
+    Ok((header, 8 + length))
 }
 
 /// True when the first bytes of a file (`head`, at least 16 bytes when the file has them) fit the format of
@@ -355,8 +393,21 @@ pub fn decode_header(bytes: &[u8]) -> Result<(MediumHeader, usize), FramingError
 /// an extension outside the list, is false.
 #[must_use]
 pub fn magic_matches(extension: &str, head: &[u8]) -> bool {
-    let _ = (extension, head);
-    false
+    const ASF: [u8; 16] = [
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+    ];
+    match normalize_extension(extension).as_str() {
+        "gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        "mp4" | "m4v" | "mov" => head.get(4..8).is_some_and(|tag| {
+            [b"ftyp", b"moov", b"mdat", b"wide", b"free"]
+                .iter()
+                .any(|known| tag == &known[..])
+        }),
+        "avi" => head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"AVI ",
+        "wmv" => head.starts_with(&ASF),
+        "mkv" => head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        _ => false,
+    }
 }
 
 /// What the Portal may offer for live playback on this machine.
@@ -382,8 +433,21 @@ pub const VERIFIED_BUILDS: [u32; 1] = [26100];
 /// update tries again); a status without an answer (crash guard) or from another build falls back to [`VERIFIED_BUILDS`].
 #[must_use]
 pub fn live_support(platform_live: bool, status: Option<&LockStatus>, build: u32, ubr: u32) -> LiveSupport {
-    let _ = (platform_live, status, build, ubr);
-    LiveSupport::NotChecked
+    if !platform_live {
+        return LiveSupport::Unsupported;
+    }
+    if let Some(status) = status.filter(|status| status.build == build) {
+        match status.elements {
+            Some(Elements::Found) => return LiveSupport::Supported,
+            Some(Elements::NotFound) if status.ubr == ubr => return LiveSupport::StillImageOnly,
+            _ => {}
+        }
+    }
+    if VERIFIED_BUILDS.contains(&build) {
+        LiveSupport::Supported
+    } else {
+        LiveSupport::NotChecked
+    }
 }
 
 #[cfg(test)]
