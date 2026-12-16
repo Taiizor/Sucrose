@@ -1342,4 +1342,18 @@ pub(crate) mod tests {
         let missing = scratch.0.join("nowhere");
         assert_eq!(read_installed_at(&missing, false), InstalledState::default());
     }
+
+    #[test]
+    fn the_real_machine_state_is_read_without_writing_and_agrees_with_the_provider_keys() {
+        // Reads only (05-115): the keys, the install folder below Program Files and the Windows build; nothing is asserted about
+        // whether the provider is installed on the machine that runs the test.
+        let state = read_installed();
+        assert_eq!(state.registered, provider_registered());
+        let (build, _ubr) = windows_build_and_ubr();
+        assert_eq!(
+            build > 0,
+            cfg!(target_os = "windows"),
+            "a build number exactly where there is a Windows"
+        );
+    }
 }
