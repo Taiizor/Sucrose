@@ -27,6 +27,9 @@ pub const MAX_FILES: usize = 2_000;
 /// The most folder levels below the theme folder.
 pub const MAX_DEPTH: usize = 8;
 
+/// The most distinct folders (and so folder listing requests) one theme may have, apart from its top folder.
+pub const MAX_FOLDERS: usize = 200;
+
 /// The most bytes one file of a theme may have.
 pub const MAX_FILE_BYTES: u64 = 2 << 30;
 
@@ -257,12 +260,32 @@ fn list_folder(
 
 /// Lists the whole theme, folders included, and checks every entry; nothing is written.
 fn plan(client: &Client, base: &str, source: &str, key: &str) -> Result<Vec<Planned>, InstallError> {
+    plan_with(
+        &mut |sub| list_folder(client, base, source, key, sub),
+        base,
+        source,
+        key,
+    )
+}
+
+/// The walk of [`plan`] over any lister (the listing of the folder `sub` below the theme folder, empty for the top).
+/// The store answer is untrusted, so the walk is bounded in requests as well as in files and bytes: a folder is listed
+/// once (a name that comes again, in any letter case, is skipped, which also ends a folder that names itself) and at most
+/// [`MAX_FOLDERS`] folders are accepted.
+fn plan_with(
+    list: &mut dyn FnMut(&str) -> Result<Vec<ListingEntry>, InstallError>,
+    base: &str,
+    source: &str,
+    key: &str,
+) -> Result<Vec<Planned>, InstallError> {
     let mut files: Vec<Planned> = Vec::new();
     let mut total = 0_u64;
+    // Folders already queued, by lower-case path: a Windows folder name is not case sensitive.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Folders still to list, each with its path below the theme folder and its depth.
     let mut pending: Vec<(String, usize)> = vec![(String::new(), 0)];
     while let Some((sub, depth)) = pending.pop() {
-        for entry in list_folder(client, base, source, key, &sub)? {
+        for entry in list(&sub)? {
             check_entry(&entry, base, source, key)?;
             let Some(relative) = relative_path(&entry, source, key).map(str::to_owned) else {
                 continue;
@@ -280,6 +303,12 @@ fn plan(client: &Client, base: &str, source: &str, key: &str) -> Result<Vec<Plan
                 EntryKind::Dir => {
                     if depth + 1 > MAX_DEPTH {
                         return Err(InstallError::Refused("the theme has too many folder levels".to_owned()));
+                    }
+                    if !seen.insert(relative.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    if seen.len() > MAX_FOLDERS {
+                        return Err(InstallError::Refused("the theme has too many folders".to_owned()));
                     }
                     pending.push((relative, depth + 1));
                 }
@@ -447,6 +476,63 @@ mod tests {
             ..file("sub", "Store/src/Nature/Key 1/sub", "")
         };
         assert!(check(&folder).is_ok());
+    }
+
+    fn folder(path: &str) -> ListingEntry {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        ListingEntry {
+            kind: EntryKind::Dir,
+            download_url: String::new(),
+            ..file(name, &format!("Store/src/Nature/Key 1/{path}"), "")
+        }
+    }
+
+    fn walk(
+        list: &mut dyn FnMut(&str) -> Result<Vec<ListingEntry>, InstallError>,
+    ) -> Result<Vec<Planned>, InstallError> {
+        plan_with(list, BASE, "src/Nature", "Key 1")
+    }
+
+    #[test]
+    fn store_install_a_folder_that_names_itself_or_twice_is_listed_once() {
+        let mut requests = Vec::new();
+        let result = walk(&mut |sub| {
+            requests.push(sub.to_owned());
+            Ok(match sub {
+                "" => vec![good(), folder("sub"), folder("sub"), folder("SUB")],
+                // A listing that names its own folder.
+                _ => vec![folder("sub")],
+            })
+        });
+        assert_eq!(result.expect("the walk ends").len(), 1);
+        assert_eq!(requests, vec![String::new(), "sub".to_owned()]);
+    }
+
+    #[test]
+    fn store_install_a_listing_with_too_many_folders_is_refused() {
+        let mut requests = 0_usize;
+        let result = walk(&mut |sub| {
+            requests += 1;
+            Ok(if sub.is_empty() {
+                (0..=MAX_FOLDERS).map(|n| folder(&format!("d{n}"))).collect()
+            } else {
+                Vec::new()
+            })
+        });
+        assert!(matches!(result, Err(InstallError::Refused(_))));
+        // Refused while reading the top listing: no folder was requested.
+        assert_eq!(requests, 1);
+        // Exactly MAX_FOLDERS folders are fine.
+        let result = walk(&mut |sub| {
+            Ok(if sub.is_empty() {
+                let mut all: Vec<ListingEntry> = (0..MAX_FOLDERS).map(|n| folder(&format!("d{n}"))).collect();
+                all.push(good());
+                all
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(result.expect("within the cap").len(), 1);
     }
 
     #[test]
