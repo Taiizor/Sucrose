@@ -379,6 +379,11 @@ fn finish(slot: &mut Option<Ui>) {
 fn ui_tick(slot: &mut Option<Ui>, stop: bool) {
     let now = elapsed_ms();
     if slot.is_none() {
+        if UI_DONE.load(Ordering::SeqCst) {
+            // The session already ended on this thread (a late Housekeeping or frame message): never start another, it
+            // would build a driver, write a strike and make a bitmap on a XAML tree that is going away (T-05-307).
+            return;
+        }
         let Some(start) = START.get() else {
             UI_DONE.store(true, Ordering::SeqCst);
             return;
@@ -1116,6 +1121,18 @@ mod tests {
             "the sent-message hook"
         );
         assert!(item_text(code, "fn finish(").contains("std::mem::forget"));
+        // A tick that comes after the end of the session must not start a new one: the start path reads UI_DONE before it
+        // makes the driver and the bitmap.
+        let tick = item_text(code, "fn ui_tick(");
+        let done = tick.find("UI_DONE.load(").expect("ui_tick reads UI_DONE");
+        assert!(
+            done < tick.find("Driver::new(").expect("the start path"),
+            "ui_tick makes a driver before it reads UI_DONE"
+        );
+        assert!(
+            done < tick.find("XamlStage::new(").expect("the start path"),
+            "ui_tick makes a bitmap before it reads UI_DONE"
+        );
         // The process never gives up the DLL while the hook procedure's code is needed: that is the provider's S_FALSE.
         assert!(include_str!("provider.rs").contains("catch_unwind(|| S_FALSE)"));
     }
