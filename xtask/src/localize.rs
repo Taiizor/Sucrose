@@ -1684,92 +1684,11 @@ mod tests {
         }
     }
 
-    /// The English keys (or key prefixes) that wait for their 24 translations: 05-117 adds the Rust-only keys of the Lock Screen dialog
-    /// and 05-119 and 05-120 translate them (05-120 removes this list again). Until then a Rust-only language file of the Portal
-    /// or of the setup that lacks one of these keys is expected (the app shows the English text), and `--check` still reports it.
-    const AWAITING_TRANSLATION: &[&str] = &[
-        // 05-117: the 14 new keys of the Lock Screen dialog and the replaced Save; the other `Portal.ThemeLockScreen.*` keys are legacy
-        // keys and come translated.
-        "Portal.ThemeLockScreen.Save",
-        "Portal.ThemeLockScreen.Permission",
-        "Portal.ThemeLockScreen.TurnOff",
-        "Portal.ThemeLockScreen.Waiting",
-        "Portal.ThemeLockScreen.Applying",
-        "Portal.ThemeLockScreen.Applied",
-        "Portal.ThemeLockScreen.Refused",
-        "Portal.ThemeLockScreen.Failed",
-        "Portal.ThemeLockScreen.MediaMissing",
-        "Portal.ThemeLockScreen.SyncManual",
-        "Portal.ThemeLockScreen.Unsupported",
-        "Portal.ThemeLockScreen.PictureTitle",
-        "Portal.ThemeLockScreen.PictureDesc",
-        "Portal.ThemeLockScreen.Checking",
-        "Portal.ThemeLockScreen.PreviousUnknown",
-    ];
-
-    /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
-    fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {
-        let Some((file, rest)) = problem.split_once(": ") else {
-            return false;
-        };
-        // Only the report of a missing key; any other message about the key (a placeholder, the English text) still fails.
-        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
-        else {
-            return false;
-        };
-        let Some(code) = ["sucrose.", "setup."]
-            .iter()
-            .find_map(|stem| file.strip_prefix(stem))
-            .and_then(|rest| rest.strip_suffix(".yml"))
-        else {
-            return false;
-        };
-        let two_letters = code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_lowercase());
-        two_letters && code != "en" && awaited.iter().any(|prefix| key.starts_with(prefix))
-    }
-
-    #[test]
-    fn an_awaited_translation_is_told_from_any_other_problem() {
-        let awaited = ["Portal.Example.New", "Setup.Example."];
-        let missing = "is missing (a Rust-only language file has every key of the English file)";
-        // A translation file of the Portal or of the setup lacking a listed key, whole or by prefix, is awaited.
-        for line in [
-            format!("sucrose.ar.yml: Portal.Example.New {missing}"),
-            format!("sucrose.zh.yml: Portal.Example.New {missing}"),
-            format!("setup.zh.yml: Setup.Example.Notice {missing}"),
-            format!("setup.de.yml: Portal.Example.New {missing}"),
-        ] {
-            assert!(is_awaiting_translation(&line, &awaited), "{line}");
-        }
-        // Another file, another key, another message, a language that is not one, or a line without a file part is not.
-        for line in [
-            format!("service.ar.yml: Portal.Example.New {missing}"),
-            format!("legacy.ar.yml: Portal.Example.New {missing}"),
-            format!("sucrose.en.yml: Portal.Example.New {missing}"),
-            format!("setup.en.yml: Setup.Example.Notice {missing}"),
-            format!("sucrose.ar.yml: Portal.LibraryPage.TryAgain {missing}"),
-            "sucrose.ar.yml: Portal.Example.New has an empty text".to_owned(),
-            "sucrose.ar.yml: Portal.Example.New is the English text".to_owned(),
-            "sucrose.ar.yml: Portal.Example.New lacks the placeholder {0}".to_owned(),
-            format!("sucrose.arx.yml: Portal.Example.New {missing}"),
-            format!("sucrose.a.yml: Portal.Example.New {missing}"),
-            format!("sucrose.ar.yaml: Portal.Example.New {missing}"),
-            format!("Portal.Example.New {missing}"),
-            format!("apps/sucrose-portal/translation-review.yml: Portal.Example.New {missing}"),
-        ] {
-            assert!(!is_awaiting_translation(&line, &awaited), "{line}");
-        }
-    }
-
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found: Vec<String> = problems(&root, target)
-                .unwrap()
-                .into_iter()
-                .filter(|problem| !is_awaiting_translation(problem, AWAITING_TRANSLATION))
-                .collect();
+            let found = problems(&root, target).unwrap();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }
