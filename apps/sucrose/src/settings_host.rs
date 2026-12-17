@@ -640,12 +640,17 @@ fn action_of(section: &mut Backgroundog, condition: RuleCondition) -> &mut Perfo
     }
 }
 
-/// The change as the log shows it: the variant and its value, never a path (D-08).
+/// The change as the log shows it: the variant and its value, never a path (D-08). A variant that holds free text (a path, an
+/// address, a hardware name, a command line switch) shows whether it is set, or how many entries it has, and never the text.
 pub fn describe(change: &SettingChange) -> String {
+    let set = |text: &str| if text.is_empty() { "none" } else { "set" };
     match change {
-        SettingChange::BackgroundImage(path) => {
-            format!("BackgroundImage({})", if path.is_empty() { "none" } else { "set" })
-        }
+        SettingChange::BackgroundImage(path) => format!("BackgroundImage({})", set(path)),
+        SettingChange::ScreenDevice(name) => format!("ScreenDevice({})", set(name)),
+        SettingChange::GraphicAdapter(name) => format!("GraphicAdapter({})", set(name)),
+        SettingChange::NetworkAdapter(name) => format!("NetworkAdapter({})", set(name)),
+        SettingChange::CefArguments(list) => format!("CefArguments({} switches)", list.len()),
+        SettingChange::WebArguments(list) => format!("WebArguments({} switches)", list.len()),
         other => format!("{other:?}"),
     }
 }
@@ -820,6 +825,52 @@ mod tests {
     /// An absolute path with `file_name` that exists on no machine, in the form of this OS.
     fn absolute(file_name: &str) -> String {
         std::env::temp_dir().join(file_name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn describe_never_shows_free_text_of_a_change() {
+        use sucrose_ipc::portal::SwitchView;
+        let secret = "user:password@proxy.example";
+        let switches = vec![
+            SwitchView {
+                name: "proxy-server".to_owned(),
+                value: Some(secret.to_owned()),
+            },
+            SwitchView {
+                name: "user-data-dir".to_owned(),
+                value: Some("C:/Users/someone/profile".to_owned()),
+            },
+        ];
+        let changes = [
+            SettingChange::CefArguments(switches.clone()),
+            SettingChange::WebArguments(switches),
+            SettingChange::GraphicAdapter("Vendor Adapter 9000".to_owned()),
+            SettingChange::NetworkAdapter("Vendor Ethernet 9000".to_owned()),
+            SettingChange::ScreenDevice("\\\\.\\DISPLAY7".to_owned()),
+            SettingChange::BackgroundImage(absolute("secret-picture.png")),
+        ];
+        for change in &changes {
+            let text = describe(change);
+            for hidden in [
+                "proxy",
+                "password",
+                "someone",
+                "Vendor",
+                "9000",
+                "DISPLAY7",
+                "secret-picture",
+            ] {
+                assert!(!text.contains(hidden), "{text} shows {hidden}");
+            }
+        }
+        assert_eq!(describe(&changes[0]), "CefArguments(2 switches)");
+        assert_eq!(describe(&changes[1]), "WebArguments(2 switches)");
+        assert_eq!(describe(&changes[2]), "GraphicAdapter(set)");
+        assert_eq!(
+            describe(&SettingChange::NetworkAdapter(String::new())),
+            "NetworkAdapter(none)"
+        );
+        assert_eq!(describe(&SettingChange::WallpaperVolume(40)), "WallpaperVolume(40)");
     }
 
     #[test]
