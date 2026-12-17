@@ -1,5 +1,7 @@
 //! The Windows Sandbox trials as generated files (SVC-03, SVC-04, TRAY-04, D-08): `cargo xtask sandbox --trial round-e --packages <dir>`,
-//! and the early lock screen trial of Round F (05-113): `cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>`.
+//! the early lock screen trial of Round F (05-113): `cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>`, and the
+//! final one (05-121): `cargo xtask sandbox --trial round-f --packages <dir> --library <dir>` (the installed package, the Portal's own
+//! dialog, eight lock steps and the records).
 //!
 //! The task writes `target/sandbox/round-e/` and opens nothing: `round-e.wsb` (the Sandbox configuration, with the absolute Windows
 //! paths of this machine, so it is never committed), `payload/` (mapped read-only as `C:\Trial`: the C# package of the live release,
@@ -27,13 +29,17 @@ use sucrose_update::{
 use crate::{fetch_engines, package, pe_imports, serve_update, target_dir, update_keys};
 
 const USAGE: &str = "usage: cargo xtask sandbox --trial round-e --packages <dir> [--arch x64] [--rebuild]
-       cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>";
+       cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>
+       cargo xtask sandbox --trial round-f --packages <dir> --library <dir>";
 
 /// The trial of Round E (the installer, the uninstaller, the update).
 const TRIAL_NAME: &str = "round-e";
 
 /// The early lock screen trial of Round F (05-113): the production DLL and helper in a Sandbox, six steps.
 const EARLY_TRIAL_NAME: &str = "round-f-early";
+
+/// The final lock screen trial of Round F (05-121): the installed package and the whole flow of 05-122, steps F1..F8.
+const FINAL_TRIAL_NAME: &str = "round-f";
 
 /// The release of the C# app the trials start from (the live x64 asset of this release).
 const CLASSIC_RELEASE: &str = "26.11.22.0";
@@ -719,6 +725,8 @@ enum Trial {
     RoundE,
     /// [`EARLY_TRIAL_NAME`].
     RoundFEarly,
+    /// [`FINAL_TRIAL_NAME`].
+    RoundF,
 }
 
 #[derive(Debug)]
@@ -731,6 +739,8 @@ struct Options {
     app: PathBuf,
     /// The folder with the three media of the early trial (empty for Round E).
     media: PathBuf,
+    /// The scratch data folder of the final trial (`Setting/` and `Library/`; empty for the others).
+    library: PathBuf,
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -738,6 +748,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut packages: Option<PathBuf> = None;
     let mut app: Option<PathBuf> = None;
     let mut media: Option<PathBuf> = None;
+    let mut library: Option<PathBuf> = None;
     let mut rebuild = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -747,6 +758,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--packages" => packages = Some(PathBuf::from(value("--packages")?)),
             "--app" => app = Some(PathBuf::from(value("--app")?)),
             "--media" => media = Some(PathBuf::from(value("--media")?)),
+            "--library" => library = Some(PathBuf::from(value("--library")?)),
             "--arch" => {
                 if value("--arch")? != "x64" {
                     return Err("the trial runs on the x64 Sandbox: --arch x64 is the only value".to_owned());
@@ -758,9 +770,9 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     }
     match trial.as_deref() {
         Some(TRIAL_NAME) => {
-            if app.is_some() || media.is_some() {
+            if app.is_some() || media.is_some() || library.is_some() {
                 return Err(format!(
-                    "--app and --media belong to --trial {EARLY_TRIAL_NAME}\n{USAGE}"
+                    "--app and --media belong to --trial {EARLY_TRIAL_NAME}, --library to --trial {FINAL_TRIAL_NAME}\n{USAGE}"
                 ));
             }
             let packages = packages.ok_or_else(|| format!("--packages <dir> is required\n{USAGE}"))?;
@@ -770,12 +782,13 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 rebuild,
                 app: PathBuf::new(),
                 media: PathBuf::new(),
+                library: PathBuf::new(),
             })
         }
         Some(EARLY_TRIAL_NAME) => {
-            if packages.is_some() || rebuild {
+            if packages.is_some() || rebuild || library.is_some() {
                 return Err(format!(
-                    "--packages and --rebuild belong to --trial {TRIAL_NAME}\n{USAGE}"
+                    "--packages and --rebuild belong to --trial {TRIAL_NAME}, --library to --trial {FINAL_TRIAL_NAME}\n{USAGE}"
                 ));
             }
             let app = app.ok_or_else(|| format!("--app <dir> is required\n{USAGE}"))?;
@@ -786,10 +799,28 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                 rebuild,
                 app,
                 media,
+                library: PathBuf::new(),
+            })
+        }
+        Some(FINAL_TRIAL_NAME) => {
+            if app.is_some() || media.is_some() || rebuild {
+                return Err(format!(
+                    "--app and --media belong to --trial {EARLY_TRIAL_NAME}, --rebuild to --trial {TRIAL_NAME}\n{USAGE}"
+                ));
+            }
+            let packages = packages.ok_or_else(|| format!("--packages <dir> is required\n{USAGE}"))?;
+            let library = library.ok_or_else(|| format!("--library <dir> is required\n{USAGE}"))?;
+            Ok(Options {
+                trial: Trial::RoundF,
+                packages,
+                rebuild,
+                app: PathBuf::new(),
+                media: PathBuf::new(),
+                library,
             })
         }
         _ => Err(format!(
-            "--trial {TRIAL_NAME} or --trial {EARLY_TRIAL_NAME} is required\n{USAGE}"
+            "--trial {TRIAL_NAME}, --trial {EARLY_TRIAL_NAME} or --trial {FINAL_TRIAL_NAME} is required\n{USAGE}"
         )),
     }
 }
@@ -892,7 +923,8 @@ fn generate(options: &Options) -> Result<(), String> {
 }
 
 /// `cargo xtask sandbox --trial round-e --packages <dir> [--arch x64] [--rebuild]` or
-/// `cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>`.
+/// `cargo xtask sandbox --trial round-f-early --app <dir> --media <dir>` or
+/// `cargo xtask sandbox --trial round-f --packages <dir> --library <dir>`.
 pub fn run(args: &[String]) -> ExitCode {
     let options = match parse_args(args) {
         Ok(options) => options,
@@ -912,6 +944,16 @@ pub fn run(args: &[String]) -> ExitCode {
             &options.media,
             &target_dir().join("sandbox").join(EARLY_TRIAL_NAME),
         ),
+        Trial::RoundF => std::env::current_exe()
+            .map_err(|error| format!("cannot find xtask itself: {error}"))
+            .and_then(|xtask| {
+                generate_final(
+                    &options.packages,
+                    &options.library,
+                    &xtask,
+                    &target_dir().join("sandbox").join(FINAL_TRIAL_NAME),
+                )
+            }),
     };
     match written {
         Ok(()) => ExitCode::SUCCESS,
@@ -957,12 +999,13 @@ const EARLY_APP_FILES: [(&str, &str); 3] = [
 const EARLY_MEDIA: [&str; 3] = ["h264.mp4", "tone.avi", "anim.gif"];
 
 /// The sampler of the whole trial: every process named LogonUI or sucrose* every 500 ms into `C:\Out\sampler.csv`, until step 6
-/// writes `C:\Out\sampler.stop`. The CPU time is read apart, so a process whose times are not readable still gets its memory row.
+/// writes `C:\Out\sampler.stop`. The CPU time is read apart, so a process whose times are not readable still gets its memory row, and
+/// it is written with the invariant culture (the Turkish Sandbox would write a decimal comma and split the CSV row, 05-114).
 const TRIAL_SAMPLER: &str = concat!(
     r"$o='C:\Out\sampler.csv'; Set-Content $o 'time,pid,name,working_set,private_bytes,cpu_seconds'; ",
     r"while(-not (Test-Path 'C:\Out\sampler.stop')){ $t=Get-Date -Format o; ",
     r"foreach($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'LogonUI' -or $_.Name -like 'sucrose*' })){ ",
-    r"$c=''; try { $c=[math]::Round($p.TotalProcessorTime.TotalSeconds,3) } catch { }; ",
+    r"$c=''; try { $c=[math]::Round($p.TotalProcessorTime.TotalSeconds,3).ToString([Globalization.CultureInfo]::InvariantCulture) } catch { }; ",
     r"Add-Content $o ('{0},{1},{2},{3},{4},{5}' -f $t,$p.Id,$p.Name,$p.WorkingSet64,$p.PrivateMemorySize64,$c) }; ",
     r"Start-Sleep -Milliseconds 500 }"
 );
@@ -979,9 +1022,14 @@ fn trial_sampler_stop(s: &mut Script) {
     wait(s, 3);
 }
 
-/// The first lines of a step of the early trial. The paths are written out (`C:\Out\<n>`), not through a variable, so that the
-/// tests can read each one.
+/// The first lines of a step of the early trial.
 fn early_header(n: u32, title: &str) -> Script {
+    step_header(EARLY_TRIAL_NAME, n, title)
+}
+
+/// The first lines of a step of a Round F trial. The paths are written out (`C:\Out\<n>`), not through a variable, so that the
+/// tests can read each one.
+fn step_header(trial: &str, n: u32, title: &str) -> Script {
     let mut s = Script::default();
     s.line("@echo off");
     s.line("setlocal");
@@ -989,7 +1037,7 @@ fn early_header(n: u32, title: &str) -> Script {
     s.line("set STATE=done");
     s.line("set RC=0");
     s.line(format!(
-        "rem Step {n}: {title}. Generated by cargo xtask sandbox --trial round-f-early; meant for Windows Sandbox only."
+        "rem Step {n}: {title}. Generated by cargo xtask sandbox --trial {trial}; meant for Windows Sandbox only."
     ));
     s.line(format!(r#"if not exist "C:\Out\{n}" mkdir "C:\Out\{n}""#));
     s.line(format!("echo Step {n}: {title}"));
@@ -1006,12 +1054,9 @@ fn early_finish(s: &mut Script, n: u32) {
     s.line("pause");
 }
 
-/// Step 1: the hashes of the payload, the password, the status before anything is installed and the sampler.
-fn early_prep() -> Script {
-    let mut s = early_header(
-        1,
-        "check the files, set the password, record the state before and start the sampler",
-    );
+/// The first part of step 1 of both Round F trials: the hash check of the payload, then the password of the Sandbox user (`net user`,
+/// once through a UAC prompt of the Sandbox when the plain call fails). It jumps to the labels of [`prep_labels`].
+fn prep_check_and_password(s: &mut Script) {
     s.line(ps(concat!(
         r"$bad=0; Set-Content 'C:\Out\1\hash-check.txt' ''; foreach($l in Get-Content 'C:\Trial\SHA256SUMS.txt'){ if(-not $l){ continue }; ",
         r"$p=$l -split ' \*',2; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path 'C:\Trial' $p[1])).Hash.ToLower(); ",
@@ -1038,16 +1083,10 @@ fn early_prep() -> Script {
     ));
     s.line("echo You need it to unlock the Sandbox in the next steps. Keep this window until you have read it.");
     s.line("echo.");
-    s.line(format!(
-        r#""{EARLY_XTASK}" lockscreen status > "C:\Out\1\status-before.txt" 2>&1"#
-    ));
-    // The development client must start here, or no lock step could apply anything: stop before any lock step can run.
-    s.line(r#"set RC=%ERRORLEVEL%"#);
-    s.line(r#">"C:\Out\1\status-exit.txt" echo %RC%"#);
-    s.line(r#"if not "%RC%"=="0" goto :xtaskfailed"#);
-    trial_sampler_start(&mut s);
-    wait(&mut s, 2);
-    s.line("goto :finish");
+}
+
+/// The labels that [`prep_check_and_password`] jumps to: the hash mismatch, the prompt and the refused prompt.
+fn prep_labels(s: &mut Script) {
     s.line(":badhash");
     s.line(
         "echo The files in C:\\Trial do not match SHA256SUMS.txt: nothing was changed. See C:\\Out\\1\\hash-check.txt.",
@@ -1067,6 +1106,26 @@ fn early_prep() -> Script {
     s.line("echo The password could not be set (exit code %RC%, see C:\\Out\\1\\net-user.txt). Close this window and run this step again, and choose Yes when Windows asks for permission.");
     s.line("pause");
     s.line("exit /b 1");
+}
+
+/// Step 1: the hashes of the payload, the password, the status before anything is installed and the sampler.
+fn early_prep() -> Script {
+    let mut s = early_header(
+        1,
+        "check the files, set the password, record the state before and start the sampler",
+    );
+    prep_check_and_password(&mut s);
+    s.line(format!(
+        r#""{EARLY_XTASK}" lockscreen status > "C:\Out\1\status-before.txt" 2>&1"#
+    ));
+    // The development client must start here, or no lock step could apply anything: stop before any lock step can run.
+    s.line(r#"set RC=%ERRORLEVEL%"#);
+    s.line(r#">"C:\Out\1\status-exit.txt" echo %RC%"#);
+    s.line(r#"if not "%RC%"=="0" goto :xtaskfailed"#);
+    trial_sampler_start(&mut s);
+    wait(&mut s, 2);
+    s.line("goto :finish");
+    prep_labels(&mut s);
     s.line(":xtaskfailed");
     s.line("echo The development client (C:\\Trial\\tools\\xtask.exe) did not run: exit code %RC%, see C:\\Out\\1\\status-before.txt. No lock step can work; nothing was locked.");
     s.line("pause");
@@ -1087,6 +1146,27 @@ enum LockVerb {
     },
     /// `lockscreen remove`.
     Remove,
+}
+
+/// After the lock: the wait for LogonUI to start (30 s), the jump to `:records` when it did not, and the wait for it to end (15 min).
+fn lock_waits(s: &mut Script, n: u32) {
+    // LogonUI has to start within 30 s.
+    s.line(ps(&format!(
+        "$w=0; while($w -lt 60 -and -not (Get-Process -Name LogonUI -ErrorAction SilentlyContinue)){{ Start-Sleep -Milliseconds 500; $w++ }}; \
+         Set-Content 'C:\\Out\\{n}\\logonui-start-seconds.txt' ($w/2); if($w -ge 60){{ exit 1 }} else {{ exit 0 }}"
+    )));
+    s.line(format!(
+        r#"if errorlevel 1 >"C:\Out\{n}\lock-failed.txt" echo LogonUI did not start within 30 seconds"#
+    ));
+    s.line(format!(r#"if exist "C:\Out\{n}\lock-failed.txt" goto :records"#));
+    // ... and has to end within 15 minutes after the unlock.
+    s.line(ps(&format!(
+        "$w=0; while($w -lt 1800 -and (Get-Process -Name LogonUI -ErrorAction SilentlyContinue)){{ Start-Sleep -Milliseconds 500; $w++ }}; \
+         Set-Content 'C:\\Out\\{n}\\logonui-end-seconds.txt' ($w/2); if($w -ge 1800){{ exit 1 }} else {{ exit 0 }}"
+    )));
+    s.line(format!(
+        r#"if errorlevel 1 >"C:\Out\{n}\unlock-failed.txt" echo LogonUI was still running 15 minutes after the lock"#
+    ));
 }
 
 /// Steps 2..5: the verb, the byte length of the log, the lock, the wait for LogonUI to start and to end, then the records.
@@ -1137,46 +1217,13 @@ fn early_lock(n: u32, title: &str, verb: &LockVerb) -> Script {
     s.line(format!("echo     {EARLY_PASSWORD}"));
     s.line("ping -n 6 127.0.0.1 >nul");
     s.line(LOCK_LINE);
-    // LogonUI has to start within 30 s.
-    s.line(ps(&format!(
-        "$w=0; while($w -lt 60 -and -not (Get-Process -Name LogonUI -ErrorAction SilentlyContinue)){{ Start-Sleep -Milliseconds 500; $w++ }}; \
-         Set-Content 'C:\\Out\\{n}\\logonui-start-seconds.txt' ($w/2); if($w -ge 60){{ exit 1 }} else {{ exit 0 }}"
-    )));
-    s.line(format!(
-        r#"if errorlevel 1 >"C:\Out\{n}\lock-failed.txt" echo LogonUI did not start within 30 seconds"#
-    ));
-    s.line(format!(r#"if exist "C:\Out\{n}\lock-failed.txt" goto :records"#));
-    // ... and has to end within 15 minutes after the unlock.
-    s.line(ps(&format!(
-        "$w=0; while($w -lt 1800 -and (Get-Process -Name LogonUI -ErrorAction SilentlyContinue)){{ Start-Sleep -Milliseconds 500; $w++ }}; \
-         Set-Content 'C:\\Out\\{n}\\logonui-end-seconds.txt' ($w/2); if($w -ge 1800){{ exit 1 }} else {{ exit 0 }}"
-    )));
-    s.line(format!(
-        r#"if errorlevel 1 >"C:\Out\{n}\unlock-failed.txt" echo LogonUI was still running 15 minutes after the lock"#
-    ));
+    lock_waits(&mut s, n);
     // Each lock's records go into its own folder before anything else changes.
     s.line(":records");
     s.line(format!(
         r#"if not exist "{EARLY_FOLDER}" >"C:\Out\{n}\folder-absent.txt" echo no install folder"#
     ));
-    // Whether the two provider keys are still there after this lock (05-114 C-d reads these for the Off step).
-    for (key, marker) in [
-        (
-            format!(r"HKLM\SOFTWARE\Classes\CLSID\{EARLY_CLSID}"),
-            "provider-class-present.txt",
-        ),
-        (
-            format!(
-                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EARLY_CLSID}"
-            ),
-            "provider-list-present.txt",
-        ),
-    ] {
-        s.line(format!(
-            r#"reg query "{key}" /reg:64 >nul 2>&1 && >"C:\Out\{n}\{marker}" echo present"#
-        ));
-    }
-    s.line(format!(r#">"C:\Out\{n}\provider-checked.txt" echo checked"#));
+    provider_markers(&mut s, n);
     for file in [r"Logs\LockScreen.log", "Status.json", "Config.json"] {
         s.line(format!(
             r#"if exist "{EARLY_FOLDER}\{file}" copy /y "{EARLY_FOLDER}\{file}" "C:\Out\{n}\" >nul"#
@@ -1198,6 +1245,40 @@ fn early_lock(n: u32, title: &str, verb: &LockVerb) -> Script {
     s
 }
 
+/// The two provider key markers of a lock step and the proof that it looked, written after its lock (05-114 C-d reads them for the Off step).
+fn provider_markers(s: &mut Script, n: u32) {
+    // Whether the two provider keys are still there after this lock (05-114 C-d reads these for the Off step).
+    for (key, marker) in [
+        (
+            format!(r"HKLM\SOFTWARE\Classes\CLSID\{EARLY_CLSID}"),
+            "provider-class-present.txt",
+        ),
+        (
+            format!(
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EARLY_CLSID}"
+            ),
+            "provider-list-present.txt",
+        ),
+    ] {
+        s.line(format!(
+            r#"reg query "{key}" /reg:64 >nul 2>&1 && >"C:\Out\{n}\{marker}" echo present"#
+        ));
+    }
+    s.line(format!(r#">"C:\Out\{n}\provider-checked.txt" echo checked"#));
+}
+
+/// The Application event log lines of LogonUI and the lock screen DLL and the WER folders that name them, into `C:\Out\<n>\`.
+fn events_and_wer(s: &mut Script, n: u32) {
+    let n = n.to_string();
+    s.line(ps(&"Get-WinEvent -FilterHashtable @{LogName='Application'} -ErrorAction SilentlyContinue | \
+         Where-Object { $_.ProviderName -like '*LogonUI*' -or $_.Message -match 'LogonUI|sucrose_lockscreen' } | \
+         Format-List TimeCreated,ProviderName,Id,LevelDisplayName,Message | Out-String | Set-Content 'C:\\Out\\@N@\\application-events.txt'".replace("@N@", &n)));
+    s.line(ps(&"$o='C:\\Out\\@N@\\wer-folders.txt'; Set-Content $o ''; \
+         foreach($d in @((Join-Path $env:ProgramData 'Microsoft\\Windows\\WER'),(Join-Path $env:LOCALAPPDATA 'Microsoft\\Windows\\WER'))){ \
+         if(Test-Path $d){ Get-ChildItem -Path $d -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'LogonUI|sucrose' } | \
+         Select-Object -ExpandProperty FullName | Add-Content $o } }".replace("@N@", &n)));
+}
+
 /// Step 6: the final record of everything the lock screen left behind, then the sampler is stopped.
 fn early_record() -> Script {
     let mut s = early_header(6, "the final record");
@@ -1212,17 +1293,7 @@ fn early_record() -> Script {
     s.line(format!(
         r#""{EARLY_XTASK}" lockscreen status > "C:\Out\6\status-after.txt" 2>&1"#
     ));
-    s.line(ps(
-        "Get-WinEvent -FilterHashtable @{LogName='Application'} -ErrorAction SilentlyContinue | \
-         Where-Object { $_.ProviderName -like '*LogonUI*' -or $_.Message -match 'LogonUI|sucrose_lockscreen' } | \
-         Format-List TimeCreated,ProviderName,Id,LevelDisplayName,Message | Out-String | Set-Content 'C:\\Out\\6\\application-events.txt'",
-    ));
-    s.line(ps(
-        "$o='C:\\Out\\6\\wer-folders.txt'; Set-Content $o ''; \
-         foreach($d in @((Join-Path $env:ProgramData 'Microsoft\\Windows\\WER'),(Join-Path $env:LOCALAPPDATA 'Microsoft\\Windows\\WER'))){ \
-         if(Test-Path $d){ Get-ChildItem -Path $d -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'LogonUI|sucrose' } | \
-         Select-Object -ExpandProperty FullName | Add-Content $o } }",
-    ));
+    events_and_wer(&mut s, 6);
     trial_sampler_stop(&mut s);
     early_finish(&mut s, 6);
     s
@@ -1275,9 +1346,16 @@ fn early_steps() -> Vec<(String, String)> {
 
 /// The `.wsb` of the early trial: networking off, the payload read-only as `C:\Trial`, `out` writable as `C:\Out`.
 fn early_wsb(payload: &str, out: &str) -> String {
+    trial_wsb(false, payload, out)
+}
+
+/// The `.wsb` of a Round F trial; `networking` is on only where a step has to download (the setup of the final trial fetches the
+/// Visual C++ runtime, which the Sandbox does not have). The payload is read-only as `C:\Trial`, `out` writable as `C:\Out`.
+fn trial_wsb(networking: bool, payload: &str, out: &str) -> String {
+    let networking = if networking { "Enable" } else { "Disable" };
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
-        "<Configuration>\n  <VGpu>Default</VGpu>\n  <Networking>Disable</Networking>\n  <MappedFolders>\n    <MappedFolder>\n      \
+        "<Configuration>\n  <VGpu>Default</VGpu>\n  <Networking>{networking}</Networking>\n  <MappedFolders>\n    <MappedFolder>\n      \
          <HostFolder>{}</HostFolder>\n      <SandboxFolder>{SANDBOX_PAYLOAD}</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>\n    \
          <MappedFolder>\n      <HostFolder>{}</HostFolder>\n      <SandboxFolder>{SANDBOX_OUT}</SandboxFolder>\n      <ReadOnly>false</ReadOnly>\n    </MappedFolder>\n  \
          </MappedFolders>\n</Configuration>\n",
@@ -1378,6 +1456,454 @@ fn generate_early(app: &Path, media: &Path, root: &Path) -> Result<(), String> {
     };
     let file = root.join(format!("{EARLY_TRIAL_NAME}.wsb"));
     fs::write(&file, early_wsb(&host(&payload)?, &host(&out)?))
+        .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+    println!("wrote {}", file.display());
+    println!(
+        "nothing was started: open the .wsb yourself, then double-click the step files in C:\\Trial\\steps one after the other"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The final lock screen trial of Round F (05-121): the installed package, the Portal's own dialog, the lock steps and the records.
+
+/// The Status.json of the lock screen in the Sandbox; the still-image step writes it (one permission prompt).
+const FINAL_STATUS: &str = r"C:\Program Files\Sucrose\LockScreen\Status.json";
+
+/// The themes the scratch library has to hold (the H.264 clip, the tone video and the animated GIF).
+const FINAL_THEMES: [&str; 3] = ["video-file", "tone-video", "gif-anim"];
+
+/// What the elevated PowerShell of the still-image step runs: the status of 05-109 for the build and revision of this Sandbox, with the
+/// elements not found (the only way to make the still-image path run on a build where they exist; the Sandbox only). The text sits in
+/// single quotes inside the single-quoted argument of the outer line, so each quote is doubled.
+const FINAL_STILL_WRITE: &str = "try { $k=Get-ItemProperty ''HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion''; \
+    $j=[pscustomobject]@{build=[int]$k.CurrentBuildNumber;ubr=[int]$k.UBR;elements=''not_found'';decoder=$null;end=$null} | ConvertTo-Json -Compress; \
+    [IO.File]::WriteAllText(''C:\\Program Files\\Sucrose\\LockScreen\\Status.json'',$j,(New-Object Text.UTF8Encoding $false)); exit 0 } catch { exit 1 }";
+
+/// The two keys of the credential provider.
+fn provider_keys() -> [String; 2] {
+    [
+        format!(r"HKLM\SOFTWARE\Classes\CLSID\{EARLY_CLSID}"),
+        format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{EARLY_CLSID}"),
+    ]
+}
+
+/// The first lines of a step of the final trial and its start time (ISO 8601 with the offset, as the sampler writes its times) in
+/// `C:\Out\<n>\<prefix>started.txt`.
+fn final_header(n: u32, title: &str, prefix: &str) -> Script {
+    let mut s = step_header(FINAL_TRIAL_NAME, n, title);
+    final_stamp(&mut s, n, &format!("{prefix}started.txt"));
+    s
+}
+
+/// Writes the current time in ISO 8601 to `C:\Out\<n>\<file>`.
+fn final_stamp(s: &mut Script, n: u32, file: &str) {
+    s.line(ps(&format!("Get-Date -Format o | Set-Content 'C:\\Out\\{n}\\{file}'")));
+}
+
+/// The last lines of a step: the end time, then `marker` (the last thing written: it says `done` or `failed` and the exit code), then
+/// the message and the pause.
+fn final_finish(s: &mut Script, n: u32, prefix: &str, marker: &str) {
+    final_stamp(s, n, &format!("{prefix}ended.txt"));
+    s.line(
+        r#"(echo %STATE%& echo exit code %RC%& echo %DATE% %TIME%)"#.to_owned()
+            + &format!(r#" > "C:\Out\{n}\{marker}""#),
+    );
+    s.line(format!("echo Step {n} is finished. You can close this window."));
+    s.line("pause");
+}
+
+/// A step that needs step 1: it stops, locking nothing and writing nothing, unless step 1 ended with `done` (a failed step 1 wrote
+/// `failed`). Judged by the exit code of `findstr`, never by words.
+fn need_prep(s: &mut Script) {
+    s.line(r#"findstr /x /c:"done" "C:\Out\1\done.txt" >nul 2>&1"#);
+    s.line("set RC=%ERRORLEVEL%");
+    s.line(r#"if not "%RC%"=="0" goto :needprep"#);
+}
+
+/// The label `need_prep` jumps to.
+fn need_prep_label(s: &mut Script) {
+    s.line(":needprep");
+    s.line("echo Run step 1 first and wait until it says it is finished: it installs Sucrose and sets the password you need to unlock this Sandbox. Nothing was started.");
+    s.line("pause");
+    s.line("exit /b 1");
+}
+
+/// Copies the service's log files of the Sandbox user into the Log folder of the step's own out folder.
+fn service_log_copy(s: &mut Script, n: u32) {
+    s.line(format!(r#"mkdir "C:\Out\{n}\Log" 2>nul"#));
+    s.line(format!(
+        r#"if exist "%APPDATA%\Sucrose\Log\*.log" copy /y "%APPDATA%\Sucrose\Log\*.log" "C:\Out\{n}\Log\" >nul 2>&1"#
+    ));
+}
+
+/// What the Apply before a step left, read before anything else happens: the provider keys, the folder, `Config.json` and
+/// `Status.json` (copied under other names, so the copies after the lock stay apart), the service log and a marker that it looked.
+fn apply_records(s: &mut Script, n: u32) {
+    for (key, marker) in provider_keys()
+        .into_iter()
+        .zip(["apply-provider-class-present.txt", "apply-provider-list-present.txt"])
+    {
+        s.line(format!(
+            r#"reg query "{key}" /reg:64 >nul 2>&1 && >"C:\Out\{n}\{marker}" echo present"#
+        ));
+    }
+    s.line(format!(
+        r#"if exist "{EARLY_FOLDER}" >"C:\Out\{n}\apply-folder-present.txt" echo present"#
+    ));
+    for (file, copy) in [
+        ("Config.json", "Config-before.json"),
+        ("Status.json", "Status-before.json"),
+    ] {
+        s.line(format!(
+            r#"if exist "{EARLY_FOLDER}\{file}" copy /y "{EARLY_FOLDER}\{file}" "C:\Out\{n}\{copy}" >nul"#
+        ));
+    }
+    service_log_copy(s, n);
+    s.line(format!(r#">"C:\Out\{n}\apply-recorded.txt" echo recorded"#));
+}
+
+/// The markers `apply_records` and a lock step write; an earlier try's copy is removed first.
+const FINAL_MARKERS: [&str; 10] = [
+    "lock-failed.txt",
+    "unlock-failed.txt",
+    "folder-absent.txt",
+    "provider-class-present.txt",
+    "provider-list-present.txt",
+    "provider-checked.txt",
+    "apply-provider-class-present.txt",
+    "apply-provider-list-present.txt",
+    "apply-folder-present.txt",
+    "apply-recorded.txt",
+];
+
+/// Step 1: the hashes, the password, the library into the Sandbox user's data folder with the privacy keys pinned, the sampler and the
+/// silent install of the package (the setup starts the service, which opens the Portal).
+fn final_prep(installer: &str) -> Script {
+    let mut s = final_header(
+        1,
+        "check the files, set the password, copy the library, install Sucrose and start the sampler",
+        "",
+    );
+    prep_check_and_password(&mut s);
+    // The state before anything is installed: a report only, no step depends on it.
+    s.line(format!(
+        r#""{EARLY_XTASK}" lockscreen status > "C:\Out\1\status-before.txt" 2>&1"#
+    ));
+    s.line(r#">"C:\Out\1\status-exit.txt" echo %ERRORLEVEL%"#);
+    // The scratch data folder (Setting\Sucrose.json and Library\) becomes the Sandbox user's data folder before the install.
+    s.line(r#"xcopy /e /i /y /q "C:\Trial\library" "%APPDATA%\Sucrose" > "C:\Out\1\copy-library.txt" 2>&1"#);
+    s.line("set RC=%ERRORLEVEL%");
+    s.line(r#">"C:\Out\1\copy-exit.txt" echo %RC%"#);
+    s.line(r#"if not "%RC%"=="0" goto :copyfailed"#);
+    // The keys that would send something to the real service are false before anything starts (D-03), the consent is answered, and the
+    // library location (a path of the host that made the library) points at the copy in this Sandbox's data folder.
+    s.line(ps(&rust_json_code(
+        "@('General','ConsentAnswered',$true),@('General','TelemetryData',$false),@('General','ExceptionData',$false),@('Hook','DiscordConnect',$false),@('Update','Auto',$false),@('Library','Location',(Join-Path $env:APPDATA 'Sucrose\\Library'))",
+    )));
+    s.line(r#"type "%APPDATA%\Sucrose\Setting\Sucrose.json" > "C:\Out\1\sucrose-json-before.txt" 2>&1"#);
+    trial_sampler_start(&mut s);
+    s.line("echo.");
+    s.line("echo Sucrose is being installed now. Windows may ask for permission to install the Visual C++ runtime (the setup downloads it from Microsoft, so the Sandbox needs its network): choose Yes.");
+    s.line("echo Wait here until this window says the step is finished.");
+    s.line("echo.");
+    final_stamp(&mut s, 1, "install-started.txt");
+    s.line(format!(r#"start /wait "" "{SANDBOX_PAYLOAD}\rust\{installer}" /s"#));
+    s.line("set RC=%ERRORLEVEL%");
+    s.line(r#">"C:\Out\1\install-exit.txt" echo %RC%"#);
+    s.line(r#"if not "%RC%"=="0" goto :installfailed"#);
+    wait(&mut s, 20);
+    // The setup starts the service itself; when no service of the App folder runs, say so and start it.
+    s.line(ps(
+        r"$a=Join-Path $env:LOCALAPPDATA 'Sucrose\App\sucrose.exe'; if(-not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $a) })){ Set-Content 'C:\Out\1\service-started-by-step.txt' 'yes'; Start-Process -FilePath $a }",
+    ));
+    wait(&mut s, 10);
+    s.line(ps(
+        r"Get-Process | Where-Object { $_.Name -like 'sucrose*' } | Select-Object Name,Id,Path | Format-List | Out-String | Set-Content 'C:\Out\1\processes.txt'",
+    ));
+    s.line(r#"type "%APPDATA%\Sucrose\Setting\Sucrose.json" > "C:\Out\1\sucrose-json-after.txt" 2>&1"#);
+    s.line("goto :finish");
+    prep_labels(&mut s);
+    s.line(":copyfailed");
+    s.line("set STATE=failed");
+    s.line("echo The library could not be copied (exit code %RC%, see C:\\Out\\1\\copy-library.txt). Sucrose was NOT installed.");
+    s.line("goto :finish");
+    s.line(":installfailed");
+    s.line("set STATE=failed");
+    s.line("echo The installer failed with exit code %RC%. No lock step will run until this step is run again and finishes.");
+    s.line(":finish");
+    final_finish(&mut s, 1, "", "done.txt");
+    s
+}
+
+/// Steps 2..6 (6 is `6-lock.cmd`): what the Apply left, the byte length of the DLL's log, the lock, the wait for LogonUI to start and to
+/// end, then the records of this lock into its own folder.
+fn final_lock(n: u32, title: &str, expect: &str) -> Script {
+    let mut s = final_header(n, title, "");
+    need_prep(&mut s);
+    for marker in FINAL_MARKERS {
+        s.line(format!(r#"del "C:\Out\{n}\{marker}" 2>nul"#));
+    }
+    apply_records(&mut s, n);
+    // The length of the log before this lock; a form cmd cannot read as a handle redirect (echo 0> would redirect handle 0).
+    s.line(format!(
+        r#"if exist "{EARLY_LOG}" (for %%A in ("{EARLY_LOG}") do (echo %%~zA)> "C:\Out\{n}\log-before.txt") else ((echo 0)> "C:\Out\{n}\log-before.txt")"#
+    ));
+    final_stamp(&mut s, n, "locked-at.txt");
+    s.line("echo.");
+    s.line("echo Windows will lock this Sandbox in 5 seconds. Watch the lock screen for 10 seconds, then unlock with the password:");
+    s.line(format!("echo     {EARLY_PASSWORD}"));
+    s.line(format!("echo What you should see: {expect}"));
+    s.line("ping -n 6 127.0.0.1 >nul");
+    s.line(LOCK_LINE);
+    lock_waits(&mut s, n);
+    final_stamp(&mut s, n, "unlocked-at.txt");
+    // Each lock's records go into its own folder before anything else changes.
+    s.line(":records");
+    s.line(format!(
+        r#"if not exist "{EARLY_FOLDER}" >"C:\Out\{n}\folder-absent.txt" echo no install folder"#
+    ));
+    provider_markers(&mut s, n);
+    for file in [r"Logs\LockScreen.log", "Status.json", "Config.json"] {
+        s.line(format!(
+            r#"if exist "{EARLY_FOLDER}\{file}" copy /y "{EARLY_FOLDER}\{file}" "C:\Out\{n}\" >nul"#
+        ));
+    }
+    s.line("goto :finish");
+    need_prep_label(&mut s);
+    s.line(":finish");
+    final_finish(&mut s, n, "", "done.txt");
+    s
+}
+
+/// Step 6, first half: the status of the still-image case. The write needs an administrator, so the step raises the Sandbox's own
+/// permission prompt once; nothing is written when it is refused. The status is written only inside that elevated call.
+fn final_still() -> Script {
+    let mut s = final_header(
+        6,
+        "make this Sandbox report that the lock screen elements were not found",
+        "still-",
+    );
+    need_prep(&mut s);
+    s.line(format!(r#"if not exist "{FINAL_STATUS}" goto :nostatus"#));
+    s.line(format!(
+        r#"copy /y "{FINAL_STATUS}" "C:\Out\6\still-status-before.json" >nul"#
+    ));
+    s.line("echo.");
+    s.line("echo This writes a status that says the lock screen elements were not found on this Windows build (only inside this Sandbox), so the still picture path runs.");
+    s.line("echo Windows asks for permission once: choose Yes.");
+    s.line(ps(&format!(
+        "$p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command','{FINAL_STILL_WRITE}'; exit $p.ExitCode"
+    )));
+    s.line("set RC=%ERRORLEVEL%");
+    s.line(r#">"C:\Out\6\still-exit.txt" echo %RC%"#);
+    s.line(r#"if not "%RC%"=="0" goto :failed"#);
+    s.line(format!(
+        r#"copy /y "{FINAL_STATUS}" "C:\Out\6\still-status-after.json" >nul"#
+    ));
+    s.line("goto :finish");
+    s.line(":nostatus");
+    s.line("set STATE=failed");
+    s.line("set RC=2");
+    s.line("echo There is no Status.json: turn the lock screen on in Sucrose and press Apply to Lock Screen first, then run this step again.");
+    s.line("goto :finish");
+    need_prep_label(&mut s);
+    s.line(":failed");
+    s.line("set STATE=failed");
+    s.line("echo The status was NOT written (exit code %RC%): the permission was refused or the write failed. Run this step again and choose Yes.");
+    s.line(":finish");
+    final_finish(&mut s, 6, "still-", "still.txt");
+    s
+}
+
+/// Step 7: the uninstaller of the Uninstall entry with its window, then the records of what it left.
+fn final_uninstall() -> Script {
+    let mut s = final_header(7, "uninstall Sucrose with its window and record what is left", "");
+    need_prep(&mut s);
+    for marker in FINAL_MARKERS {
+        s.line(format!(r#"del "C:\Out\7\{marker}" 2>nul"#));
+    }
+    apply_records(&mut s, 7);
+    s.line("echo.");
+    s.line("echo In the Uninstall Sucrose window press Uninstall and Keep Settings, choose Yes when Windows asks for permission, then press Close.");
+    s.line(ps(&uninstall_code("UninstallString", "7")));
+    s.line("set RC=%ERRORLEVEL%");
+    s.line(r#">"C:\Out\7\exitcode.txt" echo %RC%"#);
+    s.line(r#"if not "%RC%"=="0" set STATE=failed"#);
+    s.line(format!(
+        r#"if not exist "{EARLY_FOLDER}" >"C:\Out\7\folder-absent.txt" echo no install folder"#
+    ));
+    provider_markers(&mut s, 7);
+    s.line(r#"dir /b "%LOCALAPPDATA%\Sucrose" > "C:\Out\7\folders-after.txt" 2>&1"#);
+    s.line(r#"dir /s /b "C:\Program Files\Sucrose" > "C:\Out\7\folder.txt" 2>&1"#);
+    s.line(r#"reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sucrose" /s > "C:\Out\7\uninstall-entry.txt" 2>&1"#);
+    service_log_copy(&mut s, 7);
+    s.line("goto :finish");
+    need_prep_label(&mut s);
+    s.line(":finish");
+    final_finish(&mut s, 7, "", "done.txt");
+    s
+}
+
+/// Step 8: the final record of everything the lock screen left behind, then the sampler is stopped.
+fn final_record() -> Script {
+    let mut s = final_header(8, "the final record", "");
+    for file in [r"Logs\LockScreen.log", "Status.json", "Config.json", "Guard.json"] {
+        s.line(format!(
+            r#"if exist "{EARLY_FOLDER}\{file}" copy /y "{EARLY_FOLDER}\{file}" "C:\Out\8\" >nul"#
+        ));
+    }
+    let [class_key, list_key] = provider_keys();
+    s.line(format!(
+        r#"reg query "{class_key}" /s /reg:64 > "C:\Out\8\provider-class.txt" 2>&1"#
+    ));
+    s.line(format!(
+        r#"reg query "{list_key}" /reg:64 > "C:\Out\8\provider-list.txt" 2>&1"#
+    ));
+    s.line(r#"dir /s /b "C:\Program Files\Sucrose" > "C:\Out\8\folder.txt" 2>&1"#);
+    s.line(format!(
+        r#""{EARLY_XTASK}" lockscreen status > "C:\Out\8\status-after.txt" 2>&1"#
+    ));
+    events_and_wer(&mut s, 8);
+    // The picture files of the service (still-image mode): the state file, the saved previous picture and the rendered picture.
+    s.line(r#"dir /s /b "%APPDATA%\Sucrose\LockScreen" > "C:\Out\8\picture-files.txt" 2>&1"#);
+    s.line(r#"dir /s /b "%APPDATA%\Sucrose\Cache\LockScreen" >> "C:\Out\8\picture-files.txt" 2>&1"#);
+    s.line(r#"mkdir "C:\Out\8\Picture" 2>nul"#);
+    s.line(r#"if exist "%APPDATA%\Sucrose\LockScreen\*" copy /y "%APPDATA%\Sucrose\LockScreen\*" "C:\Out\8\Picture\" >nul 2>&1"#);
+    s.line(r#"if exist "%APPDATA%\Sucrose\Cache\LockScreen\Picture.png" copy /y "%APPDATA%\Sucrose\Cache\LockScreen\Picture.png" "C:\Out\8\Picture\" >nul 2>&1"#);
+    service_log_copy(&mut s, 8);
+    trial_sampler_stop(&mut s);
+    final_finish(&mut s, 8, "", "done.txt");
+    s
+}
+
+/// The nine step files of the final trial as (file name, text).
+fn final_steps(installer: &str) -> Vec<(String, String)> {
+    vec![
+        ("1-prep.cmd".to_owned(), final_prep(installer).text()),
+        (
+            "2-lock.cmd".to_owned(),
+            final_lock(
+                2,
+                "lock with the video, Cover, sound on",
+                "a moving video; a quiet tone may play",
+            )
+            .text(),
+        ),
+        (
+            "3-lock.cmd".to_owned(),
+            final_lock(3, "lock with the GIF, Fit", "a moving GIF with black bars").text(),
+        ),
+        (
+            "4-lock.cmd".to_owned(),
+            final_lock(
+                4,
+                "lock with Sync with Desktop on",
+                "the video of the desktop, not the GIF",
+            )
+            .text(),
+        ),
+        (
+            "5-lock.cmd".to_owned(),
+            final_lock(
+                5,
+                "lock after the lock screen was turned off",
+                "the normal Windows lock screen",
+            )
+            .text(),
+        ),
+        ("6-still.cmd".to_owned(), final_still().text()),
+        (
+            "6-lock.cmd".to_owned(),
+            final_lock(6, "lock in the still picture mode", "a still picture").text(),
+        ),
+        ("7-uninstall.cmd".to_owned(), final_uninstall().text()),
+        ("8-record.cmd".to_owned(), final_record().text()),
+    ]
+}
+
+/// The absolute host path of `path` in the form a `.wsb` takes.
+fn host_path(path: &Path) -> Result<String, String> {
+    let absolute = std::path::absolute(path).map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+    Ok(absolute.display().to_string().trim_start_matches(r"\\?\").to_owned())
+}
+
+/// Writes the final trial under `root` from the package folder `packages`, the scratch data folder `library` and the development client
+/// `xtask`. Writes text and copies files only; nothing it writes is run or opened here.
+fn generate_final(packages: &Path, library: &Path, xtask: &Path, root: &Path) -> Result<(), String> {
+    let rust = find_rust_packages(packages)?;
+    let installer = rust
+        .files
+        .iter()
+        .find(|(name, _)| *name == rust.x64_exe)
+        .map(|(_, path)| path.clone())
+        .ok_or_else(|| format!("the x64 installer {} is not among the package files", rust.x64_exe))?;
+    let settings = library.join("Setting").join("Sucrose.json");
+    if !settings.is_file() {
+        return Err(format!(
+            "Setting/Sucrose.json is missing: {} is not a file (--library)",
+            settings.display()
+        ));
+    }
+    for theme in FINAL_THEMES {
+        let folder = library.join("Library").join(theme);
+        if !folder.is_dir() {
+            return Err(format!(
+                "the theme {theme} is missing: {} is not a folder (--library; make it with synth-library --media-fixtures --video-file)",
+                folder.display()
+            ));
+        }
+    }
+    if !xtask.is_file() {
+        return Err(format!(
+            "the development client is missing: {} is not a file",
+            xtask.display()
+        ));
+    }
+    // The two programs a step runs straight from the payload, before the setup has installed the Visual C++ runtime, must not need it.
+    let programs = [
+        (installer, vec!["rust".to_owned(), rust.x64_exe.clone()]),
+        (xtask.to_owned(), vec!["tools".to_owned(), "xtask.exe".to_owned()]),
+    ];
+    for (from, parts) in &programs {
+        refuse_vc_runtime(from, &parts.iter().collect::<PathBuf>())?;
+    }
+    let mut sources: Vec<(PathBuf, Vec<String>)> = programs.into_iter().collect();
+    let mut library_files = Vec::new();
+    files_under(library, &mut library_files);
+    for path in library_files {
+        let below = path
+            .strip_prefix(library)
+            .map_err(|error| format!("cannot place {}: {error}", path.display()))?;
+        let mut parts = vec!["library".to_owned()];
+        parts.extend(
+            below
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+        );
+        sources.push((path, parts));
+    }
+
+    let payload = root.join("payload");
+    let out = root.join("out");
+    if payload.exists() {
+        fs::remove_dir_all(&payload).map_err(|error| format!("cannot clear {}: {error}", payload.display()))?;
+    }
+    fs::create_dir_all(&out).map_err(|error| format!("cannot create {}: {error}", out.display()))?;
+    let mut sums = String::new();
+    for (from, parts) in &sources {
+        place(from, &payload.join(parts.iter().collect::<PathBuf>()))?;
+        sums.push_str(&format!("{} *{}\n", sha256_of(from)?, parts.join("\\")));
+        println!("payload {} <- {}", parts.join("\\"), from.display());
+    }
+    fs::write(payload.join("SHA256SUMS.txt"), sums).map_err(|error| format!("cannot write SHA256SUMS.txt: {error}"))?;
+    let steps = payload.join("steps");
+    fs::create_dir_all(&steps).map_err(|error| format!("cannot create {}: {error}", steps.display()))?;
+    for (file, text) in final_steps(&rust.x64_exe) {
+        fs::write(steps.join(&file), crlf(&text)).map_err(|error| format!("cannot write {file}: {error}"))?;
+    }
+    let file = root.join(format!("{FINAL_TRIAL_NAME}.wsb"));
+    fs::write(&file, trial_wsb(true, &host_path(&payload)?, &host_path(&out)?))
         .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
     println!("wrote {}", file.display());
     println!(
@@ -2521,6 +3047,605 @@ mod tests {
         assert!(
             !root.join("payload").exists(),
             "nothing is written before every file is there"
+        );
+    }
+
+    // ---- the final trial of Round F (05-121) ----
+
+    const FINAL_STEP_FILES: [&str; 9] = [
+        "1-prep.cmd",
+        "2-lock.cmd",
+        "3-lock.cmd",
+        "4-lock.cmd",
+        "5-lock.cmd",
+        "6-still.cmd",
+        "6-lock.cmd",
+        "7-uninstall.cmd",
+        "8-record.cmd",
+    ];
+
+    /// (step number, the file that marks it finished) of each step file.
+    fn final_marker(file: &str) -> (u32, &'static str) {
+        let n: u32 = file[..1].parse().expect("a step number");
+        (n, if file == "6-still.cmd" { "still.txt" } else { "done.txt" })
+    }
+
+    /// A fake package folder, scratch library and development client under `scratch`, and the final trial generated from them.
+    fn final_inputs(scratch: &TargetScratch) -> (PathBuf, PathBuf, PathBuf) {
+        let packages = scratch.0.join("packages");
+        let library = scratch.0.join("library");
+        fs::create_dir_all(&packages).expect("packages");
+        let exe = installer_name(ArchToken::X64, "26.12.17.0", Extension::Executable);
+        let archive = installer_name(ArchToken::X64, "26.12.17.0", Extension::Compressed);
+        fs::write(packages.join(&exe), pe_imports::tests::image(true, &["kernel32.dll"])).expect("installer");
+        fs::write(packages.join(&archive), b"archive").expect("archive");
+        fs::create_dir_all(library.join("Setting")).expect("setting");
+        fs::write(library.join("Setting").join("Sucrose.json"), b"{}").expect("settings");
+        for theme in FINAL_THEMES {
+            let folder = library.join("Library").join(theme);
+            fs::create_dir_all(&folder).expect("theme");
+            fs::write(folder.join("SucroseInfo.json"), format!("{{\"theme\":\"{theme}\"}}")).expect("info");
+        }
+        let xtask = scratch.0.join("xtask.exe");
+        fs::write(&xtask, pe_imports::tests::image(true, &["kernel32.dll"])).expect("xtask");
+        (packages, library, xtask)
+    }
+
+    fn final_trial(scratch: &TargetScratch) -> PathBuf {
+        let (packages, library, xtask) = final_inputs(scratch);
+        let root = scratch.0.join("trial");
+        generate_final(&packages, &library, &xtask, &root).expect("the final trial is written");
+        root
+    }
+
+    #[test]
+    fn the_round_f_layout_has_the_files_05_122_uses() {
+        let scratch = TargetScratch::new("final-layout");
+        let root = final_trial(&scratch);
+        assert!(root.join("round-f.wsb").is_file());
+        let payload = root.join("payload");
+        let installer = installer_name(ArchToken::X64, "26.12.17.0", Extension::Executable);
+        let mut expected: Vec<(PathBuf, String)> = vec![
+            (payload.join("rust").join(&installer), format!(r"rust\{installer}")),
+            (payload.join("tools").join("xtask.exe"), r"tools\xtask.exe".to_owned()),
+            (
+                payload.join("library").join("Setting").join("Sucrose.json"),
+                r"library\Setting\Sucrose.json".to_owned(),
+            ),
+        ];
+        for theme in ["gif-anim", "tone-video", "video-file"] {
+            expected.push((
+                payload
+                    .join("library")
+                    .join("Library")
+                    .join(theme)
+                    .join("SucroseInfo.json"),
+                format!(r"library\Library\{theme}\SucroseInfo.json"),
+            ));
+        }
+        for (path, name) in &expected {
+            assert!(path.is_file(), "{name} is in the payload");
+        }
+        assert!(
+            !payload
+                .join("rust")
+                .join(installer_name(ArchToken::X64, "26.12.17.0", Extension::Compressed))
+                .exists(),
+            "only the installer of the package is carried"
+        );
+        let out = root.join("out");
+        assert!(
+            out.is_dir() && fs::read_dir(&out).expect("out").count() == 0,
+            "an empty out folder"
+        );
+
+        // SHA256SUMS.txt lists the installer, the client and every library file with their real hashes, never a step file.
+        let sums = fs::read_to_string(payload.join("SHA256SUMS.txt")).expect("sums");
+        assert_eq!(sums.lines().count(), expected.len(), "{sums}");
+        for line in sums.lines() {
+            let (hash, listed) = line.split_once(" *").expect("hash *name");
+            let (path, name) = expected
+                .iter()
+                .find(|(_, name)| name == listed)
+                .unwrap_or_else(|| panic!("{listed} is not expected"));
+            assert_eq!(hash, sha256_of(path).expect("hash"), "{name}");
+        }
+
+        let mut found: Vec<String> = fs::read_dir(payload.join("steps"))
+            .expect("steps")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        let mut wanted: Vec<String> = FINAL_STEP_FILES.iter().map(|name| (*name).to_owned()).collect();
+        wanted.sort();
+        assert_eq!(found, wanted, "exactly the nine step files");
+
+        for file in FINAL_STEP_FILES {
+            let (n, marker) = final_marker(file);
+            let text = early_text(&root, file);
+            let done = format!(r#" > "C:\Out\{n}\{marker}""#);
+            let done_line = early_line(&text, &done);
+            let last_write = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.contains(&format!(r"C:\Out\{n}\")) && !line.starts_with("echo ") && !line.starts_with("rem ")
+                })
+                .map(|(at, _)| at)
+                .max()
+                .expect("a write");
+            assert_eq!(done_line, last_write, "{file}: {marker} is the last thing written");
+            assert!(text.trim_end().ends_with("pause"), "{file}");
+            assert!(!text.contains("@N@"), "{file}");
+            assert!(
+                text.contains(&format!(r"C:\Out\{n}\started.txt")) || file == "6-still.cmd",
+                "{file}: its start time"
+            );
+        }
+        // Each lock step: the exact writer line before the lock (its own n), the log copy after it.
+        for file in ["2-lock.cmd", "3-lock.cmd", "4-lock.cmd", "5-lock.cmd", "6-lock.cmd"] {
+            let (n, _) = final_marker(file);
+            let text = early_text(&root, file);
+            let writer = format!(
+                r#"if exist "C:\Program Files\Sucrose\LockScreen\Logs\LockScreen.log" (for %%A in ("C:\Program Files\Sucrose\LockScreen\Logs\LockScreen.log") do (echo %%~zA)> "C:\Out\{n}\log-before.txt") else ((echo 0)> "C:\Out\{n}\log-before.txt")"#
+            );
+            assert!(
+                text.lines().any(|line| line == writer),
+                "{file} holds the exact writer line"
+            );
+            let lock = early_line(&text, "LockWorkStation");
+            assert!(early_line(&text, "log-before.txt") < lock, "{file}");
+            let copy = early_line(
+                &text,
+                &format!(r#"copy /y "C:\Program Files\Sucrose\LockScreen\Logs\LockScreen.log" "C:\Out\{n}\""#),
+            );
+            let status = early_line(&text, &format!(r#"LockScreen\Status.json" "C:\Out\{n}\""#));
+            assert!(copy > lock && status > copy, "{file}: the copies come after the lock");
+            assert!(
+                text.contains(r"ping -n 6 127.0.0.1"),
+                "{file}: a 5 s countdown before the lock"
+            );
+            assert!(!text.contains("sampler"), "{file} leaves the sampler alone");
+        }
+        // The sampler starts in step 1 and stops in step 8.
+        assert!(early_text(&root, "1-prep.cmd").contains(r"C:\Out\sampler.csv"));
+        assert!(early_text(&root, "8-record.cmd").contains(r#">"C:\Out\sampler.stop" echo stop"#));
+    }
+
+    #[test]
+    fn the_round_f_steps_record_before_every_lock_and_lock_only_inside_the_sandbox() {
+        let scratch = TargetScratch::new("final-steps");
+        let root = final_trial(&scratch);
+        let lock_line = "rundll32.exe user32.dll,LockWorkStation";
+        for file in FINAL_STEP_FILES {
+            let (n, _) = final_marker(file);
+            let text = early_text(&root, file);
+            assert!(text.contains("meant for Windows Sandbox only"), "{file}");
+            let locks: Vec<&str> = text.lines().filter(|line| line.contains("LockWorkStation")).collect();
+            if file.ends_with("-lock.cmd") {
+                assert_eq!(locks, [lock_line], "{file} locks once, with rundll32");
+                let need = early_line(&text, r#"findstr /x /c:"done" "C:\Out\1\done.txt""#);
+                assert_eq!(text.lines().nth(need + 1), Some("set RC=%ERRORLEVEL%"), "{file}");
+                assert_eq!(
+                    text.lines().nth(need + 2),
+                    Some(r#"if not "%RC%"=="0" goto :needprep"#),
+                    "{file}"
+                );
+                let recorded = early_line(&text, &format!(r#">"C:\Out\{n}\apply-recorded.txt" echo recorded"#));
+                let writer = early_line(&text, "log-before.txt");
+                let lock = early_line(&text, "LockWorkStation");
+                let start = early_line(&text, "$w -lt 60");
+                let end = early_line(&text, "$w -lt 1800");
+                let log_copy = early_line(
+                    &text,
+                    &format!(r#"copy /y "C:\Program Files\Sucrose\LockScreen\Logs\LockScreen.log" "C:\Out\{n}\""#),
+                );
+                assert!(
+                    need < recorded
+                        && recorded < writer
+                        && writer < lock
+                        && lock < start
+                        && start < end
+                        && end < log_copy,
+                    "{file}: need step 1, record the Apply, the log length, lock, LogonUI start (30 s), LogonUI end (15 min), then the copies"
+                );
+                // What the Apply left: the keys, the folder, Config.json, Status.json and the service log, each before the length.
+                for needle in [
+                    r"HKLM\SOFTWARE\Classes\CLSID\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}",
+                    r"Credential Providers\{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}",
+                    r#"apply-folder-present.txt" echo present"#,
+                    r#""C:\Out\"#,
+                    r"Config-before.json",
+                    r"Status-before.json",
+                    r#"copy /y "%APPDATA%\Sucrose\Log\*.log""#,
+                ] {
+                    assert!(
+                        early_line(&text, needle) < writer,
+                        "{file}: {needle} is read before the length"
+                    );
+                }
+                assert!(
+                    early_line(&text, "locked-at.txt") < lock && early_line(&text, "unlocked-at.txt") > end,
+                    "{file}"
+                );
+                assert!(text.contains("Sucrose-F1!") && text.contains("Watch the lock screen for 10 seconds"));
+                for marker in FINAL_MARKERS {
+                    assert!(
+                        text.lines()
+                            .any(|line| line == format!(r#"del "C:\Out\{n}\{marker}" 2>nul"#)),
+                        "{file}: an old {marker} is removed first"
+                    );
+                }
+                // The provider keys are read again after the lock, with the marker that it looked.
+                assert!(early_line(&text, &format!(r#">"C:\Out\{n}\provider-checked.txt" echo checked"#)) > lock);
+                assert!(text.contains(&format!(r#"del "C:\Out\{n}\unlock-failed.txt" 2>nul"#)));
+            } else {
+                assert!(locks.is_empty(), "{file} does not lock");
+            }
+            // Only the three roots, the way the steps are written.
+            for (at, _) in text.match_indices(r"C:\") {
+                let rest = &text[at..];
+                assert!(
+                    [r"C:\Trial", r"C:\Out", r"C:\Program Files\Sucrose"]
+                        .iter()
+                        .any(|root| rest.starts_with(root)),
+                    "{file} names a path outside the three roots: {}",
+                    &rest[..rest.len().min(60)]
+                );
+            }
+            // Every PowerShell line is one quoted command without a quote or a percent sign inside and balanced single quotes.
+            for line in text.lines().filter(|line| line.contains(PS_HEAD)) {
+                let code = line.split_once(&format!("{PS_HEAD} \"")).expect("the head").1;
+                let code = code
+                    .strip_suffix('"')
+                    .unwrap_or_else(|| panic!("{file}: unquoted end: {line}"));
+                assert!(!code.contains('"') && !code.contains('%'), "{file}: {line}");
+                assert_eq!(code.matches('\'').count() % 2, 0, "{file}: unbalanced quotes in {line}");
+            }
+            // The exit codes that matter are compared as text, never with errorlevel.
+            assert!(!text.contains("if errorlevel 1 goto"), "{file}");
+        }
+        // Step 1: hashes, then the password, then the copy of the library, the pins, the sampler and the silent install.
+        let prep = early_text(&root, "1-prep.cmd");
+        let order = [
+            "Get-FileHash",
+            "net user WDAGUtilityAccount Sucrose-F1!",
+            r#"xcopy /e /i /y /q "C:\Trial\library" "%APPDATA%\Sucrose""#,
+            "'General','ConsentAnswered',$true",
+            "sampler.csv",
+        ];
+        let lines: Vec<usize> = order.iter().map(|needle| early_line(&prep, needle)).collect();
+        assert!(lines.windows(2).all(|pair| pair[0] < pair[1]), "{lines:?}");
+        let install = early_line(&prep, r#"start /wait "" "C:\Trial\rust\"#);
+        assert!(lines[4] < install);
+        assert_eq!(prep.lines().nth(install + 1), Some("set RC=%ERRORLEVEL%"));
+        assert_eq!(
+            prep.lines().nth(install + 3),
+            Some(r#"if not "%RC%"=="0" goto :installfailed"#)
+        );
+        assert!(
+            prep.lines()
+                .nth(install)
+                .is_some_and(|line| line.ends_with(r#".exe" /s"#))
+        );
+        for pinned in [
+            "'General','TelemetryData',$false",
+            "'General','ExceptionData',$false",
+            "'Hook','DiscordConnect',$false",
+            "'Update','Auto',$false",
+            r"'Library','Location',(Join-Path $env:APPDATA 'Sucrose\Library')",
+        ] {
+            assert!(prep.contains(pinned), "{pinned}");
+        }
+        let failed = prep
+            .lines()
+            .position(|line| line == ":installfailed")
+            .expect("the label");
+        assert_eq!(prep.lines().nth(failed + 1), Some("set STATE=failed"));
+        let copy_failed = prep.lines().position(|line| line == ":copyfailed").expect("the label");
+        assert_eq!(prep.lines().nth(copy_failed + 1), Some("set STATE=failed"));
+        // It sets the password for a plain double-click the way 05-114 does: once through the Sandbox's own prompt.
+        assert!(prep.contains("-Verb RunAs -Wait -PassThru") && prep.contains(":needadmin"));
+        // Step 7 runs the uninstaller of the Uninstall entry with its window and records what is left; step 8 records the whole run.
+        let uninstall = early_text(&root, "7-uninstall.cmd");
+        assert!(uninstall.contains("UninstallString") && !uninstall.contains("QuietUninstallString"));
+        for needle in [
+            r#"reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sucrose""#,
+            r#"dir /s /b "C:\Program Files\Sucrose""#,
+            r"uninstall-exitcode.txt",
+        ] {
+            assert!(uninstall.contains(needle), "step 7 holds {needle}");
+        }
+        let record = early_text(&root, "8-record.cmd");
+        for needle in [
+            r"{EFE32BAF-E6CE-4E8E-82D9-33F5B6788FD8}",
+            r"Credential Providers",
+            r#"dir /s /b "C:\Program Files\Sucrose""#,
+            "Get-WinEvent",
+            "LogonUI|sucrose_lockscreen",
+            r"Microsoft\Windows\WER",
+            r#"copy /y "C:\Program Files\Sucrose\LockScreen\Logs\LockScreen.log""#,
+            r#"copy /y "C:\Program Files\Sucrose\LockScreen\Status.json""#,
+            r"Sucrose\LockScreen",
+            r"Cache\LockScreen\Picture.png",
+        ] {
+            assert!(record.contains(needle), "step 8 holds {needle}");
+        }
+    }
+
+    #[test]
+    fn the_round_f_still_step_writes_the_not_found_status_only_after_a_prompt() {
+        let scratch = TargetScratch::new("final-still");
+        let root = final_trial(&scratch);
+        let still = early_text(&root, "6-still.cmd");
+        // The status text exists once in the whole trial: inside the elevated call of this step.
+        let mut holders = Vec::new();
+        for file in FINAL_STEP_FILES {
+            let text = early_text(&root, file);
+            for (at, line) in text.lines().enumerate() {
+                if line.contains("not_found") {
+                    holders.push((file, at, line.to_owned()));
+                }
+            }
+            if file != "6-still.cmd" {
+                assert!(
+                    !text.contains("Status.json\" >") && !text.contains("Set-Content 'C:\\Program Files"),
+                    "{file} writes no status"
+                );
+            }
+        }
+        assert_eq!(holders.len(), 1, "{holders:?}");
+        let (file, at, write) = &holders[0];
+        assert_eq!(*file, "6-still.cmd");
+        assert!(
+            write.contains("-Verb RunAs") && write.contains("-Wait -PassThru") && write.ends_with("exit $p.ExitCode\""),
+            "{write}"
+        );
+        assert!(
+            write.contains(r"C:\Program Files\Sucrose\LockScreen\Status.json"),
+            "{write}"
+        );
+        // The prompt is announced before it, the refused or failed prompt leaves the status alone and ends the step as failed.
+        assert!(early_line(&still, "Windows asks for permission once: choose Yes.") < *at);
+        assert_eq!(still.lines().nth(at + 1), Some("set RC=%ERRORLEVEL%"));
+        assert_eq!(still.lines().nth(at + 3), Some(r#"if not "%RC%"=="0" goto :failed"#));
+        let failed = still
+            .lines()
+            .position(|line| line == ":failed")
+            .expect("the failed label");
+        assert_eq!(still.lines().nth(failed + 1), Some("set STATE=failed"));
+        assert_eq!(still.lines().nth(failed + 3), Some(":finish"));
+        // Every other line that names Status.json only reads it (a copy out, an existence test).
+        for line in still
+            .lines()
+            .filter(|line| line.contains("Status.json") && !line.contains("not_found") && !line.starts_with("echo "))
+        {
+            assert!(
+                line.starts_with("if not exist ")
+                    || line.starts_with(r#"copy /y "C:\Program Files\Sucrose\LockScreen\Status.json" "C:\Out\6\"#),
+                "{line}"
+            );
+        }
+        // The elevated code writes what the DLL's status file reads: the same keys, in the same order, as the serde form of 05-109.
+        let status = sucrose_core::lock_screen::LockStatus {
+            build: 1,
+            ubr: 2,
+            elements: Some(sucrose_core::lock_screen::Elements::NotFound),
+            decoder: None,
+            end: None,
+        };
+        let json = serde_json::to_string(&status).expect("json");
+        assert!(json.contains(r#""elements":"not_found""#), "{json}");
+        let keys: Vec<String> = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&json)
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(keys, ["build", "ubr", "elements", "decoder", "end"]);
+        let object = write
+            .split_once("@{")
+            .expect("the object")
+            .1
+            .split_once('}')
+            .expect("its end")
+            .0;
+        let names: Vec<&str> = object
+            .split(';')
+            .map(|pair| pair.split('=').next().expect("a name"))
+            .collect();
+        assert_eq!(names, keys, "{object}");
+        assert!(
+            object.contains("elements=''not_found''")
+                && object.contains("decoder=$null")
+                && object.contains("end=$null"),
+            "{object}"
+        );
+        // Only step 1 (the password) and this step raise a prompt.
+        for file in FINAL_STEP_FILES {
+            let prompts = early_text(&root, file).contains("-Verb RunAs");
+            assert_eq!(prompts, file == "1-prep.cmd" || file == "6-still.cmd", "{file}");
+        }
+        // It needs a Status.json (the Apply before it made one) and step 1.
+        assert!(still.contains(r#"if not exist "C:\Program Files\Sucrose\LockScreen\Status.json" goto :nostatus"#));
+        assert!(still.contains(r#"findstr /x /c:"done" "C:\Out\1\done.txt""#));
+    }
+
+    #[test]
+    fn the_round_f_trial_needs_the_three_themes_and_the_installer() {
+        // Every missing piece is named, and nothing is written before all of them are there.
+        /// A way to break one input (packages, library, client), and the words the error has to hold.
+        type Case = (&'static str, fn(&Path, &Path, &Path), &'static [&'static str]);
+        let cases: [Case; 6] = [
+            (
+                "installer",
+                |packages, _, _| {
+                    for entry in fs::read_dir(packages).expect("packages").flatten() {
+                        fs::remove_file(entry.path()).expect("remove");
+                    }
+                },
+                &["x64 installer"],
+            ),
+            (
+                "settings",
+                |_, library, _| fs::remove_file(library.join("Setting").join("Sucrose.json")).expect("remove"),
+                &["Sucrose.json", "--library"],
+            ),
+            (
+                "video-file",
+                |_, library, _| fs::remove_dir_all(library.join("Library").join("video-file")).expect("remove"),
+                &["video-file", "--library"],
+            ),
+            (
+                "tone-video",
+                |_, library, _| fs::remove_dir_all(library.join("Library").join("tone-video")).expect("remove"),
+                &["tone-video", "--library"],
+            ),
+            (
+                "gif-anim",
+                |_, library, _| fs::remove_dir_all(library.join("Library").join("gif-anim")).expect("remove"),
+                &["gif-anim", "--library"],
+            ),
+            (
+                "xtask",
+                |_, _, xtask| fs::remove_file(xtask).expect("remove"),
+                &["development client"],
+            ),
+        ];
+        for (name, break_it, words) in cases {
+            let scratch = TargetScratch::new(&format!("final-missing-{name}"));
+            let (packages, library, xtask) = final_inputs(&scratch);
+            break_it(&packages, &library, &xtask);
+            let root = scratch.0.join("trial");
+            let error = generate_final(&packages, &library, &xtask, &root).expect_err("a piece is missing");
+            for word in words {
+                assert!(error.contains(word), "{name}: {error}");
+            }
+            assert!(!root.exists(), "{name}: nothing is written: {error}");
+        }
+        // A program that imports the Visual C++ runtime is refused by name: the Sandbox has none until the setup installs it.
+        for (which, relative) in [("installer", "rust"), ("xtask", "tools")] {
+            for runtime in ["VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll"] {
+                let scratch = TargetScratch::new(&format!("final-vc-{which}"));
+                let (packages, library, xtask) = final_inputs(&scratch);
+                let bad = pe_imports::tests::image(true, &["kernel32.dll", runtime]);
+                if which == "xtask" {
+                    fs::write(&xtask, bad).expect("xtask");
+                } else {
+                    let exe = installer_name(ArchToken::X64, "26.12.17.0", Extension::Executable);
+                    fs::write(packages.join(exe), bad).expect("installer");
+                }
+                let root = scratch.0.join("trial");
+                let error =
+                    generate_final(&packages, &library, &xtask, &root).expect_err("the runtime import is refused");
+                assert!(
+                    error.contains(relative) && error.contains(runtime) && error.contains("static runtime"),
+                    "{which}: {error}"
+                );
+                assert!(!root.exists(), "{which}: nothing is written: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_round_f_wsb_has_networking_on_and_a_read_only_payload() {
+        // The setup downloads the Visual C++ runtime, which the Sandbox lacks, so the final trial needs the network (05-114: no
+        // runtime in the Sandbox). The early trial's .wsb stays off.
+        let text = trial_wsb(true, r"H:\x\payload", r"H:\x\out");
+        assert!(text.contains("<Networking>Enable</Networking>"), "{text}");
+        assert!(!text.contains("Disable"), "{text}");
+        assert!(
+            text.contains("<HostFolder>H:\\x\\payload</HostFolder>\n      <SandboxFolder>C:\\Trial</SandboxFolder>\n      <ReadOnly>true</ReadOnly>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<HostFolder>H:\\x\\out</HostFolder>\n      <SandboxFolder>C:\\Out</SandboxFolder>\n      <ReadOnly>false</ReadOnly>"),
+            "{text}"
+        );
+        assert!(!text.contains("LogonCommand"), "nothing runs by itself in the Sandbox");
+        assert!(early_wsb(r"H:\x\payload", r"H:\x\out").contains("<Networking>Disable</Networking>"));
+        let scratch = TargetScratch::new("final-wsb");
+        let root = final_trial(&scratch);
+        let written = fs::read_to_string(root.join("round-f.wsb")).expect("the .wsb");
+        assert!(written.contains("<Networking>Enable</Networking>"), "{written}");
+        let payload = std::path::absolute(root.join("payload")).expect("absolute");
+        assert!(
+            written.contains(&format!(
+                "<HostFolder>{}</HostFolder>",
+                payload.display().to_string().trim_start_matches(r"\\?\")
+            )),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn the_round_f_arguments_name_the_packages_and_the_library() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let parsed = parse_args(&args(&["--trial", "round-f", "--packages", "p", "--library", "l"])).expect("parses");
+        assert_eq!(
+            (parsed.trial, parsed.packages, parsed.library),
+            (Trial::RoundF, PathBuf::from("p"), PathBuf::from("l"))
+        );
+        assert!(
+            parse_args(&args(&["--trial", "round-f", "--packages", "p"])).is_err(),
+            "--library is required"
+        );
+        assert!(
+            parse_args(&args(&["--trial", "round-f", "--library", "l"])).is_err(),
+            "--packages is required"
+        );
+        for extra in [["--app", "a"], ["--media", "m"]] {
+            assert!(
+                parse_args(&args(&[
+                    "--trial",
+                    "round-f",
+                    "--packages",
+                    "p",
+                    "--library",
+                    "l",
+                    extra[0],
+                    extra[1]
+                ]))
+                .is_err(),
+                "{extra:?}"
+            );
+        }
+        assert!(
+            parse_args(&args(&[
+                "--trial",
+                "round-f",
+                "--packages",
+                "p",
+                "--library",
+                "l",
+                "--rebuild"
+            ]))
+            .is_err()
+        );
+        assert!(parse_args(&args(&["--trial", "round-e", "--packages", "p", "--library", "l"])).is_err());
+        assert!(
+            parse_args(&args(&[
+                "--trial",
+                "round-f-early",
+                "--app",
+                "a",
+                "--media",
+                "m",
+                "--library",
+                "l"
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_trial_sampler_writes_the_cpu_time_with_the_invariant_culture() {
+        // The Sandbox is Turkish: a decimal comma would split a row of the CSV into seven fields (05-114).
+        let mut start = Script::default();
+        trial_sampler_start(&mut start);
+        let text = start.text();
+        assert!(text.contains("InvariantCulture"), "{text}");
+        assert!(
+            text.contains("TotalProcessorTime.TotalSeconds,3).ToString([Globalization.CultureInfo]::InvariantCulture)")
         );
     }
 }
