@@ -136,6 +136,8 @@ struct FakeOs {
     data: Option<PathBuf>,
     /// A call that fails, as it is named in the log of calls.
     fail: Option<&'static str>,
+    /// A path whose removal is refused (a scanner holds a file in it): the engine's removal of it fails and leaves it.
+    refuse_removal: RefCell<Option<PathBuf>>,
     root_at_release: Rc<Cell<Option<bool>>>,
     helper_at_prompt: Cell<Option<bool>>,
 }
@@ -157,6 +159,7 @@ impl FakeOs {
             gpu_removed: RefCell::new(Vec::new()),
             data: Some(scratch.data()),
             fail: None,
+            refuse_removal: RefCell::new(None),
             root_at_release: Rc::new(Cell::new(None)),
             helper_at_prompt: Cell::new(None),
         }
@@ -297,6 +300,22 @@ impl UninstallOs for FakeOs {
     fn delete_after_exit(&self, file: &Path) -> Result<(), String> {
         self.note(format!("delete {}", file.display()));
         Ok(())
+    }
+
+    fn remove_path(&self, path: &Path) -> Result<(), String> {
+        if self.refuse_removal.borrow().as_deref() == Some(path) {
+            return Err(format!("{}: held by another program", path.display()));
+        }
+        // As the real one: a missing path is success.
+        let removed = if path.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        match removed {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -676,7 +695,7 @@ fn a_failed_step_keeps_the_install_so_a_second_try_can_finish() {
     let scratch = Scratch::new("failed");
     let layout = rust_install(&scratch);
     let mut os = FakeOs::new(&scratch);
-    os.fail = Some("uninstall-entry");
+    os.fail = Some("task");
 
     let (outcome, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
 
@@ -689,6 +708,93 @@ fn a_failed_step_keeps_the_install_so_a_second_try_can_finish() {
     os.fail = None;
     let (again, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
     assert_eq!(again, UninstallOutcome::Removed);
+}
+
+#[test]
+fn a_failed_removal_of_the_install_folder_keeps_the_file_list_and_the_entry() {
+    let scratch = Scratch::new("root-held");
+    let layout = rust_install(&scratch);
+    let os = FakeOs::new(&scratch);
+    let held = layout.app().join("sucrose-portal.exe");
+    *os.refuse_removal.borrow_mut() = Some(held.clone());
+
+    let (outcome, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
+
+    assert!(matches!(outcome, UninstallOutcome::Failed(_)), "{outcome:?}");
+    assert!(
+        layout.manifest_path().is_file(),
+        "the file list stays, so the install is found again"
+    );
+    assert!(held.is_file(), "the held file stays");
+    let remaining = tree(layout.root());
+    assert_eq!(
+        remaining.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["App/files.json", "App/sucrose-portal.exe", "Setup.lock"],
+        "everything else is gone, the file list and the lock are kept to the end"
+    );
+    let calls = os.calls();
+    for later in ["folders", "uninstall-entry"] {
+        assert!(
+            !calls.iter().any(|call| call.starts_with(later)),
+            "{later} must wait until the folders are gone: {calls:?}"
+        );
+    }
+    assert!(
+        !scratch.data().exists(),
+        "Delete Settings removed the data folder first"
+    );
+
+    // The held file is free again: Try Again finds the install and finishes it.
+    *os.refuse_removal.borrow_mut() = None;
+    let (again, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
+    assert_eq!(again, UninstallOutcome::Removed);
+    assert!(!layout.root().exists());
+    assert!(os.calls().contains(&"uninstall-entry".to_owned()));
+}
+
+#[test]
+fn a_failed_removal_of_the_data_folder_keeps_the_whole_install() {
+    let scratch = Scratch::new("data-held");
+    let layout = rust_install(&scratch);
+    let os = FakeOs::new(&scratch);
+    *os.refuse_removal.borrow_mut() = Some(scratch.data());
+    let before = tree(layout.root());
+
+    let (outcome, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
+
+    assert!(matches!(outcome, UninstallOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(
+        tree(layout.root()),
+        before,
+        "the data folder is tried first: the root is untouched"
+    );
+    assert!(!os.calls().contains(&"uninstall-entry".to_owned()));
+
+    *os.refuse_removal.borrow_mut() = None;
+    let (again, _) = uninstall(&layout, Choice::DeleteSettings, false, &os);
+    assert_eq!(again, UninstallOutcome::Removed);
+    assert!(!layout.root().exists());
+    assert!(!scratch.data().exists(), "the data folder is offered again and removed");
+}
+
+#[test]
+fn a_failed_uninstall_entry_keeps_the_file_list_so_a_second_try_can_finish() {
+    let scratch = Scratch::new("entry-failed");
+    let layout = rust_install(&scratch);
+    let mut os = FakeOs::new(&scratch);
+    os.fail = Some("uninstall-entry");
+
+    let (outcome, _) = uninstall(&layout, Choice::KeepSettings, false, &os);
+
+    assert!(matches!(outcome, UninstallOutcome::Failed(_)), "{outcome:?}");
+    assert!(
+        layout.manifest_path().is_file(),
+        "the file list stays, so the install is still found"
+    );
+    os.fail = None;
+    let (again, _) = uninstall(&layout, Choice::KeepSettings, false, &os);
+    assert_eq!(again, UninstallOutcome::Removed);
+    assert!(!layout.root().exists());
 }
 
 #[test]

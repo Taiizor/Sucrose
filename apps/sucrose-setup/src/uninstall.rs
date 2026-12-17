@@ -167,6 +167,14 @@ pub trait UninstallOs {
     /// # Errors
     /// The command did not start.
     fn delete_after_exit(&self, file: &Path) -> Result<(), String>;
+    /// Deletes the file or folder `path` (a folder with everything in it), trying again when the OS refuses; a missing path is
+    /// success. The real answer is the file system; a test overrides it to make a removal fail part way.
+    ///
+    /// # Errors
+    /// The path could not be deleted.
+    fn remove_path(&self, path: &Path) -> Result<(), String> {
+        remove_any(path)
+    }
 }
 
 /// Whether `layout` holds a Rust install: `App\files.json` exists. This is the first look into the root; without it the
@@ -217,9 +225,24 @@ fn data_folder(layout: &Layout, choice: Choice, os: &dyn UninstallOs) -> Result<
 
 /// Removes the folder `path` with everything in it, trying again a few times when the OS refuses; a missing folder is success.
 fn remove_tree(path: &Path) -> Result<(), String> {
+    retry_remove(path, |target| fs::remove_dir_all(target))
+}
+
+/// Removes the file or folder `path` (a folder with everything in it), trying again a few times; a missing path is success.
+fn remove_any(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+        Ok(meta) if meta.is_file() => retry_remove(path, |target| fs::remove_file(target)),
+        Ok(_) => remove_tree(path),
+    }
+}
+
+/// Runs `remove` on `path` up to [`REMOVE_TRIES`] times; a missing path is success.
+fn retry_remove(path: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), String> {
     let mut last = String::new();
     for attempt in 0..REMOVE_TRIES {
-        match fs::remove_dir_all(path) {
+        match remove(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => last = error.to_string(),
@@ -310,6 +333,42 @@ pub fn run_uninstall(layout: &Layout, choice: Choice, quiet: bool, os: &dyn Unin
     remove_everything(layout, os, held, data.as_deref())
 }
 
+/// Removes everything inside the install root but the file list (`App\files.json`) and the lock file, which stay until the last
+/// step. Every entry is tried; the first failure is returned.
+fn remove_root_content(layout: &Layout, os: &dyn UninstallOs) -> Result<(), String> {
+    let same = |path: &Path, other: &Path| {
+        path.file_name().map(|name| name.to_ascii_lowercase())
+            == other.file_name().map(|name| name.to_ascii_lowercase())
+    };
+    let (app, manifest, lock) = (layout.app(), layout.manifest_path(), layout.lock_path());
+    let mut first = None;
+    let mut remove = |path: &Path| {
+        if let Err(error) = os.remove_path(path) {
+            first.get_or_insert(error);
+        }
+    };
+    let names = |folder: &Path| -> Vec<PathBuf> {
+        fs::read_dir(folder)
+            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+            .unwrap_or_default()
+    };
+    for path in names(layout.root()) {
+        if same(&path, &lock) {
+            continue;
+        }
+        if same(&path, &app) {
+            for inner in names(&path) {
+                if !same(&inner, &manifest) {
+                    remove(&inner);
+                }
+            }
+        } else {
+            remove(&path);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
 fn remove_everything(layout: &Layout, os: &dyn UninstallOs, held: Held, data: Option<&Path>) -> UninstallOutcome {
     let root = layout.root();
     match os.processes_under(root) {
@@ -332,6 +391,23 @@ fn remove_everything(layout: &Layout, os: &dyn UninstallOs, held: Held, data: Op
         Ok(names) => tracing::info!("uninstall gpu values={}", names.len()),
         Err(error) => problems.push(failed("gpu preferences", &error)),
     }
+    // A step that failed keeps the install (its file list, the Apps and features entry and the shortcuts), so a second try finds
+    // it and finishes (WR-10).
+    if let Some(problem) = problems.into_iter().next() {
+        return UninstallOutcome::Failed(problem);
+    }
+    // The folders go before the entries that lead to them: the data folder first (while the file list still marks the
+    // install), then the content of the root but the file list and the lock. A failed removal leaves the file list, so the
+    // retry finds the install again, and the Apps and features entry, so the person can start the uninstall again.
+    if let Some(folder) = data
+        && let Err(error) = os.remove_path(folder)
+    {
+        return UninstallOutcome::Failed(failed("data folder", &error));
+    }
+    if let Err(error) = remove_root_content(layout, os) {
+        return UninstallOutcome::Failed(failed("install folder", &error));
+    }
+    let mut problems = Vec::new();
     match os.shell_folders() {
         Ok(folders) => {
             for folder in [folders.desktop, folders.programs] {
@@ -347,7 +423,6 @@ fn remove_everything(layout: &Layout, os: &dyn UninstallOs, held: Held, data: Op
         Err(error) => problems.push(failed("shortcuts", &error)),
     }
     record(&mut problems, "uninstall entry", os.remove_uninstall_entry());
-    // Everything is removed but the folders. A step that failed keeps the install (its file list), so a second try finishes.
     if let Some(problem) = problems.into_iter().next() {
         return UninstallOutcome::Failed(problem);
     }
@@ -355,11 +430,6 @@ fn remove_everything(layout: &Layout, os: &dyn UninstallOs, held: Held, data: Op
     drop(held);
     if let Err(error) = remove_tree(root) {
         return UninstallOutcome::Failed(failed("install folder", &error));
-    }
-    if let Some(folder) = data
-        && let Err(error) = remove_tree(folder)
-    {
-        return UninstallOutcome::Failed(failed("data folder", &error));
     }
     tracing::info!("uninstall done");
     entry_left.map_or(UninstallOutcome::Removed, UninstallOutcome::EntryLeft)
