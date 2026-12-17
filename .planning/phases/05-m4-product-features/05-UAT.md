@@ -3,7 +3,7 @@ status: complete
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md, 05-100-SUMMARY.md, 05-101-SUMMARY.md, 05-102-SUMMARY.md, 05-103-SUMMARY.md, 05-104-SUMMARY.md, 05-105-SUMMARY.md, 05-106-SUMMARY.md, 05-107-SUMMARY.md, 05-108-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-16T03:34:06.494Z
+updated: 2026-12-17T15:28:18.722Z
 ---
 
 ## Current Test
@@ -165,12 +165,28 @@ evidence: "Service log of the test 15 run: the download ran from 03:21:05.283Z t
 - Seen again and already open: "update check already running manual=true" at 03:22:11Z (the Round E machine finding (a) in STATE.md).
 - Measurement: every GPUI start of the session fell back from the NVIDIA to the Intel adapter, so the D-067 cost row was written as the maintainer decided on 2026-12-15 (docs/MEASUREMENTS.md, the 2026-12-16 row and the "Adapter fallback (D-067)" paragraph): about 3 s more before a window appears, almost all of it the device creation on the NVIDIA adapter. Phase 5 has no VERIFICATION.md yet, so this doc edit stales no report.
 
+### 20. Lock screen Off with Sync on (WR-07, DESK-10)
+expected: On the PC with the lock screen On and Sync with Desktop on, change the desktop theme, then set the lock screen to Off in the Portal. The Portal reports Off for real (not Applied), the lock screen entry is gone, and the next lock (Win+L) shows the normal Windows picture.
+result: [pending]
+
+### 21. Push and watch CI (follow-up for the 12860af9 rust.yml fix)
+expected: After the maintainer pushes, the three Windows legs pass the step 'Make the tone video fixture' and the tone-video tests; the two load-sensitive tests routed to /gsd-quick are the only other red.
+result: [pending]
+
+### 22. Privacy policy text before the first signed release (SVC-06 consent page, SignPath Foundation rule)
+expected: .github/PRIVACY_POLICY.md lines 42-43 hold the real retention period and deletion procedure instead of the TO BE FILLED placeholders.
+result: [pending]
+
+### 23. First tag run of release.yml with --require-signed (T-05-331, WR-14)
+expected: The run signs, the signature check passes, and the lock screen DLL parity check on the signed package accepts the shipped DLL (key fingerprint equal).
+result: [pending]
+
 ## Summary
 
-total: 19
+total: 23
 passed: 13
 issues: 6
-pending: 0
+pending: 4
 skipped: 0
 blocked: 0
 
