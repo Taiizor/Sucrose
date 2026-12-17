@@ -36,12 +36,15 @@ VLC's text). The `.7z` holds the installer at its root.
 4. The workflow builds each installer from the signed programs and submits the three installers as the second request
    (artifact configuration `installers`). Approve it too. The installer is signed after its payload is appended, so the signature
    covers the payload, and the `.7z` is made from the signed installer. The job ends with `cargo xtask verify-package` on each
-   installer.
+   installer; on a tag run it passes `--require-signed` (T-05-331), a test-signing push run does not, because its certificate is
+   not one Windows trusts.
 5. Download the artifacts `release-x86_64`, `release-i686` and `release-aarch64` (for example with
    `gh run download <run id>`). Each holds the signed `.exe` and its `.7z`.
 6. Read each installer back: `cargo xtask verify-package <installer>` ends with `package ok <file name>` when the trailer, every
    payload file, the machine type of every PE file, the version resource of the four programs and the DLL, and the signers are right. It fails when
-   an upstream library (libmpv, CEF or libVLC file) is signed by SignPath Foundation, which the Foundation does not allow.
+   an upstream library (libmpv, CEF or libVLC file) is signed by SignPath Foundation, which the Foundation does not allow. For a
+   release, add `--require-signed`: it also fails unless the four programs and `sucrose_lockscreen.dll` carry a trusted SignPath
+   Foundation signature (Windows only).
 7. Sign the update (D-063): with `SUCROSE_UPDATE_KEY` naming the private key file (outside the repository, never printed),
    run `cargo xtask update-sign --release <YY.M.D.R> --arch <x64|x86|ARM64> <installer> <archive>` for each architecture. It writes
    the `.sig` file next to the installer, over the final signed bytes. Check it with
