@@ -440,13 +440,29 @@ impl StoreView {
     /// The connection to the service came up or went down. A refresh that was in flight is lost with the connection, so a
     /// page that is on screen asks again when the next one is up. The app reports every link event, so only a change of
     /// the state counts: a repeated "up" must not send the refresh again while the first index loads.
-    pub fn set_connected(&mut self, connected: bool, _cx: &mut Context<Self>) {
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected == connected {
             return;
         }
         self.connected = connected;
-        if connected && self.shown && matches!(self.phase, Phase::Loading) {
-            self.refresh();
+        if !connected {
+            // The reports of a running install were lost with the connection: each one ends as failed, which shows for 3 s
+            // and then lets the card install again.
+            let running: Vec<String> = self
+                .installs
+                .iter()
+                .filter(|(_, entry)| matches!(entry.control, InstallControl::Running { .. }))
+                .map(|(folder, _)| folder.clone())
+                .collect();
+            for folder in running {
+                self.end_install(&folder, InstallControl::Failed, String::new(), cx);
+            }
+        } else if self.shown {
+            if matches!(self.phase, Phase::Loading) {
+                self.refresh();
+            }
+            // The answer for a card that was asked for before the link dropped never comes.
+            self.ask_waiting_cards();
         }
     }
 
@@ -710,7 +726,22 @@ impl StoreView {
 
     /// Sends the cards of the page in one request.
     fn ask_cards(&self) {
-        let cards: Vec<StoreCardRef> = self.cards.iter().filter_map(|card| card.request.clone()).collect();
+        self.send_cards(|_| true);
+    }
+
+    /// Asks again for the cards of the page that have no answer yet.
+    fn ask_waiting_cards(&self) {
+        self.send_cards(|card| matches!(card.state, CardState::Waiting));
+    }
+
+    /// Sends the cards of the page for which `wanted` holds in one request.
+    fn send_cards(&self, wanted: impl Fn(&PageCard) -> bool) {
+        let cards: Vec<StoreCardRef> = self
+            .cards
+            .iter()
+            .filter(|card| wanted(card))
+            .filter_map(|card| card.request.clone())
+            .collect();
         if !self.shown || cards.is_empty() {
             return;
         }
@@ -2106,6 +2137,68 @@ mod tests {
         view.update(window, |view, cx| view.set_connected(false, cx));
         view.update(window, |view, cx| view.set_connected(true, cx));
         assert_eq!(refreshes(&requests), 1);
+    }
+
+    /// The service goes away while a theme installs: its reports never come, so the ring ends as a failure for 3 s and the card
+    /// installs again afterwards. The cards that waited for their answer are asked for again when the link returns.
+    #[gpui_kit::test]
+    fn store_an_install_in_flight_ends_as_failed_when_the_link_drops(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-link-drop");
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        let _ = requests_so_far(&requests);
+        click_on(window, "store-card-0");
+        assert!(has(window, "store-install-ring-0"));
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+
+        view.update(window, |view, cx| view.set_connected(false, cx));
+        draw(window);
+        assert!(!has(window, "store-install-ring-0"), "the ring stops");
+        assert!(has(window, "store-install-failed-0"), "the card shows the failure");
+        // The failure is shown for 3 s, like any other, and the card is free again.
+        pass(window, std::time::Duration::from_millis(3100));
+        view.read_with(window, |view, _| {
+            assert!(view.installs.is_empty() && view.install_timers.is_empty());
+        });
+        assert!(has(window, "store-install-idle-0"));
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        click_on(window, "store-card-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+    }
+
+    #[gpui_kit::test]
+    fn store_cards_without_an_answer_are_asked_for_again_when_the_link_returns(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("cards-link-drop");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        write_card(&layout, "Abstract", "Firewatch Tower-1", "Tower");
+        write_card(&layout, "Abstract", "Tetra Time-1", "Tetra");
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
+        open_with_index(&view, window);
+        // One of the two asked cards was answered before the service went away.
+        view.update(window, |view, cx| {
+            view.on_card(&card_ref("Abstract", "Firewatch Tower-1"), true, cx)
+        });
+        draw(window);
+        let _ = requests_so_far(&requests);
+
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        view.update(window, |view, cx| view.set_connected(false, cx));
+        let _ = requests_so_far(&requests);
+        view.update(window, |view, cx| view.set_connected(true, cx));
+
+        let sent = requests_so_far(&requests);
+        assert!(
+            !sent
+                .iter()
+                .any(|request| matches!(request, PortalRequest::StoreRefresh)),
+            "a page that holds its index does not ask for it again"
+        );
+        assert_eq!(
+            last_cards(&sent),
+            [("Abstract".to_owned(), "Tetra Time-1".to_owned())],
+            "only the card without an answer is asked for"
+        );
     }
 
     #[gpui_kit::test]
