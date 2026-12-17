@@ -1266,13 +1266,16 @@ impl Fields {
     }
 }
 
-/// Whether `name` is a plain folder name: no separator, no drive or UNC prefix, no `..`, no control character, not
-/// empty and not longer than [`MAX_ASSIGNED_THEME_CHARS`] (T-04-90).
+/// Whether `name` is a plain folder name: no separator, no drive or UNC prefix, not `.` or `..` (a name that merely holds
+/// two dots, such as `Vol..2`, is a valid folder), no trailing dot or space (Windows drops them), no control character,
+/// not empty and not longer than [`MAX_ASSIGNED_THEME_CHARS`] (T-04-90). The same rule as the service's
+/// `is_library_folder`, so a theme the library lists is never dropped from the assignments.
 fn is_plain_folder_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_ASSIGNED_THEME_CHARS
         && name != "."
-        && !name.contains("..")
+        && name != ".."
+        && !name.ends_with(['.', ' '])
         && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
@@ -1350,7 +1353,9 @@ mod tests {
             {"MonitorId":"m1","Theme":"..\\up"},
             {"MonitorId":"m2","Theme":"sub/dir"},
             {"MonitorId":"m3","Theme":"C:evil"},
-            {"MonitorId":"m4","Theme":"a..b"},
+            {"MonitorId":"m4","Theme":".."},
+            {"MonitorId":"m6","Theme":"..."},
+            {"MonitorId":"m7","Theme":"x. "},
             {"MonitorId":"m5","Theme":""},
             {"MonitorId":"ok","Theme":"first"},
             {"MonitorId":"ok","Theme":"second"}]}}"#;
@@ -1359,6 +1364,18 @@ mod tests {
         assert_eq!(list.len(), 1, "{list:?}");
         assert_eq!((list[0].monitor_id.as_str(), list[0].theme.as_str()), ("ok", "first"));
         assert_eq!(list[0].device_name, "", "a missing DeviceName is only a display name");
+    }
+
+    #[test]
+    fn a_theme_folder_with_two_dots_inside_its_name_is_kept() {
+        let text = br#"{"Engine":{"DisplayAssignments":[
+            {"MonitorId":"m0","Theme":"Vol..2"},
+            {"MonitorId":"m1","Theme":"a..b"},
+            {"MonitorId":"m2","Theme":"..x"}]}}"#;
+        let settings = Settings::from_slice(text).unwrap();
+        let list = settings.engine.display_assignments.unwrap();
+        let themes: Vec<&str> = list.iter().map(|entry| entry.theme.as_str()).collect();
+        assert_eq!(themes, ["Vol..2", "a..b", "..x"]);
     }
 
     #[test]
