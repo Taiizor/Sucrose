@@ -1082,6 +1082,8 @@ impl LibraryView {
         self.themes = scanned.themes;
         self.thumb_times = scanned.thumb_times;
         self.preview_failed.clear();
+        // A thumbnail that failed once (a lock on a fresh file, a share that was away) gets another chance at every scan.
+        self.failed.clear();
         if let Some(settings) = &self.settings
             && (settings.sort_mode, settings.sort_kind) != sorted_by
         {
@@ -1783,6 +1785,40 @@ mod tests {
             cycling_active: false,
             cycling_exclusion: Vec::new(),
         }
+    }
+
+    /// A thumbnail that could not be decoded is tried again after a scan (Try Again, a move, an import, a delete): only a
+    /// file written again used to give it a second chance.
+    #[gpui_kit::test]
+    fn a_new_scan_gives_a_failed_thumbnail_another_chance(cx: &mut gpui_kit::TestAppContext) {
+        use crate::library::thumbs::{Bucket, ThumbKey};
+        use gpui_kit::AppContext as _;
+
+        cx.update(gpui_kit::init);
+        let (link, _requests) = crate::ipc::ServiceLink::recording();
+        let slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<super::LibraryView>>>> = Default::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| super::LibraryView::new(link, window, cx));
+            *handed.borrow_mut() = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let view = slot.borrow().clone().expect("the view was built with the window");
+        let key = ThumbKey {
+            path: PathBuf::from("Library/theme/Thumbnail.png"),
+            modified: None,
+            bucket: Bucket::for_scale(1.0),
+        };
+        view.update(window, |view, cx| {
+            view.failed.insert(key.clone());
+            assert!(view.failed.contains(&key));
+            view.show_scanned(
+                super::Scanned::default(),
+                (SortMode::Creation, SortKind::Descending),
+                cx,
+            );
+            assert!(view.failed.is_empty(), "the scan forgot the failed thumbnail");
+        });
     }
 
     #[test]
