@@ -264,6 +264,24 @@ fn target_key<'a>(library: &Path, selected: &'a str, choice: &'a LockScreenChoic
     Ok(&choice.theme)
 }
 
+/// The theme an Off removes. The lock screen that is installed plays `installed` (the theme of the provider's config or of the picture
+/// state); the dialog is opened from the card of that theme, but the desktop may have moved on to another one, which a Sync would
+/// name in [`target_key`]. Off must not depend on the desktop theme (WR-07): the dialog's own theme counts as well as the synced
+/// one, so the installed one is removed when it equals either.
+fn off_target<'a>(
+    library: &Path,
+    selected: &'a str,
+    choice: &'a LockScreenChoice,
+    installed: Option<&str>,
+) -> Result<&'a str, ResolveError> {
+    let target = target_key(library, selected, choice)?;
+    Ok(if installed == Some(choice.theme.as_str()) {
+        &choice.theme
+    } else {
+        target
+    })
+}
+
 /// The medium of `choice` (see [`target_key`] for which theme).
 ///
 /// # Errors
@@ -572,7 +590,7 @@ fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &
     if !choice.enable
         && let Some(files) = deps.files()
         && let Some(state) = files.state()
-        && target_key(library, selected, choice).is_ok_and(|theme| theme == state.theme)
+        && off_target(library, selected, choice, Some(&state.theme)).is_ok_and(|theme| theme == state.theme)
     {
         return run_restore(deps, &files, &state, started);
     }
@@ -585,7 +603,8 @@ fn run_apply(deps: &Deps, choice: &LockScreenChoice, library: &Path, selected: &
             Err(error) => return refused(choice, error, started),
         }
     } else {
-        match target_key(library, selected, choice) {
+        let installed_theme = installed.config.as_ref().map(|config| config.theme.as_str());
+        match off_target(library, selected, choice, installed_theme) {
             Ok(theme) => (theme.to_owned(), None),
             Err(error) => return refused(choice, error, started),
         }
@@ -1332,6 +1351,39 @@ mod tests {
         let seen = run_one(&scratch, &record, Ok(()), synced, "Playing");
         assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
         assert_eq!(record.asked(), vec![ElevatedVerb::LockRemove]);
+    }
+
+    #[test]
+    fn off_with_sync_removes_the_installed_theme_when_the_desktop_has_moved_to_another_one() {
+        let scratch = Scratch::new("off-sync-moved");
+        scratch.theme("Installed", 3, "installed.mp4", Some(b"installed"));
+        scratch.theme("Desktop", 3, "desktop.mp4", Some(b"desktop"));
+        let record = Record::default();
+        record.install(InstalledState {
+            registered: true,
+            config: Some(LockConfig {
+                enabled: true,
+                theme: "Installed".to_owned(),
+                ..LockConfig::default()
+            }),
+            status: None,
+            dll_sha256: None,
+        });
+        // The dialog of the card "Installed" with Sync on; the desktop selected "Desktop" since the last Apply (WR-07).
+        let off = LockScreenChoice {
+            enable: false,
+            sync: true,
+            ..choice("Installed")
+        };
+
+        let seen = run_one(&scratch, &record, Ok(()), off, "Desktop");
+
+        assert_eq!(outcome(&seen), LockApplyOutcome::Applied);
+        assert_eq!(
+            record.asked(),
+            vec![ElevatedVerb::LockRemove],
+            "the installed theme is removed"
+        );
     }
 
     #[test]
