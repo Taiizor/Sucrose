@@ -92,6 +92,18 @@ pub fn decode_size(image: (u32, u32), window: (u32, u32)) -> (u32, u32) {
     (side(width), side(height))
 }
 
+/// How much larger than the decoded size the wanted size may get before the image is decoded again (WR-27).
+const REDECODE_GROWTH: f64 = 1.25;
+
+/// Whether an image decoded at `decoded` pixels (from a file of `source` pixels) is too small for a window of
+/// `window` pixels now: the window grew past about [`REDECODE_GROWTH`] times the decoded size. An image already at its
+/// original size or at the long-edge cap wants nothing larger, so it is never decoded again.
+pub fn needs_decode(decoded: (u32, u32), source: (u32, u32), window: (u32, u32)) -> bool {
+    let wanted = decode_size(source, window);
+    f64::from(wanted.0) > f64::from(decoded.0) * REDECODE_GROWTH
+        || f64::from(wanted.1) > f64::from(decoded.1) * REDECODE_GROWTH
+}
+
 /// Where the image is drawn inside the window area, in logical pixels from the area's top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
@@ -143,6 +155,8 @@ pub fn layer_alpha(opacity: u8) -> Option<f32> {
 
 /// A decoded background image, ready for GPUI.
 pub struct Decoded {
+    /// The pixel size of the image file, before any shrinking.
+    pub source: (u32, u32),
     /// What is drawn: every frame of an animated GIF, otherwise the one frame.
     pub shown: Arc<RenderImage>,
     /// The first frame alone, kept only for an animated image so it can stand still while the window is not visible.
@@ -172,7 +186,7 @@ pub fn decode_bytes(bytes: &[u8], window: (u32, u32)) -> Result<Decoded, Backgro
     check_dimensions(width, height).map_err(|_| BackgroundError::Unsupported)?;
     let target = decode_size((width, height), window);
     if format == Some(ImageFormat::Gif) {
-        return decode_gif(bytes, target);
+        return decode_gif(bytes, (width, height), target);
     }
     // The permit of the shared decode budget is held across the decode, the fallback and the resize (WR-13).
     let frame = decode_budgeted(bytes, (width, height), target, |image| {
@@ -185,13 +199,14 @@ pub fn decode_bytes(bytes: &[u8], window: (u32, u32)) -> Result<Decoded, Backgro
     })
     .map_err(|_| BackgroundError::Unsupported)?;
     Ok(Decoded {
+        source: (width, height),
         shown: Arc::new(RenderImage::new(vec![frame])),
         still: None,
     })
 }
 
 /// A GIF at `target` pixels: every frame while they fit the caps, otherwise the first frame only.
-fn decode_gif(bytes: &[u8], target: (u32, u32)) -> Result<Decoded, BackgroundError> {
+fn decode_gif(bytes: &[u8], source: (u32, u32), target: (u32, u32)) -> Result<Decoded, BackgroundError> {
     let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| BackgroundError::Unsupported)?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -223,11 +238,13 @@ fn decode_gif(bytes: &[u8], target: (u32, u32)) -> Result<Decoded, BackgroundErr
     }
     if kept.len() > 1 {
         Ok(Decoded {
+            source,
             shown: Arc::new(RenderImage::new(kept)),
             still: Some(Arc::new(RenderImage::new(vec![first]))),
         })
     } else {
         Ok(Decoded {
+            source,
             shown: Arc::new(RenderImage::new(kept)),
             still: None,
         })
@@ -245,6 +262,8 @@ pub struct BackgroundImage {
     generation: u64,
     /// Whether a decode is running.
     decoding: bool,
+    /// The window size in device pixels at the last draw, for the next decode.
+    viewport: (u32, u32),
     /// Whether frames drawn for the window are shown: a GIF stands still while they are not.
     visible: bool,
     _decode: Option<Task<()>>,
@@ -270,6 +289,7 @@ impl BackgroundImage {
             error: None,
             generation: 0,
             decoding: false,
+            viewport: (0, 0),
             visible: window.is_visible(),
             _decode: None,
             _visibility: visibility,
@@ -290,7 +310,8 @@ impl BackgroundImage {
             self.error = None;
             self.release(cx);
             if !path.is_empty() {
-                self.start_decode(window, cx);
+                self.viewport = viewport_pixels(window);
+                self.start_decode(cx);
             }
         }
         cx.notify();
@@ -318,12 +339,9 @@ impl BackgroundImage {
         self.loaded.is_some() && layer_alpha(self.opacity).is_some()
     }
 
-    fn start_decode(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let size = window.viewport_size();
-        let scale = window.scale_factor();
-        // Whole device pixels of the window; the truncation is the intent.
-        let pixels = |logical: Pixels| (f32::from(logical) * scale).round().max(1.0) as u32;
-        let target = (pixels(size.width), pixels(size.height));
+    /// Decodes the file again for the window size of the last draw.
+    fn start_decode(&mut self, cx: &mut Context<Self>) {
+        let target = self.viewport;
         let path = std::path::PathBuf::from(&self.path);
         let generation = self.generation;
         self.decoding = true;
@@ -348,11 +366,16 @@ impl BackgroundImage {
         match result {
             Ok(decoded) => {
                 tracing::debug!(frames = decoded.shown.frame_count(), "background image decoded");
-                self.loaded = Some(decoded);
+                // A decode for a larger window replaces the image that was shown.
+                if let Some(old) = self.loaded.replace(decoded) {
+                    Self::drop_decoded(old, cx);
+                }
             }
             Err(error) => {
                 tracing::warn!(?error, "the background image cannot be shown, the setting is kept");
                 self.error = Some(error);
+                // A file that cannot be read again leaves nothing to show (and nothing to decode in a loop).
+                self.release(cx);
             }
         }
         cx.notify();
@@ -370,8 +393,34 @@ impl BackgroundImage {
     }
 }
 
+/// The window size in whole device pixels.
+fn viewport_pixels(window: &Window) -> (u32, u32) {
+    let size = window.viewport_size();
+    let scale = window.scale_factor();
+    // Whole device pixels of the window; the truncation is the intent.
+    let pixels = |logical: Pixels| (f32::from(logical) * scale).round().max(1.0) as u32;
+    (pixels(size.width), pixels(size.height))
+}
+
+/// The pixel size of the first frame of `image`.
+fn image_pixels(image: &RenderImage) -> (u32, u32) {
+    let size = image.size(0);
+    (size.width.0.max(1).unsigned_abs(), size.height.0.max(1).unsigned_abs())
+}
+
 impl Render for BackgroundImage {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewport = viewport_pixels(window);
+        // The window grew since the image was decoded: decode it again for the new size (WR-27).
+        if !self.decoding
+            && self.error.is_none()
+            && self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| needs_decode(image_pixels(&loaded.shown), loaded.source, self.viewport))
+        {
+            self.start_decode(cx);
+        }
         let layer = div().absolute().inset_0().overflow_hidden();
         let (Some(alpha), Some(loaded)) = (layer_alpha(self.opacity), &self.loaded) else {
             return layer;
@@ -418,7 +467,7 @@ mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use super::{
         BackgroundError, BackgroundImage, Decoded, GIF_MAX_FRAMES, MAX_LONG_EDGE, Placement, classify_error,
-        decode_bytes, decode_file, decode_size, fit, layer_alpha, supported_extension,
+        decode_bytes, decode_file, decode_size, fit, layer_alpha, needs_decode, supported_extension,
     };
 
     const AREA: (f32, f32) = (1000.0, 500.0);
@@ -484,6 +533,23 @@ mod tests {
     fn background_decode_size_never_enlarges() {
         assert_eq!(decode_size((800, 600), (1920, 1080)), (800, 600));
         assert_eq!(decode_size((0, 0), (1920, 1080)), (1, 1));
+    }
+
+    #[test]
+    fn background_a_window_that_grew_wants_the_image_decoded_again() {
+        // Decoded for the 900 x 600 window of the first draw, then maximized to 1920 x 1280.
+        assert!(needs_decode((900, 600), (6000, 4000), (1920, 1280)));
+        // A small growth (under 1.25 times) keeps the image.
+        assert!(!needs_decode((900, 600), (6000, 4000), (1000, 650)));
+        // The same size, or a smaller window, keeps it.
+        assert!(!needs_decode((900, 600), (6000, 4000), (900, 600)));
+        assert!(!needs_decode((900, 600), (6000, 4000), (600, 400)));
+    }
+
+    #[test]
+    fn background_an_image_at_its_original_size_or_the_cap_is_never_decoded_again() {
+        assert!(!needs_decode((800, 600), (800, 600), (3840, 2160)));
+        assert!(!needs_decode((2560, 1280), (8000, 4000), (7680, 4320)));
     }
 
     #[test]
@@ -625,6 +691,7 @@ mod tests {
         let shown = Arc::new(RenderImage::new(vec![frame(), frame()]));
         let still = Arc::new(RenderImage::new(vec![frame()]));
         let decoded = Decoded {
+            source: (4, 4),
             shown: shown.clone(),
             still: Some(still.clone()),
         };
