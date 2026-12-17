@@ -1221,6 +1221,8 @@ fn clear_busy(
     store: &StoreWorker,
     themes: &ThemeWorker,
     system: &SystemWorker,
+    update: &update::LatestState,
+    install: bool,
 ) -> clean::ClearBusy {
     clean::ClearBusy {
         moving: fleet.library_move.is_some(),
@@ -1228,6 +1230,8 @@ fn clear_busy(
         store: store.busy(),
         themes: themes.busy(),
         system: system.busy(),
+        update: update.downloading(),
+        install,
     }
 }
 
@@ -3878,7 +3882,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // library move holds work (the legacy Clear Cache killed every process instead).
                                 PortalRequest::ClearCache => {
                                     let action = SystemActionView::ClearCache;
-                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system, &last_update, install.is_some());
                                     if let Some(answer) = clean::gate(action, busy_now) {
                                         portals.send(answer);
                                     } else if let Some(job) = system_ops::clear_cache_job() {
@@ -3908,7 +3912,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // Clear Store Cache: only the store cache folder, no wallpaper stops; installed themes stay.
                                 PortalRequest::ClearStore => {
                                     let action = SystemActionView::ClearStore;
-                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system, &last_update, install.is_some());
                                     if let Some(answer) = clean::gate(action, busy_now) {
                                         portals.send(answer);
                                     } else if let Some(answer) = system.submit(system_ops::clear_store_job(), action) {
@@ -3925,7 +3929,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         .filter(|library| {
                                             clean::library_is_safe(library, sucrose_core::paths::data_dir().as_deref())
                                         });
-                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system);
+                                    let busy_now = clear_busy(&fleet, library_job, &store, &themes, &system, &last_update, install.is_some());
                                     if let Some(answer) = clean::gate(action, busy_now) {
                                         portals.send(answer);
                                     } else if let Some(library) = library {

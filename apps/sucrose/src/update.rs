@@ -929,6 +929,15 @@ impl LatestState {
         Some(PortalEvent::UpdateState(view.clone()))
     }
 
+    /// Whether an update package is being downloaded or checked now: the package sits in `Cache/Bundle`, so a Clear Cache waits
+    /// (WR-08). The installer's own stage is left out: it runs from the file and the file is locked while it does.
+    #[must_use]
+    pub fn downloading(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|view| matches!(view.stage, UpdateStage::Downloading | UpdateStage::Verifying))
+    }
+
     /// Remembers `event` when it is an update state.
     pub fn note(&mut self, event: &PortalEvent) {
         if let PortalEvent::UpdateState(view) = event {
@@ -2107,6 +2116,24 @@ mod tests {
             Some(event),
             "a Portal that comes later gets the marked state"
         );
+    }
+
+    #[test]
+    fn the_latest_state_says_whether_a_package_is_in_the_cache() {
+        let mut latest = LatestState::default();
+        assert!(!latest.downloading(), "nothing is known before a check");
+        for (stage, expected) in [
+            (UpdateStage::Checking, false),
+            (UpdateStage::Found, false),
+            (UpdateStage::Downloading, true),
+            (UpdateStage::Verifying, true),
+            (UpdateStage::Installing, false),
+            (UpdateStage::Failed, false),
+            (UpdateStage::UpToDate, false),
+        ] {
+            latest.note(&PortalEvent::UpdateState(view_of(stage, false)));
+            assert_eq!(latest.downloading(), expected, "{stage:?}");
+        }
     }
 
     /// Reads the reports of a check until its Installing state arrived (at most [`WAIT`] for each report).

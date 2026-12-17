@@ -200,6 +200,10 @@ pub struct ClearBusy {
     pub themes: bool,
     /// Another system job runs or waits.
     pub system: bool,
+    /// An update package is downloaded or checked into `Cache/Bundle`; it holds back Clear Cache only (WR-08).
+    pub update: bool,
+    /// A prerequisite install downloads and runs from `Cache/Install`; it holds back Clear Cache only (WR-08).
+    pub install: bool,
 }
 
 /// The answer that refuses the clear `action` while something is [busy](ClearBusy), `None` when it may start.
@@ -211,8 +215,12 @@ pub fn gate(action: SystemActionView, busy_now: ClearBusy) -> Option<PortalEvent
         store,
         themes,
         system,
+        update,
+        install,
     } = busy_now;
-    (moving || maintenance || store || themes || system).then(|| busy(action))
+    // The update and the prerequisite install work inside the cache folder, which only Clear Cache empties.
+    let cache_in_use = action == SystemActionView::ClearCache && (update || install);
+    (moving || maintenance || store || themes || system || cache_in_use).then(|| busy(action))
 }
 
 /// The folder sizes of the System page.
@@ -616,6 +624,31 @@ mod tests {
                 },
             ] {
                 assert_eq!(gate(action, busy_now), Some(busy(action)), "{busy_now:?} answers Busy");
+            }
+        }
+    }
+
+    #[test]
+    fn clear_cache_waits_for_an_update_or_an_install_that_works_in_the_cache() {
+        for busy_now in [
+            ClearBusy {
+                update: true,
+                ..ClearBusy::default()
+            },
+            ClearBusy {
+                install: true,
+                ..ClearBusy::default()
+            },
+        ] {
+            let action = SystemActionView::ClearCache;
+            assert_eq!(gate(action, busy_now), Some(busy(action)), "{busy_now:?} answers Busy");
+            // The other clears do not touch the files of the update or the install.
+            for other in [SystemActionView::ClearStore, SystemActionView::ClearLibrary] {
+                assert_eq!(
+                    gate(other, busy_now),
+                    None,
+                    "{other:?} is not held back by {busy_now:?}"
+                );
             }
         }
     }
