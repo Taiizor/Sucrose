@@ -79,7 +79,7 @@ pub struct Plan {
     pub count: usize,
     /// Seed of the folder names and the image content.
     pub seed: u64,
-    /// Allows a non-empty `--out` that is not synthetic output.
+    /// Allows writing into a non-empty `--out` that is not synthetic output, when it holds no `Library`, `Setting` or pool folder.
     pub force: bool,
     /// Also copies the fixture Web themes into the library.
     pub web_fixtures: bool,
@@ -1009,6 +1009,20 @@ fn generate_full_with(
                 out.display()
             ));
         }
+        // --force allows writing into a folder that is not synthetic output, never replacing what it already holds: the run
+        // below removes Library, Setting and the pool, and that is only safe for folders this tool made.
+        if !marked && !empty {
+            for name in ["Library", "Setting", POOL] {
+                let existing = out.join(name);
+                if existing.exists() {
+                    return Err(format!(
+                        "{} exists and {} is not synthetic output; --force does not delete it (a synthetic run replaces Library, Setting and {POOL} of its own output only)",
+                        existing.display(),
+                        out.display()
+                    ));
+                }
+            }
+        }
     }
     let library_dir = out.join("Library");
     let setting_dir = out.join("Setting");
@@ -1475,6 +1489,26 @@ mod tests {
         assert!(generate_with(&refused, &pool).unwrap_err().contains("--force"));
         assert!(other.join("mine.txt").is_file());
         assert!(!other.join("Library").exists());
+
+        // --force writes into such a folder, but never deletes a Library, Setting or pool folder that is already there.
+        for name in ["Library", "Setting", POOL] {
+            let theirs = other.join(name);
+            fs::create_dir_all(&theirs).unwrap();
+            fs::write(theirs.join("keep.txt"), b"keep").unwrap();
+            let forced = Plan {
+                out: other.clone(),
+                force: true,
+                ..plan.clone()
+            };
+            let error = generate_with(&forced, &pool).unwrap_err();
+            assert!(error.contains("--force does not delete it"), "{name}: {error}");
+            assert!(theirs.join("keep.txt").is_file(), "{name} was touched");
+            assert!(
+                !other.join(MARKER).exists(),
+                "{name}: the marker was written before the refusal"
+            );
+            fs::remove_dir_all(&theirs).unwrap();
+        }
 
         fs::remove_dir_all(&out).unwrap();
         fs::remove_dir_all(&other).unwrap();
