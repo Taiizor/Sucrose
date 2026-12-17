@@ -120,6 +120,11 @@ pub struct PortalApp {
     _events: Task<()>,
     /// Watches the keyboard for Ctrl+F and for Escape in the settings, which work wherever the focus is.
     _keys: Subscription,
+    /// Records, before the key is dispatched, whether Escape found a dialog open in the main window.
+    _key_intercept: Subscription,
+    /// The last Escape in the main window found a dialog open. The observer of the keystroke runs after the dialog's own
+    /// Cancel closed it, so the answer has to be taken before the key is dispatched.
+    escape_met_dialog: bool,
     /// Follows the gear, Back and the settings tabs of the header.
     _header_events: Subscription,
     /// Follows the Library and Store tabs of the header.
@@ -299,13 +304,28 @@ impl PortalApp {
             this.set_page(event.0, window, cx);
         });
         // Ctrl+F (Cmd+F on macOS) puts the cursor in the search box from anywhere in the window.
-        let keys = cx.observe_keystrokes(|this, event, window, cx| {
+        // The observers see the keys of every window of the app (the properties editor, the Update window, ...); only the
+        // main window's own keys belong here.
+        let main = window.window_handle();
+        let view = cx.weak_entity();
+        let key_intercept = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == main && event.keystroke.key == "escape" {
+                let dialog = window.has_active_dialog(cx);
+                view.update(cx, |this, _| this.escape_met_dialog = dialog).ok();
+            }
+        });
+        let keys = cx.observe_keystrokes(move |this, event, window, cx| {
+            if window.window_handle() != main {
+                return;
+            }
             if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "f" {
                 this.header.update(cx, |header, cx| header.focus_search(window, cx));
             }
             // Escape leaves the settings unless a field or a dialog has the keyboard (UI-SPEC Interaction: Settings navigation).
+            // A dialog that this very Escape closed counts: the observer runs after the dialog's Cancel.
             if event.keystroke.key == "escape"
                 && this.mode.is_settings()
+                && !this.escape_met_dialog
                 && !window.has_active_dialog(cx)
                 && !this.field_focused(window, cx)
             {
@@ -363,6 +383,8 @@ impl PortalApp {
             status_bar,
             _events: task,
             _keys: keys,
+            _key_intercept: key_intercept,
+            escape_met_dialog: false,
             _header_events: header_events,
             _page_events: page_events,
             _library_events: library_events,
@@ -2240,6 +2262,43 @@ mod tests {
         assert_eq!(opened(&requests), [FOLDER]);
     }
 
+    /// Escape and Ctrl+F in another window of the Portal (the properties editor, the Update window) are not keys of the
+    /// main window: an Escape in the editor leaves the settings page of the main window as it is.
+    #[gpui_kit::test]
+    fn escape_in_the_editor_window_keeps_the_settings_of_the_main_window(cx: &mut TestAppContext) {
+        use crate::settings::{Mode, SettingsTab};
+
+        let library = scratch_library("escape-editor");
+        let location = library.to_string_lossy().into_owned();
+        let early = vec![
+            LinkEvent::Connected,
+            welcome(&location, vec![view(D1, Some(FOLDER))]),
+            tray_customize(D1),
+        ];
+        let (app, window, _events, _requests) = portal_started_with(early, cx);
+        assert!(editor_shows(window).is_some(), "the editor is open");
+        app.update_in(window, |app, window, cx| {
+            app.set_mode(Mode::Settings(SettingsTab::General), window, cx);
+        });
+        draw(window);
+
+        let editor = editor_window(window);
+        window.update(|_, cx| {
+            editor
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").expect("a key"), cx);
+                })
+                .expect("the editor window is open");
+        });
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Settings(SettingsTab::General),
+            "an Escape typed in the editor does not leave the main window's settings"
+        );
+        std::fs::remove_dir_all(library).ok();
+    }
+
     const D9: &str = "\\\\.\\DISPLAY9";
 
     /// The window the test platform has as the active one.
@@ -3293,6 +3352,39 @@ mod tests {
         press(window, "consent-statistics");
         press(window, "consent-save");
         assert_eq!(consents(&requests), [(true, true)]);
+    }
+
+    /// The Escape that closes a dialog over a settings page only closes the dialog: the observer of the key runs after the
+    /// dialog's own Cancel, so the settings must not read the dialog as already gone.
+    #[gpui_kit::test]
+    fn escape_that_closes_a_dialog_over_the_settings_keeps_the_settings(cx: &mut TestAppContext) {
+        use crate::settings::{Mode, SettingsTab};
+
+        let (app, window, _events, _requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome_unanswered()], cx);
+        assert!(consent_open(window));
+        app.update_in(window, |app, window, cx| {
+            app.set_mode(Mode::Settings(SettingsTab::General), window, cx);
+        });
+        assert!(consent_open(window), "the dialog stays open over the settings");
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(!consent_open(window), "Escape closes the dialog");
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Settings(SettingsTab::General),
+            "the Escape that closed the dialog does not leave the settings"
+        );
+
+        window.update(|window, cx| window.blur(cx));
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Library,
+            "the next Escape, with no dialog, returns to the Library"
+        );
     }
 
     #[gpui_kit::test]
