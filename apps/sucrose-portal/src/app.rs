@@ -768,6 +768,8 @@ impl PortalApp {
         let connected = self.state == ConnectionState::Connected;
         // An open Edit Theme dialog needs the service to save, and a save in flight ends with the link.
         edit::set_connected(connected, cx);
+        // The dialogs that wait for answers of the service read this before they send (and open) anything.
+        crate::dialogs::set_link_up(connected, cx);
         self.library
             .update(cx, |library, cx| library.set_connected(connected, cx));
         self.header
@@ -784,8 +786,10 @@ impl PortalApp {
         if !connected {
             // An import that waits for the service stops waiting: no answer comes any more.
             import::on_disconnected(window, cx);
-            // A create that waits for the service stops waiting too.
-            create::on_disconnected(cx);
+        }
+        // An open Create Theme dialog follows the link: down it stops waiting and refuses to send, up it can create again.
+        create::set_connected(connected, cx);
+        if !connected {
             // The memory text shows "—" until the service reports again.
             self.status_bar.update(cx, |bar, cx| bar.set_memory(None, cx));
         }

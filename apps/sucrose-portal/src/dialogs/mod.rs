@@ -80,6 +80,24 @@ pub fn body_max_height(window_height: f32) -> f32 {
     (window_height - WINDOW_CLEARANCE - FIXED_CHROME).max(MIN_BODY_HEIGHT)
 }
 
+/// Whether the Portal is registered with the service, as the dialogs see it (the app sets it with every event of the link). A
+/// dialog that sends a request and waits for the answer reads it first: with the link down the request is dropped and no
+/// answer would come. Unset (a test with no app) it reads as up.
+#[derive(Default)]
+struct LinkUp(Option<bool>);
+
+impl Global for LinkUp {}
+
+/// The app tells the dialogs that the link to the service came up or went down.
+pub fn set_link_up(up: bool, cx: &mut App) {
+    cx.set_global(LinkUp(Some(up)));
+}
+
+/// Whether the link to the service is up (see [`set_link_up`]).
+pub fn link_up(cx: &App) -> bool {
+    cx.try_global::<LinkUp>().and_then(|link| link.0).unwrap_or(true)
+}
+
 /// Opens a link in the OS browser. GPUI reports no result for it, so when the OS cannot open the link nothing on screen
 /// changes; the attempt is logged so a missing browser can be traced (UI-SPEC E4/E11 error row).
 pub fn open_link(url: &str, cx: &mut App) {

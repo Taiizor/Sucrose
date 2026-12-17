@@ -475,6 +475,8 @@ pub struct CreateDialog {
     failure: Option<CreateFailure>,
     /// Stop Creating was pressed and the service has not answered yet.
     stopping: bool,
+    /// Whether the Portal is registered with the service: with the link down a request is dropped, so Create Theme waits.
+    connected: bool,
     /// The title as it was sent: the toast names the theme by it.
     sent_title: String,
     dialog: Option<DialogId>,
@@ -542,6 +544,7 @@ impl CreateDialog {
             creating: None,
             failure: None,
             stopping: false,
+            connected: super::link_up(cx),
             sent_title: String::new(),
             dialog: None,
             tile_focus: cx.focus_handle(),
@@ -814,7 +817,7 @@ impl CreateDialog {
             return;
         };
         // A refused folder cannot be copied by any button: Create Theme waits for another file.
-        if self.creating.is_some() || self.guard_blocks() {
+        if self.creating.is_some() || self.guard_blocks() || !self.connected {
             return;
         }
         let values = self.values(cx);
@@ -1114,13 +1117,22 @@ impl CreateDialog {
         }
     }
 
-    /// The link to the service ended: no answer comes any more, so the form is editable again with the failure line.
-    fn on_disconnected(&mut self, cx: &mut Context<Self>) {
-        self.stopping = false;
-        if self.creating.take().is_some() {
-            self.failure = Some(CreateFailure::Library);
-            cx.notify();
+    /// The link to the service came up or went down. Down: no answer comes any more, so a create that runs ends with the failure
+    /// line and the form is editable again, and Create Theme waits for the link (a request sent now would be dropped).
+    fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.connected = connected;
+        if !connected {
+            self.stopping = false;
+            if self.creating.take().is_some() {
+                self.failure = Some(CreateFailure::Library);
+            }
         }
+        cx.notify();
+    }
+
+    /// Whether the dialog is registered with the service (the link is up).
+    pub fn connected(&self) -> bool {
+        self.connected
     }
 }
 
@@ -1276,10 +1288,10 @@ pub fn on_stage(stage: CreateStageView, window: &mut Window, cx: &mut App) -> bo
     form.update(cx, |form, cx| form.on_stage(stage, window, cx))
 }
 
-/// The link to the service ended: an open dialog stops waiting.
-pub fn on_disconnected(cx: &mut App) {
+/// The link to the service came up or went down: an open dialog follows it (down, it stops waiting).
+pub fn set_connected(connected: bool, cx: &mut App) {
     if let Some(form) = open_form(cx) {
-        form.update(cx, |form, cx| form.on_disconnected(cx));
+        form.update(cx, |form, cx| form.set_connected(connected, cx));
     }
 }
 
@@ -2032,7 +2044,8 @@ impl Render for CreateFooter {
                 form.creating(),
                 form.stopping(),
                 form.create_focus.clone(),
-                form.guard_blocks(),
+                // A refused folder and a link that is down both keep Create Theme from sending.
+                form.guard_blocks() || !form.connected(),
             )
         };
         let stop_form = self.form.clone();
@@ -3123,10 +3136,59 @@ mod tests {
         fill_valid(window);
         click(window, "create-submit");
         assert!(form(window).read_with(window, |form, _| form.creating()));
-        window.update(|_, cx| super::on_disconnected(cx));
+        window.update(|_, cx| super::set_connected(false, cx));
         draw(window);
         assert!(!form(window).read_with(window, |form, _| form.creating()));
         assert!(has(window, "create-failed"), "the form says it failed and is editable");
+    }
+
+    /// WR-17: with the link down Create Theme sends nothing and never enters the waiting state (Close and Escape stay free);
+    /// when the link is back it sends.
+    #[gpui_kit::test]
+    fn create_with_the_link_down_sends_nothing_and_never_waits(cx: &mut TestAppContext) {
+        let (window, link, requests) = window("EN", cx);
+        open_form_of(window, &link, "create-tile-Url");
+        fill_valid(window);
+        window.update(|_, cx| super::set_connected(false, cx));
+        draw(window);
+        let dialog = form(window);
+        window.update(|window, cx| dialog.update(cx, |form, cx| form.submit(window, cx)));
+        draw(window);
+        assert!(
+            !form(window).read_with(window, |form, _| form.creating()),
+            "no waiting state"
+        );
+        assert!(requests_of(&requests).is_empty(), "nothing was sent");
+        window.simulate_keystrokes("escape");
+        assert!(!dialog_open(window), "Escape closes the dialog");
+
+        // The link is back: a dialog opened now sends.
+        window.update(|_, cx| crate::dialogs::set_link_up(true, cx));
+        open_form_of(window, &link, "create-tile-Url");
+        fill_valid(window);
+        click(window, "create-submit");
+        assert!(form(window).read_with(window, |form, _| form.creating()));
+        assert!(
+            requests_of(&requests)
+                .iter()
+                .any(|request| matches!(request, PortalRequest::CreateTheme(_)))
+        );
+    }
+
+    /// WR-17: a dialog opened while the link is down starts with Create Theme refused, and the link coming up releases it.
+    #[gpui_kit::test]
+    fn create_opened_with_the_link_down_waits_for_the_link(cx: &mut TestAppContext) {
+        let (window, link, requests) = window("EN", cx);
+        window.update(|_, cx| crate::dialogs::set_link_up(false, cx));
+        open_form_of(window, &link, "create-tile-Url");
+        fill_valid(window);
+        click(window, "create-submit");
+        assert!(!form(window).read_with(window, |form, _| form.creating()));
+        assert!(requests_of(&requests).is_empty());
+        window.update(|_, cx| super::set_connected(true, cx));
+        draw(window);
+        click(window, "create-submit");
+        assert!(form(window).read_with(window, |form, _| form.creating()));
     }
 
     #[gpui_kit::test]

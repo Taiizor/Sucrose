@@ -293,6 +293,11 @@ pub fn open_import(paths: Vec<PathBuf>, link: ServiceLink, window: &mut Window, 
     if requests.is_empty() {
         return;
     }
+    // With the link down the requests would be dropped and the dialog would wait for answers that never come.
+    if !super::link_up(cx) {
+        crate::toast::show_error(tr("Portal.LibraryDrop.Disconnected"), window, cx);
+        return;
+    }
     // A dialog that waits for the service takes the new files; a finished one (closed with Escape) is replaced.
     let running = open_dialog_state(cx).filter(|state| state.borrow().running());
     let state = running.clone().unwrap_or_default();
@@ -954,6 +959,22 @@ mod tests {
             drawn(&log, "Portal.ThemeImport.Summary").as_deref(),
             Some("2 of 3 themes imported.")
         );
+    }
+
+    /// WR-17: with the link down an import opens no dialog and sends nothing (it would wait for answers that never come).
+    #[gpui_kit::test]
+    fn import_with_the_link_down_opens_no_waiting_dialog(cx: &mut TestAppContext) {
+        let (window, link, requests) = window("EN", cx);
+        window.update(|_, cx| crate::dialogs::set_link_up(false, cx));
+        start(window, &link, 2);
+        assert!(!dialog_open(window), "no dialog");
+        assert!(!window.update(|_, cx| super::is_running(cx)));
+        assert!(requests.try_iter().next().is_none(), "nothing was sent");
+
+        window.update(|_, cx| crate::dialogs::set_link_up(true, cx));
+        start(window, &link, 1);
+        assert!(window.update(|_, cx| super::is_running(cx)));
+        assert!(requests.try_iter().next().is_some());
     }
 
     #[gpui_kit::test]
