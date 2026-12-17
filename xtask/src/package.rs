@@ -915,6 +915,22 @@ struct Rules<'a> {
     /// The KnownDLLs of this machine (`pe_imports::known_dlls`), for D-054's allow-list of the elevated helper; `None` where the list
     /// cannot be read (not Windows), which skips only that one check.
     known_dlls: Option<&'a [String]>,
+    /// A release package: every program and library of Sucrose's own has to carry a signature Windows trusts from the Foundation
+    /// (T-05-331). Off for development and CI packages, which are unsigned or self-signed.
+    require_signed: bool,
+}
+
+/// The release rule for one of Sucrose's own files: its trusted signer is the Foundation's.
+fn check_own_signer(path: &str, publisher: Option<&str>) -> Result<(), String> {
+    match publisher {
+        Some(text) if text.contains(FOUNDATION_PUBLISHER) => Ok(()),
+        Some(text) => Err(format!(
+            "{path} is signed by {text}, a release needs {FOUNDATION_PUBLISHER}"
+        )),
+        None => Err(format!(
+            "{path} has no signature Windows trusts, a release needs {FOUNDATION_PUBLISHER}"
+        )),
+    }
 }
 
 /// D-054 on the files that ship: the elevated helper may import only KnownDLLs, `ntdll.dll` and API sets (when `known` is given), and
@@ -1155,14 +1171,27 @@ fn verify_with(
     let mut plugins = 0_usize;
     for (path, file) in &pe_files {
         let sucrose = PROGRAMS.contains(&path.as_str()) || OWN_LIBRARIES.contains(&path.as_str()) || *path == name;
+        let own_file = PROGRAMS.contains(&path.as_str()) || OWN_LIBRARIES.contains(&path.as_str());
         let publisher = match signer(file) {
             Ok(publisher) => publisher,
             Err(TrustError::Unsupported) => {
+                if rules.require_signed && own_file {
+                    return fail(
+                        "signers",
+                        format!("{path}: this OS has no Authenticode, so --require-signed cannot be proven here"),
+                    );
+                }
                 unsupported = true;
                 None
             }
             Err(error) => return fail("signers", format!("{path}: {error}")),
         };
+        if rules.require_signed && own_file {
+            check_own_signer(path, publisher.as_deref()).map_err(|reason| Failure {
+                check: "signers",
+                reason,
+            })?;
+        }
         if !sucrose
             && publisher
                 .as_deref()
@@ -1192,16 +1221,32 @@ fn verify_with(
     if unsupported {
         lines.push("note signers: this OS has no Authenticode, so no signer was read".to_owned());
     }
+    if rules.require_signed {
+        lines.push(format!(
+            "ok signed: the four programs and the lock screen DLL are signed by {FOUNDATION_PUBLISHER}"
+        ));
+    }
     lines.push(format!(
         "ok upstream: no upstream file is signed by {FOUNDATION_PUBLISHER}"
     ));
     Ok(lines)
 }
 
-/// `cargo xtask verify-package <installer>`: one line per check, then `package ok <file name>` or `package failed: <check>: <reason>`.
+/// The installer and the `--require-signed` flag of `verify-package`, or `None` for any other argument list.
+fn parse_verify_args(args: &[String]) -> Option<(&str, bool)> {
+    match args {
+        [installer] if installer != "--require-signed" => Some((installer, false)),
+        [flag, installer] if flag == "--require-signed" && installer != "--require-signed" => Some((installer, true)),
+        _ => None,
+    }
+}
+
+/// `cargo xtask verify-package [--require-signed] <installer>`: one line per check, then `package ok <file name>` or
+/// `package failed: <check>: <reason>`. `--require-signed` is for a release: every program and the lock screen DLL must carry the
+/// Foundation's trusted signature (T-05-331); without it an unsigned or self-signed development package verifies.
 pub fn run_verify(args: &[String]) -> ExitCode {
-    let [installer] = args else {
-        eprintln!("usage: cargo xtask verify-package <installer>");
+    let Some((installer, require_signed)) = parse_verify_args(args) else {
+        eprintln!("usage: cargo xtask verify-package [--require-signed] <installer>");
         return ExitCode::FAILURE;
     };
     let installer = Path::new(installer);
@@ -1223,6 +1268,7 @@ pub fn run_verify(args: &[String]) -> ExitCode {
     };
     let rules = Rules {
         known_dlls: known.as_deref(),
+        require_signed,
     };
     let result = verify_with(installer, &scratch, &signer, &rules);
     let _ = fs::remove_dir_all(&scratch);
@@ -1775,9 +1821,22 @@ mod tests {
     }
 
     fn verify(path: &Path, scratch: &Scratch, signer: SignerRead<'_>) -> Result<Vec<String>, Failure> {
+        verify_signed(path, scratch, signer, false)
+    }
+
+    fn verify_signed(
+        path: &Path,
+        scratch: &Scratch,
+        signer: SignerRead<'_>,
+        require_signed: bool,
+    ) -> Result<Vec<String>, Failure> {
         let extracted = scratch.0.join("extracted");
         let _ = fs::remove_dir_all(&extracted);
-        verify_with(path, &extracted, signer, &Rules { known_dlls: Some(&[]) })
+        let rules = Rules {
+            known_dlls: Some(&[]),
+            require_signed,
+        };
+        verify_with(path, &extracted, signer, &rules)
     }
 
     #[test]
@@ -1811,6 +1870,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_release_package_needs_the_foundation_signer_on_its_own_files() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(parse_verify_args(&args(&["a.exe"])), Some(("a.exe", false)));
+        assert_eq!(
+            parse_verify_args(&args(&["--require-signed", "a.exe"])),
+            Some(("a.exe", true))
+        );
+        for bad in [
+            &[][..],
+            &["--require-signed"],
+            &["a.exe", "--require-signed"],
+            &["a", "b"],
+        ] {
+            assert_eq!(parse_verify_args(&args(bad)), None, "{bad:?}");
+        }
+
+        assert_eq!(check_own_signer("sucrose.exe", Some("SignPath Foundation")), Ok(()));
+        assert!(check_own_signer("sucrose.exe", Some("Someone Else")).is_err());
+        assert!(
+            check_own_signer("sucrose_lockscreen.dll", None)
+                .expect_err("unsigned")
+                .contains("sucrose_lockscreen.dll")
+        );
+
+        let scratch = Scratch::new("verify-signed");
+        let target = TARGETS[2];
+        let build = lay_out(&scratch, target);
+        let installer = installer_of(&scratch, &build, target);
+        let signed_by = |only: &'static [&'static str]| {
+            move |path: &Path| {
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                Ok(only.contains(&name).then(|| "SignPath Foundation".to_owned()))
+            }
+        };
+
+        // Every program and the DLL signed: a release passes. The default run does not ask for signatures at all.
+        let all: &[&str] = &[
+            "sucrose.exe",
+            "sucrose-portal.exe",
+            "sucrose-elevate.exe",
+            "sucrose-setup.exe",
+            "sucrose_lockscreen.dll",
+        ];
+        let lines = verify_signed(&installer, &scratch, &signed_by(all), true).expect("a signed release");
+        assert!(lines.iter().any(|line| line.starts_with("ok signed:")), "{lines:?}");
+        let unsigned = |_: &Path| Ok(None);
+        verify(&installer, &scratch, &unsigned).expect("a development package may be unsigned");
+
+        // The DLL alone unsigned, or one program unsigned, fails a release.
+        let without_dll = &all[..4];
+        let failure = verify_signed(&installer, &scratch, &signed_by(without_dll), true).expect_err("unsigned DLL");
+        assert_eq!(failure.check, "signers");
+        assert!(failure.reason.contains("sucrose_lockscreen.dll"), "{}", failure.reason);
+        let without_helper = &[
+            "sucrose.exe",
+            "sucrose-portal.exe",
+            "sucrose-setup.exe",
+            "sucrose_lockscreen.dll",
+        ];
+        let failure =
+            verify_signed(&installer, &scratch, &signed_by(without_helper), true).expect_err("unsigned helper");
+        assert!(failure.reason.contains("sucrose-elevate.exe"), "{}", failure.reason);
+        assert_eq!(
+            verify_signed(&installer, &scratch, &unsigned, true)
+                .expect_err("nothing signed")
+                .check,
+            "signers"
+        );
+
+        // A machine without Authenticode cannot prove a release, so the flag fails there instead of passing silently.
+        let unsupported = |_: &Path| Err(TrustError::Unsupported);
+        assert_eq!(
+            verify_signed(&installer, &scratch, &unsupported, true)
+                .expect_err("unsupported")
+                .check,
+            "signers"
+        );
     }
 
     fn installer_of(scratch: &Scratch, build: &Build, target: Target) -> PathBuf {

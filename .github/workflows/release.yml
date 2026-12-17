@@ -391,12 +391,21 @@ jobs:
           name: installers-signed
           path: signed
       # The .7z is made from the signed installer, so it holds the signed bytes.
+      # A tag run signs with the release certificate, which Windows trusts: there every program and the lock screen DLL must carry the
+      # Foundation's signature (--require-signed, T-05-331). A test-signing run (a push) is signed with a certificate Windows does not
+      # trust, which the signer check reads as unsigned, so it keeps the check without the flag.
       - name: Make the .7z and read the package back
         shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           installer="$(ls signed/${{ matrix.arch }}/Sucrose_Bundle_*.exe)"
           cargo xtask package --arch ${{ matrix.arch }} --stage archive --installer "$installer" --version "${{ needs.binaries.outputs.version }}" --out dist
-          cargo xtask verify-package "dist/${{ matrix.arch }}/$(basename "$installer")"
+          require=""
+          if [ "$REF_TYPE" = "tag" ]; then
+            require="--require-signed"
+          fi
+          cargo xtask verify-package $require "dist/${{ matrix.arch }}/$(basename "$installer")"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.arch }}
