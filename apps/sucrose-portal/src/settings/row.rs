@@ -2,8 +2,9 @@
 //! A control shows only the value the service broadcast: a change is sent, the control keeps what was broadcast, and a
 //! rejected change puts the broadcast value back.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, IndexPath, StyledExt as _,
+    ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -108,6 +109,8 @@ impl ControlState {
 
 /// An expander row: a title over a description, a control at the end and a footer of sub-options.
 pub struct SettingRow {
+    /// A 16 px icon at the start edge of the row (the Lock Screen dialog's rows); none for the settings pages.
+    icon: Option<IconName>,
     title: SharedString,
     description: Option<SharedString>,
     status: Option<AnyElement>,
@@ -121,6 +124,7 @@ impl SettingRow {
     /// A row with `title` and an optional `description`.
     pub fn new(title: SharedString, description: Option<SharedString>) -> Self {
         Self {
+            icon: None,
             title,
             description,
             status: None,
@@ -129,6 +133,12 @@ impl SettingRow {
             footer: Vec::new(),
             state: ControlState::Enabled,
         }
+    }
+
+    /// A 16 px icon at the start edge of the row, in the muted color.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// A status line under the title, in place of nothing: an icon and a muted text (the engine rows, UI-SPEC E2).
@@ -181,7 +191,16 @@ impl SettingRow {
         if let Some(status) = self.status {
             texts = texts.child(status);
         }
-        let mut top = crate::theme::row().w_full().gap_4().items_center().child(texts);
+        let mut top = crate::theme::row().w_full().gap_4().items_center();
+        if let Some(icon) = self.icon {
+            top = top.child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(icon).small()),
+            );
+        }
+        let mut top = top.child(texts);
         if loading {
             if self.control.is_some() {
                 top = top.child(

@@ -15,6 +15,7 @@ pub mod edit;
 pub mod help;
 pub mod import;
 pub mod install;
+pub mod lock_screen;
 pub mod move_library;
 pub mod priority;
 pub mod report;

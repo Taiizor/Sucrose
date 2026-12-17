@@ -40,6 +40,9 @@ struct Target {
     /// The review list of the target's machine translations, relative to the workspace root (outside the locale folder,
     /// because rust-i18n embeds every `*.yml` below it as a locale).
     review: &'static str,
+    /// A committed file of extracted legacy texts that is read as one more source beside the XAML roots (Round F, 05-117: the
+    /// lock screen strings of the unmerged C# branch), relative to the workspace root; none for a target without one.
+    branch: Option<&'static str>,
 }
 
 /// Key prefixes of the Portal's UI-SPEC String Inventory; every other legacy key (store, wallpaper cycling, ...) stays out.
@@ -89,6 +92,9 @@ const PREFIXES: &[&str] = &[
     "Property.",
     // The crash dialog (Round D, SVC-05, D-31): the legacy Watchdog window title, error and stack trace lines.
     "Watchdog.",
+    // The Lock Screen dialog (Round F, DESK-10): the legacy texts of the unmerged C# branch (see `LOCK_SCREEN_REV`) plus the Rust-only
+    // keys of the same prefix. The card item `Portal.LibraryCard.MenuLockScreen` is under the Portal.LibraryCard. prefix above.
+    "Portal.ThemeLockScreen.",
 ];
 /// Single keys of the Portal's String Inventory that have no common prefix.
 /// The Update window's title is the one legacy key of the Update resources the Portal uses (Round E, 05-81).
@@ -173,6 +179,8 @@ const REPLACED_KEYS: &[&str] = &[
     "Portal.SystemSettingPage.SettingReset.Start",
     "Portal.SystemSettingPage.Access.Close",
     "Portal.SystemSettingPage.Access.Message",
+    // The Lock Screen dialog's primary button reads Apply to Lock Screen, not the generic Save (UI-SPEC forced-generic rule).
+    "Portal.ThemeLockScreen.Save",
 ];
 
 /// The Portal: its pages and the properties editor (Property.*), with the key lists above.
@@ -194,6 +202,7 @@ const PORTAL: Target = Target {
     replaced: REPLACED_KEYS,
     rust_only: "sucrose",
     review: "apps/sucrose-portal/translation-review.yml",
+    branch: Some(BRANCH_FILE),
 };
 
 /// The service: the tray menu and tooltip texts of the legacy Launcher (D-24) and the Discord presence texts of the legacy
@@ -214,6 +223,7 @@ const SERVICE: Target = Target {
     replaced: &[],
     rust_only: "service",
     review: "apps/sucrose/translation-review.yml",
+    branch: None,
 };
 
 /// The setup window (Round E, 05-88): the legacy uninstaller texts (`Undo.*`, one dictionary per language) for the 25 languages. The
@@ -229,6 +239,7 @@ const SETUP: Target = Target {
     replaced: &[],
     rust_only: "setup",
     review: "apps/sucrose-setup/translation-review.yml",
+    branch: None,
 };
 
 /// Every target; `--target` picks one, the default is all of them.
@@ -236,6 +247,135 @@ const TARGETS: [&Target; 3] = [&PORTAL, &SERVICE, &SETUP];
 
 /// What `--check` prints for each committed file that is out of date.
 const STALE: &str = "stale: run cargo xtask localize";
+
+/// The commit of the unmerged C# branch `lock-screen-native` whose lock screen texts the Portal imports (Round F, 05-117). The branch
+/// is never checked out: the texts are read with `git show` once, by `--extract-branch-strings`, into [`BRANCH_FILE`].
+const LOCK_SCREEN_REV: &str = "112de37f5c4ff9223be199a4b6e7a9f5f23ab683";
+/// Where the branch keeps the Lock Screen dialog's texts, one `Portal.ThemeLockScreen.<LANG>.xaml` per language.
+const LOCK_SCREEN_STRINGS: &str = "src/Library/Sucrose.Resources/Locales/Portal/Controls/ThemeLockScreen";
+/// Where the branch keeps the library card's texts; only the card menu's Lock Screen item is taken from them.
+const LIBRARY_CARD_STRINGS: &str = "src/Library/Sucrose.Resources/Locales/Portal/Controls/LibraryCard";
+/// The key prefix of the Lock Screen dialog's legacy texts.
+const LOCK_SCREEN_PREFIX: &str = "Portal.ThemeLockScreen.";
+/// The card menu's Lock Screen item.
+const LOCK_SCREEN_CARD_KEY: &str = "Portal.LibraryCard.MenuLockScreen";
+/// How many keys the branch has per language: the 15 keys of the dialog and the card item.
+const BRANCH_KEYS: usize = 16;
+/// The committed file of the extracted branch texts, relative to the workspace root. CI checks out without the branch, so
+/// `cargo xtask localize` reads this file and never git.
+const BRANCH_FILE: &str = "xtask/data/lock-screen-native.yml";
+
+/// What `git show <LOCK_SCREEN_REV>:<path>` prints, read from the repository at `root`.
+fn git_show(root: &Path, path: &str) -> Result<String, String> {
+    let spec = format!("{LOCK_SCREEN_REV}:{path}");
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["show", &spec])
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git show {spec} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|_| format!("{spec} is not UTF-8"))
+}
+
+/// The lock screen texts of one language of the pinned branch commit: every `Portal.ThemeLockScreen.*` key and the card menu item.
+fn branch_strings(root: &Path, lang: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut found = BTreeMap::new();
+    let dialog = git_show(
+        root,
+        &format!("{LOCK_SCREEN_STRINGS}/Portal.ThemeLockScreen.{lang}.xaml"),
+    )?;
+    for (key, value) in parse_xaml(dialog.trim_start_matches('\u{feff}')) {
+        if key.starts_with(LOCK_SCREEN_PREFIX) {
+            found.insert(key, value);
+        }
+    }
+    let card = git_show(root, &format!("{LIBRARY_CARD_STRINGS}/Portal.LibraryCard.{lang}.xaml"))?;
+    for (key, value) in parse_xaml(card.trim_start_matches('\u{feff}')) {
+        if key == LOCK_SCREEN_CARD_KEY {
+            found.insert(key, value);
+        }
+    }
+    if found.len() != BRANCH_KEYS {
+        return Err(format!(
+            "{lang}: the branch has {} lock screen keys, expected {BRANCH_KEYS}",
+            found.len()
+        ));
+    }
+    Ok(found)
+}
+
+/// The branch file text for the given texts: a header naming the commit and the paths, then one section per language.
+fn render_branch_file(all: &BTreeMap<String, BTreeMap<String, String>>) -> String {
+    let mut text = format!(
+        "# The lock screen texts of the unmerged C# branch lock-screen-native, commit {LOCK_SCREEN_REV}.\n\
+         # Written by `cargo xtask localize --extract-branch-strings` with `git show` (nothing is checked out) from\n\
+         #   {LOCK_SCREEN_STRINGS}/Portal.ThemeLockScreen.<LANG>.xaml (every key) and\n\
+         #   {LIBRARY_CARD_STRINGS}/Portal.LibraryCard.<LANG>.xaml (the key {LOCK_SCREEN_CARD_KEY} only).\n\
+         # `cargo xtask localize` reads this file as one more source of the portal target, so a checkout without the branch\n\
+         # generates the same files. Do not edit: run the flag again.\n"
+    );
+    for (lang, texts) in all {
+        text.push_str(&format!("{lang}:\n"));
+        for (key, value) in texts {
+            text.push_str(&format!("  {}: {}\n", quote(key), quote(value)));
+        }
+    }
+    text
+}
+
+/// The sections of a branch file: language code to its key to text entries. Comments and blank lines are skipped.
+fn parse_branch_file(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut all: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut section: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            if let Some(code) = line.strip_suffix(':') {
+                section = Some(code.to_owned());
+                all.entry(code.to_owned()).or_default();
+            }
+            continue;
+        }
+        if let (Some(code), Some((key, value))) = (&section, parse_flat_line(line)) {
+            all.entry(code.clone()).or_default().insert(key, value);
+        }
+    }
+    all
+}
+
+/// `--extract-branch-strings`: reads the lock screen texts of the 25 languages from the pinned commit and writes [`BRANCH_FILE`].
+fn extract_branch_strings(root: &Path) -> Result<(), String> {
+    let all = branch_texts_from_git(root)?;
+    let path = root.join(BRANCH_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, render_branch_file(&all)).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    println!(
+        "wrote the lock screen texts of {} languages to {}",
+        all.len(),
+        path.display()
+    );
+    Ok(())
+}
+
+/// The texts of every language from the pinned commit.
+fn branch_texts_from_git(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
+    let mut all = BTreeMap::new();
+    for language in language::ALL {
+        all.insert(language.code().to_owned(), branch_strings(root, language.code())?);
+    }
+    Ok(all)
+}
 
 /// Extracts every `system:String` entry of a XAML resource dictionary as (key, decoded text), in file order.
 fn parse_xaml(xaml: &str) -> Vec<(String, String)> {
@@ -424,7 +564,7 @@ fn generate(root: &Path, target: &Target, lang: &str) -> Result<(String, usize),
     Ok((to_yaml(&entries), count))
 }
 
-/// The key to text entries of one language of a target, merged from its legacy resource files.
+/// The key to text entries of one language of a target, merged from its legacy resource files and its branch file.
 fn entries(root: &Path, target: &Target, lang: &str) -> Result<BTreeMap<String, String>, String> {
     let mut files = Vec::new();
     for xaml_root in target.roots {
@@ -435,21 +575,38 @@ fn entries(root: &Path, target: &Target, lang: &str) -> Result<BTreeMap<String, 
     for file in &files {
         let text = fs::read_to_string(file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
         for (key, value) in parse_xaml(text.trim_start_matches('\u{feff}')) {
-            // An empty text is no translation: the key then falls back to English.
-            if !keep_key(target, &key) || value.trim().is_empty() {
-                continue;
-            }
-            if let Some(previous) = entries.insert(key.clone(), value.clone())
-                && previous != value
-            {
-                return Err(format!(
-                    "{key} is defined twice with different texts ({})",
-                    file.display()
-                ));
+            add_entry(&mut entries, target, key, value, &file.display().to_string())?;
+        }
+    }
+    if let Some(branch) = target.branch {
+        let path = root.join(branch);
+        let text = fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if let Some(texts) = parse_branch_file(&text).remove(lang) {
+            for (key, value) in texts {
+                add_entry(&mut entries, target, key, value, branch)?;
             }
         }
     }
     Ok(entries)
+}
+
+/// Adds one legacy text when the target keeps its key; an empty text is no translation (the key then falls back to English).
+fn add_entry(
+    entries: &mut BTreeMap<String, String>,
+    target: &Target,
+    key: String,
+    value: String,
+    origin: &str,
+) -> Result<(), String> {
+    if !keep_key(target, &key) || value.trim().is_empty() {
+        return Ok(());
+    }
+    if let Some(previous) = entries.insert(key.clone(), value.clone())
+        && previous != value
+    {
+        return Err(format!("{key} is defined twice with different texts ({origin})"));
+    }
+    Ok(())
 }
 
 /// Product and technical names that stay as they are in every language: a translation that keeps one of them (and
@@ -840,7 +997,7 @@ fn review_edit(root: &Path, target: &Target, lang: &str, mark: bool) -> Result<(
     fs::write(&path, render_review(&review)).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-/// `cargo xtask localize [--lang <XX>|all] [--target portal|service] [--check | --review-check | --review-mark <xx> | --review-clear <xx>]`
+/// `cargo xtask localize [--lang <XX>|all] [--target portal|service] [--check | --review-check | --review-mark <xx> | --review-clear <xx> | --extract-branch-strings]`
 pub fn run(args: &[String]) -> ExitCode {
     match run_inner(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -872,6 +1029,7 @@ fn run_inner(args: &[String]) -> Result<(), String> {
     let mut target_name = None;
     let mut check = false;
     let mut review_check = false;
+    let mut extract = false;
     let mut review_edits: Vec<(String, bool)> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -880,6 +1038,7 @@ fn run_inner(args: &[String]) -> Result<(), String> {
             "--target" => target_name = Some(it.next().ok_or("--target needs a value")?.clone()),
             "--check" => check = true,
             "--review-check" => review_check = true,
+            "--extract-branch-strings" => extract = true,
             flag @ ("--review-mark" | "--review-clear") => {
                 let value = it.next().ok_or_else(|| format!("{flag} needs a language code"))?;
                 let language = language::Language::from_code(value)
@@ -902,6 +1061,10 @@ fn run_inner(args: &[String]) -> Result<(), String> {
         ],
     };
     let root = workspace_root();
+    if extract {
+        // Opt-in and never part of a check: it needs git and the pinned commit of the unmerged branch.
+        return extract_branch_strings(&root);
+    }
     if review_check || !review_edits.is_empty() {
         let mut found = Vec::new();
         for target in targets {
@@ -1195,6 +1358,7 @@ mod tests {
         replaced: &[],
         rust_only: "own",
         review: "out/review.yml",
+        branch: None,
     };
 
     #[test]
@@ -1520,13 +1684,155 @@ mod tests {
         }
     }
 
+    /// The English keys (or key prefixes) that wait for their 24 translations: 05-117 adds the Rust-only keys of the Lock Screen dialog
+    /// and 05-119 and 05-120 translate them (05-120 removes this list again). Until then a Rust-only language file of the Portal
+    /// or of the setup that lacks one of these keys is expected (the app shows the English text), and `--check` still reports it.
+    const AWAITING_TRANSLATION: &[&str] = &[
+        // 05-117: the 14 new keys of the Lock Screen dialog and the replaced Save; the other `Portal.ThemeLockScreen.*` keys are legacy
+        // keys and come translated.
+        "Portal.ThemeLockScreen.Save",
+        "Portal.ThemeLockScreen.Permission",
+        "Portal.ThemeLockScreen.TurnOff",
+        "Portal.ThemeLockScreen.Waiting",
+        "Portal.ThemeLockScreen.Applying",
+        "Portal.ThemeLockScreen.Applied",
+        "Portal.ThemeLockScreen.Refused",
+        "Portal.ThemeLockScreen.Failed",
+        "Portal.ThemeLockScreen.MediaMissing",
+        "Portal.ThemeLockScreen.SyncManual",
+        "Portal.ThemeLockScreen.Unsupported",
+        "Portal.ThemeLockScreen.PictureTitle",
+        "Portal.ThemeLockScreen.PictureDesc",
+        "Portal.ThemeLockScreen.Checking",
+        "Portal.ThemeLockScreen.PreviousUnknown",
+    ];
+
+    /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
+    fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {
+        let Some((file, rest)) = problem.split_once(": ") else {
+            return false;
+        };
+        // Only the report of a missing key; any other message about the key (a placeholder, the English text) still fails.
+        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
+        else {
+            return false;
+        };
+        let Some(code) = ["sucrose.", "setup."]
+            .iter()
+            .find_map(|stem| file.strip_prefix(stem))
+            .and_then(|rest| rest.strip_suffix(".yml"))
+        else {
+            return false;
+        };
+        let two_letters = code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_lowercase());
+        two_letters && code != "en" && awaited.iter().any(|prefix| key.starts_with(prefix))
+    }
+
+    #[test]
+    fn an_awaited_translation_is_told_from_any_other_problem() {
+        let awaited = ["Portal.Example.New", "Setup.Example."];
+        let missing = "is missing (a Rust-only language file has every key of the English file)";
+        // A translation file of the Portal or of the setup lacking a listed key, whole or by prefix, is awaited.
+        for line in [
+            format!("sucrose.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.zh.yml: Portal.Example.New {missing}"),
+            format!("setup.zh.yml: Setup.Example.Notice {missing}"),
+            format!("setup.de.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(is_awaiting_translation(&line, &awaited), "{line}");
+        }
+        // Another file, another key, another message, a language that is not one, or a line without a file part is not.
+        for line in [
+            format!("service.ar.yml: Portal.Example.New {missing}"),
+            format!("legacy.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.en.yml: Portal.Example.New {missing}"),
+            format!("setup.en.yml: Setup.Example.Notice {missing}"),
+            format!("sucrose.ar.yml: Portal.LibraryPage.TryAgain {missing}"),
+            "sucrose.ar.yml: Portal.Example.New has an empty text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New is the English text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New lacks the placeholder {0}".to_owned(),
+            format!("sucrose.arx.yml: Portal.Example.New {missing}"),
+            format!("sucrose.a.yml: Portal.Example.New {missing}"),
+            format!("sucrose.ar.yaml: Portal.Example.New {missing}"),
+            format!("Portal.Example.New {missing}"),
+            format!("apps/sucrose-portal/translation-review.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(!is_awaiting_translation(&line, &awaited), "{line}");
+        }
+    }
+
     #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found = problems(&root, target).unwrap();
+            let found: Vec<String> = problems(&root, target)
+                .unwrap()
+                .into_iter()
+                .filter(|problem| !is_awaiting_translation(problem, AWAITING_TRANSLATION))
+                .collect();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
+    }
+
+    /// The branch file is committed and read without git (CI checks out without the branch): 25 languages with the 16 keys each, the
+    /// English and Turkish texts of the Enable row, and the generated Portal files carry them (the replaced Save does not).
+    #[test]
+    fn the_lock_screen_keys_come_from_the_committed_branch_file() {
+        let root = workspace_root();
+        let text = fs::read_to_string(root.join(BRANCH_FILE)).expect("the committed branch file");
+        assert!(text.contains(LOCK_SCREEN_REV), "the header names the commit");
+        let all = parse_branch_file(&text);
+        assert_eq!(all.len(), 25);
+        for language in language::ALL {
+            let texts = all
+                .get(language.code())
+                .unwrap_or_else(|| panic!("{} has a section", language.code()));
+            assert_eq!(texts.len(), BRANCH_KEYS, "{}", language.code());
+            assert!(texts.contains_key(LOCK_SCREEN_CARD_KEY), "{}", language.code());
+        }
+        assert_eq!(
+            all["EN"]["Portal.ThemeLockScreen.EnableTitle"],
+            "Set as Lock Screen Wallpaper"
+        );
+        assert_eq!(
+            all["TR"]["Portal.ThemeLockScreen.EnableTitle"],
+            "Kilit Ekran\u{131} Duvar Ka\u{11f}\u{131}d\u{131} Yap"
+        );
+        for lang in ["EN", "TR"] {
+            let generated = entries(&root, &PORTAL, lang).unwrap();
+            assert_eq!(generated.get(LOCK_SCREEN_CARD_KEY), all[lang].get(LOCK_SCREEN_CARD_KEY));
+            assert!(generated.contains_key("Portal.ThemeLockScreen.EnableTitle"));
+            assert!(
+                !generated.contains_key("Portal.ThemeLockScreen.Save"),
+                "Save is a replaced key: the Portal words it itself"
+            );
+        }
+    }
+
+    #[test]
+    fn a_branch_file_round_trips_through_its_text() {
+        let mut texts = BTreeMap::new();
+        texts.insert(
+            "Portal.ThemeLockScreen.Title".to_owned(),
+            "Lock \"Screen\" \\ {0}".to_owned(),
+        );
+        let mut all = BTreeMap::new();
+        all.insert("EN".to_owned(), texts.clone());
+        all.insert("TR".to_owned(), texts);
+        let text = render_branch_file(&all);
+        assert!(text.starts_with("# The lock screen texts"), "{text}");
+        assert_eq!(parse_branch_file(&text), all);
+    }
+
+    /// Opt-in: the committed branch file is what the pinned commit holds. It needs git and the commit of the unmerged branch, so
+    /// CI and `cargo test` skip it.
+    #[test]
+    #[ignore = "reads the pinned commit of the unmerged branch with git show"]
+    fn the_committed_branch_file_equals_the_pinned_commit() {
+        let root = workspace_root();
+        let committed = fs::read_to_string(root.join(BRANCH_FILE)).expect("the committed branch file");
+        let fresh = render_branch_file(&branch_texts_from_git(&root).expect("git show of the pinned commit"));
+        assert_eq!(committed.replace("\r\n", "\n"), fresh);
     }
 
     /// The tray names the rule that holds a wallpaper with `Service.Condition.<X>` (the service's own file), the Portal's

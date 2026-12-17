@@ -36,13 +36,14 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::portal::{
-    DeleteOutcome, EngineReportView, ExportOutcome, MaintainReport, PortalRequest, PortalSettings, PublishStageView,
-    RuntimeState, SettingChange, StoreIndexView, UseOutcome,
+    DeleteOutcome, EngineReportView, ExportOutcome, LiveSupportView, LockApplyOutcome, LockModeView, LockProgressView,
+    LockScreenView, MaintainReport, PortalRequest, PortalSettings, PublishStageView, RuntimeState, SettingChange,
+    StoreIndexView, UseOutcome,
 };
 
 use card::{CardData, Thumb};
 pub use card::{EngineChoices, customizable};
-use menu::{ActionHandler, CycleItem, MenuActions};
+use menu::{ActionHandler, CycleItem, LockItem, MenuActions};
 use preview::{Finish, HOVER_DWELL, PreviewState, load_preview};
 
 use crate::atlas;
@@ -50,6 +51,7 @@ use crate::dialogs::{
     create,
     edit::EditData,
     import,
+    lock_screen::{self, LockScreenDialog, LockTheme},
     review::{self, ReviewData, ReviewView, ShareView},
 };
 use crate::i18n::{applied_locale, tr, tr_with};
@@ -160,6 +162,19 @@ enum Phase {
     Ready,
     /// The library folder cannot be read.
     Failed,
+}
+
+/// Whether a card of `kind` offers the Lock Screen item: Video and Gif themes only, and only where the platform has a lock screen. The
+/// service's answer decides once it is there (`Unsupported` hides the item); before it, what this computer's platform says does.
+fn lock_offered(kind: sucrose_core::theme::WallpaperType, view: Option<&LockScreenView>, local: bool) -> bool {
+    use sucrose_core::theme::WallpaperType;
+    matches!(kind, WallpaperType::Video | WallpaperType::Gif)
+        && view.map_or(local, |view| view.live != LiveSupportView::Unsupported)
+}
+
+/// Whether the theme in `folder` is the medium of the lock screen now, live or as a picture (the suffix Selected).
+fn lock_is_selected(view: Option<&LockScreenView>, folder: &str) -> bool {
+    view.is_some_and(|view| view.mode != LockModeView::Off && view.theme == folder)
 }
 
 /// What the background scan returns.
@@ -345,6 +360,11 @@ pub struct LibraryView {
     deleting: Vec<(String, String)>,
     /// The Theme Sharing dialog that is open, with the folder it is for: it learns when its export is taken and answered.
     share_dialog: Option<(String, WeakEntity<ShareView>)>,
+    /// What the service last said about the lock screen (DESK-10): the Lock Screen item follows it (hidden where there is no lock
+    /// screen, the suffix Selected for the current medium).
+    lock_view: Option<LockScreenView>,
+    /// The Lock Screen dialog that is open: it follows the service's events.
+    lock_dialog: Option<WeakEntity<LockScreenDialog>>,
     /// The exports the service has not answered yet, with the title each theme had when it was asked.
     exporting: Vec<(String, String)>,
     /// The file drag over the window and the overlay it shows (LIB-07).
@@ -415,6 +435,8 @@ impl LibraryView {
             delete_dialog: None,
             deleting: Vec::new(),
             share_dialog: None,
+            lock_view: None,
+            lock_dialog: None,
             exporting: Vec::new(),
             drop: drop::DropOverlay::default(),
             _shortcut_task: None,
@@ -424,6 +446,67 @@ impl LibraryView {
             _jump_subscription: jump_subscription,
             _visibility: visibility,
         }
+    }
+
+    /// The service said what the lock screen is (DESK-10): the card menu's Lock Screen item follows it and an open dialog shows it.
+    pub fn set_lock_screen(&mut self, view: LockScreenView, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.lock_dialog
+            && dialog
+                .update(cx, |dialog, cx| dialog.on_view(view.clone(), window, cx))
+                .is_err()
+        {
+            self.lock_dialog = None;
+        }
+        self.lock_view = Some(view);
+        cx.notify();
+    }
+
+    /// Where an Apply is: the open Lock Screen dialog shows it.
+    pub fn on_lock_progress(&mut self, progress: LockProgressView, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.lock_dialog
+            && dialog
+                .update(cx, |dialog, cx| dialog.on_progress(progress, window, cx))
+                .is_err()
+        {
+            self.lock_dialog = None;
+        }
+    }
+
+    /// How an Apply ended: the open Lock Screen dialog shows it (the toast and the close, or its line).
+    pub fn on_lock_applied(&mut self, outcome: LockApplyOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.lock_dialog
+            && dialog
+                .update(cx, |dialog, cx| dialog.on_applied(outcome, window, cx))
+                .is_err()
+        {
+            self.lock_dialog = None;
+        }
+    }
+
+    /// Lock Screen was chosen on the card of `folder`: opens the Lock Screen dialog of that theme. The dialog asks the service for the
+    /// lock screen and sends nothing else until Apply to Lock Screen is pressed.
+    fn lock_screen_theme(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.iter().find(|theme| theme.folder == folder) else {
+            return;
+        };
+        let data = ReviewData::from_theme(theme, &applied_locale());
+        let info = LockTheme {
+            folder: theme.folder.clone(),
+            title: data.title,
+            description: data.description,
+            kind: data.kind,
+            thumbnail: self.cache.peek(&thumb_key(&self.thumb_times, theme, self.bucket)),
+            medium_missing: theme.info.source.trim().is_empty(),
+        };
+        let dialog = lock_screen::open_lock_screen(
+            info,
+            self.lock_view.clone(),
+            self.link.clone(),
+            self.connected,
+            window,
+            cx,
+        );
+        self.lock_dialog = Some(dialog.downgrade());
     }
 
     /// The title and the thumbnail of the theme in `folder`, when the scanned library has it.
@@ -488,6 +571,13 @@ impl LibraryView {
             self.preparing = false;
             // An export that was on its way is lost with the connection: the dialog's button is free again.
             self.exporting.clear();
+        }
+        if let Some(dialog) = &self.lock_dialog
+            && dialog
+                .update(cx, |dialog, cx| dialog.set_connected(connected, cx))
+                .is_err()
+        {
+            self.lock_dialog = None;
         }
         if let Some((_, dialog)) = &self.share_dialog {
             dialog
@@ -1300,6 +1390,10 @@ impl LibraryView {
         let count = range.len();
         // The theme texts follow the language of the Portal at every frame, as the texts of the Portal itself do.
         let language = applied_locale();
+        let local_lock = {
+            let capabilities = sucrose_platform::current().capabilities();
+            capabilities.lock_screen_live || capabilities.lock_screen_picture
+        };
         let mut cards = Vec::with_capacity(count);
         for (position, slot) in range.enumerate() {
             let index = self.visible[slot];
@@ -1365,6 +1459,19 @@ impl LibraryView {
                     }),
                 }
             });
+            // Lock Screen: Video and Gif themes, where the platform has a lock screen; the suffix Selected for the current medium.
+            let lock = lock_offered(theme.info.kind, self.lock_view.as_ref(), local_lock).then(|| {
+                let (lock_view, lock_folder) = (this.clone(), theme.folder.clone());
+                LockItem {
+                    selected: lock_is_selected(self.lock_view.as_ref(), &theme.folder),
+                    connected: self.connected,
+                    on_open: Rc::new(move |window, cx| {
+                        lock_view
+                            .update(cx, |view, cx| view.lock_screen_theme(&lock_folder, window, cx))
+                            .ok();
+                    }),
+                }
+            });
             let needs_newer_app = matches!(theme.compatibility, library::Compatibility::NeedsNewerApp { .. });
             // Customize follows the D-19 rule: the types and engines that have a property set (the service still decides
             // which set applies and answers a theme without one with the empty state).
@@ -1422,6 +1529,7 @@ impl LibraryView {
                     on_delete,
                     cycle,
                     playing: self.is_playing(&theme.folder),
+                    lock,
                 }),
             });
         }

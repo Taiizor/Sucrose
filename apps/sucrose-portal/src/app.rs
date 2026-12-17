@@ -795,6 +795,9 @@ impl PortalApp {
                     // The follow-up after this Welcome brings the current update state; one of an earlier connection is not it.
                     update::forget_state(cx);
                     self.load_pages(settings, runtime, true, window, cx);
+                    // What the lock screen is (DESK-10): a read, so the card menu knows whether to offer Lock Screen and which card is
+                    // the current medium. Nothing is changed by it.
+                    self.link.send(PortalRequest::GetLockScreen);
                     // The measurement-only switch: the editor opens once, after the first Welcome, without focus when
                     // this window has none.
                     if let Some(folder) = self.measure_editor.take() {
@@ -1135,15 +1138,22 @@ impl PortalApp {
                     tracing::debug!(stage = ?view.stage, failure = ?view.failure, "the service sent an update state");
                     update::on_state(view, window, cx);
                 }
-                // The lock screen's state and Apply (DESK-10): only logged here; 05-117 adds the Lock Screen dialog that shows them.
+                // The lock screen's state and Apply (DESK-10): the library keeps the state for the card menu and hands all three to an
+                // open Lock Screen dialog.
                 PortalEvent::LockScreen(view) => {
                     tracing::debug!(enabled = view.enabled, live = ?view.live, applying = view.applying, "the service sent the lock screen state");
+                    self.library
+                        .update(cx, |library, cx| library.set_lock_screen(view, window, cx));
                 }
                 PortalEvent::LockScreenProgress(progress) => {
                     tracing::debug!(?progress, "the service sent a lock screen progress");
+                    self.library
+                        .update(cx, |library, cx| library.on_lock_progress(progress, window, cx));
                 }
                 PortalEvent::LockScreenApplied(outcome) => {
                     tracing::debug!(?outcome, "the service sent a lock screen outcome");
+                    self.library
+                        .update(cx, |library, cx| library.on_lock_applied(outcome, window, cx));
                 }
                 // The notices the service keeps (SVC-05, D-31): the banners under the connection banner follow them.
                 PortalEvent::Notices(notices) => {

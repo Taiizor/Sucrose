@@ -5,8 +5,9 @@
 //! cycling is on), a separator, Show in Folder, Share Theme (Round C,
 //! THEM-05), Edit Theme (Round C, THEM-02), a separator, Delete Theme (Round C, D-27: last, in the destructive color, unavailable while
 //! the theme plays). The cycle item shows only while cycling is on and its label follows the skip list the service broadcast, a menu that was
-//! opened keeps the item of the list it was opened with. The item of Round F (Lock Screen) joins when the plan that backs it lands; no
-//! disabled placeholder stands for it.
+//! opened keeps the item of the list it was opened with. The Lock Screen item (Round F, DESK-10) stands after Use for Video and Gif
+//! themes only, and only where the platform offers a lock screen: it is absent on the other types and on macOS and Linux, never a
+//! disabled placeholder. It needs the service, so it is disabled with the not-connected tooltip of Use while the service is away.
 //!
 //! Use is the card's own Use: it reads the same state (`card::use_state`), shows its legacy suffix (Selected, Incompatible,
 //! Closed, Paused, Unavailable) and the reason as a tooltip, and a choice goes through the same handler as a click on the card.
@@ -24,9 +25,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::card::{CardUse, CustomizeHandler, UseHandler};
+use super::card::{CardUse, CustomizeHandler, DisabledReason, UseHandler};
 use crate::{
-    i18n::tr,
+    i18n::{composed_line, tr},
     theme::{Mirror as _, text_tooltip},
 };
 
@@ -49,6 +50,36 @@ pub struct MenuActions {
     pub cycle: Option<CycleItem>,
     /// Whether the theme plays now (it is selected and running, or a monitor plays it): Delete Theme is unavailable and says why.
     pub playing: bool,
+    /// Lock Screen (Video and Gif themes, where the platform has a lock screen); none for the other cards.
+    pub lock: Option<LockItem>,
+}
+
+/// The Lock Screen item of a card (DESK-10): whether this theme is the lock screen's medium now, whether the service is connected, and
+/// what the choice does.
+#[derive(Clone)]
+pub struct LockItem {
+    /// The theme is the medium of the lock screen (live or a picture): the label carries the suffix (Selected).
+    pub selected: bool,
+    /// Whether the service is connected: the dialog needs it, so the item is disabled with the not-connected tooltip while it is away.
+    pub connected: bool,
+    /// Opens the Lock Screen dialog of the card's theme.
+    pub on_open: ActionHandler,
+}
+
+impl LockItem {
+    /// The label: Lock Screen, with the legacy suffix of Use (Selected) when the theme is the current medium. One line, so in a
+    /// right-to-left language it is one run.
+    pub fn label(&self) -> SharedString {
+        if self.selected {
+            SharedString::from(composed_line(&format!(
+                "{} ({})",
+                tr("Portal.LibraryCard.MenuLockScreen"),
+                tr("Portal.LibraryCard.Selected")
+            )))
+        } else {
+            tr("Portal.LibraryCard.MenuLockScreen")
+        }
+    }
 }
 
 /// The cycle item of a card (LIB-05, SVC-01): whether cycling skips the theme now, as the service broadcast it, and what the choice
@@ -122,7 +153,7 @@ fn item(
     .on_click(move |_, window, cx| on_click(window, cx))
 }
 
-/// The card menu: Review Theme, Use, Customize, Show in Folder, Share Theme, Edit Theme and Delete Theme, in the order of the UI-SPEC.
+/// The card menu: Review Theme, Use, Lock Screen, Customize, Show in Folder, Share Theme, Edit Theme and Delete Theme, in the order of the UI-SPEC.
 pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu {
     let index = spec.index;
     let on_review = Rc::clone(&spec.actions.on_review);
@@ -140,6 +171,7 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
     };
     let customize_tip = customize.is_none().then(|| tr("Portal.LibraryCard.CustomizeNone"));
     let cycle = spec.actions.cycle.clone();
+    let lock = spec.actions.lock.clone();
     menu.min_w(px(200.))
         .max_w(px(280.))
         .item(item(
@@ -163,6 +195,21 @@ pub(super) fn card_menu(menu: PopupMenu, spec: &MenuSpec, cx: &App) -> PopupMenu
             spec.state.is_enabled(),
             move |window, cx| on_use(window, cx),
         ))
+        .when_some(lock, |menu, lock| {
+            let (label, connected) = (lock.label(), lock.connected);
+            let tip = (!connected).then(|| DisabledReason::Unavailable.tooltip());
+            let open = Rc::clone(&lock.on_open);
+            menu.item(item(
+                "library-menu-lock",
+                index,
+                label,
+                tip,
+                IconName::Lock,
+                None,
+                connected,
+                move |window, cx| open(window, cx),
+            ))
+        })
         .item(item(
             "library-menu-customize",
             index,
@@ -285,8 +332,8 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DeleteOutcome, EngineReportView, ExportOutcome, PortalRequest, PortalSettings, RuleState, RuntimeState,
-        SettingChange,
+        DeleteOutcome, EngineReportView, ExportOutcome, LiveSupportView, LockFitView, LockModeView, LockScreenView,
+        PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange,
     };
 
     use crate::{
@@ -374,6 +421,17 @@ mod tests {
         connected: bool,
         selected: Option<&str>,
     ) -> (Rig, &'a mut VisualTestContext) {
+        library_window_with(cx, tag, connected, selected, &[])
+    }
+
+    /// [`library_window`] with more themes: (folder, title, legacy type number, source file).
+    fn library_window_with<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        connected: bool,
+        selected: Option<&str>,
+        more: &[(&str, &str, u8, &str)],
+    ) -> (Rig, &'a mut VisualTestContext) {
         cx.update(gpui_kit::init);
         cx.update(crate::store::init);
         cx.update(theme::install);
@@ -381,6 +439,9 @@ mod tests {
         let scratch = Scratch::new(tag);
         scratch.theme(WEB, "Rain at Night", 2, "index.html");
         scratch.theme(APP, "Rain Window", 5, "app.exe");
+        for (folder, title, kind, source) in more {
+            scratch.theme(folder, title, *kind, source);
+        }
         let settings = PortalSettings {
             library_location: scratch.0.to_string_lossy().into_owned(),
             library_pagination: 30,
@@ -1261,6 +1322,7 @@ mod tests {
                     on_delete: Rc::new(|_, _| {}),
                     cycle: None,
                     playing: false,
+                    lock: None,
                 }),
             };
             div().w(px(240.)).h(px(300.)).child(render_card(data, px(240.), cx))
@@ -1323,5 +1385,175 @@ mod tests {
                 "{code}: the menu items are mirrored {review:?} {at:?}"
             );
         }
+    }
+
+    /// The folders of a Video and a GIF theme.
+    const VIDEO: &str = "m4Tc7Vb2Xn9Qe5Lz3Kw8Hd1RsP";
+    const GIF: &str = "g6Yh2Nq8Zb4Wc1Tx7Mv5Jd3KfL";
+
+    /// What the service says about the lock screen: `theme` is the medium in `mode`, with `live` playback on offer.
+    fn lock_view(theme: &str, mode: LockModeView, live: LiveSupportView) -> LockScreenView {
+        LockScreenView {
+            enabled: mode != LockModeView::Off,
+            theme: theme.to_owned(),
+            fit: LockFitView::Cover,
+            mute: false,
+            sync: false,
+            applying: false,
+            live,
+            build: 26100,
+            ubr: 1,
+            mode,
+            previous_picture_kept: true,
+        }
+    }
+
+    /// A library window with a Video, a GIF, a Web and an Application theme, the service's lock screen answer given.
+    fn lock_window<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        connected: bool,
+        view: Option<LockScreenView>,
+    ) -> (Rig, &'a mut VisualTestContext) {
+        let (rig, window) = library_window_with(
+            cx,
+            tag,
+            connected,
+            None,
+            &[(VIDEO, "Rain Video", 3, "rain.mp4"), (GIF, "Rain Loop", 0, "rain.gif")],
+        );
+        if let Some(view) = view {
+            rig.view
+                .update_in(window, |library, window, cx| library.set_lock_screen(view, window, cx));
+            draw(window);
+        }
+        (rig, window)
+    }
+
+    /// What the tooltip of the menu item tagged `selector` says after the pointer rests on it: the label of the item.
+    fn item_tooltips(window: &mut VisualTestContext, selector: &str) -> Vec<String> {
+        let at = bounds(window, selector).center();
+        test_log::start();
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        test_log::take()
+            .into_iter()
+            .filter(|(key, _)| key == "tooltip")
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_lock_screen_item_stands_after_use_for_video_and_gif_themes_only(cx: &mut TestAppContext) {
+        let view = lock_view("", LockModeView::Off, LiveSupportView::Supported);
+        let (rig, window) = lock_window(cx, "lock-order", true, Some(view));
+        for folder in [VIDEO, GIF] {
+            let card = card_of(&rig, window, folder);
+            right_click_on(window, &format!("library-card-{card}"));
+            let top = |window: &mut VisualTestContext, name: &str| {
+                bounds(window, &format!("library-menu-{name}-{card}")).top()
+            };
+            let (use_, lock, customize) = (top(window, "use"), top(window, "lock"), top(window, "customize"));
+            assert!(use_ < lock && lock < customize, "{folder}: after Use, before Customize");
+            window.simulate_keystrokes("escape");
+            draw(window);
+        }
+        // The other types have no item, not a disabled one.
+        for folder in [WEB, APP] {
+            let card = card_of(&rig, window, folder);
+            right_click_on(window, &format!("library-card-{card}"));
+            assert!(has(window, &format!("library-menu-use-{card}")), "the menu is open");
+            assert!(
+                !has(window, &format!("library-menu-lock-{card}")),
+                "{folder}: no Lock Screen item"
+            );
+            window.simulate_keystrokes("escape");
+            draw(window);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_lock_screen_item_reads_selected_for_the_current_medium(cx: &mut TestAppContext) {
+        for (tag, mode) in [
+            ("lock-live", LockModeView::Live),
+            ("lock-picture", LockModeView::Picture),
+        ] {
+            let view = lock_view(VIDEO, mode, LiveSupportView::Supported);
+            let (rig, window) = lock_window(cx, tag, true, Some(view));
+            let (video, gif) = (card_of(&rig, window, VIDEO), card_of(&rig, window, GIF));
+            right_click_on(window, &format!("library-card-{video}"));
+            let tips = item_tooltips(window, &format!("library-menu-lock-{video}"));
+            assert!(
+                tips.iter().any(|tip| tip == "Lock Screen (Selected)"),
+                "{tag}: the current medium reads Selected: {tips:?}"
+            );
+            window.simulate_keystrokes("escape");
+            draw(window);
+            right_click_on(window, &format!("library-card-{gif}"));
+            let tips = item_tooltips(window, &format!("library-menu-lock-{gif}"));
+            assert!(
+                tips.iter().any(|tip| tip == "Lock Screen"),
+                "{tag}: another theme reads plain: {tips:?}"
+            );
+            window.simulate_keystrokes("escape");
+            draw(window);
+        }
+        // Off: nobody is selected.
+        let view = lock_view(VIDEO, LockModeView::Off, LiveSupportView::Supported);
+        let (rig, window) = lock_window(cx, "lock-off", true, Some(view));
+        let video = card_of(&rig, window, VIDEO);
+        right_click_on(window, &format!("library-card-{video}"));
+        let tips = item_tooltips(window, &format!("library-menu-lock-{video}"));
+        assert!(tips.iter().any(|tip| tip == "Lock Screen"), "{tips:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_lock_screen_item_is_hidden_where_the_platform_reports_unsupported(cx: &mut TestAppContext) {
+        let view = lock_view("", LockModeView::Off, LiveSupportView::Unsupported);
+        let (rig, window) = lock_window(cx, "lock-unsupported", true, Some(view));
+        for folder in [VIDEO, GIF] {
+            let card = card_of(&rig, window, folder);
+            right_click_on(window, &format!("library-card-{card}"));
+            assert!(has(window, &format!("library-menu-use-{card}")), "the menu is open");
+            assert!(
+                !has(window, &format!("library-menu-lock-{card}")),
+                "{folder}: nothing stands for the lock screen where it cannot work"
+            );
+            window.simulate_keystrokes("escape");
+            draw(window);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_lock_screen_item_is_disabled_while_the_service_is_away(cx: &mut TestAppContext) {
+        let view = lock_view("", LockModeView::Off, LiveSupportView::Supported);
+        let (rig, window) = lock_window(cx, "lock-away", false, Some(view));
+        let card = card_of(&rig, window, VIDEO);
+        let _ = rig.requests.try_iter().count();
+        right_click_on(window, &format!("library-card-{card}"));
+        let item = format!("library-menu-lock-{card}");
+        let tips = item_tooltips(window, &item);
+        assert!(
+            tips.iter().any(|tip| tip == "Use (Unavailable)"),
+            "the not-connected tooltip of Use: {tips:?}"
+        );
+        click_on(window, &item);
+        assert!(!dialog_open(window), "a disabled item opens nothing");
+        assert!(rig.requests.try_iter().next().is_none(), "and asks nothing");
+    }
+
+    #[gpui_kit::test]
+    fn choosing_the_lock_screen_item_opens_the_dialog_and_asks_the_service(cx: &mut TestAppContext) {
+        let view = lock_view("", LockModeView::Off, LiveSupportView::Supported);
+        let (rig, window) = lock_window(cx, "lock-open", true, Some(view));
+        let card = card_of(&rig, window, GIF);
+        let _ = rig.requests.try_iter().count();
+        right_click_on(window, &format!("library-card-{card}"));
+        click_on(window, &format!("library-menu-lock-{card}"));
+        assert!(dialog_open(window), "the Lock Screen dialog is open");
+        let asked: Vec<PortalRequest> = rig.requests.try_iter().collect();
+        assert_eq!(asked, [PortalRequest::GetLockScreen], "a read, and nothing is applied");
+        assert!(has(window, "lock-row-enable"), "the dialog shows its rows");
     }
 }
