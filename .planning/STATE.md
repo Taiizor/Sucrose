@@ -1,44 +1,44 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 5
-current_phase_name: M4 — Product features
-status: executing
-stopped_at: Phase 05 gates done, verification human_needed
-last_updated: "2026-12-17T13:08:48.652Z"
+current_phase: 6
+current_phase_name: M5 — macOS
+status: planning
+stopped_at: Phase 5 complete, ready to plan Phase 6
+last_updated: "2026-12-17T16:14:15.510Z"
 last_activity: 2026-12-17
-last_activity_desc: "/gsd-execute-phase 5: phase gates done (review-fix round, security verified), verification human_needed 6/6; next /gsd-verify-work 5"
-state_head: c72be6d17c3a38272cab0210bb6248ad8f5cf0fa
+last_activity_desc: Phase 5 complete, transitioned to Phase 6
+state_head: 6e1d8a262ed7640979b7e17e514bf8d33fa63946
 progress:
   total_phases: 8
-  completed_phases: 4
+  completed_phases: 5
   total_plans: 292
   completed_plans: 292
-  percent: 50
+  percent: 63
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-02)
+See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** An existing user upgrades and loses nothing (themes, store, web wallpapers and their JavaScript API, settings migrated automatically) while the new app uses less memory and CPU than the C# one.
-**Current focus:** Phase 05 — M4 — Product features
+**Current focus:** Phase 06 — M5 — macOS
 
 ## Current Position
 
-Phase: 5 (M4 — Product features) — VERIFYING (all 122 plans executed; phase gates done 2026-12-17; verification human_needed 6/6)
-Plan: 122 of 122
-Status: Phase gates done (2026-12-17): validation, security, UI review, code review with its fix round, regression and verification. 05-VERIFICATION.md is human_needed (6/6 must-haves): four human items are in 05-UAT.md as tests 20-23 (lock screen Off with Sync on, CI after the push, the privacy policy placeholders, the first tag run with --require-signed). Next: push develop-rust, then `/gsd-verify-work 5`; `/gsd-quick` for the two load-sensitive CI tests (portal.rs:278, power_override request test).
-Last activity: 2026-12-17 — `/gsd-execute-phase 5` phase gates (resume-at-gates): regression 4448/0; 05-VALIDATION validated (272 tasks, 31 requirements, no gaps); 05-SECURITY verified (303 threats, threats_open 0; T-05-132 and T-05-331 fixed in code, T-05-40 and T-05-338 accepted, T-05-209 closed by the maintainer's confirmation); 05-UI-REVIEW 16/24 (code-only); whole-phase code review in 12 lanes (0 critical, 34 warnings, 71 info), all warnings fixed in one round (560fd26b..79f601bf) plus WR-35 from the re-review (9e43a4f4); a CI fixture break from the WR-33 fix closed in 12860af9; final gate 4497 passed, 0 failed; 05-VERIFICATION human_needed 6/6 (e9aa15bf), four human items appended to 05-UAT.md (tests 20-23). Not pushed: everything after 801cd8ae. Before that: 2026-12-16 — `/gsd-debug` lock-end-not-observed resolved: the 05-114 early Sandbox run's missing end lines (GIF, video with sound) and null Status.json end are fixed (9e637951, e871d00b) and the maintainer's run 3 passed every check (C-a PASS on E2, E3, E4, end=quiet); 05-114-SUMMARY.md has the addendum and docs/MEASUREMENTS.md the run-3 row. Before that: 05-114 executed (the early Sandbox run of the production lock screen DLL; the maintainer chose "Düzelt"). Before that: `/gsd-plan-phase 5` Round F: the full S1 run (D-055) ran first in Windows Sandbox with the Round A package and a known password: the unlock works with the hook installed, 30.1 fps synthetic frames, no crash; at the unlock the spike logged E_POINTER and "could not restore" (the teardown defect the production DLL fixes); the Sandbox reports 10.0.26100.9974 (24H2), the host 10.0.26300.9974 (record 05-ROUND-F-S1-RECORD.md). The maintainer chose the live branch, the final check in the Sandbox then on their PC, and an unattended measurement; the planner's 10-item confirm list and two follow-ups were taken as recommended (05-CONTEXT D-01 "Round F scope"). Plan check: one haiku pass (0/1), a 7-group content pass (6 blockers, 21 warnings), revision, narrow fix checks, a third revision, and one guided extra round (per-lock log slices, a CR-safe byte count tested with cmd.exe). Before that: `/gsd-quick-batch` 261216-mop: the eight follow-ups before Round F planning are done (Quick Tasks rows 261216-moq..261216-mox). G-05-18 fixed and checked by the maintainer with one click; the gpui-pre fork logs a refused adapter as a WARN with a target and re-enables a Dialog's parent (fork pushed 72cf839..9ee4df6 after the maintainer's "push onaylandı", the workspace patches the three crates to 9ee4df6e, D-059/D-067 amended); no library-folder WARNs on a fresh install; one request per manual update check (the maintainer accepted the Close of the compact window for an automatic check that already failed); quiet start_migrated settings; per-process scratch folder for the setup consent tests; the notice log line and 05-UI-SPEC; a setup stop before the lock starts nothing beside another setup. Workspace tests after the last item: 4258 passed, 0 failed, 142 ignored. Before that: `/gsd-debug` update-window-outlives-close resolved (fix afb405ac: Close Applications waits for the closing Portal's process, not its connection, so the setup no longer waits its 10 s STOP_WAIT for the compact Update window; the desktop test on an update-trial release build passed, window gone 53 ms after the request). Before that: `/gsd-verify-work 5`: the gap-round re-run in Windows Sandbox (uat-11c.wsb, out-uat3, the packages built from b6aac288). Gaps reconciled (G-05-14 by 05-100, G-05-12 by 05-101, G-05-11a by 05-102..05-104, G-05-11b by 05-105..05-107); tests 15 (the compact Update window opens and the update installs), 16 (Minimize and Close only), 17 (the setup window's close mark) passed, 19 (no tray log flood) passed by the log read, 18 (the uninstaller's close mark) is a new issue, G-05-18, routed to `/gsd-quick` by the maintainer. Every GPUI start in the Sandbox fell back from the NVIDIA to the Intel adapter; the D-067 cost row is in docs/MEASUREMENTS.md (about 3 s more before a window appears). Before that: `/gsd-debug` system-ops-busy-report-race resolved (CI run 49704256592 green) and the gap round 05-100..05-108 executed.
-Next step: `/gsd-execute-phase 5` from 05-116 (Round F, 05-116..05-122; 05-115 done: the service's Apply, Portal protocol 19; 05-114 is done and its two C-a FAILs are resolved by /gsd-debug lock-end-not-observed, run 3 clean; 05-122 is the final check with an optional PC part after a restore point). Maintainer follow-ups from the Round F confirmations: the next push that changes release.yml starts a SignPath test-signing request, and the binaries artifact configuration is pasted into SignPath again before release-signing (the new DLL). Before release-signing: the retention and deletion texts of the privacy policy (placeholders still in .github/PRIVACY_POLICY.md) and a release build that carries the K1 keys (the 05-98 packages were built from e15d907c with an empty RELEASE_KEYS). Still open: the two Round C test uploads and the three Round D UAT records on the server (the maintainer deletes them). Open from update-window-outlives-close (C2): why the compact Update window stayed alive for 10 s after the Close in the Sandbox (Installing state) is not identified; the service now ends it after its 2 s grace, and the next Sandbox update run's Portal log (the new "closing the Update window" and "the Update window ended" lines) shows where it stops. For the next Sandbox run: the refused-adapter WARN line of the fork (261216-mor, not seen on this machine). Findings of quick batch 261216-mop, not fixed and not routed yet: a tray Check for Updates within 10 s of a Portal start shows no dialog (show_update_window's spawn_pending branch, 261216-mot); the renderer notice log line repeats the monitor (notices.rs ~171, kept for the 05-62/05-75 check text, 261216-mow); crates/sucrose-platform os_windows/install.rs tests::Scratch writes below the workspace target (Windows-only, 261216-mov); the fork's check_debug_layer_available still logs an empty-target ERROR in debug builds without the DXGI debug layer (261216-mor); other fresh-install WARNs (six "legacy setting file read as defaults" lines and "no wallpaper, the service waits in the tray", 261216-mos planner); why the setup window's close mark passed 05-UAT test 17 with one click is not explained by the code (261216-moq). develop-rust is pushed up to cd31e5eb (Rust CI run 49824272163 was running at the batch's end); the batch's closing commits are not pushed yet.
+Phase: 6 — M5 — macOS
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-17 — `/gsd-verify-work 5` closed the four human items of 05-VERIFICATION: test 20 (lock screen Off with Sync on, WR-07) passed on the PC with a release build of 5b6f70d6 (plan=remove while the desktop had moved to another theme, keys and folder gone, the normal Windows picture at Win+L); test 21 (CI) passed (Rust run 50091136604: the tone fixture step green on the three Windows legs, i686 red only at portal.rs:278 and green on the re-run of that job); test 18 re-recorded as pass on the 261216-moq re-check; tests 22 and 23 deferred to ROADMAP backlog 999.1 and 999.2. 05-VERIFICATION canonicalized to passed; Phase 5 complete, transitioned to Phase 6
+Next step: `/gsd-discuss-phase 6` (Phase 6 has no CONTEXT.md yet; `/gsd-plan-phase 6` skips the discussion). The open Phase 5 follow-ups (before the first signed release, the two load-sensitive tests, the unrouted findings) are listed under Blockers/Concerns.
 
-Progress: [█████░░░░░] 50%
+Progress: [██████░░░░] 63%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 170
+- Total plans completed: 292
 - Average duration: -
 - Total execution time: -
 
@@ -50,6 +50,7 @@ Progress: [█████░░░░░] 50%
 | 02 | 29 | - | - |
 | 03 | 50 | - | - |
 | 04 | 91 | - | - |
+| 5 | 122 | - | - |
 
 *Updated after each plan completion*
 **Per-Plan Metrics:**
@@ -765,6 +766,7 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-119: Round F lock screen texts in 12 languages use Windows' own screen names; the Japanese wording test lets ロック画面 and サインイン画面 stand
 - [Phase 05]: 05-121: the round-f Sandbox trial has networking on because the setup downloads the VC++ runtime the Sandbox lacks
 - [Phase 05]: 05-122: DESK-10 closed under Complete-rule case 1 (Sandbox F1..F8 on 26100.9974 and the maintainer's PC on 26300.9974); K5 and K6 rest on the orchestrator's adjudication, one PC LogonUI process has no DLL session in the copied log (for /gsd-verify-work)
+- [Phase 05]: /gsd-verify-work 5 (2026-12-17): test 18 re-recorded as pass on the maintainer's 261216-moq re-check (the gap tool counts only phase plans as resolutions); tests 22 and 23 deferred to ROADMAP backlog 999.1 and 999.2 (before the first signed release); 05-VERIFICATION passed, Phase 5 complete
 
 ### Pending Todos
 
@@ -786,9 +788,9 @@ Recent decisions affecting current work:
 - [Phase 2]: 7 info-level review findings stay open (IN-19 … IN-23, IN-26, IN-27 in 02-REVIEW-DISPOSITION.md)
 - [Phase 3]: 16 info-level review findings stay open (03-REVIEW-DISPOSITION.md); touches a success criterion
 - [Phase 3]: RESOLVED 2026-11-29 (/gsd-debug, `.planning/debug/resolved/portal-editor-memory-not-freed.md`): the Portal's "invalid window handle" ERROR lines (0x80070578 / 0x80040102) at window closes (six at the main window close, first seen in 03-37) and the 04-56 finding that the Portal kept memory after editor use. Cause: the Portal let the OS destroy its windows, and gpui-pre-windows 0.3.12 revokes the drag-and-drop target only when GPUI drops the window afterwards; the revoke failed and OLE kept the window's state, renderer and atlas (11.6 MB of video memory per closed editor). Fix 3b47c91a: every close goes through apps/sucrose-portal/src/close.rs (hidden, then removed through GPUI; the Portal's own window is hidden and the app quits with it alive), new Platform::hide_window. Maintainer run 2026-11-29 (release build of the fix, editor closed by X, Alt+F4 and Escape, then the main window): working set 114 MB before, 118 MB after, no ERROR line. Not reproduced: how much of the 04-56 excess (+152 MB working set, +352 MB private after 29 minutes of mixed use) came from other activity. Accepted residual (maintainer 2026-11-29): the dependency's vsync thread can still log one "invalid window handle" line on an editor close (2 of 30 measured); reported upstream (https://github.com/zed-industries/zed/issues/66369#issuecomment-7249032233); re-check when gpui-pre-windows is updated.
-- [Phase 5]: DESK-10 (lock screen): D-055 records S1 pending (its 2026-12-05 correction), so the D-16 branch stays open; Round F's first step, the full S1 run with the unlock in a VM or Sandbox with a known password, selects live playback or the still image (D-026)
+- [Phase 5]: RESOLVED 2026-12-17: DESK-10 (lock screen) is Complete by 05-122 (live playback through the DLL, D-068 and D-069; Sandbox F1..F8 on 26100 and the PC part P1..P3 on 26300); the WR-07 Off-with-Sync fix was confirmed on the PC in 05-UAT test 20
 - [Phase 5]: STOR-01 and FMT-05 depend on D-022 (deferred); use the existing v8 endpoints until the API rewrite
-- [Phase 5]: Update signing key scheme still open (Ed25519 proposed, D-019)
+- [Phase 5]: RESOLVED: the update signing key scheme is Ed25519 (D-063)
 - [Phase 6]: No Apple Developer ID yet (D-025); macOS packages stay unsigned, manual tests need a real Mac
 - [Phase 7]: Linux package formats are decided in Phase 7
 - [All phases]: Measure RAM/CPU of user-visible changes in release builds; record notable numbers in `docs/MEASUREMENTS.md`
@@ -824,6 +826,10 @@ Recent decisions affecting current work:
 - [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/update-window-outlives-close.md`): the 05-UAT 2026-12-16 machine finding (the compact Update window's process outlived the close for an update, so the setup waited its full 10 s STOP_WAIT and then terminated it). Cause C1 (fixed): Close Applications (tray Exit and the setup's CloseForUpdate) counted the Portal as gone when its connection ended, but every Portal ends its connection the moment it reads the Close, before its window has quit, so the service exited 1 ms after the Close and its 2 s CLOSE_TIMER fallback never ran. Fix afb405ac: the service watches the closing Portal's process (`portal-exit` thread, sucrose_platform::install::wait_gone) and only its end or the 2 s grace completes the Portal's part; the compact window logs "the service is stopping, closing the Update window" and "the Update window ended". Guards: apps/sucrose/tests/portal.rs the_setup_close_waits_for_the_portal_process_not_for_its_connection (red on the old code) and three lifecycle.rs unit tests; the ignored desktop test the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close on an update-trial release build passed on the maintainer's machine (window gone 53 ms, service 125 ms after the request, nothing left; run by the orchestrator, no clicks). Open (C2): why the compact window itself stayed alive for 10 s in the Sandbox (Installing state) is not identified (static read found nothing; the local run was in the Failed state); the setup now waits at most about 2 s, and the next Sandbox update run's Portal log shows where the window stops.
 - [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/lock-end-not-observed.md`): 05-114 C-a FAIL (end not observed) on E3 GIF and E4 video with sound, and Status.json end null on all three live locks (the maintainer's "Düzelt"). Cause: the DLL saw the unlock only on a UI-thread tick that made a XAML call (a frame write or the once-a-second scan) and through 2 s / 30 s / 5 s waits, while LogonUI removes its XAML, hides and destroys its window within about 2 ms and then ends; only the 33 ms H.264 frames caught it; Session::end_kind() was None while the images were gone. Fix 9e637951 (the status records the end at the images-went-away line) and e871d00b (a liveness probe at every tick and every other UI-thread message, a tick every 10 ms, a WH_CALLWNDPROC hook for the window's WM_DESTROY and hide). Run 3 in the Sandbox (DLL 74987ba3, 2026-12-16 22:12-22:18Z): C-a PASS on E2, E3, E4, end=quiet on all three, every check PASS (05-114-SUMMARY.md addendum).
 
+- [Phase 5 → first signed release]: ROADMAP backlog 999.1 (the retention period and deletion procedure in .github/PRIVACY_POLICY.md lines 42-43; the installer's consent page embeds the file) and 999.2 (the first tag run of release.yml with --require-signed, the signature check and the lock screen DLL key parity, T-05-331, WR-14). Also before release-signing: paste the SignPath binaries-artifact configuration again from docs/RELEASE.md (it now lists sucrose_lockscreen.dll); build the release with the K1 keys (the 05-98 packages had an empty RELEASE_KEYS); an Authenticode-signed DLL has never run under LogonUI. The next push that changes release.yml starts a SignPath test-signing request (D-064).
+- [Phase 5]: Two load-sensitive tests for /gsd-quick: apps/sucrose/tests/portal.rs:278 a_service_with_the_tray_hidden_and_nothing_to_play_exits_when_its_only_portal_leaves (red on i686 in the first attempt of Rust run 50091136604, green on its re-run) and power_override a_request_logs_its_verb_and_never_waits_for_the_prompt. On Windows cargo stops at the first failing test binary, so one red test hides the later binaries of that leg.
+- [Phase 5]: Open findings, not routed yet: from quick batch 261216-mop, a tray Check for Updates within 10 s of a Portal start shows no dialog (show_update_window's spawn_pending branch, 261216-mot); the renderer notice log line repeats the monitor (notices.rs ~171, 261216-mow); crates/sucrose-platform os_windows/install.rs tests::Scratch writes below the workspace target (261216-mov); the fork's check_debug_layer_available logs an empty-target ERROR in debug builds without the DXGI debug layer (261216-mor); other fresh-install WARNs (six "legacy setting file read as defaults" lines, "no wallpaper, the service waits in the tray", 261216-mos); why the setup window's close mark passed 05-UAT test 17 with one click is not explained by the code (261216-moq). From update-window-outlives-close (C2): why the compact Update window stayed alive for 10 s in the Sandbox (Installing state); the next Sandbox update run's Portal log shows where it stops, and the refused-adapter WARN of the fork (261216-mor) is still unseen on a real fallback. From 05-122: check-122.sh reads a log copy without comparing it with the lock time and races a running step file; the 'lock screen apply theme=' line names the dialog's card, not the theme the Sync rule resolved; on the PC the DLL logged 'unhook=Err(HRESULT 0x00000000)' after a lock; the desktop renderer restarts after each lock on the PC; VERIFIED_BUILDS is {26100} though live playback worked on 26300; one P2 LogonUI process left no DLL session in the copied log. From 05-UAT test 20: the Portal logs 'ERROR : unable to get cursor position: Erişim engellendi. (0x80070005)' with an empty target while the PC is locked.
+- [Phase 5]: The maintainer deletes the two Round C test uploads and the three Round D UAT records on the store server.
 ### Quick Tasks Completed
 
 | # | Description | Date | Commit | Directory |
@@ -875,6 +881,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17T13:08:19.843Z
-Stopped at: Completed 05-122-PLAN.md
+Last session: 2026-12-17T16:15:22.382Z
+Stopped at: Phase 5 complete, ready to plan Phase 6
 Resume file: None
