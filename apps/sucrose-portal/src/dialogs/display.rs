@@ -200,6 +200,11 @@ impl ModeState {
     pub fn rejected(&mut self) -> bool {
         self.pending.take().is_some()
     }
+
+    /// The link to the service ended: the answer to a change that waits is lost with it, so the radios show the broadcast mode again.
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
 }
 
 /// What a performance rule did to a wallpaper, as the tile shows it.
@@ -513,6 +518,9 @@ pub struct DisplayPreferences {
     tasks: Vec<Task<()>>,
     /// Whether the dialog is open.
     open: bool,
+    /// Whether the Portal is registered with the service: with the link down a request is dropped and no answer would come, so the
+    /// radios and the buttons wait.
+    connected: bool,
     /// The width the thumbnails are decoded at, from the window scale factor.
     bucket: Bucket,
     /// One focus handle per tile, for the arrow keys.
@@ -552,6 +560,7 @@ impl DisplayPreferences {
             thumbs: HashMap::new(),
             tasks: Vec::new(),
             open: false,
+            connected: true,
             bucket: Bucket::W360,
             tile_focus: Vec::new(),
             row_focus: Vec::new(),
@@ -646,8 +655,21 @@ impl DisplayPreferences {
         )
     }
 
+    /// The link to the service came up or went down. Down: a mode change that waits has no answer coming, so the radios show the
+    /// broadcast mode again, and the radios and buttons wait for the link.
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.connected = connected;
+        if !connected {
+            self.mode.clear_pending();
+        }
+        cx.notify();
+    }
+
     /// A radio was chosen: the request goes to the service and the radios wait for its broadcast.
     fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.connected {
+            return;
+        }
         let Some(mode) = MODES.get(index).copied() else {
             return;
         };
@@ -661,6 +683,7 @@ impl DisplayPreferences {
     /// The dialog opened: thumbnails are decoded for the tiles from now until it closes.
     fn on_opened(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.open = true;
+        self.connected = super::link_up(cx);
         self.focus_radios = true;
         self.bucket = Bucket::for_scale(window.scale_factor());
         self.request_thumbnails(cx);
@@ -910,7 +933,9 @@ impl DisplayPreferences {
         let handle = self.tile_focus.get(index).cloned();
         let handles = self.tile_focus.clone();
         let link = self.link.clone();
-        let request = (tile.clickable && !tile.selected).then(|| tile.select_request());
+        // With the link down a click would be dropped without a word: the tile stays still.
+        let clickable = tile.clickable && self.connected;
+        let request = (clickable && !tile.selected).then(|| tile.select_request());
         let layer = match self.tile_thumb(tile.theme.as_deref(), cx) {
             TileThumb::Ready(image) => img(image)
                 .absolute()
@@ -1008,7 +1033,7 @@ impl DisplayPreferences {
             .border_1()
             .border_color(border)
             .overflow_hidden()
-            .when(tile.clickable, |tile_div| {
+            .when(clickable, |tile_div| {
                 tile_div
                     .when_some(handle, |tile_div, handle| tile_div.track_focus(&handle))
                     .focus_visible(move |style| style.border_2().border_color(accent))
@@ -1133,7 +1158,7 @@ impl DisplayPreferences {
                     RadioGroup::new("placement-mode")
                         .children(radios)
                         .selected_index(selected)
-                        .disabled(model.loading)
+                        .disabled(model.loading || !self.connected)
                         .w_full()
                         .on_click(move |index, _, cx| {
                             this.update(cx, |this, cx| this.choose_mode(*index, cx));
@@ -1213,7 +1238,7 @@ impl DisplayPreferences {
                 .text_size(px(12.))
                 .child(number.to_string())
         });
-        let can_remove = row.can_remove;
+        let can_remove = row.can_remove && self.connected;
         let customize_link = link.clone();
         let customize_enabled = customize.is_some();
         theme::row()
@@ -1225,7 +1250,7 @@ impl DisplayPreferences {
             .gap_3()
             .items_center()
             .rounded(px(TILE_RADIUS))
-            .when(select.is_some(), |row_div| {
+            .when(select.is_some() && self.connected, |row_div| {
                 row_div
                     .when_some(handle, |row_div, handle| row_div.track_focus(&handle))
                     .focus_visible(move |style| style.bg(hover))
@@ -1312,6 +1337,7 @@ impl DisplayPreferences {
     /// The Not connected section: the stored assignments of monitors that are absent, each with a Remove button.
     fn not_connected(&self, model: &DisplayModel, cx: &App) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let connected = self.connected;
         let rows: Vec<AnyElement> = model
             .missing
             .iter()
@@ -1350,6 +1376,7 @@ impl DisplayPreferences {
                                 .debug_selector(move || format!("display-missing-remove-{index}"))
                                 .outline()
                                 .label(tr("Portal.DisplayPreferences.Remove"))
+                                .disabled(!connected)
                                 .on_click(move |_, _, _| link.send(remove.clone())),
                         ),
                     )
@@ -1975,6 +2002,53 @@ mod tests {
             display.on_setting(&SettingChange::DisplayScreenType(DisplayScreenType::SpanAcross), cx);
         });
         assert!(!display.read_with(window, |display, _| display.model().applying));
+    }
+
+    /// WR-20: a mode change whose answer is lost with the link no longer leaves the radios on "Applying", and nothing is sent while
+    /// the link is down.
+    #[gpui_kit::test]
+    fn display_placement_losing_the_link_clears_applying_and_holds_the_radios(cx: &mut TestAppContext) {
+        let (display, window, requests) = open_window(cx, no_themes(), DisplayScreenType::PerDisplay, two());
+        click(window, "display-radio-1");
+        assert_eq!(sent(&requests), vec![mode_request(DisplayScreenType::SpanAcross)]);
+        assert!(display.read_with(window, |display, _| display.model().applying));
+
+        display.update(window, |display, cx| display.set_connected(false, cx));
+        let model = display.read_with(window, |display, _| display.model());
+        assert!(!model.applying, "the lost answer no longer holds the spinner");
+        assert_eq!(
+            model.mode,
+            Some(DisplayScreenType::PerDisplay),
+            "the radios show the stored mode"
+        );
+
+        click(window, "display-radio-2");
+        click(window, "display-tile-0");
+        click(window, "display-remove-1");
+        assert!(sent(&requests).is_empty(), "nothing is sent while the link is down");
+        assert!(!display.read_with(window, |display, _| display.model().applying));
+
+        // After the reconnect the Welcome repeats the stored mode and the radios work again.
+        display.update(window, |display, cx| {
+            display.set_connected(true, cx);
+            display.set_placement(DisplayScreenType::PerDisplay, DISPLAY9.to_owned(), cx);
+        });
+        click(window, "display-radio-2");
+        assert_eq!(sent(&requests), vec![mode_request(DisplayScreenType::SameDuplicate)]);
+    }
+
+    #[test]
+    fn display_mode_clear_pending_shows_the_broadcast_mode_again() {
+        let mut mode = ModeState::default();
+        mode.set_stored(DisplayScreenType::PerDisplay);
+        assert!(mode.choose(DisplayScreenType::SpanAcross));
+        mode.clear_pending();
+        assert!(!mode.applying());
+        assert_eq!(mode.shown(), Some(DisplayScreenType::PerDisplay));
+        assert!(
+            mode.choose(DisplayScreenType::SpanAcross),
+            "the same mode can be asked for again"
+        );
     }
 
     #[gpui_kit::test]

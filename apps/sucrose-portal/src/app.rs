@@ -791,6 +791,9 @@ impl PortalApp {
         }
         // An open Create Theme dialog follows the link: down it stops waiting and refuses to send, up it can create again.
         create::set_connected(connected, cx);
+        // The Display Preferences dialog drops a mode change whose answer is lost and holds its radios and buttons.
+        self.display
+            .update(cx, |display, cx| display.set_connected(connected, cx));
         // An open report dialog stops waiting for a check or an upload whose answer is lost with the link.
         report::set_connected(connected, cx);
         if !connected {
