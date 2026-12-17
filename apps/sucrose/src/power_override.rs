@@ -213,7 +213,7 @@ mod tests {
     fn lines_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
         let collector = Collector::default();
         let lines = Arc::clone(&collector.0);
-        let value = tracing::subscriber::with_default(collector, run);
+        let value = crate::test_log::with_subscriber(collector, run);
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
         (value, lines)
     }

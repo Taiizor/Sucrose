@@ -45,6 +45,8 @@ mod store_ops;
 mod supervisor;
 mod system_ops;
 mod telemetry;
+#[cfg(test)]
+mod test_log;
 mod theme_ops;
 mod theme_preview;
 mod topology;
@@ -183,7 +185,8 @@ mod tests {
             assert!(parse_mode(&args(bad)).is_err(), "{bad:?}");
         }
         let source = include_str!("main.rs");
-        let code = &source[..source.find("#[cfg(test)]").expect("the tests module")];
+        let code = &source[..source.find("mod tests {").expect("the tests module")];
+        assert!(code.contains("fn main()"), "the cut must hold all of main's code");
         assert!(
             !code.contains("run_verb"),
             "the elevated verbs run in sucrose-elevate.exe only (D-054)"
