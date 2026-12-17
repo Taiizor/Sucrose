@@ -171,4 +171,43 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    /// Every .rs file under the crate's src folder, test_log.rs excluded, as (path relative to src, text).
+    fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("the src folder reads") {
+            let path = entry.expect("a src entry reads").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && path.file_name() != Some("test_log.rs".as_ref())
+            {
+                let text = std::fs::read_to_string(&path).expect("a source file reads");
+                out.push((path.to_string_lossy().replace('\\', "/"), text));
+            }
+        }
+    }
+
+    /// A scoped capture that bypasses [`with_subscriber`] can lose a callsite another test thread reached first, so none may exist.
+    #[test]
+    fn every_log_capture_of_the_unit_tests_goes_through_with_subscriber() {
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        assert!(!files.is_empty(), "the scan found no source files");
+        let mut found = Vec::new();
+        for (path, text) in &files {
+            for (number, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                if !code.starts_with("//") && (code.contains("with_default(") || code.contains("set_default(")) {
+                    found.push(format!("{path}:{}", number + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "capture tracing output only through crate::test_log::with_subscriber, because a scoped subscriber alone can miss a callsite another test thread reached first: {found:?}"
+        );
+    }
 }

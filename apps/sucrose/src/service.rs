@@ -12364,7 +12364,7 @@ mod tests {
     fn info_lines_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
         let collector = InfoCollector::default();
         let lines = std::sync::Arc::clone(&collector.0);
-        let value = tracing::subscriber::with_default(collector, run);
+        let value = crate::test_log::with_subscriber(collector, run);
         let lines = lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         (value, lines)
     }
@@ -12398,7 +12398,7 @@ mod tests {
             .without_time()
             .with_max_level(tracing::Level::TRACE)
             .finish();
-        let value = tracing::subscriber::with_default(subscriber, run);
+        let value = crate::test_log::with_subscriber(subscriber, run);
         let bytes = buffer
             .0
             .lock()

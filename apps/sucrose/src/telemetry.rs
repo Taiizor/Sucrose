@@ -903,12 +903,7 @@ mod tests {
     fn lines_during<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
         let collector = Collector::default();
         let lines = Arc::clone(&collector.0);
-        // Tests run in parallel on other threads, and a callsite first reached there (with no collector) caches "never"; making every
-        // callsite ask again, now that this collector is the current one, keeps its lines from going missing.
-        let value = tracing::subscriber::with_default(collector, || {
-            tracing::callsite::rebuild_interest_cache();
-            run()
-        });
+        let value = crate::test_log::with_subscriber(collector, run);
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
         (value, lines)
     }

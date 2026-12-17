@@ -576,9 +576,7 @@ mod tests {
             .finish();
         let mut notices = Notices::new(Some(ServiceNotice { report_saved: false }));
         notices.add_renderer(1, "DISPLAY1");
-        // A callsite first reached on another test thread with no subscriber caches "never"; asking again makes this one see its lines.
-        let results = tracing::subscriber::with_default(subscriber, || {
-            tracing::callsite::rebuild_interest_cache();
+        let results = crate::test_log::with_subscriber(subscriber, || {
             [
                 notices.dismiss(NoticeKindView::Service),
                 notices.dismiss(NoticeKindView::Renderer),
