@@ -241,7 +241,7 @@ pub fn exception_object(message: &str, location: &str, backtrace: &str) -> Value
     build(&parts)
 }
 
-/// `text` with every place `home` (the user's profile folder, either slash) appears — in any letter case — replaced by `~`, so a path
+/// `text` with every place `home` (the user's profile folder, either slash, also with the backslashes doubled as `{:?}` writes them) appears — in any letter case — replaced by `~`, so a path
 /// in a panic message or a backtrace does not carry the person's account name. An empty `home` changes nothing.
 #[must_use]
 pub fn scrub_home(text: &str, home: &str) -> String {
@@ -251,8 +251,10 @@ pub fn scrub_home(text: &str, home: &str) -> String {
     }
     let forward = home.replace('\\', "/");
     let backward = home.replace('/', "\\");
+    // A path written with `{:?}` or as JSON text has every backslash doubled; the single spelling does not match it.
+    let escaped = backward.replace('\\', "\\\\");
     let mut scrubbed = text.to_owned();
-    for needle in [backward.as_str(), forward.as_str(), home] {
+    for needle in [escaped.as_str(), backward.as_str(), forward.as_str(), home] {
         scrubbed = replace_ignoring_ascii_case(&scrubbed, needle, "~");
     }
     scrubbed
@@ -660,6 +662,20 @@ mod tests {
         assert_eq!(scrub_home("nothing here", home), "nothing here");
         assert_eq!(scrub_home("keep C:\\Users\\Someone2", ""), "keep C:\\Users\\Someone2");
         assert_eq!(scrub_home(r"C:\Users\Someone\", r"C:\Users\Someone\"), r"~\");
+    }
+
+    #[test]
+    fn the_home_folder_is_scrubbed_when_a_debug_formatted_path_doubles_the_backslashes() {
+        let home = r"C:\Users\Someone";
+        let debug = format!("{:?}", r"C:\Users\Someone\a.txt");
+        assert!(debug.contains(r"C:\\Users\\Someone"), "{debug}");
+        assert_eq!(scrub_home(&debug, home), r#""~\\a.txt""#);
+        // A message that holds both spellings, and a JSON string, in any letter case.
+        assert_eq!(
+            scrub_home(r#"{"p":"c:\\USERS\\someone\\x"} and C:\Users\Someone\y"#, home),
+            r#"{"p":"~\\x"} and ~\y"#
+        );
+        assert!(!scrub_home(&format!("{:?}", std::path::Path::new(home).join("d")), home).contains("Someone"));
     }
 
     #[test]
