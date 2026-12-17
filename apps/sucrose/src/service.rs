@@ -1206,6 +1206,14 @@ impl MoveEnv<'_> {
     }
 }
 
+/// The library a store install writes into, or `None` while the library is being moved or has no place: the install is
+/// refused then (WR-04), because it would finish in the library the move leaves.
+fn store_install_library(moving: bool, data_root: Option<&Path>, settings: &Settings) -> Option<PathBuf> {
+    data_root
+        .filter(|_| !moving)
+        .map(|root| settings.library_location(root))
+}
+
 /// What holds a clear back right now (see [`clean::gate`]).
 fn clear_busy(
     fleet: &Fleet,
@@ -3576,9 +3584,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::StoreInstall { card } => {
                                     // The library folder is read from the settings now, so a move of the library that
                                     // happens later does not change where this install goes.
-                                    let library = data_root
-                                        .as_deref()
-                                        .map(|root| host.settings().library_location(root));
+                                    // During a library move nothing is installed: the theme would land in the old library (WR-04).
+                                    let moving = fleet.library_move.is_some();
+                                    let library = store_install_library(moving, data_root.as_deref(), host.settings());
                                     match (take_preview(card.clone()), library) {
                                         (Some(card), Some(library)) => store.install(
                                             card,
@@ -3587,7 +3595,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         ),
                                         (_, library) => {
                                             tracing::info!(
-                                                reason = if library.is_none() { "no library" } else { "name too long" },
+                                                reason = if moving {
+                                                    "the library is being moved"
+                                                } else if library.is_none() {
+                                                    "no library"
+                                                } else {
+                                                    "name too long"
+                                                },
                                                 "store install failed"
                                             );
                                             portals.send(PortalEvent::StoreInstall {
@@ -4028,7 +4042,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                         system: &system,
                                         quitting,
                                     };
-                                    env.begin(&destination, library_job);
+                                    // A store install or a theme job that runs writes into the library the move is about to copy: the move
+                                    // waits like it does for a maintenance run (WR-04).
+                                    env.begin(&destination, library_job || store.busy() || themes.busy());
                                 }
                                 PortalRequest::SetStartup(mode) => {
                                     // The answer comes with `Event::StartupChange`; a request that starts no worker
@@ -14673,6 +14689,18 @@ mod tests {
             closed: Vec::new(),
             clear: None,
         }
+    }
+
+    #[test]
+    fn a_store_install_is_refused_while_the_library_moves() {
+        let root = Path::new("root");
+        let settings = Settings::default();
+        assert_eq!(
+            store_install_library(false, Some(root), &settings),
+            Some(settings.library_location(root))
+        );
+        assert_eq!(store_install_library(true, Some(root), &settings), None);
+        assert_eq!(store_install_library(false, None, &settings), None);
     }
 
     #[test]
