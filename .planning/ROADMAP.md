@@ -968,3 +968,21 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
 **Coverage:** 127/127 v1 requirements mapped; traceability in `.planning/REQUIREMENTS.md`.
+
+## Backlog
+
+### Phase 999.1: Follow-up — Phase 05 deferred UAT follow-up: Test 22 (BACKLOG)
+
+**Goal:** Resolve the UAT checkpoint deferred during Phase 05 verification
+**Source phase:** 05
+**Deferred at:** 2026-12-17 during /gsd-verify-work 5 session completion
+**Follow-ups:**
+- [ ] Test 22: İkisini de ertele (Önerilen): fill the retention period and deletion procedure in .github/PRIVACY_POLICY.md lines 42-43 before the first signed release (the installer's consent page embeds the file; SignPath Foundation rule) (deferred 2026-12-17)
+
+### Phase 999.2: Follow-up — Phase 05 deferred UAT follow-up: Test 23 (BACKLOG)
+
+**Goal:** Resolve the UAT checkpoint deferred during Phase 05 verification
+**Source phase:** 05
+**Deferred at:** 2026-12-17 during /gsd-verify-work 5 session completion
+**Follow-ups:**
+- [ ] Test 23: İkisini de ertele (Önerilen): first tag run of release.yml with --require-signed once the SignPath release certificate exists; record the signature check and the lock screen DLL key parity (T-05-331, WR-14) (deferred 2026-12-17)
