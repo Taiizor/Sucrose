@@ -71,7 +71,7 @@ const ANALYTIC_REJECTIONS: u32 = 3;
 const MIN_INTERVAL_SECONDS: u32 = 120;
 const MAX_INTERVAL_SECONDS: u32 = 149;
 
-/// The address every write of the module goes to. One place: the default build writes to Soferity; the `crash-test` feature
+/// The address every write of the module goes to (the store worker's Download and Search posts use it too, T-05-132). One place: the default build writes to Soferity; the `crash-test` feature
 /// (verification only, built into `target/crash-test`) points the writes at the closed local address `https://127.0.0.1:9`, so
 /// every send attempt fails locally and nothing reaches a server (SVC-05, D-31, 05-62).
 pub const fn writes_base() -> &'static str {

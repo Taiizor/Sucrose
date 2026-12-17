@@ -62,7 +62,7 @@ use sucrose_config::model::Settings;
 use crate::{
     busy::{BusyCount, BusyHold},
     library_ops::copy_tree,
-    privacy,
+    privacy, telemetry,
     theme_ops::CREATE_MARKER,
 };
 
@@ -1409,6 +1409,12 @@ fn fetch_batch(
     })
 }
 
+/// The address of the two telemetry writes of the store (the Download and the Search post): the one base of the telemetry module's
+/// writes, so the crash-test build sends them to its closed local address too and nothing reaches a server (T-05-132).
+fn telemetry_base() -> &'static str {
+    telemetry::writes_base()
+}
+
 /// The real steps: one HTTP client of `sucrose-http` and the legacy `Cache/Store` layout under the data folder.
 pub struct SystemStore {
     client: Client,
@@ -1508,11 +1514,11 @@ impl StoreFetch for SystemStore {
     }
 
     fn post_download(&self, payload: &DownloadTelemetry, identity: &str) -> Result<u16, DownloadPostError> {
-        soferity::post_download(&self.client, SOFERITY, identity, payload)
+        soferity::post_download(&self.client, telemetry_base(), identity, payload)
     }
 
     fn post_search(&self, payload: &SearchTelemetry, identity: &str) -> Result<u16, SearchPostError> {
-        soferity::post_search(&self.client, SOFERITY, identity, payload)
+        soferity::post_search(&self.client, telemetry_base(), identity, payload)
     }
 
     fn check_report(&self, identity: &str) -> Result<u16, ReportPostError> {
@@ -3569,6 +3575,41 @@ mod tests {
         released.store(true, Ordering::SeqCst);
         wait_until("both installs", || finished(&rig).len() == 2);
         rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_telemetry_writes_share_the_base_of_the_telemetry_module() {
+        assert_eq!(telemetry_base(), telemetry::writes_base());
+        #[cfg(not(feature = "crash-test"))]
+        assert_eq!(telemetry_base(), SOFERITY);
+        #[cfg(feature = "crash-test")]
+        assert_eq!(telemetry_base(), "https://127.0.0.1:9");
+    }
+
+    /// The crash-test build: the Download and the Search post go to the closed local address, so each fails in the HTTP request and
+    /// nothing reaches a server (T-05-132).
+    #[test]
+    #[cfg(feature = "crash-test")]
+    fn store_ops_the_crash_test_build_sends_the_download_and_search_posts_to_the_closed_address() {
+        let store = SystemStore::new("");
+        let identity = "3d3b197b-1833-4444-906f-41ddf733783b";
+        let payload = DownloadTelemetry {
+            app_version: "26.12.3.1".to_owned(),
+            wallpaper_title: "Key".to_owned(),
+            wallpaper_version: "1.0.0.0".to_owned(),
+            wallpaper_location: "C/Key".to_owned(),
+            wallpaper_app_version: "26.12.3.1".to_owned(),
+        };
+        let download = store.post_download(&payload, identity);
+        assert!(
+            matches!(download, Err(DownloadPostError::Http(_))),
+            "the Download post fails locally: {download:?}"
+        );
+        let search = store.post_search(&search_payload(SearchPageView::Store, "query"), identity);
+        assert!(
+            matches!(search, Err(DownloadPostError::Http(_))),
+            "the Search post fails locally: {search:?}"
+        );
     }
 
     #[test]
