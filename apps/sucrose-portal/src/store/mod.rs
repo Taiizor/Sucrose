@@ -318,6 +318,8 @@ pub struct StoreView {
     installs: HashMap<String, InstallEntry>,
     /// The 3 s timers that end the show of an install's result; dropping one cancels it.
     install_timers: HashMap<String, Task<()>>,
+    /// Whether the link to the service is up, as the app last said ([`StoreView::set_connected`]).
+    connected: bool,
     /// The keyboard focus of each card of the page, by position: Shift+F10 and the Menu key open the menu of the one that has it.
     card_focus: Vec<FocusHandle>,
     _visibility: Subscription,
@@ -386,6 +388,7 @@ impl StoreView {
             preview_failed: HashSet::new(),
             installs: HashMap::new(),
             install_timers: HashMap::new(),
+            connected: false,
             card_focus: Vec::new(),
             _visibility: visibility,
             sidebar_focus: cx.focus_handle(),
@@ -435,8 +438,13 @@ impl StoreView {
     }
 
     /// The connection to the service came up or went down. A refresh that was in flight is lost with the connection, so a
-    /// page that is on screen asks again when the next one is up.
+    /// page that is on screen asks again when the next one is up. The app reports every link event, so only a change of
+    /// the state counts: a repeated "up" must not send the refresh again while the first index loads.
     pub fn set_connected(&mut self, connected: bool, _cx: &mut Context<Self>) {
+        if self.connected == connected {
+            return;
+        }
+        self.connected = connected;
         if connected && self.shown && matches!(self.phase, Phase::Loading) {
             self.refresh();
         }
@@ -2068,6 +2076,36 @@ mod tests {
             requests_so_far(&requests).as_slice(),
             [PortalRequest::StoreRefresh]
         ));
+    }
+
+    /// Every link event reaches the page as "connected": only the change of the state asks for the index again, so a first load
+    /// that takes long does not turn into one request per event.
+    #[gpui_kit::test]
+    fn store_a_repeated_connected_report_asks_for_the_index_once(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("connected-once");
+        let layout = CacheLayout::new(&scratch.0);
+        write_index(&layout, &fixture());
+        let (view, window, requests) = store_window(cx, layout, 1200.);
+        view.update(window, |view, cx| view.set_shown(true, cx));
+        let refreshes = |requests: &Requests| {
+            requests_so_far(requests)
+                .iter()
+                .filter(|request| matches!(request, PortalRequest::StoreRefresh))
+                .count()
+        };
+        assert_eq!(refreshes(&requests), 1, "choosing the page asks once");
+
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        assert_eq!(refreshes(&requests), 1, "the link coming up asks again, once");
+        for _ in 0..5 {
+            view.update(window, |view, cx| view.set_connected(true, cx));
+        }
+        assert_eq!(refreshes(&requests), 0, "events of a link that is up ask for nothing");
+
+        // The link drops and returns while the first index has not arrived: one more ask.
+        view.update(window, |view, cx| view.set_connected(false, cx));
+        view.update(window, |view, cx| view.set_connected(true, cx));
+        assert_eq!(refreshes(&requests), 1);
     }
 
     #[gpui_kit::test]
