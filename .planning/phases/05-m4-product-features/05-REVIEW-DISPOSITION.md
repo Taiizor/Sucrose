@@ -425,7 +425,7 @@ findings:
     title: "Development signing passes the certificate password on the command line"
   - id: WR-35
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Incomplete fix of WR-30: a store install started while the link is down stays on the ring for good"
   - id: IN-72
     severity: info
@@ -451,9 +451,9 @@ findings:
     severity: info
     disposition: open
     title: "--require-signed does not cover the installer itself"
-open: 78
+open: 77
 total: 112
-recorded: 2026-12-17T15:07:15.517Z
+recorded: 2026-12-17T15:13:35.219Z
 ---
 
 # Phase 05: Code Review Disposition
@@ -565,7 +565,7 @@ recorded: 2026-12-17T15:07:15.517Z
 | IN-69 | info | open | - |
 | IN-70 | info | open | - |
 | IN-71 | info | open | - |
-| WR-35 | warning | open | - |
+| WR-35 | warning | fixed | 05-REVIEW-FIX.md |
 | IN-72 | info | open | - |
 | IN-90 | info | open | - |
 | IN-91 | info | open | - |
