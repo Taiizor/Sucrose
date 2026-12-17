@@ -9,7 +9,7 @@ use std::{
 };
 
 use sucrose_config::model::Settings;
-use sucrose_core::{library, version::app_version};
+use sucrose_core::{library, theme::INFO_FILE};
 use sucrose_ipc::portal::{DeleteOutcome, PortalEvent, SystemActionView, SystemSizesView};
 
 use crate::{
@@ -134,9 +134,24 @@ pub fn library_is_safe(library: &Path, data_dir: Option<&Path>) -> bool {
     !data_dir.is_some_and(|data| data.starts_with(library))
 }
 
+/// The theme folders Clear Library moves, by name: the folders of `library` that hold a `SucroseInfo.json` (a valid theme, one that
+/// needs a newer app, or one whose info file is broken). A folder without the file is not Sucrose's (the library may be a folder the
+/// person shares with other things), and a staging folder or a name no library folder may have is left out too. The Portal's count and
+/// the clear itself use this one list (WR-09). An error means the library cannot be listed.
+fn theme_folders(library: &Path) -> io::Result<Vec<String>> {
+    let mut names: Vec<String> = fs::read_dir(library)?
+        .flatten()
+        .filter(|entry| entry.path().join(INFO_FILE).is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| theme_ops::is_library_folder(name))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// Clear Library: moves every theme folder of `library` to the recycle bin through `trash` (D-30) and deletes the themes' property
 /// copies (D-27) as Delete Theme does. A folder that cannot be moved stays, is counted and the rest go on; a loose file, a link or a
-/// staging folder is not a theme and stays. The caller has stopped the wallpapers and emptied the selection ([`clear_selection`]).
+/// staging folder is not a theme and stays, and neither does a folder without a `SucroseInfo.json` (WR-09). The caller has stopped the wallpapers and emptied the selection ([`clear_selection`]).
 /// `dirs.library` must be `library`; `data_dir` is the data folder, which a library may not hold.
 ///
 /// # Errors
@@ -153,14 +168,8 @@ pub fn clear_library(
         return Err(LibraryRefused::Unsafe);
     }
     let mut cleared = LibraryCleared::default();
-    match fs::read_dir(library) {
-        Ok(entries) => {
-            let mut names: Vec<String> = entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| theme_ops::is_library_folder(name))
-                .collect();
-            names.sort();
+    match theme_folders(library) {
+        Ok(names) => {
             for name in names {
                 match theme_ops::delete(&name, dirs, trash) {
                     DeleteOutcome::Deleted => cleared.themes += 1,
@@ -270,8 +279,8 @@ pub fn sizes(log_dir: Option<&Path>, cache_dir: Option<&Path>, library: Option<&
         store_bytes: bytes_of(store.as_deref()),
         library_bytes: bytes_of(library),
         library_themes: library
-            .and_then(|dir| library::scan(dir, &app_version()).ok())
-            .map_or(0, |scan| u32::try_from(scan.themes.len()).unwrap_or(u32::MAX)),
+            .and_then(|dir| theme_folders(dir).ok())
+            .map_or(0, |names| u32::try_from(names.len()).unwrap_or(u32::MAX)),
     }
 }
 
@@ -436,12 +445,19 @@ mod tests {
         scratch.put("Library/stuck/SucroseInfo.json", 1);
         scratch.put("Library/half.tmp/file", 1);
         scratch.put("Library/loose.txt", 1);
+        // A folder the person keeps in the same place: no info file, so not a theme.
+        scratch.put("Library/Documents/notes.txt", 1);
         let dirs = dirs_of(&scratch);
         scratch.inside(&dirs.library);
         let bin = FakeBin {
             refuse: vec!["stuck".to_owned()],
             ..FakeBin::default()
         };
+        assert_eq!(
+            sizes(None, None, Some(&dirs.library), &[]).library_themes,
+            3,
+            "the question counts the folders the clear moves"
+        );
 
         let cleared = clear_library(&dirs.library, &dirs, &bin, None).expect("a library that may be cleared");
 
@@ -459,6 +475,10 @@ mod tests {
         moved.sort();
         assert_eq!(moved, ["one", "two"], "the rest went on after the refusal");
         assert!(scratch.path("Library/stuck").is_dir(), "the refused folder stays");
+        assert!(
+            scratch.path("Library/Documents/notes.txt").is_file(),
+            "a folder without an info file is not a theme and stays"
+        );
         assert!(
             scratch.path("Library/half.tmp").is_dir(),
             "a staging folder is not a theme"
