@@ -228,7 +228,12 @@ jobs:
       # synth-library writes and fail when it is missing, so the Windows legs make it before the tests (05-45).
       - name: Make the tone video fixture
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.test-build.outcome == 'success' }}
-        run: cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force
+        # The rust-cache restore can bring the folder back without synth-library's marker, and --force never deletes a Library it
+        # did not make (WR-33), so the step starts from no folder.
+        shell: bash
+        run: |
+          rm -rf target/preview-fixtures
+          cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         run: cargo test --workspace ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
