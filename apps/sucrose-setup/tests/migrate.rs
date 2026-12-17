@@ -114,6 +114,10 @@ struct FakeOs {
     /// The entry whose read cannot tell: "priority", "task" or "run".
     unreadable: Option<&'static str>,
     refuse_prompt: bool,
+    /// The classic entry whose removal fails: "task" or "run".
+    fail_remove: Option<&'static str>,
+    /// True when writing the Rust task or Run value fails.
+    fail_enable: bool,
     dies: bool,
     desktop: PathBuf,
     programs: PathBuf,
@@ -227,6 +231,9 @@ impl InstallOs for FakeOs {
 
     fn remove_legacy_run_value(&self) -> Result<(), String> {
         self.call("remove run".to_owned());
+        if self.fail_remove == Some("run") {
+            return Err("the registry refused".to_owned());
+        }
         self.entries.set(Entries {
             run: false,
             ..self.entries.get()
@@ -236,6 +243,9 @@ impl InstallOs for FakeOs {
 
     fn remove_legacy_task(&self) -> Result<(), String> {
         self.call("remove task".to_owned());
+        if self.fail_remove == Some("task") {
+            return Err("the Task Scheduler refused".to_owned());
+        }
         self.entries.set(Entries {
             task: false,
             ..self.entries.get()
@@ -245,11 +255,17 @@ impl InstallOs for FakeOs {
 
     fn enable_run_value(&self, exe: &Path) -> Result<(), String> {
         self.call(format!("enable run {}", exe.display()));
+        if self.fail_enable {
+            return Err("the registry refused".to_owned());
+        }
         Ok(())
     }
 
     fn enable_task(&self, exe: &Path) -> Result<(), String> {
         self.call(format!("enable task {}", exe.display()));
+        if self.fail_enable {
+            return Err("the Task Scheduler refused".to_owned());
+        }
         Ok(())
     }
 
@@ -540,6 +556,102 @@ fn a_refused_prompt_rolls_the_whole_install_back() {
     assert!(os.entries.get().priority, "the C# token is still there");
     assert_eq!(os.called("prompt"), 1);
     assert!(os.shortcuts.borrow().is_empty() && os.uninstall.borrow().is_empty() && os.gpu.borrow().is_empty());
+}
+
+#[test]
+fn a_classic_entry_that_cannot_be_removed_after_the_token_was_replaced_does_not_roll_the_install_back() {
+    // Priority and Scheduler: the token is replaced in one write that has no reverse, so a later failure must not leave "rolled back"
+    // with the Rust token pointing at a removed App.
+    let scratch = Scratch::new("priority-task-stays");
+    let layout = classic_root(&scratch);
+    let mut os = FakeOs::new(&scratch);
+    os.fail_remove = Some("task");
+    os.entries.set(Entries {
+        priority: true,
+        task: true,
+        ..Entries::default()
+    });
+
+    let report = install(&layout, &mut package("1.0.0.1", &files("v1")), &os).expect("the install stands");
+
+    assert_eq!(report.version, "1.0.0.1");
+    assert!(
+        layout.app().join("sucrose.exe").is_file(),
+        "App stays, the token points at it"
+    );
+    assert_eq!(os.called("prompt"), 1);
+    assert_eq!(os.called("remove task"), 1, "the removal was tried");
+    assert_eq!(
+        os.entries.get(),
+        Entries {
+            priority: false,
+            task: true,
+            run: false
+        },
+        "the token is the Rust one, the classic task stays and starts nothing"
+    );
+    assert!(leftovers(layout.root()).is_empty(), "{:?}", leftovers(layout.root()));
+}
+
+#[test]
+fn both_classic_removals_are_tried_and_a_failed_one_does_not_roll_the_install_back() {
+    let scratch = Scratch::new("normal-run-stays");
+    let layout = classic_root(&scratch);
+    let mut os = FakeOs::new(&scratch);
+    os.fail_remove = Some("task");
+    os.entries.set(Entries {
+        task: true,
+        run: true,
+        ..Entries::default()
+    });
+
+    install(&layout, &mut package("1.0.0.1", &files("v1")), &os).expect("the install stands");
+
+    assert_eq!(os.called("enable task"), 1, "the mode is Scheduler");
+    assert_eq!(os.called("remove task"), 1);
+    assert_eq!(
+        os.called("remove run"),
+        1,
+        "the Run value is removed although the task was not"
+    );
+    assert_eq!(
+        os.entries.get(),
+        Entries {
+            priority: false,
+            task: true,
+            run: false
+        }
+    );
+    assert!(layout.app().join("sucrose.exe").is_file());
+}
+
+#[test]
+fn a_rust_entry_that_cannot_be_written_rolls_the_install_back_with_every_entry_as_before() {
+    let scratch = Scratch::new("enable-fails");
+    let layout = classic_root(&scratch);
+    let mut os = FakeOs::new(&scratch);
+    os.fail_enable = true;
+    os.entries.set(Entries {
+        task: true,
+        run: true,
+        ..Entries::default()
+    });
+    let before = tree(layout.root());
+
+    let error = install(&layout, &mut package("1.0.0.1", &files("v1")), &os).expect_err("the entry was refused");
+
+    assert!(matches!(error, InstallError::RolledBack(_)), "{error:?}");
+    assert_eq!(tree(layout.root()), before);
+    assert_eq!(
+        os.entries.get(),
+        Entries {
+            priority: false,
+            task: true,
+            run: true
+        },
+        "no classic entry was removed before the Rust one was written"
+    );
+    assert_eq!(os.called("remove"), 0);
 }
 
 #[test]

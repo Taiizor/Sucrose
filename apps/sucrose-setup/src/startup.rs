@@ -108,8 +108,14 @@ pub fn detect_legacy_entry(os: &dyn InstallOs, layout: &Layout) -> Result<Legacy
 /// through the one prompt, so a refused prompt changes nothing; then the Rust entry of the mode is written and every C# Run value
 /// or task found is removed.
 ///
+/// Only the step that writes the Rust entry (the replaced token, the task or the Run value) can fail the conversion, and it fails
+/// before it changed anything. The removal of a C# Run value or task comes after it and is best effort: the install is not rolled
+/// back for it, because a rollback cannot undo the entry that was written (the replaced token has no reverse verb) and would leave
+/// it pointing at the program files that the rollback removes (WR-11). A C# entry that stays points at program folders that the
+/// install removes, so it starts nothing; the log names it and the next run of the setup removes it.
+///
 /// # Errors
-/// [`InstallError::PermissionRefused`] when the prompt is refused, [`InstallError::Os`] when a step failed.
+/// [`InstallError::PermissionRefused`] when the prompt is refused, [`InstallError::Os`] when the Rust entry could not be written.
 pub fn convert(os: &dyn InstallOs, layout: &Layout, entry: &LegacyEntry) -> Result<(), InstallError> {
     let Some(mode) = entry.mode() else {
         return Ok(());
@@ -132,14 +138,21 @@ pub fn convert(os: &dyn InstallOs, layout: &Layout, entry: &LegacyEntry) -> Resu
             .map_err(|error| failed("the startup value could not be written", error))?,
         StartupMode::Priority => {}
     }
-    if entry.scheduler {
-        os.remove_legacy_task()
-            .map_err(|error| failed("the classic startup task could not be removed", error))?;
+    // The Rust entry is in place: from here on a failure must not roll the install back (see above), so both removals are tried and
+    // only logged when they fail.
+    let mut left = Vec::new();
+    if entry.scheduler
+        && let Err(error) = os.remove_legacy_task()
+    {
+        tracing::warn!(%error, "setup startup classic task left");
+        left.push("task");
     }
-    if entry.normal {
-        os.remove_legacy_run_value()
-            .map_err(|error| failed("the classic startup value could not be removed", error))?;
+    if entry.normal
+        && let Err(error) = os.remove_legacy_run_value()
+    {
+        tracing::warn!(%error, "setup startup classic value left");
+        left.push("run");
     }
-    tracing::info!("setup startup converted mode={mode}");
+    tracing::info!("setup startup converted mode={mode} left={}", left.join(","));
     Ok(())
 }
