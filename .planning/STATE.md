@@ -3,11 +3,11 @@ gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
 status: planning
-stopped_at: Phase 6 context gathered
-last_updated: "2026-12-17T18:29:13.844Z"
+stopped_at: Phase 6 UI-SPEC approved
+last_updated: "2026-12-17T19:19:14.134Z"
 last_activity: 2026-12-17
 last_activity_desc: Completed quick task 261217-quu (two load-sensitive tests hold under load)
-state_head: f67589e815b948ca33ef41791abd609344b9238e
+state_head: 30bb5b580990d4cebc4556b22aa2bc32747c9dcd
 progress:
   total_phases: 8
   completed_phases: 5
@@ -882,6 +882,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17T18:28:34.381Z
-Stopped at: Phase 6 context gathered
-Resume file: /mnt/e/MyProject/Sucrose/Pro/Sucrose/.planning/phases/06-m5-macos/06-CONTEXT.md
+Last session: 2026-12-17T19:18:37.867Z
+Stopped at: Phase 6 UI-SPEC approved
+Resume file: .planning/phases/06-m5-macos/06-UI-SPEC.md
