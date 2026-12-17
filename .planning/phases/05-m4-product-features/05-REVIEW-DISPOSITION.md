@@ -21,7 +21,7 @@ findings:
     title: "A store install is not held back during a library move and keeps writing into the old library"
   - id: WR-05
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A late tick after the session ended builds a new Driver and a new XAML bitmap"
   - id: WR-06
     severity: warning
@@ -41,11 +41,11 @@ findings:
     title: "Clear Library moves every sub-folder of the library folder, not only themes, so the confirmation count can be far smaller than what moves"
   - id: WR-10
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A failed removal of the install folder leaves leftovers that no retry can remove"
   - id: WR-11
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The rollback after a failed startup conversion leaves the entries the conversion already changed"
   - id: WR-12
     severity: warning
@@ -57,7 +57,7 @@ findings:
     title: "Store theme listing walk has no cap on folders or requests and no visited set"
   - id: WR-14
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Lock screen DLL parity compares only the leaf certificate's common name"
   - id: WR-15
     severity: warning
@@ -69,31 +69,31 @@ findings:
     title: "`is_plain_folder_name` drops a per-display assignment for any theme folder that contains `..` anywhere"
   - id: WR-17
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Create Theme (and Import) can enter a waiting state with no connection and never leave it"
   - id: WR-18
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Report Theme dialog stays locked forever when the link is down or drops mid-report"
   - id: WR-19
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Install dialog has no way out once the service goes away during Verifying, Installing or Rechecking"
   - id: WR-20
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Display Preferences placement radios can stick on \"Applying\" with the wrong mode"
   - id: WR-21
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Enter on the focused \"Restart now\" button closes the prompt without restarting"
   - id: WR-22
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Create Theme shows the \"library folder not writable\" error when the link drops"
   - id: WR-23
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Arguments editor stays disabled for good when the service link drops while Save is in flight"
   - id: WR-24
     severity: warning
@@ -101,19 +101,19 @@ findings:
     title: "One oversized or unencodable request silently kills the Portal's write half until the service connection breaks"
   - id: WR-25
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The Ctrl+F / Escape keystroke observer is not limited to the main Portal window"
   - id: WR-26
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Escape that closes a dialog on a settings page also leaves the settings"
   - id: WR-27
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The background image is decoded for the window size at the time it is set and never again"
   - id: WR-28
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Stretch \"None\" does not show the image at its native size"
   - id: WR-29
     severity: warning
@@ -423,9 +423,9 @@ findings:
     severity: info
     disposition: open
     title: "Development signing passes the certificate password on the command line"
-open: 105
+open: 90
 total: 105
-recorded: 2026-12-17T13:57:35.537Z
+recorded: 2026-12-17T14:58:38.113Z
 ---
 
 # Phase 05: Code Review Disposition
@@ -436,30 +436,30 @@ recorded: 2026-12-17T13:57:35.537Z
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
-| WR-05 | warning | open | - |
+| WR-05 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-06 | warning | open | - |
 | WR-07 | warning | open | - |
 | WR-08 | warning | open | - |
 | WR-09 | warning | open | - |
-| WR-10 | warning | open | - |
-| WR-11 | warning | open | - |
+| WR-10 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-11 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-12 | warning | open | - |
 | WR-13 | warning | open | - |
-| WR-14 | warning | open | - |
+| WR-14 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-15 | warning | open | - |
 | WR-16 | warning | open | - |
-| WR-17 | warning | open | - |
-| WR-18 | warning | open | - |
-| WR-19 | warning | open | - |
-| WR-20 | warning | open | - |
-| WR-21 | warning | open | - |
-| WR-22 | warning | open | - |
-| WR-23 | warning | open | - |
+| WR-17 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-18 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-19 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-20 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-21 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-22 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-23 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-24 | warning | open | - |
-| WR-25 | warning | open | - |
-| WR-26 | warning | open | - |
-| WR-27 | warning | open | - |
-| WR-28 | warning | open | - |
+| WR-25 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-26 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-27 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-28 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-29 | warning | open | - |
 | WR-30 | warning | open | - |
 | WR-31 | warning | open | - |
