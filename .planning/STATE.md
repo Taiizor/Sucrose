@@ -4,10 +4,10 @@ current_phase: 6
 current_phase_name: M5 — macOS
 status: planning
 stopped_at: Phase 5 complete, ready to plan Phase 6
-last_updated: "2026-12-17T16:14:15.510Z"
+last_updated: "2026-12-17T17:05:07.188Z"
 last_activity: 2026-12-17
-last_activity_desc: Phase 5 complete, transitioned to Phase 6
-state_head: 6e1d8a262ed7640979b7e17e514bf8d33fa63946
+last_activity_desc: Completed quick task 261217-quu (two load-sensitive tests hold under load)
+state_head: d8de148d4cd866f7497dfa545999ade0a535682a
 progress:
   total_phases: 8
   completed_phases: 5
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 Phase: 6 — M5 — macOS
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-17 — `/gsd-verify-work 5` closed the four human items of 05-VERIFICATION: test 20 (lock screen Off with Sync on, WR-07) passed on the PC with a release build of 5b6f70d6 (plan=remove while the desktop had moved to another theme, keys and folder gone, the normal Windows picture at Win+L); test 21 (CI) passed (Rust run 50091136604: the tone fixture step green on the three Windows legs, i686 red only at portal.rs:278 and green on the re-run of that job); test 18 re-recorded as pass on the 261216-moq re-check; tests 22 and 23 deferred to ROADMAP backlog 999.1 and 999.2. 05-VERIFICATION canonicalized to passed; Phase 5 complete, transitioned to Phase 6
-Next step: `/gsd-discuss-phase 6` (Phase 6 has no CONTEXT.md yet; `/gsd-plan-phase 6` skips the discussion). The open Phase 5 follow-ups (before the first signed release, the two load-sensitive tests, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-17 - Completed quick task 261217-quu: Two load-sensitive tests hold under load: a process-wide tracing interest guard for every unit-test log capture, EXIT_TIMEOUT (10 s) for the portal exit waits
+Next step: `/gsd-discuss-phase 6` (Phase 6 has no CONTEXT.md yet; `/gsd-plan-phase 6` skips the discussion). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -827,7 +827,7 @@ Recent decisions affecting current work:
 - [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/lock-end-not-observed.md`): 05-114 C-a FAIL (end not observed) on E3 GIF and E4 video with sound, and Status.json end null on all three live locks (the maintainer's "Düzelt"). Cause: the DLL saw the unlock only on a UI-thread tick that made a XAML call (a frame write or the once-a-second scan) and through 2 s / 30 s / 5 s waits, while LogonUI removes its XAML, hides and destroys its window within about 2 ms and then ends; only the 33 ms H.264 frames caught it; Session::end_kind() was None while the images were gone. Fix 9e637951 (the status records the end at the images-went-away line) and e871d00b (a liveness probe at every tick and every other UI-thread message, a tick every 10 ms, a WH_CALLWNDPROC hook for the window's WM_DESTROY and hide). Run 3 in the Sandbox (DLL 74987ba3, 2026-12-16 22:12-22:18Z): C-a PASS on E2, E3, E4, end=quiet on all three, every check PASS (05-114-SUMMARY.md addendum).
 
 - [Phase 5 → first signed release]: ROADMAP backlog 999.1 (the retention period and deletion procedure in .github/PRIVACY_POLICY.md lines 42-43; the installer's consent page embeds the file) and 999.2 (the first tag run of release.yml with --require-signed, the signature check and the lock screen DLL key parity, T-05-331, WR-14). Also before release-signing: paste the SignPath binaries-artifact configuration again from docs/RELEASE.md (it now lists sucrose_lockscreen.dll); build the release with the K1 keys (the 05-98 packages had an empty RELEASE_KEYS); an Authenticode-signed DLL has never run under LogonUI. The next push that changes release.yml starts a SignPath test-signing request (D-064).
-- [Phase 5]: Two load-sensitive tests for /gsd-quick: apps/sucrose/tests/portal.rs:278 a_service_with_the_tray_hidden_and_nothing_to_play_exits_when_its_only_portal_leaves (red on i686 in the first attempt of Rust run 50091136604, green on its re-run) and power_override a_request_logs_its_verb_and_never_waits_for_the_prompt. On Windows cargo stops at the first failing test binary, so one red test hides the later binaries of that leg.
+- [Phase 5]: RESOLVED 2026-12-17 (quick 261217-quu, f64d9178, 4ff8471e, d8de148d): the two load-sensitive tests. power_override a_request_logs_its_verb_and_never_waits_for_the_prompt lost its log line when another test thread reached the callsite first (tracing-core cached it as never; 1 in 300 loaded runs locally, 0 in 300 after); every scoped log capture of the sucrose unit tests now goes through crate::test_log::with_subscriber, which installs a process-wide interest guard. portal.rs:278 and the other positive exit waits use EXIT_TIMEOUT (10 s); the exit itself measured 0.007-0.121 s under load (the CI i686 failure was not reproduced locally). CI proof waits for the next push. The same gate saw sucrose-platform memory_detail_counts_live_heap_blocks fail once under the full workspace test (passed 3/3 alone; load-sensitive since Phase 04, not routed yet).
 - [Phase 5]: Open findings, not routed yet: from quick batch 261216-mop, a tray Check for Updates within 10 s of a Portal start shows no dialog (show_update_window's spawn_pending branch, 261216-mot); the renderer notice log line repeats the monitor (notices.rs ~171, 261216-mow); crates/sucrose-platform os_windows/install.rs tests::Scratch writes below the workspace target (261216-mov); the fork's check_debug_layer_available logs an empty-target ERROR in debug builds without the DXGI debug layer (261216-mor); other fresh-install WARNs (six "legacy setting file read as defaults" lines, "no wallpaper, the service waits in the tray", 261216-mos); why the setup window's close mark passed 05-UAT test 17 with one click is not explained by the code (261216-moq). From update-window-outlives-close (C2): why the compact Update window stayed alive for 10 s in the Sandbox (Installing state); the next Sandbox update run's Portal log shows where it stops, and the refused-adapter WARN of the fork (261216-mor) is still unseen on a real fallback. From 05-122: check-122.sh reads a log copy without comparing it with the lock time and races a running step file; the 'lock screen apply theme=' line names the dialog's card, not the theme the Sync rule resolved; on the PC the DLL logged 'unhook=Err(HRESULT 0x00000000)' after a lock; the desktop renderer restarts after each lock on the PC; VERIFIED_BUILDS is {26100} though live playback worked on 26300; one P2 LogonUI process left no DLL session in the copied log. From 05-UAT test 20: the Portal logs 'ERROR : unable to get cursor position: Erişim engellendi. (0x80070005)' with an empty target while the PC is locked.
 - [Phase 5]: The maintainer deletes the two Round C test uploads and the three Round D UAT records on the store server.
 ### Quick Tasks Completed
@@ -870,6 +870,7 @@ Recent decisions affecting current work:
 | 261216-mov | sucrose-setup consent tests use a per-process scratch folder below the temp folder (passes on a read-only checkout) | 2026-12-16 | 9fcbf1ae | [261216-mov-apps-sucrose-setup-consent-tests-use-a-per-process-scratch-f](./quick/261216-mov-apps-sucrose-setup-consent-tests-use-a-per-process-scratch-f/) |
 | 261216-mow | The 'notice dismissed' log line writes kind once; 05-UI-SPEC states the shipped tooltip rule for the notice line | 2026-12-16 | 9c907c2b | [261216-mow-the-notice-dismissed-log-line-writes-kind-once-apps-sucrose](./quick/261216-mow-the-notice-dismissed-log-line-writes-kind-once-apps-sucrose/) |
 | 261216-mox | Setup --update: a stop before the setup lock waits for the lock decision, so nothing starts beside another setup | 2026-12-16 | 1a60673f | [261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th](./quick/261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th/) |
+| 261217-quu | Two load-sensitive tests hold under load: a process-wide tracing interest guard for every unit-test log capture, EXIT_TIMEOUT (10 s) for the portal exit waits | 2026-12-17 | d8de148d | [261217-quu-make-the-portal-rs-278-and-power-overrid](./quick/261217-quu-make-the-portal-rs-278-and-power-overrid/) |
 
 ## Deferred Items
 
