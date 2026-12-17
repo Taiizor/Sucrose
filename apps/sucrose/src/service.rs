@@ -2850,6 +2850,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }),
         )
     };
+    // The store worker clears no leftover staging folder while the theme worker imports or creates in the library (WR-02).
+    store.set_library_busy(themes.busy_probe());
     // The system worker (SVC-07): a thread that exists only while a System job is queued and ends after the last one (D-008).
     let system = {
         let reporter = notifier.clone();

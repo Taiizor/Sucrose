@@ -63,6 +63,7 @@ use crate::{
     busy::{BusyCount, BusyHold},
     library_ops::copy_tree,
     privacy,
+    theme_ops::CREATE_MARKER,
 };
 
 /// The most card refs the worker keeps queued; when more arrive the oldest are dropped.
@@ -230,6 +231,9 @@ struct Shared {
     /// The jobs (a fetch, a preview, a search, a report, an install) taken from the lists above whose last answer the service has
     /// not handled yet. A job's hold is taken in the locked step that takes it from its list.
     busy: BusyCount,
+    /// Whether the theme worker (an import, a create) works in the library; set by the service. While it does, no leftover
+    /// staging folder is cleared: it may be the staging folder of that job (WR-02).
+    library_busy: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -276,11 +280,17 @@ impl StoreWorker {
                 }),
                 wake: Condvar::new(),
                 busy: BusyCount::default(),
+                library_busy: Mutex::new(None),
             }),
             make,
             report,
             idle,
         }
+    }
+
+    /// Tells the worker how to ask whether another worker (the theme worker) is writing staging folders into the library.
+    pub fn set_library_busy(&self, probe: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.shared.library_busy.lock().unwrap_or_else(PoisonError::into_inner) = Some(probe);
     }
 
     /// Asks for the index. A request that arrives while a fetch runs is answered by that fetch.
@@ -751,7 +761,18 @@ fn run(shared: &Arc<Shared>, make_arc: &Arc<Make>, report_arc: &Arc<Report>, idl
             }
             Job::Install { request, shown, clean } => {
                 // Only while no other install runs: a running install's staging folders are named like leftovers.
-                if clean {
+                // A staging folder of an import or a create that runs is named like a leftover too (WR-02): with the theme worker
+                // busy nothing is cleared, the next install that finds it idle does it.
+                let library_busy = shared
+                    .library_busy
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|probe| probe());
+                if clean && library_busy {
+                    tracing::debug!("leftover store folders are not cleared, the theme worker uses the library");
+                }
+                if clean && !library_busy {
                     let removed = clean_leftovers(&request.library, fetch.temporary_dir().as_deref(), &|path| {
                         fetch.recycle(path)
                     });
@@ -994,6 +1015,10 @@ pub fn clean_leftovers(
     }
     let staged = |name: &str| name.strip_suffix(STAGING_SUFFIX).is_some_and(is_install_key);
     for folder in folders_named(library, staged) {
+        // A create marks its staging folder; it is never a leftover of the store.
+        if folder.join(CREATE_MARKER).exists() {
+            continue;
+        }
         match recycle(&folder) {
             Ok(()) => cleared += 1,
             Err(reason) => tracing::warn!(%reason, "a leftover store staging folder could not be recycled"),
@@ -3543,6 +3568,56 @@ mod tests {
         assert!(live_download.exists() && live_staging.exists());
         released.store(true, Ordering::SeqCst);
         wait_until("both installs", || finished(&rig).len() == 2);
+        rig.worker.stop();
+    }
+
+    #[test]
+    fn store_ops_a_staging_folder_of_a_create_is_never_a_leftover() {
+        let scratch = Scratch::new();
+        let library = scratch.library();
+        let creating = library.join(format!("{}.tmp", key('S')));
+        fs::create_dir_all(&creating).expect("staging folder");
+        fs::write(creating.join(CREATE_MARKER), b"").expect("marker");
+        let recycled = Mutex::new(Vec::new());
+
+        let cleared = clean_leftovers(&library, None, &|path| {
+            recycled.lock().expect("recycled").push(path.to_path_buf());
+            Ok(())
+        });
+
+        assert_eq!(cleared, 0);
+        assert!(recycled.lock().expect("recycled").is_empty());
+        assert!(creating.is_dir());
+    }
+
+    #[test]
+    fn store_ops_leftovers_stay_while_the_theme_worker_uses_the_library() {
+        let scratch = Scratch::new();
+        let library = scratch.library();
+        let staging = library.join(format!("{}.tmp", key('R')));
+        fs::create_dir_all(&staging).expect("staging folder of an import");
+        let rig = rig(Duration::from_secs(30), None, 3);
+        let busy = Arc::new(AtomicBool::new(true));
+        rig.worker.set_library_busy({
+            let busy = Arc::clone(&busy);
+            Arc::new(move || busy.load(Ordering::SeqCst))
+        });
+        set_download(&rig, &scratch, |dest, _| {
+            write_theme(dest, "26.10.19.0");
+            Ok(1)
+        });
+
+        rig.worker.install(card_of(0), library.clone(), params());
+        wait_until("the first install", || finished(&rig).len() == 1);
+        assert!(
+            rig.counters.recycled.lock().expect("recycled").is_empty(),
+            "nothing is cleared while the theme worker is busy"
+        );
+
+        busy.store(false, Ordering::SeqCst);
+        rig.worker.install(card_of(1), library.clone(), params());
+        wait_until("the second install", || finished(&rig).len() == 2);
+        assert_eq!(*rig.counters.recycled.lock().expect("recycled"), [staging]);
         rig.worker.stop();
     }
 

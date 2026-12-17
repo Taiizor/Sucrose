@@ -104,7 +104,7 @@ const DEFAULT_PREVIEW_NAME: &str = "Preview.gif";
 
 /// The empty file a create puts into its staging folder while it works, so that the next create can tell what a dead
 /// create left behind from a staging folder of the store or of an import (the create removes it before the rename).
-const CREATE_MARKER: &str = ".creating";
+pub(crate) const CREATE_MARKER: &str = ".creating";
 
 /// Where a job finds and changes things; read from the settings when the request was accepted, so a library move that
 /// happens later does not change where a queued job works.
@@ -465,6 +465,13 @@ impl ThemeWorker {
     pub fn busy(&self) -> bool {
         let state = lock(&self.shared);
         self.shared.busy.any() || !state.queue.is_empty()
+    }
+
+    /// A probe of [`ThemeWorker::busy`] for another worker: the store worker asks it before it clears leftover staging
+    /// folders of the library, because an import or a create that runs stages in folders named like those leftovers (WR-02).
+    pub fn busy_probe(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || shared.busy.any() || !lock(&shared).queue.is_empty())
     }
 
     /// Whether a worker thread exists.
