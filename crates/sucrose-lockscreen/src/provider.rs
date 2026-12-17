@@ -170,6 +170,7 @@ fn start_live() {
         folder,
         medium: path,
         kind: config.kind,
+        sha256: config.sha256.clone(),
         fit: config.fit,
         muted: config.muted,
         build,

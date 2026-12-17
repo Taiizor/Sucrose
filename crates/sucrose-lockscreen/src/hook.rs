@@ -84,6 +84,9 @@ pub struct Start {
     pub medium: PathBuf,
     /// What kind of medium it is.
     pub kind: MediumKind,
+    /// The SHA-256 of the protected copy as the config holds it (empty when the config has none); part of the first-frame
+    /// cache key, because every video lives at the same protected path.
+    pub sha256: String,
     /// How it scales to the screen.
     pub fit: Fit,
     /// True when the sound is off (a GIF has none).
@@ -420,7 +423,7 @@ fn ui_tick(slot: &mut Option<Ui>, stop: bool) {
         ));
         if start.kind == MediumKind::Video {
             // The first frame of the last lock stands on the images until the decoder has its own.
-            let name = cache::cache_name(&start.medium.to_string_lossy(), canvas, start.fit);
+            let name = cache::cache_name(&start.medium.to_string_lossy(), &start.sha256, canvas, start.fit);
             if let Some(bgra) = cache::read_cached(&PROTECTED, &start.folder.join(CACHE_FOLDER), &name, canvas) {
                 driver.set_cached_frame(bgra);
                 driver.records_mut().log("hook: cached first frame read");
@@ -899,7 +902,7 @@ fn video_loop(start: &Start, canvas: Canvas, screen_width: u32) {
         audio: start_audio(start),
         cache: Some((
             start.folder.join(CACHE_FOLDER),
-            cache::cache_name(&start.medium.to_string_lossy(), canvas, start.fit),
+            cache::cache_name(&start.medium.to_string_lossy(), &start.sha256, canvas, start.fit),
             canvas,
         )),
     };

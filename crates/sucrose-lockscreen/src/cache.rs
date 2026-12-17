@@ -53,10 +53,17 @@ const fn fit_word(fit: Fit) -> &'static str {
 }
 
 /// The file name of the cached first frame of `medium` on `canvas` with `fit`: `frame_<hash>.bgra`, the hash being the FNV-1a 64 of
-/// `<medium>|<width>|<height>|<fit>|raw` (the legacy key; the frame is cached before any colour work).
+/// `<medium>|<sha256>|<width>|<height>|<fit>|raw` (the frame is cached before any colour work). The legacy key named the source
+/// path of the medium; the protected copy has one path for every video, so the content digest of the copy (`sha256`, from the
+/// config the helper wrote) stands in for what the path told apart: another video gives another name.
 #[must_use]
-pub fn cache_name(medium: &str, canvas: Canvas, fit: Fit) -> String {
-    let key = format!("{medium}|{}|{}|{}|raw", canvas.width, canvas.height, fit_word(fit));
+pub fn cache_name(medium: &str, sha256: &str, canvas: Canvas, fit: Fit) -> String {
+    let key = format!(
+        "{medium}|{sha256}|{}|{}|{}|raw",
+        canvas.width,
+        canvas.height,
+        fit_word(fit)
+    );
     format!("{PREFIX}{:016x}{SUFFIX}", fnv1a_64(key.as_bytes()))
 }
 
@@ -187,10 +194,13 @@ mod tests {
             width: 960,
             height: 540,
         };
-        let name = cache_name("Media\\Medium.mp4", canvas, Fit::Cover);
+        let name = cache_name("Media\\Medium.mp4", "ab12", canvas, Fit::Cover);
         assert_eq!(
             name,
-            format!("frame_{:016x}.bgra", fnv1a_64(b"Media\\Medium.mp4|960|540|cover|raw"))
+            format!(
+                "frame_{:016x}.bgra",
+                fnv1a_64(b"Media\\Medium.mp4|ab12|960|540|cover|raw")
+            )
         );
         assert_eq!(name.len(), "frame_".len() + 16 + ".bgra".len());
         assert!(
@@ -200,13 +210,14 @@ mod tests {
         );
         assert_ne!(
             name,
-            cache_name("Media\\Medium.mp4", canvas, Fit::Fill),
+            cache_name("Media\\Medium.mp4", "ab12", canvas, Fit::Fill),
             "the fit is part of the key"
         );
         assert_ne!(
             name,
             cache_name(
                 "Media\\Medium.mp4",
+                "ab12",
                 Canvas {
                     width: 960,
                     height: 538
@@ -214,7 +225,14 @@ mod tests {
                 Fit::Cover
             )
         );
-        assert_ne!(name, cache_name("Media\\Medium.webm", canvas, Fit::Cover));
+        assert_ne!(name, cache_name("Media\\Medium.webm", "ab12", canvas, Fit::Cover));
+        // Two videos with the same extension, screen and fit have the same protected path: only the digest tells them apart.
+        assert_ne!(
+            name,
+            cache_name("Media\\Medium.mp4", "cd34", canvas, Fit::Cover),
+            "another video is another cache file"
+        );
+        assert_eq!(name, cache_name("Media\\Medium.mp4", "ab12", canvas, Fit::Cover));
     }
 
     #[test]
