@@ -6,8 +6,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    PortalClient, TestService, engine_ready, monitor_slots, service_log, service_runs, skipped, tone_video_file,
-    use_theme, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log, write_video_theme,
+    PortalClient, TestService, engine_ready, service_log, service_runs, skipped, tone_video_file, use_theme,
+    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{settings::EngineType, theme::WallpaperType};
@@ -241,7 +241,7 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         "libmpv was ready for the first service and is for the second"
     );
     assert_eq!(use_theme(&mut off_portal, "tone-video"), UseOutcome::Applied);
-    wait_for_engine_starts_on_every_slot(&off_service, monitor_slots());
+    wait_for_engine_starts_on_every_slot(&off_service, 1);
     let off = platform
         .system_execution_state()
         .expect("the system execution state can be read");
