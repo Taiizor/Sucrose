@@ -445,19 +445,19 @@ impl StoreView {
             return;
         }
         self.connected = connected;
-        if !connected {
-            // The reports of a running install were lost with the connection: each one ends as failed, which shows for 3 s
-            // and then lets the card install again.
-            let running: Vec<String> = self
-                .installs
-                .iter()
-                .filter(|(_, entry)| matches!(entry.control, InstallControl::Running { .. }))
-                .map(|(folder, _)| folder.clone())
-                .collect();
-            for folder in running {
-                self.end_install(&folder, InstallControl::Failed, String::new(), cx);
-            }
-        } else if self.shown {
+        // The reports of a running install were lost with the connection that was up when it started: each one ends as
+        // failed, which shows for 3 s and then lets the card install again. This runs in both directions of the change, so
+        // a request the writer dropped never leaves a card on the ring.
+        let running: Vec<String> = self
+            .installs
+            .iter()
+            .filter(|(_, entry)| matches!(entry.control, InstallControl::Running { .. }))
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        for folder in running {
+            self.end_install(&folder, InstallControl::Failed, String::new(), cx);
+        }
+        if connected && self.shown {
             if matches!(self.phase, Phase::Loading) {
                 self.refresh();
             }
@@ -1029,6 +1029,12 @@ impl StoreView {
     /// installing, or that shows how its last install ended, ignores the click, and so does a card whose details are not
     /// there.
     fn install_card(&mut self, category: &str, key: &str, cx: &mut Context<Self>) {
+        // The writer drops a request while the service is not connected and no report would ever come, so the card would
+        // stay on the ring: the card stays as it was.
+        if !self.connected {
+            tracing::debug!(reason = "link down", "store install not asked for");
+            return;
+        }
         let folder = folder_of(category, key);
         if self.installs.contains_key(&folder) {
             tracing::debug!(reason = "already installing", "store install not asked for");
@@ -2165,6 +2171,43 @@ mod tests {
         assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
     }
 
+    /// A click while the link is down must not start an install: the request would be dropped and no report would come. The
+    /// card stays as it was. An install that is somehow Running when the link comes up ends too.
+    #[gpui_kit::test]
+    fn store_an_install_is_refused_while_the_link_is_down_and_a_stale_one_ends_on_the_way_up(cx: &mut TestAppContext) {
+        let (_scratch, view, window, requests) = installing_store(cx, "install-link-down");
+        view.update(window, |view, cx| view.set_connected(false, cx));
+        draw(window);
+        let _ = requests_so_far(&requests);
+
+        click_on(window, "store-card-0");
+        assert!(!has(window, "store-install-ring-0"), "no ring while the link is down");
+        assert!(has(window, "store-install-idle-0"), "the card stays as it was");
+        assert!(asked_installs(&requests_so_far(&requests)).is_empty());
+        view.read_with(window, |view, _| assert!(view.installs.is_empty()));
+
+        // An install that runs when the link comes up belongs to the old connection.
+        view.update(window, |view, cx| {
+            view.installs.insert(
+                super::folder_of("Abstract", "Firewatch Tower-1"),
+                super::InstallEntry {
+                    control: InstallControl::Running { percent: 40 },
+                    title: String::new(),
+                },
+            );
+            view.set_connected(true, cx)
+        });
+        draw(window);
+        assert!(!has(window, "store-install-ring-0"), "the ring stops");
+        assert!(has(window, "store-install-failed-0"), "the card shows the failure");
+        pass(window, std::time::Duration::from_millis(3100));
+        assert!(has(window, "store-install-idle-0"));
+
+        // The card installs again once the link is up.
+        click_on(window, "store-card-0");
+        assert_eq!(asked_installs(&requests_so_far(&requests)), ["Firewatch Tower-1"]);
+    }
+
     #[gpui_kit::test]
     fn store_cards_without_an_answer_are_asked_for_again_when_the_link_returns(cx: &mut TestAppContext) {
         let scratch = Scratch::new("cards-link-drop");
@@ -2846,6 +2889,8 @@ mod tests {
         write_card_for(&layout, "Abstract", "Firewatch Tower-1", "Tower", app_version);
         write_card(&layout, "Abstract", "Tetra Time-1", "Tetra");
         let (view, window, requests) = store_window(cx, layout, 1200.);
+        // The link is up; the page is not shown yet, so this sends nothing.
+        view.update(window, |view, cx| view.set_connected(true, cx));
         view.update(window, |view, cx| view.update_settings(&settings(true, 2), cx));
         open_with_index(&view, window);
         view.update(window, |view, cx| {
