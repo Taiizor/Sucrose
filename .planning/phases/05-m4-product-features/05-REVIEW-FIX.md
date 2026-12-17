@@ -2,9 +2,9 @@
 phase: 05
 fixed_at: 2026-12-17T14:58:23Z
 review_path: .planning/phases/05-m4-product-features/05-REVIEW.md
-iteration: 1
-findings_in_scope: 34
-fixed: 34
+iteration: 2
+findings_in_scope: 35
+fixed: 35
 skipped: 0
 status: all_fixed
 ---
@@ -334,8 +334,22 @@ _Fixer: Claude (gsd-code-fixer)_
 
 **Fixer group:** F5
 
+## Iteration 2 (after the re-review)
+
+The re-review of the fix round (05-REVIEW.md, "Re-review of the Fix Round") judged 33 of the 34 fixes resolved and WR-30's fix incomplete: WR-35. One gsd-code-fixer (F6) fixed it; the orchestrator read the diff (resolved: with the WR-29 transition guard, an install still Running when the link comes up can only be one from the old connection). The new info items IN-72 and IN-90..IN-94 stay open.
+
+### WR-35: Incomplete fix of WR-30: a store install started while the link is down stays on the ring for good
+
+**Files modified:** `apps/sucrose-portal/src/store/mod.rs`
+**Commit:** 9e43a4f4
+**Applied fix:** `install_card` returns early while `connected` is false (card unchanged, no ring, no StoreInstall request). `set_connected` now ends every Running install as Failed in both directions of a change; the WR-29 same-state guard and the refresh/ask_waiting_cards logic on link-up are kept.
+**Tests:** new `store_an_install_is_refused_while_the_link_is_down_and_a_stale_one_ends_on_the_way_up` (link down click: no request, no ring, card idle; stale Running entry ends as Failed on link-up, frees after 3 s, installs again). The `installing_store` test helper now calls `set_connected(true)` before the page is shown.
+**Verification:** cargo test -p sucrose-portal -j 4 (967 passed, 0 failed), clippy --all-targets -D warnings clean, fmt -p sucrose-portal. Run in the main checkout (no worktree). IN-72 left open.
+
+**Fixer group:** F6
+
 ---
 
 _Fixed: 2026-12-17T14:58:23Z_
 _Fixer: 6 gsd-code-fixer agents (sonnet), merged by the orchestrator_
-_Iteration: 1_
+_Iteration: 2_
