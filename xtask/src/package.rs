@@ -332,7 +332,8 @@ pub fn build_trial_package(version: &str, out: &Path) -> Result<(PathBuf, PathBu
     Ok((folder.join(installer), folder.join(archive)))
 }
 
-/// The cargo arguments of the programs a trial package takes from the ordinary release build: the Portal and the elevated helper.
+/// The cargo arguments of the programs a trial package takes from the ordinary release build: the Portal, the elevated helper and
+/// the lock screen DLL (every package carries it, and `SUCROSE_BUILD_VERSION` has to reach its build too).
 /// The service comes from [`trial_build_args`].
 fn trial_companion_args(triple: &str) -> Vec<String> {
     [
@@ -344,6 +345,8 @@ fn trial_companion_args(triple: &str) -> Vec<String> {
         "sucrose-portal",
         "-p",
         "sucrose-elevate",
+        "-p",
+        "sucrose-lockscreen",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -1574,6 +1577,13 @@ mod tests {
         assert!(plain.out.ends_with("package"), "{:?}", plain.out);
         let companions = trial_companion_args("x86_64-pc-windows-msvc");
         assert!(!companions.iter().any(|arg| arg == "--features" || arg == "sucrose"));
+        // Every package carries the lock screen DLL, so the trial build has to build it with the trial version.
+        for crate_name in ["sucrose-portal", "sucrose-elevate", "sucrose-lockscreen"] {
+            assert!(
+                companions.iter().any(|arg| arg == crate_name),
+                "{crate_name}: {companions:?}"
+            );
+        }
     }
 
     #[test]
