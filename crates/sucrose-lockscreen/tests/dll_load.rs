@@ -33,11 +33,25 @@ fn built_dll() -> PathBuf {
         })
         .expect("a debug or release folder above the test executable")
         .to_path_buf();
-    let target_dir = profile_dir.parent().expect("the target folder").to_path_buf();
+    let mut target_dir = profile_dir.parent().expect("the target folder").to_path_buf();
     let mut build = Command::new(env!("CARGO"));
     build
         .args(["build", "--lib", "--manifest-path"])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    // A test built with `--target <triple>` (the i686 and aarch64 CI legs) sits under target/<triple>/<profile>: build the
+    // cdylib for that same triple, or this process would load a DLL of the host's machine type (0x800700C1).
+    let triple = target_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| name.contains("-windows-"))
+        .map(str::to_owned);
+    if let Some(triple) = triple {
+        build.arg("--target").arg(&triple);
+        target_dir = target_dir
+            .parent()
+            .expect("the target folder above the triple")
+            .to_path_buf();
+    }
     build.arg("--target-dir").arg(&target_dir);
     if profile_dir.file_name().is_some_and(|name| name == "release") {
         build.arg("--release");
