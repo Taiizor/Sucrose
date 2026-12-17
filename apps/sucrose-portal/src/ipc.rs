@@ -18,7 +18,7 @@ use std::{
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use sucrose_ipc::{
-    Connection, connect,
+    Connection, IpcError, connect,
     portal::{Launch, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest},
     protocol::ToService,
     service_endpoint,
@@ -232,6 +232,12 @@ fn lock(slot: &Slot) -> MutexGuard<'_, Option<Connection>> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a failed send means the connection itself is gone. An oversized or unencodable request fails before a single
+/// byte is written, so the pipe is healthy and only that one request is lost.
+const fn breaks_connection(error: &IpcError) -> bool {
+    matches!(error, IpcError::Io(_) | IpcError::Closed)
+}
+
 /// The writer thread: sends queued requests through the current connection, if there is one.
 fn write_requests(queue: &Receiver<PortalRequest>, slot: &Slot) {
     while let Ok(request) = queue.recv() {
@@ -239,8 +245,14 @@ fn write_requests(queue: &Receiver<PortalRequest>, slot: &Slot) {
         match guard.as_mut() {
             Some(connection) => {
                 if let Err(error) = connection.send(&request) {
-                    tracing::warn!(%error, "cannot send a request to the service");
-                    *guard = None;
+                    tracing::warn!(
+                        %error,
+                        request = request.kind(),
+                        "cannot send a request to the service"
+                    );
+                    if breaks_connection(&error) {
+                        *guard = None;
+                    }
                 }
             }
             None => tracing::warn!(
@@ -487,6 +499,15 @@ mod tests {
 
     fn lost(attempt: u8) -> LinkEvent {
         LinkEvent::Lost { attempt }
+    }
+
+    #[test]
+    fn only_an_io_failure_or_a_closed_pipe_drops_the_write_half() {
+        assert!(breaks_connection(&IpcError::Io(std::io::Error::other("broken pipe"))));
+        assert!(breaks_connection(&IpcError::Closed));
+        // These fail before any byte is written: the connection is still good.
+        assert!(!breaks_connection(&IpcError::FrameTooLarge(70_000)));
+        assert!(!breaks_connection(&IpcError::Identity("no user".into())));
     }
 
     #[test]
