@@ -1735,8 +1735,11 @@ mod tests {
         assert!(legacy("Portal.DisplayPreferences.Expand").contains("ディスプレイ"));
         assert!(legacy("Property.RestoreTip").contains("デフォルト"));
         assert!(legacy("Portal.PersonalSettingPage.Delete").contains("壊れた"));
+        // ロック画面 and サインイン画面 are the names Windows itself gives its lock and sign-in screens (the Round F
+        // texts), not a monitor, so those two words are taken out before the check.
         for key in keys(NEW) {
             let text = rust_i18n::t!(key, locale = "ja").into_owned();
+            let text = text.replace("ロック画面", "").replace("サインイン画面", "");
             assert!(
                 !["画面", "既定", "破損"].iter().any(|word| text.contains(word)),
                 "ja {key}: {text}"
