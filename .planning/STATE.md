@@ -2,16 +2,16 @@
 gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
-status: planning
-stopped_at: Phase 6 UI-SPEC approved
-last_updated: "2026-12-17T19:19:14.134Z"
-last_activity: 2026-12-17
-last_activity_desc: Completed quick task 261217-quu (two load-sensitive tests hold under load)
-state_head: 30bb5b580990d4cebc4556b22aa2bc32747c9dcd
+status: executing
+stopped_at: Phase 6 Round A planned (06-01..06-08)
+last_updated: "2026-12-17T21:46:01.306Z"
+last_activity: 2026-12-18
+last_activity_desc: Planned Phase 6 Round A (06-01..06-08)
+state_head: 587cf39acb51c7415efb488f5eeba23cc0005ef2
 progress:
   total_phases: 8
   completed_phases: 5
-  total_plans: 292
+  total_plans: 300
   completed_plans: 292
   percent: 63
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 6 — M5 — macOS
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-17 - Completed quick task 261217-quu: Two load-sensitive tests hold under load: a process-wide tracing interest guard for every unit-test log capture, EXIT_TIMEOUT (10 s) for the portal exit waits
-Next step: `/gsd-discuss-phase 6` (Phase 6 has no CONTEXT.md yet; `/gsd-plan-phase 6` skips the discussion). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 6 (M5 — macOS) — READY TO EXECUTE (Round A)
+Plan: Round A planned: 06-01..06-08 (8 plans, 5 waves, sequential on the main tree); Rounds B–F are planned after Round A executes (06-CONTEXT D-38)
+Status: Ready to execute (Round A)
+Last activity: 2026-12-18 - Planned Phase 6 Round A: research (06-RESEARCH.md), validation strategy, pattern map, 8 plans, one structural and one content check pass with two revisions (commits c2a7aeb6..587cf39a); maintainer answers recorded as 06-CONTEXT D-38..D-48
+Next step: `/gsd-execute-phase 6` (Round A). The orchestrator pushes develop-rust at the CI checkpoints of 06-01 (probe) and 06-08 (pushes 2–4) under D-47 and asks the maintainer before the libmpv mirror release upload of 06-02 (D-48 item 3). Then `/gsd-plan-phase 6` → "Add more plans" for Round B. The coverage gates show MAC-03..MAC-06 and 34 decisions of Rounds B–F uncovered: the approved round deferral (D-38), not a gap. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
